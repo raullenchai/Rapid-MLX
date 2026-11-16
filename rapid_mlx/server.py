@@ -4170,6 +4170,7 @@ from .routes.residency import router as _residency_router
 from .routes.responses import router as _responses_router
 from .routes.runtime_config import router as _runtime_config_router
 from .routes.video import router as _video_router
+from .web.dashboard import router as _dashboard_router
 
 _mount_control_status(app)
 app.include_router(_probe_router)
@@ -4207,6 +4208,9 @@ app.include_router(_mcp_admin_router)
 # stock 404 instead of advertising routes that 500 on first call.
 app.include_router(_cache_router)
 app.include_router(_prefill_router)
+# Read-only web management dashboard (HTML/JS) at /admin. Registered
+# unconditionally so a server can always be inspected from a browser.
+app.include_router(_dashboard_router)
 
 
 def register_audio_routes_if_enabled() -> bool:

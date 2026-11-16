@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Rapid-MLX Dashboard</title>
+  <link rel="stylesheet" href="/admin/static/dashboard.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <span class="mark" aria-hidden="true"></span>
+        <span>Rapid-MLX <span class="dim">Dashboard</span></span>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Sections">
+        <button class="nav-item active" data-tab="overview">Overview</button>
+        <button class="nav-item" data-tab="models">Models</button>
+        <button class="nav-item" data-tab="engine">Engine</button>
+        <button class="nav-item" data-tab="config">Config</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <input id="api-key" type="password" placeholder="API key (optional)"
+               autocomplete="off" spellcheck="false" aria-label="API key" />
+        <div class="conn" id="conn">connecting…</div>
+      </div>
+    </aside>
+
+    <div class="content">
+      <header class="titlebar">
+        <h1>Dashboard</h1>
+        <div class="health" id="health"></div>
+      </header>
+
+      <main>
+        <section id="panel-overview" class="panel active" aria-label="Overview"></section>
+        <section id="panel-models" class="panel" aria-label="Models"></section>
+        <section id="panel-engine" class="panel" aria-label="Engine"></section>
+        <section id="panel-config" class="panel" aria-label="Config"></section>
+      </main>
+
+      <footer id="footer"></footer>
+    </div>
+  </div>
+
+  <script src="/admin/static/dashboard.js"></script>
+</body>
+</html>
