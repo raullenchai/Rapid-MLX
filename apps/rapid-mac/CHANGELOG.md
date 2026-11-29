@@ -17,6 +17,26 @@ can actually understand.
 
 ## [Unreleased]
 
+
+## [1.1.3] — 2026-11-29
+
+The bundled engine makes Inkling 2 Mini about 40% faster and adds local LoRA fine-tuning from the command line. In the app, image and video models are now released when idle.
+
+### Performance
+
+- **Inkling 2 Mini**: single-stream text generation went from 56 to 80 tokens per second on an M5 Max ([#5953](https://github.com/raullenchai/Rapid-MLX/pull/5953), [#5961](https://github.com/raullenchai/Rapid-MLX/pull/5961), [#5962](https://github.com/raullenchai/Rapid-MLX/pull/5962), [#5963](https://github.com/raullenchai/Rapid-MLX/pull/5963), [#5964](https://github.com/raullenchai/Rapid-MLX/pull/5964), [#5965](https://github.com/raullenchai/Rapid-MLX/pull/5965), [#5970](https://github.com/raullenchai/Rapid-MLX/pull/5970), [#5972](https://github.com/raullenchai/Rapid-MLX/pull/5972), [#5974](https://github.com/raullenchai/Rapid-MLX/pull/5974)).
+
+### Features
+
+- **Fine-tuning**: the bundled engine adds `rapid-mlx finetune` to train a LoRA adapter locally. Training and adapter serving with `rapid-mlx serve MODEL --adapter PATH` now support dense Qwen3.5 checkpoints ([#5955](https://github.com/raullenchai/Rapid-MLX/pull/5955), [#5971](https://github.com/raullenchai/Rapid-MLX/pull/5971)).
+
+### Bug fixes
+
+- **Idle release**: with "release the model when idle" on, image and video models are released after the idle interval by stopping the server. Chat models still unload with the server running ([#5958](https://github.com/raullenchai/Rapid-MLX/pull/5958)).
+- **Thinking off**: an answer that contained a stray closing thinking tag is no longer hidden from the chat ([#5966](https://github.com/raullenchai/Rapid-MLX/pull/5966)).
+- **Trusted hosts**: `--trusted-hosts` adds to the loopback defaults, so requests to `localhost` keep working ([#5973](https://github.com/raullenchai/Rapid-MLX/pull/5973)).
+
+
 ## [1.1.2] — 2026-11-24
 
 The bundled engine adds Ternary Bonsai 2.5 27B, recovers from interrupted downloads, and its error messages name the fix. The only change to the app itself is the display name of the new model.
@@ -4711,7 +4731,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.2...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.3...HEAD
+[1.1.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.2...rapid-mac-v1.1.3
 [1.1.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.1...rapid-mac-v1.1.2
 [1.1.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.0...rapid-mac-v1.1.1
 [1.1.0]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.0.5...rapid-mac-v1.1.0
