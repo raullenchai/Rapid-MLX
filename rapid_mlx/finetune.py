@@ -46,6 +46,8 @@ _TUNER_FLAGS = ("iters", "batch_size", "num_layers", "learning_rate", "max_seq_l
 _VAL_LOSS = re.compile(r"^Iter \d+: Val loss (-?(?:\d+(?:\.\d+)?|inf|nan))(?=,|\s|$)")
 _DEFAULT_EPOCHS = 3
 _MAX_DEFAULT_ITERS = 1000
+# Tuner defaults; importing the tuner here would load MLX into the CLI process.
+_LORA_PARAMETERS = {"rank": 8, "scale": 20.0, "dropout": 0.0}
 _STOP_GRACE_SECONDS = 2.0
 _NUMBERED_ADAPTER = re.compile(r"\d{7,}_adapters\.safetensors")
 _LORA_TENSOR = re.compile(r"(?:^|\.)(lora_a|lora_b)(?:\.|$)")
@@ -348,8 +350,26 @@ def _validate_resume(weights, model, num_layers):
             base = config.get(base_key) if isinstance(config, dict) else None
             if not isinstance(base, str) or not base.strip():
                 raise ValueError(f"{base_key} must be a nonempty string")
+            if filename == "adapter_config.json" and "lora_parameters" in config:
+                params = config["lora_parameters"]
+                if not isinstance(params, dict) or any(
+                    type(params.get(key)) not in (int, float)
+                    or not math.isfinite(params[key])
+                    for key in _LORA_PARAMETERS
+                ):
+                    raise ValueError(
+                        "lora_parameters must declare numeric rank, scale and dropout"
+                    )
         except (OSError, ValueError) as exc:
             raise ValueError(f"--resume invalid {filename}: {exc}") from exc
+        if filename == "adapter_config.json" and "lora_parameters" in config:
+            for key, value in _LORA_PARAMETERS.items():
+                saved = config["lora_parameters"][key]
+                if saved != value:
+                    raise ValueError(
+                        f"--resume LoRA setting mismatch in {filename}: "
+                        f"saved {key}={saved!r}, this run uses {key}={value!r}"
+                    )
         saved_path = Path(base).expanduser()
         selected_path = Path(model).expanduser()
         if _base_identity(base) != _base_identity(model) or (

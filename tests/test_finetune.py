@@ -789,6 +789,50 @@ def test_resume_rejected_before_launch(
     launch.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("params", "error"),
+    [
+        (
+            {"rank": 8, "scale": 32.0, "dropout": 0.0},
+            "saved scale=32.0, this run uses scale=20.0",
+        ),
+        (
+            {"rank": 16, "scale": 20.0, "dropout": 0.0},
+            "saved rank=16, this run uses rank=8",
+        ),
+        (
+            {"rank": 8, "scale": 20.0, "dropout": 0.1},
+            "saved dropout=0.1, this run uses dropout=0.0",
+        ),
+        ({"rank": 8, "scale": 20.0, "dropout": 0.0}, None),
+        ("missing", None),
+        (None, "invalid adapter_config.json"),
+        ([], "invalid adapter_config.json"),
+        ({"rank": 8, "scale": "20", "dropout": 0.0}, "invalid adapter_config.json"),
+        ({"rank": True, "scale": 20.0, "dropout": 0.0}, "invalid adapter_config.json"),
+        (
+            {"rank": 8, "scale": 20.0, "dropout": float("nan")},
+            "invalid adapter_config.json",
+        ),
+    ],
+)
+def test_resume_lora_parameters(tmp_path, params, error):
+    resume = tmp_path / "previous.safetensors"
+    _save_weights(resume)
+    config = {"model": REPO, "num_layers": 4}
+    if params != "missing":
+        config["lora_parameters"] = params
+    (tmp_path / "adapter_config.json").write_text(json.dumps(config))
+    if error:
+        prefix = "--resume "
+        if error.startswith("saved"):
+            prefix += "LoRA setting mismatch in adapter_config.json: "
+        with pytest.raises(ValueError, match=re.escape(prefix + error)):
+            ft._validate_resume(resume, REPO, 4)
+    else:
+        ft._validate_resume(resume, REPO, 4)
+
+
 @pytest.mark.parametrize("late_collision", [False, True])
 def test_output_collision(tmp_path, monkeypatch, capsys, late_collision):
     monkeypatch.setattr(ft, "_print_plan", MagicMock())
