@@ -28,12 +28,13 @@ class ExpertStatsTest(unittest.TestCase):
         self.assertEqual(expert_stats._rows([4, 5, 6]), [[4, 5, 6]])
 
     def test_note_keeps_a_window_and_the_running_count(self):
+        # Histogram: the window math runs on plain rows.
         expert_stats._set_counts((4, 2))
-        expert_stats.note(1, [[0, 1]])
-        expert_stats.note(1, [[2, 3]])
+        expert_stats._commit_rows(1, [[0, 1]])
+        expert_stats._commit_rows(1, [[2, 3]])
         # The same experts on the next token are a real routing, not a
         # second projection of the previous one.
-        expert_stats.note(1, [[2, 3]])
+        expert_stats._commit_rows(1, [[2, 3]])
         body = expert_stats.snapshot()
         self.assertEqual(body["n_expert"], 4)
         self.assertEqual(body["n_expert_used"], 2)
@@ -46,10 +47,11 @@ class ExpertStatsTest(unittest.TestCase):
         self.assertEqual(layer["n_tokens"], 3)
 
     def test_window_drops_the_oldest_hit(self):
+        # Histogram: the window math runs on plain rows.
         expert_stats.WINDOW = 2
-        expert_stats.note(0, [[0]])
-        expert_stats.note(0, [[1]])
-        expert_stats.note(0, [[1]])
+        expert_stats._commit_rows(0, [[0]])
+        expert_stats._commit_rows(0, [[1]])
+        expert_stats._commit_rows(0, [[1]])
         layer = expert_stats.snapshot()["layers"][0]
         self.assertEqual(layer["recent"], [0, 2])
         self.assertNotIn("tokens", layer)
@@ -69,8 +71,15 @@ class ExpertStatsTest(unittest.TestCase):
         expert_stats._enabled = True
         block = Block()
         inner = Inner()
-        block._expert_stats_layer = 3
-        inner._expert_stats_layer = 3
+
+        class Model:
+            def named_modules(self):
+                return [
+                    ("layers.3.block", block),
+                    ("layers.3.inner", inner),
+                ]
+
+        expert_stats.bind(Model())
         block(None, [1, 2])
         body = expert_stats.snapshot()
         self.assertEqual(body["n_tokens"], 1)
@@ -110,9 +119,16 @@ class ExpertStatsTest(unittest.TestCase):
         expert_stats._patch(Linear)
         expert_stats._enabled = True
         block = Block()
-        block._expert_stats_layer = 4
-        block.up._expert_stats_layer = 4
-        block.down._expert_stats_layer = 4
+
+        class Model:
+            def named_modules(self):
+                return [
+                    ("layers.4.block", block),
+                    ("layers.4.up", block.up),
+                    ("layers.4.down", block.down),
+                ]
+
+        expert_stats.bind(Model())
         block(None, [3, 5])
         block(None, [3, 5])
         body = expert_stats.snapshot()
@@ -135,6 +151,8 @@ class ExpertStatsTest(unittest.TestCase):
                 return [("language_model.layers.12.mlp.experts", module)]
 
         self.assertEqual(expert_stats.bind(Model()), 1)
+        self.assertEqual(module._expert_stats_layer, 12)
+        self.assertIsInstance(module._expert_stats_slot, expert_stats._Slot)
         module(None, [[4, 7]])
         body = expert_stats.snapshot()
         self.assertEqual(body["layers"][0]["il"], 12)
@@ -249,7 +267,6 @@ class ExpertStatsTest(unittest.TestCase):
         expert_stats._enabled = True
         self.assertEqual(experts()["layers"], [])
 
-
     def test_rebind_rejects_the_previous_owners_records(self):
         # The review's exact scenario: bind A, then bind B, and A keeps
         # being called — A's records must never commit into B's window.
@@ -277,6 +294,10 @@ class ExpertStatsTest(unittest.TestCase):
         expert_stats.bind(Model(second_module, "two"))
         self.assertEqual(expert_stats.snapshot()["n_tokens"], 0)
 
+        # after bind(B), A's module is no longer attached
+        self.assertFalse(hasattr(first_module, "_expert_stats_slot"))
+        self.assertFalse(hasattr(first_module, "_expert_stats_layer"))
+
         # The previous owner is still alive and still gets called — every
         # record must be dropped, not committed, under B's model name.
         first_module(None, [[9]])
@@ -286,7 +307,9 @@ class ExpertStatsTest(unittest.TestCase):
         self.assertEqual(body["model"], "two")
 
         second_module(None, [[2]])
-        self.assertEqual(expert_stats.snapshot()["layers"][0]["recent"], [0, 0, 1])
+        self.assertEqual(
+            expert_stats.snapshot()["layers"][0]["recent"], [0, 0, 1]
+        )
 
     def test_unbind_deletes_the_module_stamps(self):
         class Receiver:
@@ -306,11 +329,11 @@ class ExpertStatsTest(unittest.TestCase):
         model = Model()
         expert_stats.bind(model)
         self.assertEqual(module._expert_stats_layer, 1)
-        self.assertIsInstance(module._expert_stats_token, int)
+        self.assertIsInstance(module._expert_stats_slot, expert_stats._Slot)
 
         expert_stats.unbind(model)
         self.assertFalse(hasattr(module, "_expert_stats_layer"))
-        self.assertFalse(hasattr(module, "_expert_stats_token"))
+        self.assertFalse(hasattr(module, "_expert_stats_slot"))
 
         module(None, [[2]])
         self.assertEqual(expert_stats.snapshot()["n_tokens"], 0)
@@ -372,11 +395,11 @@ class ExpertStatsTest(unittest.TestCase):
             experts()
         self.assertEqual(caught.exception.status_code, 404)
 
-
     def test_snapshot_keeps_aggregate_counts_only(self):
+        # Histogram: the window math runs on plain rows.
         expert_stats._set_counts((4, 2))
-        expert_stats.note(1, [[0, 1]])
-        expert_stats.note(1, [[2, 3]])
+        expert_stats._commit_rows(1, [[0, 1]])
+        expert_stats._commit_rows(1, [[2, 3]])
         body = expert_stats.snapshot()
         self.assertEqual(body["n_expert"], 4)
         self.assertEqual(body["n_expert_used"], 2)
@@ -402,7 +425,7 @@ class ExpertStatsTest(unittest.TestCase):
         ]
         for raw, expected in cases:
             expert_stats._set_counts((1, 1))
-            expert_stats.clear_history()
+            expert_stats.detach()
             expert_stats._model_name = raw
             body = expert_stats.snapshot()
             if expected is None:

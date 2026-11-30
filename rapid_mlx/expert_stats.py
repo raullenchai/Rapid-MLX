@@ -7,20 +7,16 @@ receive the chosen expert ids. A second projection of the same choice
 (gate and down) is suppressed. Inkling's loop calls the same layer again,
 so each pass is recorded.
 
-The recorder is owned by the most recently bound model. Binding clears
-prior history; unloading that model clears it again. Concurrent resident
-models therefore do not share one mixed window.
-
-Each bound model owns a fresh ownership stamp. A record is committed only
-while it still carries the current owner's stamp — checked at commit time,
-under the lock, so a recording made before or during a rebind never leaks
-into the new owner's window.
+Ownership is one slot object per ``bind`` plus the list of modules it was
+attached to. A record is committed only while it still carries the current
+owner's slot — checked at commit time, under the lock, so a recording made
+before or during a rebind never leaks into the new owner's window.
 
 Activation happens at server start (``enable_from`` + ``bind``); teardown
 happens at server shutdown (``disable``), which clears history, restores
-the patched receivers, and puts the compiled-decode opt-out switch back the
-way it was. The unauthenticated probe-surface body carries aggregate counts
-and a sanitized model identifier only.
+the patched receivers, and puts the fast-decode opt-out switch back the
+way it was. The unauthenticated probe-surface body carries aggregate
+counts and a sanitized model identifier only.
 """
 
 from __future__ import annotations
@@ -51,6 +47,18 @@ _fast_decode_armed = False
 # as path-like and reduced to its final component before it reaches the wire.
 _REPO_ID = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+")
 
+
+class _Slot:
+    """Ownership identity for one ``bind()`` generation.
+
+    Identity is the generation: a slot that is no longer the current one
+    refuses its commit, so a recording in flight during a rebind cannot
+    leak into the new owner's window.
+    """
+
+    __slots__ = ()
+
+
 _enabled = False
 _patched: set[type] = set()
 _depth: contextvars.ContextVar[int] = contextvars.ContextVar(
@@ -60,9 +68,9 @@ _lock = threading.Lock()
 _n_expert = 0
 _n_expert_used = 0
 _layers: dict[int, dict[str, Any]] = {}
-_owner_id: int | None = None
-_owner_token: int | None = None
-_binding_token: int = 0
+_current: _Slot | None = None
+_owner: Any | None = None
+_attached: list[Any] = []
 _originals: dict[type, Any] = {}
 _model_name: str | None = None
 
@@ -98,30 +106,60 @@ def _restore_fast_decode() -> None:
     _fast_decode_armed = False
 
 
+def _drop_window_unlocked() -> list[Any]:
+    """Clear the window and swap the module list under the caller's lock.
+
+    Caller must hold ``_lock``. Sets ``_current`` and ``_owner`` to ``None``,
+    clears the window (counts, layers, model name), swaps ``_attached`` for
+    an empty list and returns the captured modules. Everything that runs
+    against the recorder runs under that same locked section, so a
+    ``bind()`` in between cannot have its new modules stripped or its
+    window cleared.
+    """
+    global _current, _owner, _attached, _n_expert, _n_expert_used, _model_name
+    _current = None
+    _owner = None
+    _n_expert = 0
+    _n_expert_used = 0
+    _model_name = None
+    _layers.clear()
+    attached = _attached
+    _attached = []
+    return attached
+
+
+def _unstamp(attached: list[Any]) -> None:
+    """Delete the ownership attributes from every captured module."""
+    for module in attached:
+        for attr in ("_expert_stats_slot", "_expert_stats_layer"):
+            try:
+                delattr(module, attr)
+            except AttributeError:
+                pass
+
+
+def detach() -> None:
+    """Drop the whole window and unstamp every attached module.
+
+    Under the lock the current slot is published as ``None``, the owner is
+    forgotten, the window is cleared and the module list is swapped for an
+    empty one. Outside the lock the captured modules are unstamped, so a
+    ``bind()`` in between can never find stale stamps on the new owner's
+    modules. Absence of the attribute means not attached — we never store
+    ``None`` on the module as a sentinel.
+    """
+    with _lock:
+        attached = _drop_window_unlocked()
+    _unstamp(attached)
+
+
 def reset() -> None:
-    """Clear recorded routings, the enable flag and the decode switch. Used by tests."""
-    global _enabled, _n_expert, _n_expert_used, _owner_id, _owner_token, _model_name
+    """Clear recorded routings, the slot, the flag and the decode switch. Used by tests."""
+    global _enabled
     with _lock:
         _enabled = False
-        _n_expert = 0
-        _n_expert_used = 0
-        _owner_id = None
-        _owner_token = None
-        _model_name = None
-        _layers.clear()
+    detach()
     _restore_fast_decode()
-
-
-def clear_history() -> None:
-    """Drop recorded routings while leaving the feature armed."""
-    global _n_expert, _n_expert_used, _owner_id, _owner_token, _model_name
-    with _lock:
-        _n_expert = 0
-        _n_expert_used = 0
-        _owner_id = None
-        _owner_token = None
-        _model_name = None
-        _layers.clear()
 
 
 def activate() -> None:
@@ -145,10 +183,9 @@ def enable_from(flag: bool = False) -> bool:
     This only arms the recorder. The wrappers are installed by
     :func:`bind` once the loaded modules exist.
     """
-    global _enabled, _owner_token
+    global _enabled
     if flag or env_enabled():
         _enabled = True
-        _owner_token = None
         _set_fast_decode_off()
         return True
     return False
@@ -158,17 +195,16 @@ def bind(model: Any, model_name: str | None = None) -> int:
     """Stamp receivers on ``model`` and make it the active recorder owner.
 
     Call after the model and its MoE patches exist. Clears any previous
-    model's history so resident swaps do not mix windows. Returns how
-    many modules were stamped. A disabled server stamps nothing.
+    model's history and ownership so resident swaps do not mix windows.
+    Returns how many modules were stamped. A disabled server stamps
+    nothing.
     """
     if not (enabled() or env_enabled()):
         return 0
-    clear_history()
-    global _enabled, _binding_token, _owner_token
+    detach()
+    global _enabled
     _enabled = True
-    _binding_token += 1
-    stamp_token = _binding_token
-    _owner_token = stamp_token
+    slot = _Slot()
     # Fusion can replace a wrapped __call__. Rewrap every class we already
     # know about, then discover stock receivers when their modules are
     # already imported (so unit tests with dummy classes stay mlx-free).
@@ -179,7 +215,7 @@ def bind(model: Any, model_name: str | None = None) -> int:
             _patch(cls)
     _set_counts(_counts_from(model))
     _drop_compiled_decode(model)
-    stamped = 0
+    attached: list[Any] = []
     named = getattr(model, "named_modules", None)
     if named is None:
         return 0
@@ -187,35 +223,35 @@ def bind(model: Any, model_name: str | None = None) -> int:
         match = _LAYER.search(name)
         if match is None or type(module) not in _patched:
             continue
+        module._expert_stats_slot = slot
         module._expert_stats_layer = int(match.group(1))
-        module._expert_stats_token = stamp_token
-        stamped += 1
-    global _owner_id, _model_name
+        attached.append(module)
+    global _current, _owner, _attached, _model_name
     with _lock:
-        _owner_id = id(model)
+        _current = slot
+        _owner = model
+        _attached = attached
         _model_name = model_name or _name_of(model)
-    return stamped
+    return len(attached)
 
 
 def unbind(model: Any | None = None) -> None:
-    """Retire history when the owning model is unloaded.
+    """Retire the owning model.
 
-    The dead owner's stamps are dropped too, so even if the model object
-    outlives the engine that owned it, its receivers can never record
-    into the new owner's window.
+    Detaches the slot and every attached module — even if the model object
+    outlives the engine that owned it — so its receivers can never record
+    into the new owner's window. Only the owning model can do this (or a
+    bare call); unbind of any other model returns without touching the
+    slot or the window.
+
+    The owner check runs inside the same locked section as the release, so
+    a ``bind()`` in between can never be defeated by a stale owner read.
     """
     with _lock:
-        if model is not None and _owner_id is not None and id(model) != _owner_id:
+        if model is not None and model is not _owner:
             return
-    clear_history()
-    named = getattr(model, "named_modules", None) if model is not None else None
-    if named is not None:
-        for _, module in named():
-            for attr in ("_expert_stats_layer", "_expert_stats_token"):
-                try:
-                    delattr(module, attr)
-                except AttributeError:
-                    pass
+        attached = _drop_window_unlocked()
+    _unstamp(attached)
 
 
 def disable() -> None:
@@ -223,16 +259,17 @@ def disable() -> None:
 
     Called at server shutdown — the server lifecycle owns the activation
     (``enable_from``) and this teardown. After this runs, the flag is off,
-    history is cleared, the owner stamp is invalidated, and every class we
-    wrapped is restored to the callable it was wrapped over (only when the
-    current ``__call__`` still carries our marker, so a fusion or another
-    patch that replaced our wrapper is never clobbered). The classes are
-    forgotten so a fresh ``bind`` re-wraps cleanly.
+    history is cleared, the owner is forgotten, the fast-decode opt-out is
+    restored, and every class we wrapped is restored to the callable it
+    was wrapped over (only when the current ``__call__`` still carries our
+    marker, so a fusion or another patch that replaced our wrapper is
+    never clobbered). The classes are forgotten so a fresh ``bind``
+    re-wraps cleanly.
     """
     global _enabled
     with _lock:
         _enabled = False
-    clear_history()
+    detach()
     _restore_fast_decode()
     for cls in list(_patched):
         current = cls.__call__
@@ -241,47 +278,54 @@ def disable() -> None:
         _patched.discard(cls)
 
 
-def note(layer: int, indices: Any, token: int | None = None) -> None:
+def _commit_rows(layer: int, rows: list[list[int]]) -> None:
+    """Commit one routing per token position (the window math)."""
+    global _n_expert, _n_expert_used
+    width = max(len(row) for row in rows)
+    if width > _n_expert_used:
+        _n_expert_used = width
+    high = max(expert for row in rows for expert in row)
+    if high + 1 > _n_expert:
+        _grow(high + 1)
+    state = _layers.get(layer)
+    if state is None:
+        state = {
+            "tokens": deque(maxlen=WINDOW),
+            "recent": [0] * _n_expert,
+            "n_tokens": 0,
+        }
+        _layers[layer] = state
+    for row in rows:
+        if len(state["tokens"]) == WINDOW:
+            old = state["tokens"][0]
+            for expert in old:
+                if expert < len(state["recent"]):
+                    state["recent"][expert] -= 1
+        state["tokens"].append(row)
+        state["n_tokens"] += 1
+        for expert in row:
+            if 0 <= expert < len(state["recent"]):
+                state["recent"][expert] += 1
+
+
+def note(layer: int, indices: Any, slot: _Slot | None) -> None:
     """Append one routing per token position.
 
-    ``token`` is the ownership stamp taken from the receiving module. When
-    given, the record commits only if it still matches the current owner —
-    checked at commit time, under the lock, so a recording in flight during
-    a rebind is rejected even after the rows were built. A direct caller
-    that does not stamp a token (tests) is unrestricted.
+    ``slot`` is the ownership identity taken from the receiving module. A
+    record with no slot is dropped before any rows are built. A record with
+    a stale slot is dropped under the lock, after the rows are built — so
+    an in-flight record from the previous owner still commits nothing, and
+    the next call finds no attribute and does not sync.
     """
+    if slot is None:
+        return
     rows = _rows(indices)
     if not rows:
         return
     with _lock:
-        if token is not None and token != _owner_token:
+        if slot is not _current:
             return
-        global _n_expert, _n_expert_used
-        width = max(len(row) for row in rows)
-        if width > _n_expert_used:
-            _n_expert_used = width
-        high = max(expert for row in rows for expert in row)
-        if high + 1 > _n_expert:
-            _grow(high + 1)
-        state = _layers.get(layer)
-        if state is None:
-            state = {
-                "tokens": deque(maxlen=WINDOW),
-                "recent": [0] * _n_expert,
-                "n_tokens": 0,
-            }
-            _layers[layer] = state
-        for row in rows:
-            if len(state["tokens"]) == WINDOW:
-                old = state["tokens"][0]
-                for expert in old:
-                    if expert < len(state["recent"]):
-                        state["recent"][expert] -= 1
-            state["tokens"].append(row)
-            state["n_tokens"] += 1
-            for expert in row:
-                if 0 <= expert < len(state["recent"]):
-                    state["recent"][expert] += 1
+        _commit_rows(layer, rows)
 
 
 def _sanitize_model_name(value: Any) -> str | None:
@@ -348,27 +392,23 @@ def _patch(cls: type) -> None:
         return
 
     def wrapped(self, x, indices=None, *args, **kwargs):
-        depth_token = None
-        if (
-            indices is not None
-            and enabled()
-            and _depth.get() == 0
-            and isinstance(getattr(self, "_expert_stats_layer", None), int)
-        ):
-            try:
-                note(
-                    self._expert_stats_layer,
-                    indices,
-                    getattr(self, "_expert_stats_token", None),
-                )
-            except Exception:
-                log.debug("expert routing note failed", exc_info=True)
-            depth_token = _depth.set(1)
+        slot = getattr(self, "_expert_stats_slot", None)
+        if slot is None or slot is not _current:
+            return original(self, x, indices, *args, **kwargs)
+        layer = getattr(self, "_expert_stats_layer", None)
+        if not isinstance(layer, int):
+            return original(self, x, indices, *args, **kwargs)
+        if not enabled() or indices is None or _depth.get() != 0:
+            return original(self, x, indices, *args, **kwargs)
+        try:
+            note(layer, indices, slot)
+        except Exception:
+            log.debug("expert routing note failed", exc_info=True)
+        depth_token = _depth.set(1)
         try:
             return original(self, x, indices, *args, **kwargs)
         finally:
-            if depth_token is not None:
-                _depth.reset(depth_token)
+            _depth.reset(depth_token)
 
     try:
         wrapped.__signature__ = inspect.signature(original)
