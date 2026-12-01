@@ -136,7 +136,15 @@ def answer_start(
 
         state = scope._inkling_state
         if state.answer_start is not None:
-            return state.answer_start
+            # Constant-cost check: the cached offset stays valid while the
+            # marker still ends there; otherwise reparse from scratch.
+            marker_from = state.answer_start - len(scope.answer_marker)
+            if decoded_so_far[marker_from : state.answer_start] == scope.answer_marker:
+                return state.answer_start
+            state.answer_start = None
+            state.blocks = None
+            state.scanned = 0
+            state.scanned_window = ""
         # Decoding may revise the trailing characters without shortening the
         # text. Compare only the saved window ending at the previous offset.
         window_start = max(0, state.scanned - _REVISION_WINDOW)

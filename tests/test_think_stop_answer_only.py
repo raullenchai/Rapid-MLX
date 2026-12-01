@@ -244,7 +244,7 @@ def test_inkling_non_prefix_replacement_resets_pending_parser(suffix, padding):
 
 
 @pytest.mark.parametrize("suffix", ["", " tail"])
-def test_inkling_cached_answer_start_returns_without_comparing_text(suffix):
+def test_inkling_cached_answer_start_recomputes_when_marker_moves(suffix):
     from rapid_mlx.reasoning.inkling_parser import (
         TEXT,
         THINKING,
@@ -261,14 +261,8 @@ def test_inkling_cached_answer_start_returns_without_comparing_text(suffix):
     assert len(replaced) >= len(previous)
     assert not replaced.startswith(previous)
 
-    class UnreadableText(str):
-        def startswith(self, *args, **kwargs):
-            pytest.fail("cached answer offset must bypass prefix comparisons")
-
-        def __getitem__(self, key):
-            pytest.fail("cached answer offset must bypass window comparisons")
-
-    assert answer_start(UnreadableText(replaced), scope) == start
+    # The marker moved, so the cached offset is stale and must be recomputed.
+    assert answer_start(replaced, scope) == start + 1
     assert find_stop_in_answer(replaced, ["STOP"], scope) == ("STOP", start + 1)
 
 
