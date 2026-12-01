@@ -414,6 +414,9 @@ def test_schema_resolution_limits_and_value_fallbacks(monkeypatch):
 
     for raw, normalized in [
         ("str", "string"),
+        ("VARCHAR", "string"),
+        ("BOOL", "boolean"),
+        ("DICT", "object"),
         ("uint64", "integer"),
         ("FLOAT32", "number"),
         ("custom", "custom"),
@@ -710,6 +713,34 @@ def test_boolean_schema_branches_do_not_break_type_inference():
     assert _get_types(schema) == {"string", "integer"}
     assert _allows_null(schema)
     assert _get_schema_options(True) == [{"type": "string"}]
+
+
+@pytest.mark.parametrize(
+    "kind,raw",
+    [("object", '{"key":'), ("array", "[1,")],
+)
+def test_malformed_container_values_remain_raw_text(kind, raw):
+    request = {
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "record",
+                    "parameters": {"properties": {"x": {"type": kind}}},
+                },
+            }
+        ]
+    }
+    wire = "<tool_calls>" + call([("x", raw)], "") + "</tool_calls>"
+    parser = HyV4ToolParser(Tokenizer(""))
+    result = parser.extract_tool_calls(wire, request)
+    assert result.tools_called
+    assert json.loads(result.tool_calls[0]["arguments"]) == {"x": raw}
+    for split in range(len(wire) + 1):
+        assert stream(
+            HyV4ToolParser(Tokenizer("")), [wire[:split], wire[split:]], request
+        )[1] == [{"x": raw}]
+    assert stream(HyV4ToolParser(Tokenizer("")), list(wire), request)[1] == [{"x": raw}]
 
 
 @pytest.mark.parametrize(

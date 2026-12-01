@@ -139,6 +139,7 @@ def load(path: str | Path, *, engram_ssd_offload: bool | None = None):
         )
     model = Model(ModelArgs.from_dict(config))
     readers = []
+    shard_keys: dict[Path, set[str] | None] = {}
     try:
         for prefix, (layer, dim, group, bits) in specs.items():
             assert mapping is not None
@@ -161,7 +162,6 @@ def load(path: str | Path, *, engram_ssd_offload: bool | None = None):
             readers.append(reader)
             embedding.embedding = reader
         weights = {}
-        shard_keys: dict[Path, set[str] | None]
         if mapping is None:
             shard_keys = {
                 Path(resolve_indexed_shard(str(path), shard.name)): None
@@ -236,11 +236,14 @@ def load(path: str | Path, *, engram_ssd_offload: bool | None = None):
             model.load_weights(list(weights.items()), strict=True)
             evaluate_weights(tree_flatten(model.parameters()))
         del weights
-        for shard in shard_keys:
-            ubc_evict(str(shard))
         model.eval()
         return model, config
     except Exception:
         for reader in readers:
             reader.close()
         raise
+    finally:
+        # ubc_evict never raises (it logs and returns 0 on any error), so this
+        # cannot mask a load exception or skip closing readers above.
+        for shard in shard_keys:
+            ubc_evict(str(shard))
