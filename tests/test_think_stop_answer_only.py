@@ -646,3 +646,22 @@ def test_mllm_scope_uses_the_processor_template_rendered_by_the_engine():
         }
     finally:
         reset_config()
+
+
+def test_inkling_cached_answer_start_reparses_when_earlier_marker_appears():
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    previous = THINKING + "y" * len(TEXT) + TEXT + " x"
+    assert answer_start(previous, scope) == len(previous) - 2
+    # A revision keeps the old marker at the cached offset but exposes an
+    # earlier one; the answer now starts after the earlier marker.
+    replaced = THINKING + TEXT + TEXT + " x"
+    assert len(replaced) == len(previous)
+    assert answer_start(replaced, scope) == len(THINKING + TEXT)

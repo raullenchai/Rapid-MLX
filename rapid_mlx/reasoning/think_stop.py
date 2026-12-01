@@ -44,6 +44,7 @@ class _InklingStopState:
     scanned: int = 0
     scanned_window: str = ""
     answer_start: int | None = None
+    answer_prefix: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,12 +137,14 @@ def answer_start(
 
         state = scope._inkling_state
         if state.answer_start is not None:
-            # Constant-cost check: the cached offset stays valid while the
-            # marker still ends there; otherwise reparse from scratch.
-            marker_from = state.answer_start - len(scope.answer_marker)
-            if decoded_so_far[marker_from : state.answer_start] == scope.answer_marker:
+            # The cached offset is valid while the text that established it
+            # is unchanged. ``startswith`` is a memory compare bounded by the
+            # reasoning length, negligible next to a decode step; any
+            # revision before the offset forces a full reparse.
+            if decoded_so_far.startswith(state.answer_prefix):
                 return state.answer_start
             state.answer_start = None
+            state.answer_prefix = ""
             state.blocks = None
             state.scanned = 0
             state.scanned_window = ""
@@ -168,6 +171,7 @@ def answer_start(
             offset += len(value)
             if kind == "marker" and value == scope.answer_marker:
                 state.answer_start = offset
+                state.answer_prefix = decoded_so_far[:offset]
                 return offset
         return None
     head = decoded_so_far.lstrip()
