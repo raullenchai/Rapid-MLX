@@ -1576,3 +1576,99 @@ def test_qwen3coder_round13_empty_wrapper_then_bare_call_keeps_visible_answer():
         check_content=True,
         expected_content="Visible answer.",
     ) == [("read", {"path": "a"})]
+
+
+def _postprocess_xml_eof(parser_name, chunks, *, parallel_tool_calls=True):
+    from rapid_mlx.engine.base import GenerationOutput
+
+    request = {
+        "parallel_tool_calls": parallel_tool_calls,
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "edit",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"a": {"type": "string"}},
+                    },
+                },
+            }
+        ],
+    }
+    pp = StreamingPostProcessor(_make_cfg_for_parser(parser_name), request=request)
+    text = ""
+    deltas = []
+    for chunk in chunks:
+        text += chunk
+        for event in pp.process_chunk(
+            GenerationOutput(text=text, new_text=chunk, finished=False)
+        ):
+            if event.type == "tool_call":
+                deltas.append({"tool_calls": event.tool_calls})
+    return pp, deltas, request
+
+
+@pytest.mark.parametrize(
+    "parser_name",
+    [
+        "hermes",
+        "nemotron",
+        pytest.param(
+            "qwen3_coder_xml",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="Buffered extraction accepts the truncated block in #5870 A",
+            ),
+        ),
+    ],
+)
+def test_xml_eof_undeclared_sibling_is_not_executable(parser_name):
+    pp, deltas, _ = _postprocess_xml_eof(
+        parser_name,
+        [
+            "<tool_call><function=edit><parameter=a>x</tool_call>",
+            "\n</parameter><parameter=undeclared>y",
+        ],
+    )
+    deltas += [
+        {"tool_calls": event.tool_calls}
+        for event in pp.finalize()
+        if event.type == "tool_call"
+    ]
+    for _, arguments in _merge_xml_deltas(deltas, raw_arguments=True):
+        with pytest.raises(json.JSONDecodeError):
+            json.loads(arguments)
+
+
+@pytest.mark.parametrize("parser_name", ["hermes", "nemotron", "qwen3_coder_xml"])
+@pytest.mark.parametrize(
+    "ending", ["", "</parameter>", "</parameter></function></tool_call>"]
+)
+@pytest.mark.parametrize("last_value", ["one", "two"])
+@pytest.mark.parametrize("parallel_tool_calls", [True, False])
+def test_xml_eof_reconciles_buffered_calls(
+    parser_name, ending, last_value, parallel_tool_calls
+):
+    chunks = [
+        "<tool_call><function=edit><parameter=a>one</parameter></function></tool_call>",
+        f"\n<tool_call><function=edit><parameter=a>{last_value}{ending}",
+    ]
+    pp, deltas, request = _postprocess_xml_eof(
+        parser_name, chunks, parallel_tool_calls=parallel_tool_calls
+    )
+    parser = ToolParserManager.get_tool_parser(parser_name)(None)
+    expected = [
+        (call["name"], json.loads(call["arguments"]))
+        for call in parser.extract_tool_calls("".join(chunks), request).tool_calls
+    ]
+    if not parallel_tool_calls:
+        expected = expected[:1]
+    events = pp.finalize()
+    final_calls = [event for event in events if event.type == "tool_call"]
+    if ending.endswith("</tool_call>"):
+        assert _merge_xml_deltas(deltas) == expected
+        assert not final_calls
+    deltas += [{"tool_calls": event.tool_calls} for event in final_calls]
+    assert _merge_xml_deltas(deltas) == expected
+    assert not any(event.type == "tool_call" for event in pp.finalize())
