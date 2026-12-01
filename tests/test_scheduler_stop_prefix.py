@@ -264,3 +264,26 @@ async def test_batched_engine_disables_holdback_only_for_routed_streams(routed, 
     params = core.add_request.call_args.kwargs["sampling_params"]
     assert params.stop == ["Question:"]
     assert params.stop_holdback is (not (chat and routed))
+
+
+@pytest.mark.parametrize("decoder", [True, False])
+@pytest.mark.parametrize("stop_in_answer", [False, True])
+def test_scoped_holdback_does_not_repeat_reasoning_streamed_before_close(
+    run, decoder, stop_in_answer
+):
+    # Reasoning chunks stream while the scope keeps stops inactive; the
+    # emitted boundary must still advance so nothing is re-emitted later.
+    chunks = ["reason Ques", "t more", "</think>", " answer Ques"]
+    chunks.append("tion: tail" if stop_in_answer else "t!")
+    outputs = run(
+        chunks,
+        ["Question:"],
+        ReasoningStopScope("<think>", "</think>", True),
+        finish=None if stop_in_answer else "length",
+        decoder=decoder,
+    )
+    streamed = "".join(o.new_text for o in outputs)
+    expected = "reason Quest more</think> answer " + (
+        "" if stop_in_answer else "Quest!"
+    )
+    assert streamed == expected
