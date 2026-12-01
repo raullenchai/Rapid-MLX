@@ -148,6 +148,10 @@ async def test_terminal_stop_prefix_reaches_stream_client(
     )
 
     streamed = [output async for output in buffered_stream(outputs)]
+    # Cumulative text is only filled on the terminal output, so no
+    # intermediate GenerationOutput.text can expose a held stop prefix.
+    assert all(o.text == "" for o in streamed if not o.finished)
+    assert streamed[-1].text == prefix + ("!" if finish == "length" else "")
     assert "".join(o.new_text for o in streamed) == prefix + (
         "!" if finish == "length" else ""
     )

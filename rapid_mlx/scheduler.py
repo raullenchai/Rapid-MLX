@@ -11508,6 +11508,9 @@ class Scheduler:
 
             if stop_params and stop_holdback:
                 # Mirror the multimodal stop tail with a separate emitted boundary.
+                # Only ``new_text`` needs the boundary: non-terminal outputs
+                # carry no cumulative ``output_text``; the terminal one is set
+                # below from the full (or stop-trimmed) text.
                 decoder = getattr(request, "_decoder", None)
                 if stop_trimmed:
                     text = request.output_text
