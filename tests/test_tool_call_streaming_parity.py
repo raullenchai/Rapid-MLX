@@ -1578,11 +1578,14 @@ def test_qwen3coder_round13_empty_wrapper_then_bare_call_keeps_visible_answer():
     ) == [("read", {"path": "a"})]
 
 
-def _postprocess_xml_eof(parser_name, chunks, *, parallel_tool_calls=True):
+def _postprocess_xml_eof(
+    parser_name, chunks, *, parallel_tool_calls=True, tool_choice=None
+):
     from rapid_mlx.engine.base import GenerationOutput
 
     request = {
         "parallel_tool_calls": parallel_tool_calls,
+        "tool_choice": tool_choice,
         "tools": [
             {
                 "type": "function",
@@ -1671,4 +1674,37 @@ def test_xml_eof_reconciles_buffered_calls(
         assert not final_calls
     deltas += [{"tool_calls": event.tool_calls} for event in final_calls]
     assert _merge_xml_deltas(deltas) == expected
+    assert not any(event.type == "tool_call" for event in pp.finalize())
+
+
+@pytest.mark.parametrize(
+    "parser_name, ending",
+    [
+        ("hermes", "</parameter></function></tool_call>"),
+        ("nemotron", "</parameter></function></tool_call>"),
+        ("qwen3_coder_xml", "</parameter></function></tool_call>"),
+        ("qwen3_coder_xml", "</parameter>"),
+    ],
+)
+def test_xml_eof_reconciliation_preserves_forced_tool_choice_single_call(
+    parser_name, ending
+):
+    chunks = [
+        "<tool_call><function=edit><parameter=a>one</parameter></function></tool_call>",
+        f"\n<tool_call><function=edit><parameter=a>two{ending}",
+    ]
+    pp, deltas, request = _postprocess_xml_eof(
+        parser_name,
+        chunks,
+        parallel_tool_calls=True,
+        tool_choice={"type": "function", "function": {"name": "edit"}},
+    )
+    expected = [("edit", {"a": "one"})]
+    assert _merge_xml_deltas(deltas) == expected
+    parser = ToolParserManager.get_tool_parser(parser_name)(None)
+    assert len(parser.extract_tool_calls("".join(chunks), request).tool_calls) == 2
+
+    events = pp.finalize()
+    assert not any(event.type == "tool_call" for event in events)
+    assert pp._tool_calls_emitted_to_wire == 1
     assert not any(event.type == "tool_call" for event in pp.finalize())

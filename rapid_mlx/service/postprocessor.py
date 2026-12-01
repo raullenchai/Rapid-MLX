@@ -4512,6 +4512,7 @@ class StreamingPostProcessor:
             for i, tc in enumerate(items)
         ]
         if apply_parallel_cap:
+            tcs = self._apply_forced_tool_choice_filter(tcs)
             tcs = self._apply_parallel_cap(tcs)
         self._tool_calls_emitted_to_wire += len(tcs)
         return StreamEvent(
