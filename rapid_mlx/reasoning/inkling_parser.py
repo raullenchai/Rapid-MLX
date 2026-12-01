@@ -103,6 +103,10 @@ class InklingReasoningParser(ReasoningParser):
     def reasoning_end_str(self):
         return END
 
+    @property
+    def answer_start_str(self):
+        return TEXT
+
     def reset_state(self):
         self.blocks = InklingBlocks()
         self.tool = False

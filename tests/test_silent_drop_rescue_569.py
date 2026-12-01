@@ -62,6 +62,52 @@ def test_rescue_fires_when_content_empty_string():
     assert rescued == "Some reasoning trace"
 
 
+@pytest.mark.parametrize("parser_name", ["inkling", "qwen3", "deepseek_r1", "glm4"])
+@pytest.mark.parametrize("answer_started", [False, True])
+@pytest.mark.parametrize("matched_stop", [None, "STOP"])
+def test_matched_stop_rescue_requires_active_parser_answer_boundary(
+    parser_name, answer_started, matched_stop
+):
+    """A request stop alone does not prove an answer was removed."""
+    from rapid_mlx.reasoning import get_parser
+
+    parser = get_parser(parser_name)()
+    marker = getattr(parser, "answer_start_str", None) or parser.reasoning_end_str
+    trace = "The answer is 12"
+    raw = parser.reasoning_start_str + trace + marker if answer_started else trace
+    rescued = _rescue_silent_drop_from_reasoning(
+        None,
+        trace,
+        None,
+        finish_reason="stop",
+        raw_text=raw,
+        reasoning_parser=parser,
+        matched_stop=matched_stop,
+        reasoning_is_case4=not answer_started,
+    )
+    suppressed = answer_started and matched_stop is not None
+    assert rescued == (None if suppressed else trace)
+
+
+def test_inkling_block_end_alone_does_not_prove_answer_started():
+    from rapid_mlx.reasoning.inkling_parser import InklingReasoningParser
+
+    parser = InklingReasoningParser()
+    trace = "The answer is 12"
+    assert (
+        _rescue_silent_drop_from_reasoning(
+            None,
+            trace,
+            None,
+            finish_reason="stop",
+            raw_text=trace + parser.reasoning_end_str,
+            matched_stop="STOP",
+            reasoning_parser=parser,
+        )
+        == trace
+    )
+
+
 def test_rescue_noop_when_content_present():
     """Happy path: ``final_content`` is non-empty. Rescue must NOT
     overwrite the model's actual answer with the reasoning trace.
@@ -479,7 +525,7 @@ def _parse_sse(text: str) -> list[dict]:
 @pytest.mark.parametrize("matched_stop", [None, "Question:"])
 def test_streaming_rescue_surfaces_reasoning_as_terminal_content(matched_stop):
     """SSE streaming surface: when the model emits only reasoning
-    deltas during the loop AND no tool call or request stop fires, the terminal
+    deltas during the loop AND no tool call fires, the terminal
     chunk's ``delta.content`` MUST carry the accumulated reasoning
     trace. The per-delta ``reasoning_content`` chunks already went
     out during the loop; this extra ``content`` in the terminal
@@ -538,24 +584,74 @@ def test_streaming_rescue_surfaces_reasoning_as_terminal_content(matched_stop):
         # so the content stream is non-empty for clients that ignore
         # reasoning_content.
         terminal_content = delta.get("content")
-        if matched_stop:
-            assert all(
-                not ch.get("delta", {}).get("content")
-                for event in events
-                for ch in event.get("choices", [])
-            )
-            assert "weather query" in "".join(
-                ch.get("delta", {}).get("reasoning_content") or ""
-                for event in events
-                for ch in event.get("choices", [])
-            )
-            return
         assert terminal_content, (
             f"#569 streaming: terminal chunk MUST carry rescued content; "
             f"got {terminal_content!r}"
         )
         # The rescued content is the accumulated reasoning trace.
         assert "weather query" in terminal_content
+    finally:
+        reset_config()
+
+
+@pytest.mark.parametrize("answer_started", [False, True])
+def test_streaming_stop_rescue_retains_raw_boundary_before_empty_finish(answer_started):
+    """A finish-only event must not erase earlier answer-boundary evidence."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from rapid_mlx.config import reset_config
+    from rapid_mlx.engine.base import GenerationOutput
+    from rapid_mlx.reasoning.inkling_parser import InklingReasoningParser
+    from rapid_mlx.routes.chat import router
+
+    parser = InklingReasoningParser()
+    trace = "The answer is 12"
+    raw = parser.reasoning_start_str + trace
+    if answer_started:
+        raw += parser.reasoning_end_str + parser.answer_start_str
+
+    class Engine(_ReasoningOnlyStreamEngine):
+        async def stream_chat(self, **kwargs):
+            async for output in super().stream_chat(**kwargs):
+                output.raw_text = raw
+                output.finished = False
+                output.finish_reason = None
+                yield output
+            yield GenerationOutput(text="", finished=True, finish_reason="stop")
+
+    cfg = reset_config()
+    cfg.engine = Engine([trace], matched_stop="STOP")
+    cfg.model_name = "test-model"
+    cfg.model_registry = None
+    cfg.no_thinking = False
+    cfg.reasoning_parser = parser
+    cfg.reasoning_parser_name = "inkling"
+    try:
+        app = FastAPI()
+        app.include_router(router)
+        response = TestClient(app).post(
+            "/v1/chat/completions",
+            json={
+                "model": "test-model",
+                "stream": True,
+                "stop": ["STOP"],
+                "messages": [{"role": "user", "content": "answer?"}],
+            },
+        )
+        assert response.status_code == 200, response.text
+        packets = _parse_sse(response.text)
+        assert packets[-1]["choices"][0]["finish_reason"] == "stop"
+        deltas = [
+            choice.get("delta", {})
+            for event in packets
+            for choice in event.get("choices", [])
+        ]
+        assert (
+            "".join(delta.get("reasoning_content") or "" for delta in deltas) == trace
+        )
+        content = "".join(delta.get("content") or "" for delta in deltas)
+        assert content == ("" if answer_started else trace)
     finally:
         reset_config()
 
@@ -1368,9 +1464,17 @@ def test_rescue_skipped_when_case4_stop_user_stop_matched_and_thinking_active():
     )
 
 
-@pytest.mark.parametrize("matched_stop", [None, "STOP"])
-def test_rescue_case4_without_thinking_respects_matched_stop(matched_stop):
-    """Natural EOS still rescues Case-4; a matched request stop never does."""
+def test_rescue_fires_when_case4_stop_matched_stop_but_thinking_not_active():
+    """Codex round-5 BLOCKING counter-test: casual stop-terminated
+    answer (matched_stop set, prompt_thinking_active=False) must
+    still rescue per #569 — the OpenAI client must see the answer
+    on ``message.content``.
+
+    Example: ``"The answer is STOP"`` under ``stop=["STOP"]`` with
+    a non-thinking model. The engine sets matched_stop and the
+    parser may route the whole thing to reasoning (Case-4), but
+    suppressing the rescue here would silently drop the answer.
+    """
     answer = "The answer is 12"
     rescued = _rescue_silent_drop_from_reasoning(
         final_content=None,
@@ -1379,10 +1483,13 @@ def test_rescue_case4_without_thinking_respects_matched_stop(matched_stop):
         finish_reason="stop",
         raw_text=answer,
         reasoning_is_case4=True,
-        matched_stop=matched_stop,
+        matched_stop="STOP",  # user-supplied stop fired
         prompt_thinking_active=False,  # chat template did NOT inject <think>
     )
-    assert rescued == (answer if matched_stop is None else None)
+    assert rescued == answer, (
+        f"#569 regression — casual stop-terminated answer suppressed: "
+        f"rescued={rescued!r}"
+    )
 
 
 def test_rescue_skipped_when_case4_stop_and_unclosed_think_opener():

@@ -306,14 +306,14 @@ def test_special_tokens_reach_parser():
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("matched", ["Question:", None])
-@pytest.mark.parametrize("suffix", ["", E + M + T])
+@pytest.mark.parametrize("suffix", ["", E, E + M + T])
 @pytest.mark.parametrize("width", [1, 1000])
 def test_reasoning_only_stop_rescue(stream, matched, suffix, width):
-    """A matched stop keeps an empty answer; buffered natural EOS rescues it."""
+    """A matched stop preserves an empty answer only after its text marker."""
     from tests.parser_migration.harness import route
 
-    # The engine has removed the answer beginning with Question:. Cover
-    # both an open thinking block and an explicitly opened, empty answer.
+    # The text marker proves the engine removed the answer beginning with
+    # Question:. An open or closed thought alone cannot establish that.
     raw = M + R + "The requested word is Question followed by a colon." + suffix
     reasoning = "The requested word is Question followed by a colon."
     result = route(
@@ -329,12 +329,13 @@ def test_reasoning_only_stop_rescue(stream, matched, suffix, width):
         capture=True,
     )
     assert result["reasoning"] == reasoning, result
-    assert result["content"] == (reasoning if not matched and not stream else ""), (
-        result
-    )
+    answer_removed = matched and T in suffix
+    assert result["content"] == (
+        reasoning if not answer_removed and not stream else ""
+    ), result
     packets = result["packets"]
     assert packets[-1]["choices"][0]["finish_reason"] == "stop"
-    if matched:
+    if answer_removed:
         for packet in packets:
             choice = packet["choices"][0]
             message = choice.get("delta", choice.get("message", {}))

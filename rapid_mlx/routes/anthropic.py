@@ -1152,6 +1152,7 @@ async def create_anthropic_message(
                 finish_reason=finish_reason,
                 raw_text=output.raw_text or output.text,
                 reasoning_is_case4=reasoning_is_case4,
+                reasoning_parser=cfg.reasoning_parser,
                 matched_stop=getattr(output, "matched_stop", None),
                 prompt_thinking_active=prompt_thinking_active_ns,
                 implicit_reasoning_until_close=bool(

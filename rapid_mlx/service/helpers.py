@@ -1043,6 +1043,7 @@ def _rescue_silent_drop_from_reasoning(
     matched_stop: str | None = None,
     prompt_thinking_active: bool = False,
     implicit_reasoning_until_close: bool = False,
+    reasoning_parser=None,
 ) -> str | None:
     """Issue #569: never silently drop an assistant turn.
 
@@ -1067,7 +1068,8 @@ def _rescue_silent_drop_from_reasoning(
     ``reasoning_text`` as ``content``. ``reasoning_content`` stays
     populated unchanged — duplication between the two fields is the
     lesser evil vs. a silently empty response.
-    A matched request stop preserves empty content instead (#5996).
+    A matched request stop preserves empty content when the raw output
+    contains the active parser's answer boundary (#5996).
 
     Cases that fall through unchanged:
 
@@ -1120,10 +1122,15 @@ def _rescue_silent_drop_from_reasoning(
         return final_content
     if not reasoning_text or not reasoning_text.strip():
         return final_content
-    # A request stop can intentionally remove the entire answer (#5996).
-    # Preserve that empty content; natural EOS still uses the #569 rescue.
-    if finish_reason == "stop" and matched_stop is not None:
-        return final_content
+    # A stop can remove the entire answer after reasoning closes (#5996).
+    # Require the active parser's boundary: a matched stop alone can also
+    # truncate a real answer that was misclassified as reasoning (#569).
+    if finish_reason == "stop" and matched_stop is not None and raw_text:
+        answer_start = getattr(reasoning_parser, "answer_start_str", None) or getattr(
+            reasoning_parser, "reasoning_end_str", None
+        )
+        if isinstance(answer_start, str) and answer_start and answer_start in raw_text:
+            return final_content
     # An implicit close positively identifies the private reasoning prefix.
     # An empty answer after it must not restore that prefix as visible text.
     if raw_text and "</think>" in raw_text and "<think>" not in raw_text:
@@ -1135,7 +1142,7 @@ def _rescue_silent_drop_from_reasoning(
     # is a known interrupted-thought shape; otherwise the same thought
     # bytes appear in both ``content`` and ``reasoning_content``.
     #
-    # Legacy parser-specific matrix (matched request stops return above):
+    # Interrupted-reasoning suppression matrix:
     #
     # finish | raw starts unclosed <think> | case4 | matched_stop | prompt think | suppress
     # length | yes                         | *     | *            | *            | yes

@@ -7649,6 +7649,7 @@ async def _create_chat_completion_impl(
                 finish_reason=finish_reason,
                 raw_text=output.raw_text or output.text,
                 reasoning_is_case4=reasoning_is_case4,
+                reasoning_parser=cfg.reasoning_parser,
                 matched_stop=getattr(output, "matched_stop", None),
                 prompt_thinking_active=prompt_thinking_active,
                 implicit_reasoning_until_close=bool(
@@ -8321,6 +8322,8 @@ async def stream_chat_completion(
         # D-STOP-THINK leak this PR is supposed to gate at the parser
         # boundary.
         stream_matched_stop: str | None = None
+        # A finish-only chunk may omit the raw answer boundary seen earlier.
+        stream_raw_text = ""
 
         # Stream content — PostProcessor handles reasoning/tool/sanitize.
         # ``is_streaming=True`` is consumed by DiffusionEngine to disable
@@ -8383,6 +8386,7 @@ async def stream_chat_completion(
             _chunk_matched_stop = getattr(output, "matched_stop", None)
             if _chunk_matched_stop:
                 stream_matched_stop = _chunk_matched_stop
+            stream_raw_text = output.raw_text or output.text or stream_raw_text
 
             _consumed_before = processor.content_consumed
             _chunk_events = processor.process_chunk(output)
@@ -9167,8 +9171,9 @@ async def stream_chat_completion(
                         processor.accumulated_reasoning,
                         None,
                         finish_reason=finish_event.finish_reason,
-                        raw_text=synthetic_raw,
+                        raw_text=stream_raw_text or synthetic_raw,
                         reasoning_is_case4=reasoning_is_case4_stream,
+                        reasoning_parser=processor.reasoning_parser,
                         matched_stop=_effective_matched_stop,
                         prompt_thinking_active=prompt_thinking_active_stream,
                         implicit_reasoning_until_close=bool(
