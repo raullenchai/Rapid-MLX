@@ -218,6 +218,73 @@ def test_inkling_quoted_tool_marker_does_not_start_answer():
     )
 
 
+def test_inkling_answer_start_is_cached_after_text_marker(monkeypatch):
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingBlocks,
+        InklingReasoningParser,
+    )
+
+    fed = []
+    feed = InklingBlocks.feed
+
+    def counted_feed(self, text, final=False):
+        fed.append(len(text))
+        return feed(self, text, final=final)
+
+    monkeypatch.setattr(InklingBlocks, "feed", counted_feed)
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    raw = THINKING + "reasoning" + TEXT
+    start = len(raw)
+    assert answer_start(raw, scope) == start
+    initial_feeds = fed.copy()
+    raw += "x" * 100_000
+    for terminal in (False, True):
+        assert answer_start(raw, scope, terminal=terminal) == start
+        assert find_stop_in_answer(raw, ["STOP"], scope, terminal=terminal) is None
+        assert find_stop_in_answer(raw + "STOP", ["STOP"], scope) == ("STOP", len(raw))
+    assert fed == initial_feeds
+
+
+def test_inkling_answer_start_feeds_only_new_text_before_marker(monkeypatch):
+    from rapid_mlx.reasoning.inkling_parser import (
+        END,
+        TEXT,
+        THINKING,
+        TOOL,
+        InklingBlocks,
+        InklingReasoningParser,
+    )
+
+    fed = []
+    feed = InklingBlocks.feed
+
+    def counted_feed(self, text, final=False):
+        fed.append(text)
+        return feed(self, text, final=final)
+
+    monkeypatch.setattr(InklingBlocks, "feed", counted_feed)
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    raw = THINKING + "x" * 100_000 + END + TOOL + '{"value":"'
+    # Split the quoted marker and closing quote across calls as well.
+    chunks = [raw[i : i + 1024] for i in range(0, len(raw), 1024)]
+    chunks += list(TEXT + '"}' + END)
+    chunks += list(TEXT[:-1])
+    decoded = ""
+    for chunk in chunks:
+        decoded += chunk
+        assert answer_start(decoded, scope) is None
+    decoded += TEXT[-1]
+    assert answer_start(decoded, scope) == len(decoded)
+    assert "".join(fed) == decoded
+    assert max(map(len, fed)) <= 1024
+
+
 @pytest.mark.parametrize("parser_name", ["inkling", "qwen3", None])
 @pytest.mark.parametrize("registered", [False, True])
 def test_stop_scope_helper_supports_inkling_and_existing_parsers(

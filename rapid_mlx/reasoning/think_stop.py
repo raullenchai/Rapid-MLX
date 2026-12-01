@@ -32,8 +32,15 @@ reasoning blocks after the answer starts are not excluded from stop matching.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+
+@dataclass
+class _InklingStopState:
+    blocks: Any = None
+    scanned: int = 0
+    answer_start: int | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,9 @@ class ReasoningStopScope:
     prompt_owned: bool = False
     # Inkling requires an explicit text-block opener before stops may match.
     answer_marker: str | None = None
+    _inkling_state: _InklingStopState = field(
+        default_factory=_InklingStopState, init=False, repr=False, compare=False
+    )
 
 
 def build_reasoning_stop_scope(
@@ -121,10 +131,25 @@ def answer_start(
     if scope.answer_marker is not None:
         from .inkling_parser import InklingBlocks
 
-        offset = 0
-        for kind, value in InklingBlocks().feed(decoded_so_far, final=terminal):
+        state = scope._inkling_state
+        if len(decoded_so_far) < state.scanned:
+            state.blocks = None
+            state.scanned = 0
+            state.answer_start = None
+        if state.answer_start is not None:
+            return state.answer_start
+        if state.blocks is None:
+            state.blocks = InklingBlocks()
+        # The parser retains partial markers and quoted-tool state. Only feed
+        # newly decoded text; pending marker prefixes are not answer openers,
+        # even at a terminal boundary, so they need no final flush here.
+        offset = state.scanned - len(state.blocks.buffer)
+        events = state.blocks.feed(decoded_so_far[state.scanned :])
+        state.scanned = len(decoded_so_far)
+        for kind, value in events:
             offset += len(value)
             if kind == "marker" and value == scope.answer_marker:
+                state.answer_start = offset
                 return offset
         return None
     head = decoded_so_far.lstrip()
