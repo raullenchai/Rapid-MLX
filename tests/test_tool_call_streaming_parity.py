@@ -1612,13 +1612,46 @@ def _postprocess_xml_eof(
     return pp, deltas, request
 
 
-@pytest.mark.parametrize(
-    "parser_name",
-    [
+def test_finalize_without_xml_reconciliation_reindexes_filtered_calls(monkeypatch):
+    from rapid_mlx.tool_parsers.abstract_tool_parser import ExtractedToolCallInformation
+
+    pp, _, _ = _postprocess_xml_eof(
         "hermes",
-        "nemotron",
+        [],
+        tool_choice={"type": "function", "function": {"name": "edit"}},
+    )
+    pp.tool_accumulated_text = "<tool_call>"
+    monkeypatch.setattr(
+        pp.tool_parser,
+        "extract_tool_calls",
+        lambda *args, **kwargs: ExtractedToolCallInformation(
+            tools_called=True,
+            tool_calls=[
+                {"id": "dropped", "index": 0, "name": "undeclared", "arguments": "{}"},
+                {"id": "kept", "index": 1, "name": "edit", "arguments": '{"a":"x"}'},
+            ],
+        ),
+    )
+
+    calls = [call for event in pp.finalize() for call in event.tool_calls or []]
+    assert calls == [
+        {
+            "index": 0,
+            "id": "kept",
+            "type": "function",
+            "function": {"name": "edit", "arguments": '{"a":"x"}'},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "parser_name, expected_call_count",
+    [
+        ("hermes", 1),
+        ("nemotron", 0),
         pytest.param(
             "qwen3_coder_xml",
+            1,
             marks=pytest.mark.xfail(
                 strict=True,
                 reason="Buffered extraction accepts the truncated block in #5870 A",
@@ -1626,7 +1659,7 @@ def _postprocess_xml_eof(
         ),
     ],
 )
-def test_xml_eof_undeclared_sibling_is_not_executable(parser_name):
+def test_xml_eof_undeclared_sibling_is_not_executable(parser_name, expected_call_count):
     pp, deltas, _ = _postprocess_xml_eof(
         parser_name,
         [
@@ -1639,7 +1672,10 @@ def test_xml_eof_undeclared_sibling_is_not_executable(parser_name):
         for event in pp.finalize()
         if event.type == "tool_call"
     ]
-    for _, arguments in _merge_xml_deltas(deltas, raw_arguments=True):
+    calls = _merge_xml_deltas(deltas, raw_arguments=True)
+    assert len(calls) == expected_call_count
+    for name, arguments in calls:
+        assert name == "edit"
         with pytest.raises(json.JSONDecodeError):
             json.loads(arguments)
 

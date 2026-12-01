@@ -4228,7 +4228,9 @@ class StreamingPostProcessor:
                 _filtered_calls = self._filter_declared_calls(_filtered_calls)
                 if _filtered_calls:
                     event = self._build_tool_call_event(
-                        _filtered_calls, apply_parallel_cap=_reconcile_xml_calls
+                        _filtered_calls,
+                        apply_parallel_cap=_reconcile_xml_calls,
+                        preserve_indices=_reconcile_xml_calls,
                     )
                     if event.tool_calls:
                         events.append(event)
@@ -4486,12 +4488,15 @@ class StreamingPostProcessor:
 
         return events
 
-    def _build_tool_call_event(self, items, *, apply_parallel_cap=False) -> StreamEvent:
+    def _build_tool_call_event(
+        self, items, *, apply_parallel_cap=False, preserve_indices=False
+    ) -> StreamEvent:
         """Build a tool_call StreamEvent from an iterable of {id, name, arguments} dicts.
 
         Used by both finalize() branches (configured parser succeeded, and the
         cross-format ``parse_tool_calls`` fallback) so the two paths can't drift
-        in wire shape.
+        in wire shape. Only XML reconciliation preserves supplied indices to
+        follow calls already emitted on the wire; other paths use dense indices.
 
         R11-A: also bumps ``_tool_calls_emitted_to_wire`` so the finalize-
         recovered path satisfies the invariant
@@ -4504,7 +4509,7 @@ class StreamingPostProcessor:
         """
         tcs = [
             {
-                "index": tc.get("index", i),
+                "index": tc.get("index", i) if preserve_indices else i,
                 "id": tc["id"],
                 "type": "function",
                 "function": {"name": tc["name"], "arguments": tc["arguments"]},
