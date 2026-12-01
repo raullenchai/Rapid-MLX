@@ -154,6 +154,27 @@ def test_held_markdown_suffix_does_not_repair_rejected_header():
     assert content == example
 
 
+def test_held_markdown_keeps_arguments_off_an_open_rejected_header():
+    request = deepcopy(REQUEST)
+    other_tool = deepcopy(REQUEST["tools"][0])
+    other_tool["function"]["name"] = "other_terminal"
+    request["tools"].append(other_tool)
+
+    second = wire("printf SECOND", extra=False).replace(
+        "<function=terminal>", "<function=other_terminal>"
+    )
+    example = "\nUse `" + second + "`"
+    chunks = [*wire(), second, example]
+
+    calls, content = stream_chunks("".join(chunks), request, chunks)
+
+    assert calls == [("terminal", "{")]
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(calls[0][1])
+    assert content == example
+    assert content.count(second) == 1
+
+
 @pytest.mark.parametrize("size", [None, 0, 1, 13])
 def test_quoted_literal_markup_survives_both_paths(size):
     command = 'printf "</parameter><parameter=description>literal</parameter>"'

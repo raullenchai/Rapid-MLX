@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from rapid_mlx.tool_parsers.qwen3coder_tool_parser import Qwen3CoderToolParser
 from tests.qwen3coder_stream_harness import non_stream, stream_chunks
 
 
@@ -141,6 +142,22 @@ def test_held_markdown_does_not_drop_buffered_calls_around_rejected_sibling(
     assert content.count(_call("Example")) == 1
     assert _call("Paris") not in content
     assert _call("Rome") not in content
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["<function=get_weather ", "<function=get_weather><parameter=city"],
+    ids=["incomplete-function-header", "incomplete-parameter-header"],
+)
+def test_malformed_protocol_header_before_inline_marker_stays_literal(prefix: str):
+    text = prefix + "`<function=`"
+    parser = Qwen3CoderToolParser(tokenizer=None)
+
+    streamed = parser.extract_tool_calls_streaming("", text, text, request=REQUEST)
+    finalized = parser.finalize_legacy_raw_stream(text, request=REQUEST)
+
+    assert streamed is None
+    assert finalized == {"content": text, "tool_calls": []}
 
 
 def test_pending_raw_argument_keeps_real_sibling_before_held_example():
