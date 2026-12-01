@@ -61,6 +61,8 @@ def _reset_counters():
 
 def _resident_pages(path: Path) -> int:
     """Probe file residency without faulting pages into the mapping."""
+    # ``_get_libc`` already declares full argtypes/restype for mmap and munmap
+    # (restype c_void_p), so the mapping address is not truncated.
     libc = ubc_module._get_libc()
     assert libc is not None
     libc.mincore.argtypes = [
