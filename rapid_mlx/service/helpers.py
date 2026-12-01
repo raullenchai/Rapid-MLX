@@ -1067,6 +1067,7 @@ def _rescue_silent_drop_from_reasoning(
     ``reasoning_text`` as ``content``. ``reasoning_content`` stays
     populated unchanged — duplication between the two fields is the
     lesser evil vs. a silently empty response.
+    A matched request stop preserves empty content instead (#5996).
 
     Cases that fall through unchanged:
 
@@ -1119,6 +1120,10 @@ def _rescue_silent_drop_from_reasoning(
         return final_content
     if not reasoning_text or not reasoning_text.strip():
         return final_content
+    # A request stop can intentionally remove the entire answer (#5996).
+    # Preserve that empty content; natural EOS still uses the #569 rescue.
+    if finish_reason == "stop" and matched_stop is not None:
+        return final_content
     # An implicit close positively identifies the private reasoning prefix.
     # An empty answer after it must not restore that prefix as visible text.
     if raw_text and "</think>" in raw_text and "<think>" not in raw_text:
@@ -1130,7 +1135,7 @@ def _rescue_silent_drop_from_reasoning(
     # is a known interrupted-thought shape; otherwise the same thought
     # bytes appear in both ``content`` and ``reasoning_content``.
     #
-    # Current suppression matrix:
+    # Legacy parser-specific matrix (matched request stops return above):
     #
     # finish | raw starts unclosed <think> | case4 | matched_stop | prompt think | suppress
     # length | yes                         | *     | *            | *            | yes

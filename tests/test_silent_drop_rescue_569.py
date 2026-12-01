@@ -428,8 +428,9 @@ class _ReasoningOnlyStreamEngine:
     supports_guided_generation = False
     tokenizer = None
 
-    def __init__(self, reasoning_deltas: list[str]):
+    def __init__(self, reasoning_deltas: list[str], matched_stop=None):
         self._deltas = reasoning_deltas
+        self._matched_stop = matched_stop
         self.stream_calls: list[dict] = []
 
     def build_prompt(self, messages, tools=None, enable_thinking=None):
@@ -452,6 +453,7 @@ class _ReasoningOnlyStreamEngine:
                 finish_reason="stop" if is_last else None,
                 channel="reasoning",
                 reasoning_text=accumulated_reasoning,
+                matched_stop=self._matched_stop if i == 0 else None,
             )
 
 
@@ -474,9 +476,10 @@ def _parse_sse(text: str) -> list[dict]:
     return events
 
 
-def test_streaming_rescue_surfaces_reasoning_as_terminal_content():
+@pytest.mark.parametrize("matched_stop", [None, "Question:"])
+def test_streaming_rescue_surfaces_reasoning_as_terminal_content(matched_stop):
     """SSE streaming surface: when the model emits only reasoning
-    deltas during the loop AND no tool call fires, the terminal
+    deltas during the loop AND no tool call or request stop fires, the terminal
     chunk's ``delta.content`` MUST carry the accumulated reasoning
     trace. The per-delta ``reasoning_content`` chunks already went
     out during the loop; this extra ``content`` in the terminal
@@ -496,7 +499,8 @@ def test_streaming_rescue_surfaces_reasoning_as_terminal_content():
             "Need to think about ",
             "the weather query. ",
             "I should call get_weather but first",
-        ]
+        ],
+        matched_stop=matched_stop,
     )
     cfg.model_name = "test-model"
     cfg.model_registry = None
@@ -513,6 +517,7 @@ def test_streaming_rescue_surfaces_reasoning_as_terminal_content():
                 "model": "test-model",
                 "stream": True,
                 "max_tokens": 64,
+                "stop": ["Question:"],
                 "messages": [{"role": "user", "content": "weather?"}],
             },
         )
@@ -533,6 +538,18 @@ def test_streaming_rescue_surfaces_reasoning_as_terminal_content():
         # so the content stream is non-empty for clients that ignore
         # reasoning_content.
         terminal_content = delta.get("content")
+        if matched_stop:
+            assert all(
+                not ch.get("delta", {}).get("content")
+                for event in events
+                for ch in event.get("choices", [])
+            )
+            assert "weather query" in "".join(
+                ch.get("delta", {}).get("reasoning_content") or ""
+                for event in events
+                for ch in event.get("choices", [])
+            )
+            return
         assert terminal_content, (
             f"#569 streaming: terminal chunk MUST carry rescued content; "
             f"got {terminal_content!r}"
@@ -1351,17 +1368,9 @@ def test_rescue_skipped_when_case4_stop_user_stop_matched_and_thinking_active():
     )
 
 
-def test_rescue_fires_when_case4_stop_matched_stop_but_thinking_not_active():
-    """Codex round-5 BLOCKING counter-test: casual stop-terminated
-    answer (matched_stop set, prompt_thinking_active=False) must
-    still rescue per #569 — the OpenAI client must see the answer
-    on ``message.content``.
-
-    Example: ``"The answer is STOP"`` under ``stop=["STOP"]`` with
-    a non-thinking model. The engine sets matched_stop and the
-    parser may route the whole thing to reasoning (Case-4), but
-    suppressing the rescue here would silently drop the answer.
-    """
+@pytest.mark.parametrize("matched_stop", [None, "STOP"])
+def test_rescue_case4_without_thinking_respects_matched_stop(matched_stop):
+    """Natural EOS still rescues Case-4; a matched request stop never does."""
     answer = "The answer is 12"
     rescued = _rescue_silent_drop_from_reasoning(
         final_content=None,
@@ -1370,13 +1379,10 @@ def test_rescue_fires_when_case4_stop_matched_stop_but_thinking_not_active():
         finish_reason="stop",
         raw_text=answer,
         reasoning_is_case4=True,
-        matched_stop="STOP",  # user-supplied stop fired
+        matched_stop=matched_stop,
         prompt_thinking_active=False,  # chat template did NOT inject <think>
     )
-    assert rescued == answer, (
-        f"#569 regression — casual stop-terminated answer suppressed: "
-        f"rescued={rescued!r}"
-    )
+    assert rescued == (answer if matched_stop is None else None)
 
 
 def test_rescue_skipped_when_case4_stop_and_unclosed_think_opener():
