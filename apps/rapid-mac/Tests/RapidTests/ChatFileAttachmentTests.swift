@@ -101,6 +101,13 @@ struct ChatFileAttachmentTests {
         #expect(attachment.extractedText.contains("[Page 1]"))
     }
 
+    @Test("PDF cleanup preserves text whitespace and replaces binary controls", arguments: 0..<32)
+    func pdfControlCharacters(value: Int) {
+        let control = String(UnicodeScalar(value)!)
+        let expected = [9, 10, 12, 13].contains(value) ? control : " "
+        #expect(ChatFileAttachment.collapsingLayoutNoise("Café\(control)数据") == "Café\(expected)数据")
+    }
+
     @Test("A PDF with no legible content is rejected with an accurate reason")
     func unreadablePDFIsRejected() throws {
         // A blank page has no text layer AND nothing to recognize. Scanned
