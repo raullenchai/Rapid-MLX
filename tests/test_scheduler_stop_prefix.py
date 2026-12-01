@@ -3,6 +3,8 @@
 
 import ast
 import logging
+from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -10,6 +12,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from rapid_mlx import request as request_types
+from rapid_mlx.engine.base import GenerationOutput
+from rapid_mlx.output_router import Channel, OutputRouter, TokenMap
 from rapid_mlx.reasoning.think_stop import ReasoningStopScope
 from rapid_mlx.utils.decode import IncrementalDecoder
 
@@ -90,3 +94,83 @@ def test_prefix_release_terminal_flush_and_no_stops(run, stops, finish, scope):
     deltas = ["answer ", "Quest! ", "Qu" + chunks[-1]] if stops else chunks
     assert [o.new_text for o in outputs] == deltas
     assert outputs[-1].output_text == "".join(deltas)
+
+
+@pytest.fixture
+def stream_router():
+    source = Path(__file__).parents[1] / "rapid_mlx/engine/batched.py"
+    methods = {
+        "_stream_with_output_router",
+        "_make_routed_output",
+        "_finalize_output_router",
+        "_routed_finish_sentinel",
+    }
+    namespace = dict(
+        AsyncIterator=AsyncIterator,
+        GenerationOutput=GenerationOutput,
+        OutputRouter=OutputRouter,
+        Channel=Channel,
+        replace=replace,
+        logger=logging.getLogger(__name__),
+        _channel_name=lambda channel: channel.name.lower(),
+    )
+    nodes = [
+        n
+        for n in ast.walk(ast.parse(source.read_text()))
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in methods
+    ]
+    exec(compile(ast.Module(nodes, []), str(source), "exec"), namespace)
+    engine = type("StreamingEngine", (), {m: namespace[m] for m in methods})()
+    return engine._stream_with_output_router
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", [None, "content", "reasoning"])
+@pytest.mark.parametrize("finish", ["stop", "length"])
+@pytest.mark.parametrize("prefix", ["answer Ques", "Ques", "answer "])
+async def test_terminal_stop_prefix_reaches_stream_client(
+    run, stream_router, channel, finish, prefix
+):
+    # stream_interval=1: the held suffix must survive an EOS-only response.
+    chunks = [prefix, "<eos>" if finish == "stop" else "!"]
+    outputs = run(chunks, ["Question:"], finish=finish)
+    assert outputs[-1].new_text == (
+        ("Ques" if prefix.endswith("Ques") else "")
+        + ("!" if finish == "length" else "")
+    )
+
+    async def stream():
+        for output in outputs:
+            yield GenerationOutput(
+                text=output.output_text,
+                new_text=output.new_text,
+                tokens=output.new_token_ids,
+                finished=output.finished,
+                finish_reason=output.finish_reason,
+                completion_tokens=output.completion_tokens,
+                timing_metrics=output.timing_metrics,
+            )
+
+    router = (
+        OutputRouter(
+            TokenMap(eos=1 if finish == "stop" else 99),
+            SimpleNamespace(decode=lambda ids: "".join(chunks[i] for i in ids)),
+        )
+        if channel
+        else None
+    )
+    if router is not None:
+        router.seed_channel(channel)
+    streamed = [output async for output in stream_router(stream(), router)]
+    assert "".join(o.new_text for o in streamed) == prefix + (
+        "!" if finish == "length" else ""
+    )
+    assert sum(o.finished for o in streamed) == 1
+    assert streamed[-1].finished
+    assert streamed[-1].finish_reason == finish
+    assert streamed[-1].completion_tokens == 2
+    assert streamed[-1].timing_metrics == outputs[-1].timing_metrics
+    if channel:
+        assert all(o.channel == channel for o in streamed if o.new_text)
+        if finish == "stop":
+            assert streamed[-1].tokens == []

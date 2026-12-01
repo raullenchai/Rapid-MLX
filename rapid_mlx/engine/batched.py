@@ -5138,6 +5138,7 @@ class BatchedEngine(BaseEngine):
                 yield output
             return
 
+        last_text_channel = "content"
         async for output in outputs:
             if router is None:
                 yield output
@@ -5222,7 +5223,22 @@ class BatchedEngine(BaseEngine):
             if not routed_outputs:
                 if output.finished:
                     finalized = self._finalize_output_router(router, output)
-                    yield finalized or self._routed_finish_sentinel(output)
+                    terminal = finalized or self._routed_finish_sentinel(output)
+                    if (
+                        finalized is None
+                        and len(token_ids) == 1
+                        and output.finish_reason == "stop"
+                        and output.new_text
+                    ):
+                        # The scheduler does not decode EOS. Its text here is
+                        # a held stop-string prefix released at termination,
+                        # independent of the control token the router consumed.
+                        terminal = replace(
+                            terminal,
+                            new_text=output.new_text,
+                            channel=last_text_channel,
+                        )
+                    yield terminal
                 continue
 
             if output.finished:
@@ -5240,6 +5256,8 @@ class BatchedEngine(BaseEngine):
                     routed_outputs.append(finalized)
 
             for routed in routed_outputs:
+                if routed.channel in ("content", "reasoning"):
+                    last_text_channel = routed.channel
                 yield routed
 
     async def stream_chat(
