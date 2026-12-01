@@ -595,7 +595,10 @@ def test_streaming_rescue_surfaces_reasoning_as_terminal_content(matched_stop):
 
 
 @pytest.mark.parametrize("answer_started", [False, True])
-def test_streaming_stop_rescue_retains_raw_boundary_before_empty_finish(answer_started):
+@pytest.mark.parametrize("later_raw_chunk", [False, True])
+def test_streaming_stop_rescue_retains_raw_boundary_before_empty_finish(
+    answer_started, later_raw_chunk
+):
     """A finish-only event must not erase earlier answer-boundary evidence."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -618,6 +621,10 @@ def test_streaming_stop_rescue_retains_raw_boundary_before_empty_finish(answer_s
                 output.finished = False
                 output.finish_reason = None
                 yield output
+            if later_raw_chunk:
+                # A later non-empty chunk without the marker must not erase
+                # the earlier answer-boundary evidence.
+                yield GenerationOutput(text="", raw_text="later", finished=False)
             yield GenerationOutput(text="", finished=True, finish_reason="stop")
 
     cfg = reset_config()

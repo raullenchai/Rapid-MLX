@@ -8324,6 +8324,13 @@ async def stream_chat_completion(
         stream_matched_stop: str | None = None
         # A finish-only chunk may omit the raw answer boundary seen earlier.
         stream_raw_text = ""
+        stream_raw_has_boundary = False
+        _rp_for_marker = processor.reasoning_parser
+        stream_answer_marker = getattr(
+            _rp_for_marker, "answer_start_str", None
+        ) or getattr(_rp_for_marker, "reasoning_end_str", None)
+        if not isinstance(stream_answer_marker, str):
+            stream_answer_marker = None
 
         # Stream content — PostProcessor handles reasoning/tool/sanitize.
         # ``is_streaming=True`` is consumed by DiffusionEngine to disable
@@ -8386,7 +8393,14 @@ async def stream_chat_completion(
             _chunk_matched_stop = getattr(output, "matched_stop", None)
             if _chunk_matched_stop:
                 stream_matched_stop = _chunk_matched_stop
-            stream_raw_text = output.raw_text or output.text or stream_raw_text
+            _raw_chunk = output.raw_text or output.text
+            if _raw_chunk and not stream_raw_has_boundary:
+                # Keep the first raw text that proves the answer began; a
+                # later chunk without the marker must not erase it.
+                stream_raw_text = _raw_chunk
+                stream_raw_has_boundary = bool(
+                    stream_answer_marker and stream_answer_marker in _raw_chunk
+                )
 
             _consumed_before = processor.content_consumed
             _chunk_events = processor.process_chunk(output)
