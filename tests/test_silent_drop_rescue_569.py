@@ -596,8 +596,9 @@ def test_streaming_rescue_surfaces_reasoning_as_terminal_content(matched_stop):
 
 @pytest.mark.parametrize("answer_started", [False, True])
 @pytest.mark.parametrize("later_raw_chunk", [False, True])
+@pytest.mark.parametrize("split_marker", [False, True])
 def test_streaming_stop_rescue_retains_raw_boundary_before_empty_finish(
-    answer_started, later_raw_chunk
+    answer_started, later_raw_chunk, split_marker
 ):
     """A finish-only event must not erase earlier answer-boundary evidence."""
     from fastapi import FastAPI
@@ -617,10 +618,13 @@ def test_streaming_stop_rescue_retains_raw_boundary_before_empty_finish(
     class Engine(_ReasoningOnlyStreamEngine):
         async def stream_chat(self, **kwargs):
             async for output in super().stream_chat(**kwargs):
-                output.raw_text = raw
+                output.raw_text = raw[:-3] if split_marker else raw
                 output.finished = False
                 output.finish_reason = None
                 yield output
+            if split_marker:
+                # Delta raw chunk completing a marker split across chunks.
+                yield GenerationOutput(text="", raw_text=raw[-3:], finished=False)
             if later_raw_chunk:
                 # A later non-empty chunk without the marker must not erase
                 # the earlier answer-boundary evidence.

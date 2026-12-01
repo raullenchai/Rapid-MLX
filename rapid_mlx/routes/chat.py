@@ -8396,11 +8396,21 @@ async def stream_chat_completion(
             _raw_chunk = output.raw_text or output.text
             if _raw_chunk and not stream_raw_has_boundary:
                 # Keep the first raw text that proves the answer began; a
-                # later chunk without the marker must not erase it.
-                stream_raw_text = _raw_chunk
-                stream_raw_has_boundary = bool(
-                    stream_answer_marker and stream_answer_marker in _raw_chunk
+                # later chunk without the marker must not erase it. Prefix
+                # the previous chunk's tail so a marker split across delta
+                # chunks is still found (cumulative text contains it whole).
+                _carry = (
+                    stream_raw_text[-(len(stream_answer_marker) - 1) :]
+                    if stream_answer_marker and len(stream_answer_marker) > 1
+                    else ""
                 )
+                if stream_answer_marker and stream_answer_marker in (
+                    _carry + _raw_chunk
+                ):
+                    stream_raw_text = _carry + _raw_chunk
+                    stream_raw_has_boundary = True
+                else:
+                    stream_raw_text = _raw_chunk
 
             _consumed_before = processor.content_consumed
             _chunk_events = processor.process_chunk(output)
