@@ -197,8 +197,9 @@ def test_engram_uint32_inputs_keep_signed_padding_and_history(cpu_model):
     np.testing.assert_array_equal(prior, [[-1, -1], [1, 2]])
 
 
+@pytest.mark.parametrize("fail_load", [False, True])
 def test_hy4_index_ignores_unreferenced_shard_without_offload(
-    cpu_model, monkeypatch, tmp_path
+    cpu_model, monkeypatch, tmp_path, fail_load
 ):
     from contextlib import nullcontext
 
@@ -223,13 +224,16 @@ def test_hy4_index_ignores_unreferenced_shard_without_offload(
         eval=lambda: None,
     )
     monkeypatch.setattr(loader, "Model", lambda args: model)
-    monkeypatch.setattr(loader, "ubc_evict", lambda path: None)
+    evicted = []
+    monkeypatch.setattr(loader, "ubc_evict", evicted.append)
     monkeypatch.setattr(loader.mx, "cpu", "cpu", raising=False)
     monkeypatch.setattr(loader.mx, "eval", lambda batch: None, raising=False)
     opened = []
 
     def load_shard(path, **kwargs):
         opened.append(Path(path).name)
+        if fail_load:
+            raise RuntimeError("forced shard load failure")
         return load_file(path)
 
     monkeypatch.setattr(loader.mx, "load", load_shard, raising=False)
@@ -239,9 +243,14 @@ def test_hy4_index_ignores_unreferenced_shard_without_offload(
     (tmp_path / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {"weight": "model.safetensors"}})
     )
-    loader.load(tmp_path, engram_ssd_offload=False)
+    if fail_load:
+        with pytest.raises(RuntimeError, match="forced shard load failure"):
+            loader.load(tmp_path, engram_ssd_offload=False)
+    else:
+        loader.load(tmp_path, engram_ssd_offload=False)
     assert opened == ["model.safetensors"]
-    assert set(values) == {"weight"}
+    assert set(values) == (set() if fail_load else {"weight"})
+    assert evicted == [str((tmp_path / "model.safetensors").resolve())]
 
 
 def test_auxiliary_payloads_only_store_keys_that_are_read(cpu_model, monkeypatch):

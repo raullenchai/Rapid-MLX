@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Hy4 structural tool extraction and schema-directed argument decoding."""
+"""Hy4 structural tool extraction and schema-directed argument decoding.
+
+The wire format has no escape for a literal closing marker inside an argument
+value. A literal ``</arg_value>`` (or its checkpoint-suffixed form) terminates
+the value in both streaming and non-streaming extraction, even inside JSON quotes.
+"""
 
 from __future__ import annotations
 
@@ -176,15 +181,15 @@ def _normalize_type(raw_type: str) -> str:
       - int*/uint*/long*/short*/unsigned* → "integer"
       - num*/float* → "number"
     """
-    exact = _TYPE_ALIASES.get(raw_type)
+    lower = raw_type.lower()
+    exact = _TYPE_ALIASES.get(lower)
     if exact is not None:
         return exact
-    lower = raw_type.lower()
     if any(lower.startswith(p) for p in _INTEGER_PREFIXES):
         return "integer"
     if any(lower.startswith(p) for p in _NUMBER_PREFIXES):
         return "number"
-    return raw_type
+    return lower
 
 
 def _is_ref_type(schema: Any) -> bool:
@@ -500,6 +505,9 @@ def _parse_value(
     Fallthrough chain:
         null → bool → int → number(wildcard_number)
         → json.loads for array/object → string → _deserialize
+
+    Malformed object/array values fall back to literal decoding or raw text;
+    schema validation is left to the tool consumer.
     """
     arg_schema = _get_arg_schema(function_name, arg_key, tools)
     types = _get_types(arg_schema)
