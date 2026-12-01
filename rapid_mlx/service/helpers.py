@@ -483,7 +483,7 @@ def _finalize_content_and_reasoning(
         # content after this extraction in each buffered route.
         text_to_parse = cleaned_text or raw_text
         if (
-            output_token_ids is not None
+            output_token_ids
             and text_to_parse != raw_text
             and supports_token_method(reasoning_parser, "extract_reasoning_with_tokens")
         ):

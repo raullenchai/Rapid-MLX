@@ -100,6 +100,24 @@ def test_complete_reasoning_recovers_raw_ids_without_replacing_cleaned_content()
     assert content == "answer"
 
 
+def test_complete_reasoning_empty_ids_match_absent_ids():
+    from rapid_mlx.service.helpers import _finalize_content_and_reasoning
+
+    class Parser:
+        def extract_reasoning(self, text):
+            return f"reasoning: {text}", text
+
+        def extract_reasoning_with_tokens(self, *args, **kwargs):
+            pytest.fail("empty IDs must not use the token-aware method")
+
+    kwargs = dict(
+        raw_text="raw", cleaned_text="cleaned", tool_calls=[], reasoning_parser=Parser()
+    )
+    assert _finalize_content_and_reasoning(
+        **kwargs, output_token_ids=[]
+    ) == _finalize_content_and_reasoning(**kwargs, output_token_ids=None)
+
+
 class _Reasoning:
     def __init__(self):
         self.seen = []
@@ -174,6 +192,26 @@ def test_empty_content_token_ids_preserve_tool_marker_buffering(content_token_id
     assert pp._process_with_reasoning("<tool_", output) == []
     assert pp._tool_marker_buffer.pending == "<tool_"
     assert pp.tool_accumulated_text == ""
+
+
+def test_pending_tool_marker_replays_before_token_aware_dispatch():
+    from rapid_mlx.streaming_markers import StreamingMarkerBuffer
+
+    seen = []
+
+    class Tool:
+        def extract_tool_calls_streaming_with_tokens(self, *args, **kwargs):
+            pytest.fail("replayed text must not use the token-aware method")
+
+        def extract_tool_calls_streaming(self, previous, current, delta, **kwargs):
+            seen.append((previous, current, delta))
+
+    pp = _processor()
+    pp.tool_parser = Tool()
+    pp._tool_marker_buffer = StreamingMarkerBuffer(("<tool_call>",))
+    assert pp._detect_tool_calls("<tool_") is None
+    assert pp._detect_tool_calls("call>", delta_token_ids=list(b"call>")) is None
+    assert seen == [("", "<tool_call>", "<tool_call>")]
 
 
 @pytest.mark.parametrize("case", ["held_prefix", "stop_trimmed", "stop_buffered"])

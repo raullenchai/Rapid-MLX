@@ -4517,8 +4517,9 @@ class StreamingPostProcessor:
         token_aware = supports_token_method(
             self.tool_parser, "extract_tool_calls_streaming_with_tokens"
         )
-        if delta_token_ids is None or not token_aware:
+        if not delta_token_ids or not token_aware or self._tool_marker_buffer.pending:
             content = self._tool_marker_buffer.process(content)
+            delta_token_ids = None
         if not content:
             return None
 
@@ -4531,7 +4532,7 @@ class StreamingPostProcessor:
 
         if (
             not self.tool_markup_possible
-            and not (token_aware and delta_token_ids is not None)
+            and not (token_aware and delta_token_ids)
             and "<" not in content
             and "[" not in content
             and not any(
