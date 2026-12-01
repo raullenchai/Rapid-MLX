@@ -1044,6 +1044,7 @@ def _rescue_silent_drop_from_reasoning(
     prompt_thinking_active: bool = False,
     implicit_reasoning_until_close: bool = False,
     reasoning_parser=None,
+    answer_started: bool | None = None,
 ) -> str | None:
     """Issue #569: never silently drop an assistant turn.
 
@@ -1125,11 +1126,17 @@ def _rescue_silent_drop_from_reasoning(
     # A stop can remove the entire answer after reasoning closes (#5996).
     # Require the active parser's boundary: a matched stop alone can also
     # truncate a real answer that was misclassified as reasoning (#569).
-    if finish_reason == "stop" and matched_stop is not None and raw_text:
-        answer_start = getattr(reasoning_parser, "answer_start_str", None) or getattr(
-            reasoning_parser, "reasoning_end_str", None
-        )
-        if isinstance(answer_start, str) and answer_start and answer_start in raw_text:
+    # Streaming callers pass ``answer_started`` tracked across chunks;
+    # otherwise ``raw_text`` is the complete output.
+    if finish_reason == "stop" and matched_stop is not None:
+        if answer_started is None and raw_text:
+            marker = getattr(reasoning_parser, "answer_start_str", None) or getattr(
+                reasoning_parser, "reasoning_end_str", None
+            )
+            answer_started = (
+                isinstance(marker, str) and bool(marker) and marker in raw_text
+            )
+        if answer_started:
             return final_content
     # An implicit close positively identifies the private reasoning prefix.
     # An empty answer after it must not restore that prefix as visible text.
