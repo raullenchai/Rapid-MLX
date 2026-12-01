@@ -3,18 +3,15 @@
 
 import ast
 import logging
-from collections.abc import AsyncIterator
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from rapid_mlx import request as request_types
 from rapid_mlx.engine.base import GenerationOutput
 from rapid_mlx.output_collector import RequestStreamState
-from rapid_mlx.output_router import Channel, OutputRouter, TokenMap
 from rapid_mlx.reasoning.think_stop import ReasoningStopScope
 from rapid_mlx.utils.decode import IncrementalDecoder
 
@@ -35,8 +32,12 @@ def run():
     )
     exec(compile(ast.Module([method], []), str(source), "exec"), namespace)
 
-    def generate(chunks, stops, scope=None, finish=None, decoder=True):
-        params = request_types.SamplingParams(stop=stops, reasoning_stop_scope=scope)
+    def generate(
+        chunks, stops, scope=None, finish=None, decoder=True, stop_holdback=True
+    ):
+        params = request_types.SamplingParams(
+            stop=stops, reasoning_stop_scope=scope, stop_holdback=stop_holdback
+        )
         request = request_types.Request("r", "prompt", params)
         decode = lambda ids, **kw: "".join(chunks[i] for i in ids)
         if decoder:
@@ -98,34 +99,6 @@ def test_prefix_release_terminal_flush_and_no_stops(run, stops, finish, scope):
 
 
 @pytest.fixture
-def stream_router():
-    source = Path(__file__).parents[1] / "rapid_mlx/engine/batched.py"
-    methods = {
-        "_stream_with_output_router",
-        "_make_routed_output",
-        "_finalize_output_router",
-        "_routed_finish_sentinel",
-    }
-    namespace = dict(
-        AsyncIterator=AsyncIterator,
-        GenerationOutput=GenerationOutput,
-        OutputRouter=OutputRouter,
-        Channel=Channel,
-        replace=replace,
-        logger=logging.getLogger(__name__),
-        _channel_name=lambda channel: channel.name.lower(),
-    )
-    nodes = [
-        n
-        for n in ast.walk(ast.parse(source.read_text()))
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in methods
-    ]
-    exec(compile(ast.Module(nodes, []), str(source), "exec"), namespace)
-    engine = type("StreamingEngine", (), {m: namespace[m] for m in methods})()
-    return engine._stream_with_output_router
-
-
-@pytest.fixture
 def buffered_stream():
     source = Path(__file__).parents[1] / "rapid_mlx/engine_core.py"
     method = next(
@@ -161,76 +134,10 @@ def buffered_stream():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("interval", [1, 2, 4])
-@pytest.mark.parametrize("channel", ["content", "reasoning"])
-@pytest.mark.parametrize("prefix", ["answer Ques", "Ques", "answer "])
-async def test_terminal_control_chunk_releases_held_text(
-    run, stream_router, buffered_stream, interval, channel, prefix
-):
-    chunks = [prefix, "", "<eos>"]
-    outputs = run(chunks, ["Question:"], finish="stop")
-    router = OutputRouter(
-        TokenMap(pad=1, eos=2),
-        SimpleNamespace(decode=lambda ids: "".join(chunks[i] for i in ids)),
-    )
-    router.seed_channel(channel)
-    source = [output async for output in buffered_stream(outputs, interval)]
-    assert len(source[-1].tokens) == (1 if interval == 1 else 2)
-    streamed = [
-        output async for output in stream_router(_async_outputs(source), router)
-    ]
-    assert "".join(o.new_text for o in streamed) == prefix
-    assert all(o.channel == channel for o in streamed if o.new_text)
-    assert sum(o.finished for o in streamed) == 1
-    assert streamed[-1].finished
-    assert streamed[-1].finish_reason == "stop"
-    assert streamed[-1].tokens == []
-    assert streamed[-1].completion_tokens == len(chunks)
-    assert streamed[-1].timing_metrics == outputs[-1].timing_metrics
-
-
-async def _async_outputs(outputs):
-    for output in outputs:
-        yield output
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("channel", ["content", "reasoning"])
-@pytest.mark.parametrize("split", range(1, len("Question:")))
-@pytest.mark.parametrize("decoder", [True, False])
-@pytest.mark.parametrize("finish", [None, "length"])
-async def test_completed_stop_split_never_reaches_routed_client(
-    run, stream_router, buffered_stream, channel, split, decoder, finish
-):
-    prefix = "answer "
-    stop = "Question:"
-    chunks = [prefix + stop[:split], stop[split:] + " tail"]
-    outputs = run(chunks, [stop], finish=finish, decoder=decoder)
-    decode = MagicMock(side_effect=lambda ids: "".join(chunks[i] for i in ids))
-    router = OutputRouter(TokenMap(), SimpleNamespace(decode=decode))
-    router.seed_channel(channel)
-    streamed = [
-        output async for output in stream_router(buffered_stream(outputs), router)
-    ]
-
-    # Both token decodes contain unsafe stop bytes; only scheduler deltas
-    # may cross the held boundary and reach the client.
-    assert [call.args[0] for call in decode.call_args_list] == [[0], [1]]
-    assert [o.new_text for o in streamed] == [prefix, ""]
-    assert "".join(o.new_text for o in streamed) == prefix
-    assert all(o.channel == channel for o in streamed)
-    assert sum(o.finished for o in streamed) == 1
-    assert streamed[-1].finished
-    assert streamed[-1].finish_reason == "stop"
-    assert streamed[-1].matched_stop == stop
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("channel", [None, "content", "reasoning"])
 @pytest.mark.parametrize("finish", ["stop", "length"])
 @pytest.mark.parametrize("prefix", ["answer Ques", "Ques", "answer "])
 async def test_terminal_stop_prefix_reaches_stream_client(
-    run, stream_router, buffered_stream, channel, finish, prefix
+    run, buffered_stream, finish, prefix
 ):
     # stream_interval=1: the held suffix must survive an EOS-only response.
     chunks = [prefix, "<eos>" if finish == "stop" else "!"]
@@ -240,19 +147,7 @@ async def test_terminal_stop_prefix_reaches_stream_client(
         + ("!" if finish == "length" else "")
     )
 
-    router = (
-        OutputRouter(
-            TokenMap(eos=1 if finish == "stop" else 99),
-            SimpleNamespace(decode=lambda ids: "".join(chunks[i] for i in ids)),
-        )
-        if channel
-        else None
-    )
-    if router is not None:
-        router.seed_channel(channel)
-    streamed = [
-        output async for output in stream_router(buffered_stream(outputs), router)
-    ]
+    streamed = [output async for output in buffered_stream(outputs)]
     assert "".join(o.new_text for o in streamed) == prefix + (
         "!" if finish == "length" else ""
     )
@@ -261,7 +156,107 @@ async def test_terminal_stop_prefix_reaches_stream_client(
     assert streamed[-1].finish_reason == finish
     assert streamed[-1].completion_tokens == 2
     assert streamed[-1].timing_metrics == outputs[-1].timing_metrics
-    if channel:
-        assert all(o.channel == channel for o in streamed if o.new_text)
-        if finish == "stop":
-            assert streamed[-1].tokens == []
+
+
+@pytest.mark.parametrize("decoder", [True, False])
+@pytest.mark.parametrize(
+    "scope", [None, ReasoningStopScope("<think>", "</think>", True)]
+)
+def test_disabled_holdback_releases_prefix_before_eos(run, decoder, scope):
+    outputs = run(
+        ["answer Ques", ""],
+        ["Question:"],
+        scope,
+        finish="stop",
+        decoder=decoder,
+        stop_holdback=False,
+    )
+    assert [o.new_text for o in outputs] == ["answer Ques", ""]
+    assert outputs[-1].output_text == "answer Ques"
+    assert outputs[-1].finish_reason == "stop"
+    assert outputs[-1].matched_stop is None
+
+
+@pytest.mark.parametrize("decoder", [True, False])
+@pytest.mark.parametrize("split", range(1, len("Question:")))
+@pytest.mark.parametrize(
+    "scope", [None, ReasoningStopScope("<think>", "</think>", True)]
+)
+@pytest.mark.parametrize("finish", [None, "length"])
+def test_disabled_holdback_completed_stop_matches_main(
+    run, decoder, split, scope, finish
+):
+    prefix = "thinking</think>answer " if scope is not None else "answer "
+    stop = "Question:"
+    outputs = run(
+        [prefix + stop[:split], stop[split:] + " tail"],
+        [stop],
+        scope,
+        finish=finish,
+        decoder=decoder,
+        stop_holdback=False,
+    )
+    # Main releases the partial prefix immediately; it cannot retract it.
+    # An unscoped length terminal also skips main's completed-stop search.
+    trimmed = finish is None or scope is not None
+    assert [o.new_text for o in outputs] == [
+        prefix + stop[:split],
+        "" if trimmed else stop[split:] + " tail",
+    ]
+    assert outputs[-1].output_text == (prefix if trimmed else prefix + stop + " tail")
+    assert outputs[-1].finish_reason == ("stop" if trimmed else "length")
+    assert outputs[-1].matched_stop == (stop if trimmed else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("routed", [True, False])
+@pytest.mark.parametrize("chat", [True, False])
+async def test_batched_engine_disables_holdback_only_for_routed_streams(routed, chat):
+    from rapid_mlx.engine.batched import BatchedEngine
+
+    vocab = (
+        {"<|channel>": 1, "<channel|>": 2, "<|tool_call>": 3, "<tool_call|>": 4}
+        if routed
+        else {}
+    )
+    engine = BatchedEngine("fake-model")
+    engine._loaded = True
+    engine._tokenizer = SimpleNamespace(
+        get_vocab=lambda: vocab, decode=lambda ids, **kwargs: "answer Ques"
+    )
+    engine._apply_chat_template = lambda *args, **kwargs: "prompt"
+    engine._compute_prefix_boundary = lambda *args, **kwargs: 0
+    engine._ensure_generation_admission = lambda: ("admission", False)
+
+    async def stream_outputs(request_id):
+        yield request_types.RequestOutput(
+            request_id=request_id,
+            new_text="answer Ques",
+            new_token_ids=[10],
+            output_text="answer Ques",
+            finished=True,
+            finish_reason="stop",
+        )
+
+    async def add_request(**kwargs):
+        kwargs["on_request_committed"]()
+        return "r"
+
+    core = SimpleNamespace(
+        add_request=AsyncMock(side_effect=add_request),
+        stream_outputs=stream_outputs,
+    )
+    engine._engine = core
+    if chat:
+        stream = engine.stream_chat(
+            [{"role": "user", "content": "hi"}], stop=["Question:"]
+        )
+    else:
+        stream = engine.stream_generate("prompt", stop=["Question:"])
+    outputs = [output async for output in stream]
+    assert outputs
+    assert outputs[0].new_text == "answer Ques"
+    assert outputs[0].channel == ("content" if chat and routed else None)
+    params = core.add_request.call_args.kwargs["sampling_params"]
+    assert params.stop == ["Question:"]
+    assert params.stop_holdback is (not (chat and routed))

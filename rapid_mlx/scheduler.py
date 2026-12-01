@@ -11293,7 +11293,12 @@ class Scheduler:
 
             # Decode the new token using IncrementalDecoder for multi-byte
             # safety (emoji, CJK). Skip stop tokens — they are not content.
-            if request.sampling_params.stop and not hasattr(request, "_stop_text_len"):
+            stop_holdback = request.sampling_params.stop_holdback
+            if (
+                stop_holdback
+                and request.sampling_params.stop
+                and not hasattr(request, "_stop_text_len")
+            ):
                 decoder = getattr(request, "_decoder", None)
                 request._stop_text_len = (
                     len(decoder.prev_text) if decoder else len(request.output_text)
@@ -11402,8 +11407,16 @@ class Scheduler:
             # the opener is complete or disproved; on a terminal engine step
             # it must get one final search so a response ending at ``<thi``
             # still honors a user stop contained in that plain answer.
+            terminal_scoped_check = (
+                reasoning_stop_scope is not None and response.finish_reason is not None
+            )
             if stop_params and (
-                finish_reason is None or response.finish_reason in ("stop", "length")
+                finish_reason is None
+                or (
+                    response.finish_reason in ("stop", "length")
+                    if stop_holdback
+                    else terminal_scoped_check
+                )
             ):
                 decoder = getattr(request, "_decoder", None)
                 if decoder is not None:
@@ -11441,7 +11454,7 @@ class Scheduler:
                         decoded_so_far,
                         stop_params,
                         reasoning_stop_scope,
-                        terminal=response.finish_reason is not None,
+                        terminal=terminal_scoped_check,
                     )
                 else:
                     for stop_str in stop_params:
@@ -11465,8 +11478,35 @@ class Scheduler:
                     trimmed_total = decoded_so_far[:idx]
                     request.output_text = trimmed_total
                     stop_trimmed = True
+                    # Adjust new_text so streaming clients only see the
+                    # valid prefix, never the stop marker itself.
+                    # Pre-token streaming surface ≡ the decoder's
+                    # ``prev_text``  — what the client has seen so
+                    # far. Computing it as ``decoded_so_far -
+                    # new_text`` is fragile: when the incremental
+                    # decoder holds back a U+FFFD-incomplete
+                    # sequence ``new_text == ""`` but
+                    # ``decoded_so_far`` grew, so the subtraction
+                    # math reset to the wrong boundary and could
+                    # leak or drop text on multibyte streams
+                    # (codex r8 BLOCKING). Falling back to
+                    # ``decoded_so_far - new_text`` only when no
+                    # decoder is attached (text-only paths that
+                    # decode in bulk).
+                    if decoder is not None:
+                        prev_text = decoder.prev_text
+                    else:
+                        prev_text = (
+                            decoded_so_far[: -len(new_text)]
+                            if new_text
+                            else decoded_so_far
+                        )
+                    if len(trimmed_total) > len(prev_text):
+                        output.new_text = trimmed_total[len(prev_text) :]
+                    else:
+                        output.new_text = ""
 
-            if stop_params:
+            if stop_params and stop_holdback:
                 # Mirror the multimodal stop tail with a separate emitted boundary.
                 decoder = getattr(request, "_decoder", None)
                 if stop_trimmed:

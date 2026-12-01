@@ -4060,6 +4060,7 @@ class BatchedEngine(BaseEngine):
                 top_p=top_p,
                 stop=stop or [],
                 prompt_logprobs=kwargs.pop("_prompt_logprobs", None),
+                stop_holdback=kwargs.pop("_stop_holdback", True),
                 **_sp_kwargs,
             )
 
@@ -5138,7 +5139,6 @@ class BatchedEngine(BaseEngine):
                 yield output
             return
 
-        last_text_channel = "content"
         async for output in outputs:
             if router is None:
                 yield output
@@ -5223,21 +5223,7 @@ class BatchedEngine(BaseEngine):
             if not routed_outputs:
                 if output.finished:
                     finalized = self._finalize_output_router(router, output)
-                    terminal = finalized or self._routed_finish_sentinel(output)
-                    if (
-                        finalized is None
-                        and output.finish_reason == "stop"
-                        and output.new_text
-                    ):
-                        # The scheduler does not decode EOS. Its text here is
-                        # a held stop-string prefix released at termination,
-                        # independent of the control token the router consumed.
-                        terminal = replace(
-                            terminal,
-                            new_text=output.new_text,
-                            channel=last_text_channel,
-                        )
-                    yield terminal
+                    yield finalized or self._routed_finish_sentinel(output)
                 continue
 
             if output.finished:
@@ -5255,8 +5241,6 @@ class BatchedEngine(BaseEngine):
                     routed_outputs.append(finalized)
 
             for routed in routed_outputs:
-                if routed.channel in ("content", "reasoning"):
-                    last_text_channel = routed.channel
                 yield routed
 
     async def stream_chat(
@@ -5483,6 +5467,8 @@ class BatchedEngine(BaseEngine):
         kwargs["_clean_prompt_active"] = (
             context is not None and context.initial_channel == "reasoning"
         )
+        if router is not None:
+            kwargs["_stop_holdback"] = False
         stream = self.stream_generate(
             prompt=prompt,
             max_tokens=max_tokens,

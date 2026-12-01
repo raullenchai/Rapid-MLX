@@ -130,6 +130,9 @@ class SamplingParams:
     # Request-local scoring result, populated on the MLX worker during prefill.
     prompt_logprobs: Any | None = None
 
+    # Internal: token-routed streams retain immediate stop-prefix emission.
+    stop_holdback: bool = True
+
     def __post_init__(self):
         if self.stop is None:
             self.stop = []
