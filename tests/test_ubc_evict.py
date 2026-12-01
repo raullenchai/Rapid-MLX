@@ -5,8 +5,8 @@ Exercises ``rapid_mlx.runtime.ubc_evict``:
 
 * **Darwin happy path** — build a multi-MB random file, force it into
   the Unified Buffer Cache via mmap+touch, then assert that
-  ``ubc_evict`` returns ``Pages free`` to within a noise tolerance of
-  the pre-mmap baseline (i.e. the kernel actually released our pages).
+  ``ubc_evict`` reduces that file's resident pages, measured with
+  ``mincore`` independently of other system I/O.
 * **Cross-platform no-op** — monkeypatch ``sys.platform = "linux"``,
   assert the helper returns 0 and does not touch libc.
 * **Missing file** — assert the helper returns 0 + logs a warning.
@@ -24,6 +24,7 @@ Windows CI we still cover the no-op + error + Prometheus paths.
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import re
@@ -58,15 +59,33 @@ def _reset_counters():
 # ---------------------------------------------------------------------
 
 
-def _vm_stat_pages_free() -> int:
-    out = subprocess.run(
-        ["vm_stat"], capture_output=True, text=True, timeout=5, check=True
-    ).stdout
-    for line in out.splitlines():
-        m = re.match(r"Pages free:\s+(\d+)", line)
-        if m:
-            return int(m.group(1))
-    raise RuntimeError("vm_stat missing 'Pages free' line")
+def _resident_pages(path: Path) -> int:
+    """Probe file residency without faulting pages into the mapping."""
+    # ``_get_libc`` already declares full argtypes/restype for mmap and munmap
+    # (restype c_void_p), so the mapping address is not truncated.
+    libc = ubc_module._get_libc()
+    assert libc is not None
+    libc.mincore.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_ubyte),
+    ]
+    libc.mincore.restype = ctypes.c_int
+    size = path.stat().st_size
+    pages = (ctypes.c_ubyte * ((size + _page_size() - 1) // _page_size()))()
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        addr = libc.mmap(
+            None, size, ubc_module._PROT_READ, ubc_module._MAP_SHARED, fd, 0
+        )
+        assert addr not in (None, 0, ubc_module._MMAP_FAILED), ctypes.get_errno()
+        try:
+            assert libc.mincore(addr, size, pages) == 0, ctypes.get_errno()
+            return sum(bool(page & 1) for page in pages)  # MINCORE_INCORE
+        finally:
+            assert libc.munmap(addr, size) == 0, ctypes.get_errno()
+    finally:
+        os.close(fd)
 
 
 def _page_size() -> int:
@@ -83,12 +102,7 @@ def _page_size() -> int:
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="UBC eviction is macOS-only")
 def test_ubc_evict_darwin_releases_pages(tmp_path):
-    """On Darwin, ubc_evict releases UBC-resident pages back to the free pool.
-
-    Uses a 100 MB urandom payload — large enough to dwarf the noise
-    floor from other processes' file I/O, small enough to stay friendly
-    on a fully-loaded dev box.
-    """
+    """Eviction reduces this file's residency despite concurrent system I/O."""
     pg = _page_size()
     size = 100 * 1024 * 1024  # 100 MB
     expected_pages = size // pg
@@ -126,53 +140,19 @@ def test_ubc_evict_darwin_releases_pages(tmp_path):
     finally:
         os.close(fd)
 
-    # `vm_stat` reports the free-page count for the WHOLE MACHINE, so this
-    # delta is a shared quantity: any other process allocating between the two
-    # samples subtracts from it. A single sample was flaky on a busy dev box
-    # (8/10 on a clean checkout, failing at delta=3095 against a 3200 floor —
-    # a 3% miss), which made unrelated PRs red and taught people to skim past
-    # `full_unit`.
-    #
-    # Sampling around the eviction several times and keeping the best delta
-    # matches what the test actually claims: *that eviction returns the pages*,
-    # not that it wins a race against everything else running on the machine.
-    # A neighbouring allocation can only shrink an observed delta, never inflate
-    # one, so max() cannot manufacture a pass — an eviction that returned
-    # nothing reports ~0 on every attempt.
-    free_delta_pages = -1
-    bytes_evicted = 0
-    evict_calls = 0
-    for attempt in range(4):
-        if attempt:  # re-dirty UBC so there is something to evict again
-            fd = os.open(payload, os.O_RDONLY)
-            try:
-                mm = _mmap_mod.mmap(fd, length=size, prot=_mmap_mod.PROT_READ)
-                try:
-                    for off in range(0, size, pg):
-                        _ = mm[off]
-                finally:
-                    mm.close()
-            finally:
-                os.close(fd)
-
-        pre_evict = _vm_stat_pages_free()
-        bytes_evicted = ubc_evict(str(payload))
-        evict_calls += 1
-        post_evict = _vm_stat_pages_free()
-
-        assert bytes_evicted == size
-        free_delta_pages = max(free_delta_pages, post_evict - pre_evict)
-        if free_delta_pages >= expected_pages // 2:
-            break
-
-    assert free_delta_pages >= expected_pages // 2, (
-        f"Expected at least {expected_pages // 2} pages back to free, "
-        f"best delta over {evict_calls} attempt(s)={free_delta_pages}"
+    # Both probes use fresh, untouched mappings; keeping the warm-up mapping
+    # alive could pin pages and prevent their eviction.
+    resident_before = _resident_pages(payload)
+    assert resident_before >= expected_pages // 2, "Payload was not warmed into UBC"
+    assert ubc_evict(str(payload)) == size
+    resident_after = _resident_pages(payload)
+    assert resident_before - resident_after >= expected_pages // 2, (
+        f"Expected at least {expected_pages // 2} file pages evicted, "
+        f"resident before={resident_before}, after={resident_after}"
     )
     snap = snapshot()
-    # One eviction per attempt, each returning the full payload.
-    assert snap["ubc_evicted_bytes_total"] == size * evict_calls
-    assert snap["ubc_evict_calls_total"] == evict_calls
+    assert snap["ubc_evicted_bytes_total"] == size
+    assert snap["ubc_evict_calls_total"] == 1
     assert snap["ubc_evict_failed_total"] == 0
 
 

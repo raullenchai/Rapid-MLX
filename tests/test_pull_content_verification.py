@@ -264,7 +264,17 @@ def test_pull_repairs_only_corrupt_blobs(
         assert completed == ["marker", "summary"]
         assert all(target.read_bytes() == good for target in targets.values())
     assert calls == names[1:]
-    assert targets[names[0]].stat() == untouched
+    after = targets[names[0]].stat()
+
+    # A rewrite replaces the inode or changes size or mtime. atime changes when
+    # the blob is read to verify it, and ctime can change when the OS updates
+    # extended attributes (for example indexing), so neither is compared.
+    assert (after.st_ino, after.st_dev, after.st_size, after.st_mtime_ns) == (
+        untouched.st_ino,
+        untouched.st_dev,
+        untouched.st_size,
+        untouched.st_mtime_ns,
+    )
     assert unrelated.read_bytes() == b"unrelated"
 
 
