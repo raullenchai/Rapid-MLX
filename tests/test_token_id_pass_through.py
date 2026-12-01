@@ -200,6 +200,18 @@ def test_rewritten_or_stop_buffered_deltas_withhold_ids(case):
     assert pp.reasoning_parser.seen == [(expected, None)]
 
 
+def test_object_request_with_stop_strings_withholds_ids():
+    pp = _processor(request=SimpleNamespace(stop=["STOP"]))
+    pp.reasoning_parser = _Reasoning()
+    pp.enable_thinking = True
+    pp.process_chunk(
+        GenerationOutput(
+            text="answer", new_text="answer", tokens=list(b"answer"), finished=False
+        )
+    )
+    assert pp.reasoning_parser.seen == [("answer", None)]
+
+
 def test_synthetic_reasoning_close_uses_legacy_parser_without_fake_ids():
     pp = _processor()
     pp.reasoning_parser = _Reasoning()

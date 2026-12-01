@@ -2755,7 +2755,9 @@ class StreamingPostProcessor:
         # Stop lookback can split a token before a match is reported. Keep
         # stop-string requests text-only rather than attribute partial bytes.
         if getattr(output, "matched_stop", None) or (
-            isinstance(self.request, dict) and self.request.get("stop")
+            self.request.get("stop")
+            if isinstance(self.request, dict)
+            else getattr(self.request, "stop", None)
         ):
             token_ids = []
             self._pending_reasoning_token_ids.clear()
