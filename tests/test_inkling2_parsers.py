@@ -304,6 +304,44 @@ def test_special_tokens_reach_parser():
     assert get_parser("inkling")().extract_reasoning(text) == ("Secret", "Answer")
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("matched", ["Question:", None])
+@pytest.mark.parametrize("suffix", ["", E, E + M + T])
+@pytest.mark.parametrize("width", [1, 1000])
+def test_reasoning_only_stop_rescue(stream, matched, suffix, width):
+    """A matched stop preserves an empty answer only after its text marker."""
+    from tests.parser_migration.harness import route
+
+    # The text marker proves the engine removed the answer beginning with
+    # Question:. An open or closed thought alone cannot establish that.
+    raw = M + R + "The requested word is Question followed by a colon." + suffix
+    reasoning = "The requested word is Question followed by a colon."
+    result = route(
+        "inkling",
+        "inkling",
+        raw,
+        "chat",
+        stream,
+        chunks=[raw[i : i + width] for i in range(0, len(raw), width)],
+        matched=matched,
+        model="inkling-2-mini-4bit",
+        tools_mode="absent",
+        capture=True,
+    )
+    assert result["reasoning"] == reasoning, result
+    answer_removed = matched and T in suffix
+    assert result["content"] == (
+        reasoning if not answer_removed and not stream else ""
+    ), result
+    packets = result["packets"]
+    assert packets[-1]["choices"][0]["finish_reason"] == "stop"
+    if answer_removed:
+        for packet in packets:
+            choice = packet["choices"][0]
+            message = choice.get("delta", choice.get("message", {}))
+            assert message.get("content") in (None, "")
+
+
 @pytest.mark.parametrize("thinking", [None, False, True])
 @pytest.mark.parametrize("width", [1, 3])
 def test_chat_token_stream_reasoning_parity(thinking, width):

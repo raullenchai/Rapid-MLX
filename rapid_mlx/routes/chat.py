@@ -7649,6 +7649,7 @@ async def _create_chat_completion_impl(
                 finish_reason=finish_reason,
                 raw_text=output.raw_text or output.text,
                 reasoning_is_case4=reasoning_is_case4,
+                reasoning_parser=cfg.reasoning_parser,
                 matched_stop=getattr(output, "matched_stop", None),
                 prompt_thinking_active=prompt_thinking_active,
                 implicit_reasoning_until_close=bool(
@@ -8321,6 +8322,17 @@ async def stream_chat_completion(
         # D-STOP-THINK leak this PR is supposed to gate at the parser
         # boundary.
         stream_matched_stop: str | None = None
+        # Sticky evidence that the parser's answer boundary was streamed
+        # (#5996). Only a marker-length tail is kept between chunks so a
+        # marker split across delta chunks is still found.
+        stream_answer_started = False
+        stream_raw_tail = ""
+        _rp_for_marker = processor.reasoning_parser
+        stream_answer_marker = getattr(
+            _rp_for_marker, "answer_start_str", None
+        ) or getattr(_rp_for_marker, "reasoning_end_str", None)
+        if not isinstance(stream_answer_marker, str) or not stream_answer_marker:
+            stream_answer_marker = None
 
         # Stream content — PostProcessor handles reasoning/tool/sanitize.
         # ``is_streaming=True`` is consumed by DiffusionEngine to disable
@@ -8383,6 +8395,11 @@ async def stream_chat_completion(
             _chunk_matched_stop = getattr(output, "matched_stop", None)
             if _chunk_matched_stop:
                 stream_matched_stop = _chunk_matched_stop
+            _raw_chunk = output.raw_text or output.text
+            if _raw_chunk and stream_answer_marker and not stream_answer_started:
+                _probe = stream_raw_tail + _raw_chunk
+                stream_answer_started = stream_answer_marker in _probe
+                stream_raw_tail = _probe[-(len(stream_answer_marker) - 1) :]
 
             _consumed_before = processor.content_consumed
             _chunk_events = processor.process_chunk(output)
@@ -9168,7 +9185,9 @@ async def stream_chat_completion(
                         None,
                         finish_reason=finish_event.finish_reason,
                         raw_text=synthetic_raw,
+                        answer_started=stream_answer_started,
                         reasoning_is_case4=reasoning_is_case4_stream,
+                        reasoning_parser=processor.reasoning_parser,
                         matched_stop=_effective_matched_stop,
                         prompt_thinking_active=prompt_thinking_active_stream,
                         implicit_reasoning_until_close=bool(
