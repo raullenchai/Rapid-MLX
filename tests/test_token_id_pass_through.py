@@ -151,6 +151,31 @@ def test_postprocessor_buffers_empty_chunk_ids_and_forwards_aligned_content():
     assert pp.tool_parser.seen == [(195, 169)]
 
 
+@pytest.mark.parametrize("content_token_ids", [None, (), []])
+def test_empty_content_token_ids_preserve_tool_marker_buffering(content_token_ids):
+    from rapid_mlx.streaming_markers import StreamingMarkerBuffer
+
+    class Reasoning:
+        def extract_reasoning_streaming(self, previous, current, delta):
+            return DeltaMessage(content=delta, content_token_ids=content_token_ids)
+
+    class Tool:
+        def extract_tool_calls_streaming_with_tokens(self, *args, **kwargs):
+            pytest.fail("empty IDs must not use the token-aware method")
+
+        def extract_tool_calls_streaming(self, *args, **kwargs):
+            pytest.fail("split marker prefixes must be held before parsing")
+
+    pp = _processor()
+    pp.reasoning_parser, pp.tool_parser = Reasoning(), Tool()
+    pp._tool_marker_buffer = StreamingMarkerBuffer(("<tool_call>",))
+    output = GenerationOutput(text="<tool_", new_text="<tool_", finished=False)
+
+    assert pp._process_with_reasoning("<tool_", output) == []
+    assert pp._tool_marker_buffer.pending == "<tool_"
+    assert pp.tool_accumulated_text == ""
+
+
 @pytest.mark.parametrize("case", ["held_prefix", "stop_trimmed", "stop_buffered"])
 def test_rewritten_or_stop_buffered_deltas_withhold_ids(case):
     pp = _processor(request={"stop": ["STOP"]} if case != "held_prefix" else None)

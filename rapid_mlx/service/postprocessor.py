@@ -3549,7 +3549,7 @@ class StreamingPostProcessor:
         # Tool call detection
         if self.tool_parser and content:
             content_token_ids = getattr(delta_msg, "content_token_ids", None)
-            if content != getattr(delta_msg, "content", None):
+            if not content_token_ids or content != getattr(delta_msg, "content", None):
                 content_token_ids = None
             result = (
                 self._detect_tool_calls(content, delta_token_ids=content_token_ids)
