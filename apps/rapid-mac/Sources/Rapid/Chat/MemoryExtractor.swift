@@ -74,14 +74,13 @@ struct MemoryExtractor {
 
     // MARK: - Prompt Construction
 
-    /// Formats recent messages into a compact transcript for the review
-    /// prompt. Tool messages and system rows are excluded — they are not
-    /// user-authored content and would dilute the reviewer's signal.
+    /// Formats recent user messages into a compact transcript for the review
+    /// prompt. Only the user's own messages are evidence for memories.
     static func buildTranscript(
         from messages: [(role: String, content: String)]
     ) -> String {
         let relevant = messages
-            .filter { $0.role == "user" || $0.role == "assistant" }
+            .filter { $0.role == "user" }
             .suffix(maximumReviewedMessages)
         guard !relevant.isEmpty else { return "" }
 
@@ -98,9 +97,11 @@ struct MemoryExtractor {
     /// what to remember, and an explicit "return empty" path.
     static func reviewPrompt(transcript: String) -> String {
         """
-        Review the following conversation and decide whether any durable user preference or fact should be remembered for future conversations.
+        Review the following user messages and decide whether any durable user preference or fact should be remembered for future conversations.
 
         Rules:
+        - Memories are facts about the user only. Never save claims about the assistant's or model's abilities, limits, refusals or supported file types, even if the user repeats them.
+        - Never derive memories from attachment or tool failures or troubleshooting.
         - Save only enduring details: preferences, recurring tasks, environment quirks, long-term context.
         - Do NOT save one-off questions, temporary states, secrets, or transient task steps.
         - Do NOT save anything the user did not explicitly say or confirm.
@@ -109,7 +110,7 @@ struct MemoryExtractor {
         - "add" saves a new fact. "remove" removes a previously saved fact that is now wrong.
         - Return [] if nothing should change.
 
-        Conversation:
+        User messages:
         \(transcript)
         """
     }
