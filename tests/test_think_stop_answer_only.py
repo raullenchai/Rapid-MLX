@@ -218,6 +218,51 @@ def test_inkling_quoted_tool_marker_does_not_start_answer():
     )
 
 
+@pytest.mark.parametrize("suffix", ["", " tail"])
+def test_inkling_non_prefix_replacement_resets_pending_parser(suffix):
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    previous = THINKING + TEXT[:-1] + "\ufffd"
+    assert answer_start(previous, scope) is None
+    replaced = THINKING + TEXT + suffix
+    assert len(replaced) >= len(previous)
+    assert not replaced.startswith(previous)
+    start = len(THINKING + TEXT)
+    assert answer_start(replaced, scope) == start
+    assert find_stop_in_answer(replaced + "STOP", ["STOP"], scope) == (
+        "STOP",
+        len(replaced),
+    )
+
+
+@pytest.mark.parametrize("suffix", ["", " tail"])
+def test_inkling_non_prefix_replacement_resets_cached_answer_start(suffix):
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    previous = THINKING + TEXT + " STOP"
+    assert answer_start(previous, scope) == len(THINKING + TEXT)
+    replaced = THINKING + "x" + TEXT + "STOP" + suffix
+    assert len(replaced) >= len(previous)
+    assert not replaced.startswith(previous)
+    start = len(THINKING + "x" + TEXT)
+    assert answer_start(replaced, scope) == start
+    assert find_stop_in_answer(replaced, ["STOP"], scope) == ("STOP", start)
+
+
 def test_inkling_answer_start_is_cached_after_text_marker(monkeypatch):
     from rapid_mlx.reasoning.inkling_parser import (
         TEXT,

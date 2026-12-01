@@ -40,6 +40,7 @@ from typing import Any
 class _InklingStopState:
     blocks: Any = None
     scanned: int = 0
+    scanned_text: str = ""
     answer_start: int | None = None
 
 
@@ -132,9 +133,11 @@ def answer_start(
         from .inkling_parser import InklingBlocks
 
         state = scope._inkling_state
-        if len(decoded_so_far) < state.scanned:
+        # Decoding may replace trailing characters without shortening the text.
+        if not decoded_so_far.startswith(state.scanned_text):
             state.blocks = None
             state.scanned = 0
+            state.scanned_text = ""
             state.answer_start = None
         if state.answer_start is not None:
             return state.answer_start
@@ -146,6 +149,7 @@ def answer_start(
         offset = state.scanned - len(state.blocks.buffer)
         events = state.blocks.feed(decoded_so_far[state.scanned :])
         state.scanned = len(decoded_so_far)
+        state.scanned_text = decoded_so_far
         for kind, value in events:
             offset += len(value)
             if kind == "marker" and value == scope.answer_marker:
