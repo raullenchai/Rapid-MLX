@@ -265,11 +265,12 @@ def test_pull_repairs_only_corrupt_blobs(
         assert all(target.read_bytes() == good for target in targets.values())
     assert calls == names[1:]
     after = targets[names[0]].stat()
-    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
-        untouched.st_ino,
-        untouched.st_size,
-        untouched.st_mtime_ns,
-    )
+    # Reading the blob to verify it may update st_atime; every other field,
+    # including st_ctime_ns (changed by any write or utime reset), must match.
+    def _without_atime(st):
+        return (st.st_ino, st.st_dev, st.st_size, st.st_mode, st.st_mtime_ns, st.st_ctime_ns)
+
+    assert _without_atime(after) == _without_atime(untouched)
     assert unrelated.read_bytes() == b"unrelated"
 
 
