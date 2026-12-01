@@ -182,6 +182,8 @@ class Request:
     num_computed_tokens: int = 0
     output_token_ids: list[int] = field(default_factory=list)
     output_text: str = ""
+    # Text already streamed while a stop-prefix holdback is active.
+    stop_text_len: int | None = None
     # Terminal metrics idempotency belongs to this request lifetime, not a
     # bounded global ID cache that can forget delayed duplicate delivery.
     _performance_recorded: bool = field(default=False, init=False, repr=False)

@@ -11297,10 +11297,10 @@ class Scheduler:
             if (
                 stop_holdback
                 and request.sampling_params.stop
-                and not hasattr(request, "_stop_text_len")
+                and request.stop_text_len is None
             ):
                 decoder = getattr(request, "_decoder", None)
-                request._stop_text_len = (
+                request.stop_text_len = (
                     len(decoder.prev_text) if decoder else len(request.output_text)
                 )
             if response.finish_reason == "stop":
@@ -11524,8 +11524,9 @@ class Scheduler:
                         if any(s.startswith(text[-size:]) for s in stop_params):
                             safe_upto -= size
                             break
-                output.new_text = text[request._stop_text_len : safe_upto]
-                request._stop_text_len = safe_upto
+                emitted = request.stop_text_len or 0
+                output.new_text = text[emitted:safe_upto]
+                request.stop_text_len = safe_upto
 
             # Check if finished
             if finish_reason is not None:
