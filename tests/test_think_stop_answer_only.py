@@ -219,7 +219,8 @@ def test_inkling_quoted_tool_marker_does_not_start_answer():
 
 
 @pytest.mark.parametrize("suffix", ["", " tail"])
-def test_inkling_non_prefix_replacement_resets_pending_parser(suffix):
+@pytest.mark.parametrize("padding", ["", "x" * 1024])
+def test_inkling_non_prefix_replacement_resets_pending_parser(suffix, padding):
     from rapid_mlx.reasoning.inkling_parser import (
         TEXT,
         THINKING,
@@ -229,12 +230,12 @@ def test_inkling_non_prefix_replacement_resets_pending_parser(suffix):
     scope = build_reasoning_stop_scope(
         InklingReasoningParser(), starts_in_reasoning=False
     )
-    previous = THINKING + TEXT[:-1] + "\ufffd"
+    previous = THINKING + padding + TEXT[:-1] + "\ufffd"
     assert answer_start(previous, scope) is None
-    replaced = THINKING + TEXT + suffix
+    replaced = THINKING + padding + TEXT + suffix
     assert len(replaced) >= len(previous)
     assert not replaced.startswith(previous)
-    start = len(THINKING + TEXT)
+    start = len(THINKING + padding + TEXT)
     assert answer_start(replaced, scope) == start
     assert find_stop_in_answer(replaced + "STOP", ["STOP"], scope) == (
         "STOP",
@@ -243,7 +244,7 @@ def test_inkling_non_prefix_replacement_resets_pending_parser(suffix):
 
 
 @pytest.mark.parametrize("suffix", ["", " tail"])
-def test_inkling_non_prefix_replacement_resets_cached_answer_start(suffix):
+def test_inkling_cached_answer_start_returns_without_comparing_text(suffix):
     from rapid_mlx.reasoning.inkling_parser import (
         TEXT,
         THINKING,
@@ -254,13 +255,37 @@ def test_inkling_non_prefix_replacement_resets_cached_answer_start(suffix):
         InklingReasoningParser(), starts_in_reasoning=False
     )
     previous = THINKING + TEXT + " STOP"
-    assert answer_start(previous, scope) == len(THINKING + TEXT)
+    start = len(THINKING + TEXT)
+    assert answer_start(previous, scope) == start
     replaced = THINKING + "x" + TEXT + "STOP" + suffix
     assert len(replaced) >= len(previous)
     assert not replaced.startswith(previous)
-    start = len(THINKING + "x" + TEXT)
-    assert answer_start(replaced, scope) == start
-    assert find_stop_in_answer(replaced, ["STOP"], scope) == ("STOP", start)
+
+    class UnreadableText(str):
+        def startswith(self, *args, **kwargs):
+            pytest.fail("cached answer offset must bypass prefix comparisons")
+
+        def __getitem__(self, key):
+            pytest.fail("cached answer offset must bypass window comparisons")
+
+    assert answer_start(UnreadableText(replaced), scope) == start
+    assert find_stop_in_answer(replaced, ["STOP"], scope) == ("STOP", start + 1)
+
+
+def test_inkling_revision_window_stays_bounded_as_output_grows():
+    from rapid_mlx.reasoning.inkling_parser import THINKING, InklingReasoningParser
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    decoded = THINKING
+    for chunk in ("", "x" * 32, "y" * 1024, "z" * 100_000):
+        decoded += chunk
+        assert answer_start(decoded, scope) is None
+        state = scope._inkling_state
+        assert state.scanned == len(decoded)
+        assert state.scanned_window == decoded[-64:]
+        assert len(state.scanned_window) <= 64
 
 
 def test_inkling_answer_start_is_cached_after_text_marker(monkeypatch):

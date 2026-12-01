@@ -35,12 +35,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+_REVISION_WINDOW = 64
+
 
 @dataclass
 class _InklingStopState:
     blocks: Any = None
     scanned: int = 0
-    scanned_text: str = ""
+    scanned_window: str = ""
     answer_start: int | None = None
 
 
@@ -133,14 +135,18 @@ def answer_start(
         from .inkling_parser import InklingBlocks
 
         state = scope._inkling_state
-        # Decoding may replace trailing characters without shortening the text.
-        if not decoded_so_far.startswith(state.scanned_text):
-            state.blocks = None
-            state.scanned = 0
-            state.scanned_text = ""
-            state.answer_start = None
         if state.answer_start is not None:
             return state.answer_start
+        # Decoding may revise the trailing characters without shortening the
+        # text. Compare only the saved window ending at the previous offset.
+        window_start = max(0, state.scanned - _REVISION_WINDOW)
+        if (
+            len(decoded_so_far) < state.scanned
+            or decoded_so_far[window_start : state.scanned] != state.scanned_window
+        ):
+            state.blocks = None
+            state.scanned = 0
+            state.scanned_window = ""
         if state.blocks is None:
             state.blocks = InklingBlocks()
         # The parser retains partial markers and quoted-tool state. Only feed
@@ -149,7 +155,7 @@ def answer_start(
         offset = state.scanned - len(state.blocks.buffer)
         events = state.blocks.feed(decoded_so_far[state.scanned :])
         state.scanned = len(decoded_so_far)
-        state.scanned_text = decoded_so_far
+        state.scanned_window = decoded_so_far[-_REVISION_WINDOW:]
         for kind, value in events:
             offset += len(value)
             if kind == "marker" and value == scope.answer_marker:
