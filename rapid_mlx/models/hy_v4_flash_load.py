@@ -243,5 +243,7 @@ def load(path: str | Path, *, engram_ssd_offload: bool | None = None):
             reader.close()
         raise
     finally:
+        # ubc_evict never raises (it logs and returns 0 on any error), so this
+        # cannot mask a load exception or skip closing readers above.
         for shard in shard_keys:
             ubc_evict(str(shard))
