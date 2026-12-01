@@ -1576,3 +1576,171 @@ def test_qwen3coder_round13_empty_wrapper_then_bare_call_keeps_visible_answer():
         check_content=True,
         expected_content="Visible answer.",
     ) == [("read", {"path": "a"})]
+
+
+def _postprocess_xml_eof(
+    parser_name, chunks, *, parallel_tool_calls=True, tool_choice=None
+):
+    from rapid_mlx.engine.base import GenerationOutput
+
+    request = {
+        "parallel_tool_calls": parallel_tool_calls,
+        "tool_choice": tool_choice,
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "edit",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"a": {"type": "string"}},
+                    },
+                },
+            }
+        ],
+    }
+    pp = StreamingPostProcessor(_make_cfg_for_parser(parser_name), request=request)
+    text = ""
+    deltas = []
+    for chunk in chunks:
+        text += chunk
+        for event in pp.process_chunk(
+            GenerationOutput(text=text, new_text=chunk, finished=False)
+        ):
+            if event.type == "tool_call":
+                deltas.append({"tool_calls": event.tool_calls})
+    return pp, deltas, request
+
+
+def test_finalize_without_xml_reconciliation_reindexes_filtered_calls(monkeypatch):
+    from rapid_mlx.tool_parsers.abstract_tool_parser import ExtractedToolCallInformation
+
+    pp, _, _ = _postprocess_xml_eof(
+        "hermes",
+        [],
+        tool_choice={"type": "function", "function": {"name": "edit"}},
+    )
+    pp.tool_accumulated_text = "<tool_call>"
+    monkeypatch.setattr(
+        pp.tool_parser,
+        "extract_tool_calls",
+        lambda *args, **kwargs: ExtractedToolCallInformation(
+            tools_called=True,
+            tool_calls=[
+                {"id": "dropped", "index": 0, "name": "undeclared", "arguments": "{}"},
+                {"id": "kept", "index": 1, "name": "edit", "arguments": '{"a":"x"}'},
+            ],
+        ),
+    )
+
+    calls = [call for event in pp.finalize() for call in event.tool_calls or []]
+    assert calls == [
+        {
+            "index": 0,
+            "id": "kept",
+            "type": "function",
+            "function": {"name": "edit", "arguments": '{"a":"x"}'},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "parser_name, expected_call_count",
+    [
+        ("hermes", 1),
+        ("nemotron", 0),
+        pytest.param(
+            "qwen3_coder_xml",
+            1,
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="Buffered extraction accepts the truncated block in #5870 A",
+            ),
+        ),
+    ],
+)
+def test_xml_eof_undeclared_sibling_is_not_executable(parser_name, expected_call_count):
+    pp, deltas, _ = _postprocess_xml_eof(
+        parser_name,
+        [
+            "<tool_call><function=edit><parameter=a>x</tool_call>",
+            "\n</parameter><parameter=undeclared>y",
+        ],
+    )
+    deltas += [
+        {"tool_calls": event.tool_calls}
+        for event in pp.finalize()
+        if event.type == "tool_call"
+    ]
+    calls = _merge_xml_deltas(deltas, raw_arguments=True)
+    assert len(calls) == expected_call_count
+    for name, arguments in calls:
+        assert name == "edit"
+        with pytest.raises(json.JSONDecodeError):
+            json.loads(arguments)
+
+
+@pytest.mark.parametrize("parser_name", ["hermes", "nemotron", "qwen3_coder_xml"])
+@pytest.mark.parametrize(
+    "ending", ["", "</parameter>", "</parameter></function></tool_call>"]
+)
+@pytest.mark.parametrize("last_value", ["one", "two"])
+@pytest.mark.parametrize("parallel_tool_calls", [True, False])
+def test_xml_eof_reconciles_buffered_calls(
+    parser_name, ending, last_value, parallel_tool_calls
+):
+    chunks = [
+        "<tool_call><function=edit><parameter=a>one</parameter></function></tool_call>",
+        f"\n<tool_call><function=edit><parameter=a>{last_value}{ending}",
+    ]
+    pp, deltas, request = _postprocess_xml_eof(
+        parser_name, chunks, parallel_tool_calls=parallel_tool_calls
+    )
+    parser = ToolParserManager.get_tool_parser(parser_name)(None)
+    expected = [
+        (call["name"], json.loads(call["arguments"]))
+        for call in parser.extract_tool_calls("".join(chunks), request).tool_calls
+    ]
+    if not parallel_tool_calls:
+        expected = expected[:1]
+    events = pp.finalize()
+    final_calls = [event for event in events if event.type == "tool_call"]
+    if ending.endswith("</tool_call>"):
+        assert _merge_xml_deltas(deltas) == expected
+        assert not final_calls
+    deltas += [{"tool_calls": event.tool_calls} for event in final_calls]
+    assert _merge_xml_deltas(deltas) == expected
+    assert not any(event.type == "tool_call" for event in pp.finalize())
+
+
+@pytest.mark.parametrize(
+    "parser_name, ending",
+    [
+        ("hermes", "</parameter></function></tool_call>"),
+        ("nemotron", "</parameter></function></tool_call>"),
+        ("qwen3_coder_xml", "</parameter></function></tool_call>"),
+        ("qwen3_coder_xml", "</parameter>"),
+    ],
+)
+def test_xml_eof_reconciliation_preserves_forced_tool_choice_single_call(
+    parser_name, ending
+):
+    chunks = [
+        "<tool_call><function=edit><parameter=a>one</parameter></function></tool_call>",
+        f"\n<tool_call><function=edit><parameter=a>two{ending}",
+    ]
+    pp, deltas, request = _postprocess_xml_eof(
+        parser_name,
+        chunks,
+        parallel_tool_calls=True,
+        tool_choice={"type": "function", "function": {"name": "edit"}},
+    )
+    expected = [("edit", {"a": "one"})]
+    assert _merge_xml_deltas(deltas) == expected
+    parser = ToolParserManager.get_tool_parser(parser_name)(None)
+    assert len(parser.extract_tool_calls("".join(chunks), request).tool_calls) == 2
+
+    events = pp.finalize()
+    assert not any(event.type == "tool_call" for event in events)
+    assert pp._tool_calls_emitted_to_wire == 1
+    assert not any(event.type == "tool_call" for event in pp.finalize())

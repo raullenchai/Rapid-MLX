@@ -4138,6 +4138,11 @@ class StreamingPostProcessor:
             getattr(self.tool_parser, "STREAMING_REQUIRES_FINAL_EXTRACTION", False)
             is True
         )
+        _reconcile_xml_calls = self.cfg.tool_call_parser in (
+            "hermes",
+            "nemotron",
+            "qwen3_coder_xml",
+        ) and bool(self._admitted_tool_call_indices)
         _fallback_text = self.tool_accumulated_text or self.accumulated_text
         _has_plausible_markup = bool(_fallback_text) and (
             (
@@ -4160,7 +4165,7 @@ class StreamingPostProcessor:
         if (
             self.tool_parser
             and _fallback_text
-            and not self.tool_calls_detected
+            and (not self.tool_calls_detected or _reconcile_xml_calls)
             # Issue #1359 — once the suppression budget released the block as
             # content, don't re-surface it as a tool call at finalize.
             and not self._tool_suppression_released
@@ -4169,6 +4174,14 @@ class StreamingPostProcessor:
             result = self.tool_parser.extract_tool_calls(
                 _fallback_text, request=self.request
             )
+            if _reconcile_xml_calls:
+                # Buffered extraction owns EOF recovery. Preserve its indices
+                # and emit only calls that have not already reached the wire.
+                result.tool_calls = [
+                    {**tc, "index": index}
+                    for index, tc in enumerate(result.tool_calls)
+                    if index not in self._admitted_tool_call_indices
+                ]
             if result.tools_called:
                 # F-200: forced ``tool_choice`` filter on the finalize
                 # ``extract_tool_calls`` recovery path. The parser
@@ -4214,25 +4227,26 @@ class StreamingPostProcessor:
                     _filtered_calls = list(result.tool_calls)
                 _filtered_calls = self._filter_declared_calls(_filtered_calls)
                 if _filtered_calls:
-                    events.append(
-                        self._build_tool_call_event(
-                            {
-                                "id": tc["id"],
-                                "name": tc["name"],
-                                "arguments": tc["arguments"],
-                            }
-                            for tc in _filtered_calls
-                        )
+                    event = self._build_tool_call_event(
+                        _filtered_calls,
+                        apply_parallel_cap=_reconcile_xml_calls,
+                        preserve_indices=_reconcile_xml_calls,
                     )
-                    self.tool_calls_detected = True
+                    if event.tool_calls:
+                        events.append(event)
+                        self.tool_calls_detected = True
                     if _deferred_tool_extraction and result.content:
                         events.append(
                             StreamEvent(type="content", content=result.content)
                         )
-            elif not _deferred_tool_extraction and not (
-                getattr(self.tool_parser, "_undeclared_dropped", 0)
-                or getattr(self.tool_parser, "_ambiguous_parameter_rejected", False)
-                is True
+            elif (
+                not _reconcile_xml_calls
+                and not _deferred_tool_extraction
+                and not (
+                    getattr(self.tool_parser, "_undeclared_dropped", 0)
+                    or getattr(self.tool_parser, "_ambiguous_parameter_rejected", False)
+                    is True
+                )
             ):
                 # Deferred extraction already made the authoritative decision
                 # for the complete response. Other parsers may recover formats.
@@ -4474,12 +4488,15 @@ class StreamingPostProcessor:
 
         return events
 
-    def _build_tool_call_event(self, items) -> StreamEvent:
+    def _build_tool_call_event(
+        self, items, *, apply_parallel_cap=False, preserve_indices=False
+    ) -> StreamEvent:
         """Build a tool_call StreamEvent from an iterable of {id, name, arguments} dicts.
 
         Used by both finalize() branches (configured parser succeeded, and the
         cross-format ``parse_tool_calls`` fallback) so the two paths can't drift
-        in wire shape.
+        in wire shape. Only XML reconciliation preserves supplied indices to
+        follow calls already emitted on the wire; other paths use dense indices.
 
         R11-A: also bumps ``_tool_calls_emitted_to_wire`` so the finalize-
         recovered path satisfies the invariant
@@ -4492,13 +4509,16 @@ class StreamingPostProcessor:
         """
         tcs = [
             {
-                "index": i,
+                "index": tc.get("index", i) if preserve_indices else i,
                 "id": tc["id"],
                 "type": "function",
                 "function": {"name": tc["name"], "arguments": tc["arguments"]},
             }
             for i, tc in enumerate(items)
         ]
+        if apply_parallel_cap:
+            tcs = self._apply_forced_tool_choice_filter(tcs)
+            tcs = self._apply_parallel_cap(tcs)
         self._tool_calls_emitted_to_wire += len(tcs)
         return StreamEvent(
             type="tool_call",
