@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-Answer-scoped stop-string matching for ``<think>``-style reasoning models.
+Answer-scoped stop-string matching for think-tag and Inkling reasoning models.
 
 User-supplied ``stop=[...]`` sequences truncate the text the client gets
 back. For a reasoning model that text is the answer: the chain of thought
@@ -24,6 +24,10 @@ router (``service.helpers._should_start_in_thinking``), so it attaches a
 :class:`ReasoningStopScope` to the request's ``SamplingParams`` and the
 schedulers consult it here. Requests without a scope keep the raw-stream
 match unchanged.
+
+Inkling scopes begin at the first typed text block, using its parser's
+block transitions. Both paths retain a single answer-start offset: later
+reasoning blocks after the answer starts are not excluded from stop matching.
 """
 
 from __future__ import annotations
@@ -47,6 +51,8 @@ class ReasoningStopScope:
     starts_in_reasoning: bool = False
     # The engine refines the start from the rendered prompt suffix.
     prompt_owned: bool = False
+    # Inkling requires an explicit text-block opener before stops may match.
+    answer_marker: str | None = None
 
 
 def build_reasoning_stop_scope(
@@ -54,15 +60,22 @@ def build_reasoning_stop_scope(
 ) -> ReasoningStopScope | None:
     """Return the stop scope for a configured reasoning parser, or ``None``.
 
-    Only ``<think>``-tag parsers (``BaseThinkingReasoningParser``
-    subclasses: qwen3, deepseek_r1, glm4, ...) get a scope. Harmony models
-    are scoped separately by the scheduler's model-family gate (#1049), and
-    other parser families keep the raw-stream match.
+    Think-tag parsers and Inkling get a scope. Other parser families keep
+    their existing stop matching behavior.
     """
     if reasoning_parser is None:
         return None
+    from .inkling_parser import END, TEXT, THINKING, InklingReasoningParser
     from .think_parser import BaseThinkingReasoningParser
 
+    if isinstance(reasoning_parser, InklingReasoningParser):
+        return ReasoningStopScope(
+            start_marker=THINKING,
+            end_marker=END,
+            starts_in_reasoning=bool(starts_in_reasoning),
+            prompt_owned=prompt_owned,
+            answer_marker=TEXT,
+        )
     if not isinstance(reasoning_parser, BaseThinkingReasoningParser):
         return None
     start = reasoning_parser.start_token
@@ -85,6 +98,11 @@ def answer_start(
 ) -> int | None:
     """Offset in ``decoded_so_far`` where the answer begins, or ``None``.
 
+    Inkling waits for its first text-block marker, including across headers
+    and direct reasoning-to-text transitions. Its block parser keeps quoted
+    tool arguments from being mistaken for framing. Whitespace inside the
+    text block is answer content. The rules below apply to think-tag scopes.
+
     * When the prompt opened reasoning, or the output begins with the start
       marker, the first following ``end_marker`` closes reasoning; the answer
       starts after it and after the whitespace the template writes there (the
@@ -100,6 +118,15 @@ def answer_start(
     * Otherwise the model answered without reasoning: ``0``, i.e. the
       pre-scope raw-stream match.
     """
+    if scope.answer_marker is not None:
+        from .inkling_parser import InklingBlocks
+
+        offset = 0
+        for kind, value in InklingBlocks().feed(decoded_so_far, final=terminal):
+            offset += len(value)
+            if kind == "marker" and value == scope.answer_marker:
+                return offset
+        return None
     head = decoded_so_far.lstrip()
     leading_offset = len(decoded_so_far) - len(head)
     opened_in_output = head.startswith(scope.start_marker)

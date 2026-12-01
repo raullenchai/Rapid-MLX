@@ -119,7 +119,7 @@ def test_empty_stop_strings_are_ignored():
     assert find_stop_in_answer("x</think>a", ["", "a"], PROMPT_OPENED) == ("a", 9)
 
 
-def test_scope_built_only_for_think_tag_parsers():
+def test_scope_for_think_tag_parsers_and_unsupported_parsers():
     from rapid_mlx.reasoning import get_parser
 
     for name in ("qwen3", "deepseek_r1"):
@@ -144,6 +144,109 @@ def test_scope_rejects_a_think_parser_with_empty_markers():
     assert (
         build_reasoning_stop_scope(EmptyStartParser(), starts_in_reasoning=True) is None
     )
+
+
+@pytest.mark.parametrize("starts_in_reasoning", [False, True])
+def test_inkling_report_stop_matches_only_answer(starts_in_reasoning):
+    from rapid_mlx.reasoning.inkling_parser import (
+        END,
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    parser = InklingReasoningParser()
+    raw = THINKING + "Question: 17*23" + END + TEXT + "391"
+    assert parser.extract_reasoning(raw) == ("Question: 17*23", "391")
+    scope = build_reasoning_stop_scope(parser, starts_in_reasoning=starts_in_reasoning)
+    assert scope is not None
+    start = raw.index(TEXT) + len(TEXT)
+    for end in range(len(raw) + 1):
+        assert find_stop_in_answer(raw[:end], ["Question:"], scope) is None
+    assert answer_start(raw, scope) == start
+    assert find_stop_in_answer(raw + "Question: tail", ["Question:"], scope) == (
+        "Question:",
+        len(raw),
+    )
+
+
+@pytest.mark.parametrize("with_close", [False, True])
+def test_inkling_answer_starts_at_text_block_after_header(with_close):
+    from rapid_mlx.reasoning.inkling_parser import (
+        END,
+        MESSAGE,
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    raw = MESSAGE + "Question: header" + THINKING + "Question: reasoning"
+    if with_close:
+        raw += END + MESSAGE + "Question: next header"
+    for terminal in (False, True):
+        assert find_stop_in_answer(raw, ["Question:"], scope, terminal=terminal) is None
+        assert answer_start(raw + TEXT[:-1], scope, terminal=terminal) is None
+    raw += TEXT
+    assert answer_start(raw, scope) == len(raw)
+    assert find_stop_in_answer(raw + "Question:", ["Question:"], scope) == (
+        "Question:",
+        len(raw),
+    )
+    assert find_stop_in_answer(raw + "\nanswer", ["\n"], scope) == ("\n", len(raw))
+
+
+def test_inkling_quoted_tool_marker_does_not_start_answer():
+    from rapid_mlx.reasoning.inkling_parser import (
+        END,
+        TEXT,
+        TOOL,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    raw = TOOL + '{"value":"' + TEXT + 'Question:"}' + END
+    assert find_stop_in_answer(raw, ["Question:"], scope) is None
+    raw += TEXT
+    assert find_stop_in_answer(raw + "Question:", ["Question:"], scope) == (
+        "Question:",
+        len(raw),
+    )
+
+
+@pytest.mark.parametrize("parser_name", ["inkling", "qwen3", None])
+@pytest.mark.parametrize("registered", [False, True])
+def test_stop_scope_helper_supports_inkling_and_existing_parsers(
+    monkeypatch, parser_name, registered
+):
+    from rapid_mlx.reasoning import get_parser
+    from rapid_mlx.service import helpers
+
+    parser = get_parser(parser_name)() if parser_name else None
+    engine = SimpleNamespace(tokenizer=SimpleNamespace(chat_template=""))
+    entry = SimpleNamespace(engine=engine, reasoning_parser=parser_name)
+    cfg = SimpleNamespace(
+        no_thinking=False,
+        reasoning_parser=None if registered else parser,
+        model_registry=SimpleNamespace(get_entry=lambda _model: entry)
+        if registered
+        else None,
+        model_name="inkling-stop-test",
+        model_path="inkling-stop-test",
+    )
+    monkeypatch.setattr(helpers, "get_config", lambda: cfg)
+    request = SimpleNamespace(model="inkling-stop-test", stop=["Question:"])
+    expected = build_reasoning_stop_scope(parser, starts_in_reasoning=False)
+    result = helpers.reasoning_stop_scope_kwargs(engine, request)
+    assert result == ({"reasoning_stop_scope": expected} if parser else {})
+    if parser:
+        assert result["reasoning_stop_scope"] is not None
+    if parser_name == "qwen3":
+        assert expected == MODEL_OPENED
 
 
 # ---------------------------------------------------------------------------

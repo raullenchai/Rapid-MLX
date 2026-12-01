@@ -2516,15 +2516,13 @@ def dry_sampling_kwargs(engine: Any, request: Any) -> dict:
 
 
 def reasoning_stop_scope_kwargs(engine: Any, request: Any) -> dict:
-    """Scope user ``stop`` strings to the answer of a ``<think>`` model.
+    """Scope user ``stop`` strings to a think-tag or Inkling model's answer.
 
     Returns ``{"reasoning_stop_scope": scope}`` for a chat-shaped request
-    that sets ``stop`` while a ``<think>``-tag reasoning parser is
-    configured, and ``{}`` otherwise. The schedulers then match stops only
-    after the reasoning close marker, so a stop string the model writes
-    while reasoning no longer ends the request with empty ``content``
-    (the ``<think>`` counterpart of the harmony final-channel scoping in
-    #1049).
+    that sets ``stop`` with a supported reasoning parser, and ``{}``
+    otherwise. Stops match after the reasoning close for think-tag models
+    or from the first typed text block for Inkling. This single answer-start
+    contract does not exclude reasoning blocks that appear later.
 
     Whether generation starts inside the reasoning block comes from
     ``_should_start_in_thinking``, the predicate the routes already use to
