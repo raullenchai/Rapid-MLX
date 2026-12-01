@@ -13,6 +13,7 @@ import pytest
 
 from rapid_mlx import request as request_types
 from rapid_mlx.engine.base import GenerationOutput
+from rapid_mlx.output_collector import RequestStreamState
 from rapid_mlx.output_router import Channel, OutputRouter, TokenMap
 from rapid_mlx.reasoning.think_stop import ReasoningStopScope
 from rapid_mlx.utils.decode import IncrementalDecoder
@@ -124,12 +125,112 @@ def stream_router():
     return engine._stream_with_output_router
 
 
+@pytest.fixture
+def buffered_stream():
+    source = Path(__file__).parents[1] / "rapid_mlx/engine_core.py"
+    method = next(
+        n
+        for n in ast.walk(ast.parse(source.read_text()))
+        if isinstance(n, ast.FunctionDef) and n.name == "_merge_stream_buffer"
+    )
+    method.decorator_list = []
+    namespace = vars(request_types).copy()
+    exec(compile(ast.Module([method], []), str(source), "exec"), namespace)
+
+    async def stream(outputs, interval=1):
+        state = RequestStreamState(stream_interval=interval)
+        pending = None
+        for output in outputs:
+            pending = namespace[method.name](pending, output)
+            if not state.should_send(output.completion_tokens, output.finished):
+                continue
+            state.mark_sent(output.completion_tokens)
+            yield GenerationOutput(
+                text=pending.output_text,
+                new_text=pending.new_text,
+                tokens=pending.new_token_ids,
+                finished=pending.finished,
+                finish_reason=pending.finish_reason,
+                completion_tokens=pending.completion_tokens,
+                matched_stop=pending.matched_stop,
+                timing_metrics=pending.timing_metrics,
+            )
+            pending = None
+
+    return stream
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interval", [1, 2, 4])
+@pytest.mark.parametrize("channel", ["content", "reasoning"])
+@pytest.mark.parametrize("prefix", ["answer Ques", "Ques", "answer "])
+async def test_terminal_control_chunk_releases_held_text(
+    run, stream_router, buffered_stream, interval, channel, prefix
+):
+    chunks = [prefix, "", "<eos>"]
+    outputs = run(chunks, ["Question:"], finish="stop")
+    router = OutputRouter(
+        TokenMap(pad=1, eos=2),
+        SimpleNamespace(decode=lambda ids: "".join(chunks[i] for i in ids)),
+    )
+    router.seed_channel(channel)
+    source = [output async for output in buffered_stream(outputs, interval)]
+    assert len(source[-1].tokens) == (1 if interval == 1 else 2)
+    streamed = [
+        output async for output in stream_router(_async_outputs(source), router)
+    ]
+    assert "".join(o.new_text for o in streamed) == prefix
+    assert all(o.channel == channel for o in streamed if o.new_text)
+    assert sum(o.finished for o in streamed) == 1
+    assert streamed[-1].finished
+    assert streamed[-1].finish_reason == "stop"
+    assert streamed[-1].tokens == []
+    assert streamed[-1].completion_tokens == len(chunks)
+    assert streamed[-1].timing_metrics == outputs[-1].timing_metrics
+
+
+async def _async_outputs(outputs):
+    for output in outputs:
+        yield output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["content", "reasoning"])
+@pytest.mark.parametrize("split", range(1, len("Question:")))
+@pytest.mark.parametrize("decoder", [True, False])
+@pytest.mark.parametrize("finish", [None, "length"])
+async def test_completed_stop_split_never_reaches_routed_client(
+    run, stream_router, buffered_stream, channel, split, decoder, finish
+):
+    prefix = "answer "
+    stop = "Question:"
+    chunks = [prefix + stop[:split], stop[split:] + " tail"]
+    outputs = run(chunks, [stop], finish=finish, decoder=decoder)
+    decode = MagicMock(side_effect=lambda ids: "".join(chunks[i] for i in ids))
+    router = OutputRouter(TokenMap(), SimpleNamespace(decode=decode))
+    router.seed_channel(channel)
+    streamed = [
+        output async for output in stream_router(buffered_stream(outputs), router)
+    ]
+
+    # Both token decodes contain unsafe stop bytes; only scheduler deltas
+    # may cross the held boundary and reach the client.
+    assert [call.args[0] for call in decode.call_args_list] == [[0], [1]]
+    assert [o.new_text for o in streamed] == [prefix, ""]
+    assert "".join(o.new_text for o in streamed) == prefix
+    assert all(o.channel == channel for o in streamed)
+    assert sum(o.finished for o in streamed) == 1
+    assert streamed[-1].finished
+    assert streamed[-1].finish_reason == "stop"
+    assert streamed[-1].matched_stop == stop
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel", [None, "content", "reasoning"])
 @pytest.mark.parametrize("finish", ["stop", "length"])
 @pytest.mark.parametrize("prefix", ["answer Ques", "Ques", "answer "])
 async def test_terminal_stop_prefix_reaches_stream_client(
-    run, stream_router, channel, finish, prefix
+    run, stream_router, buffered_stream, channel, finish, prefix
 ):
     # stream_interval=1: the held suffix must survive an EOS-only response.
     chunks = [prefix, "<eos>" if finish == "stop" else "!"]
@@ -138,18 +239,6 @@ async def test_terminal_stop_prefix_reaches_stream_client(
         ("Ques" if prefix.endswith("Ques") else "")
         + ("!" if finish == "length" else "")
     )
-
-    async def stream():
-        for output in outputs:
-            yield GenerationOutput(
-                text=output.output_text,
-                new_text=output.new_text,
-                tokens=output.new_token_ids,
-                finished=output.finished,
-                finish_reason=output.finish_reason,
-                completion_tokens=output.completion_tokens,
-                timing_metrics=output.timing_metrics,
-            )
 
     router = (
         OutputRouter(
@@ -161,7 +250,9 @@ async def test_terminal_stop_prefix_reaches_stream_client(
     )
     if router is not None:
         router.seed_channel(channel)
-    streamed = [output async for output in stream_router(stream(), router)]
+    streamed = [
+        output async for output in stream_router(buffered_stream(outputs), router)
+    ]
     assert "".join(o.new_text for o in streamed) == prefix + (
         "!" if finish == "length" else ""
     )

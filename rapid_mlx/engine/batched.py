@@ -5226,7 +5226,6 @@ class BatchedEngine(BaseEngine):
                     terminal = finalized or self._routed_finish_sentinel(output)
                     if (
                         finalized is None
-                        and len(token_ids) == 1
                         and output.finish_reason == "stop"
                         and output.new_text
                     ):

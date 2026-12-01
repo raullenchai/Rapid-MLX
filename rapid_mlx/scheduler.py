@@ -11402,9 +11402,6 @@ class Scheduler:
             # the opener is complete or disproved; on a terminal engine step
             # it must get one final search so a response ending at ``<thi``
             # still honors a user stop contained in that plain answer.
-            terminal_scoped_check = (
-                reasoning_stop_scope is not None and response.finish_reason is not None
-            )
             if stop_params and (
                 finish_reason is None or response.finish_reason in ("stop", "length")
             ):
@@ -11444,7 +11441,7 @@ class Scheduler:
                         decoded_so_far,
                         stop_params,
                         reasoning_stop_scope,
-                        terminal=terminal_scoped_check,
+                        terminal=response.finish_reason is not None,
                     )
                 else:
                     for stop_str in stop_params:
