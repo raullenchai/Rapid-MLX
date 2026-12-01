@@ -148,7 +148,11 @@ def answer_start(
             state.scanned_text = ""
         # Any revision of already scanned text forces a full reparse.
         # ``startswith`` against the previous text (kept by reference) is a
-        # memory compare: about 4 us for 200k characters per step.
+        # memory compare. The sum over a whole generation is quadratic in
+        # characters but tiny in practice: 32k steps growing to 128k
+        # characters total about 0.09 s on an M3 Ultra, against minutes of
+        # decoding. A bounded window would miss an earlier revision, and
+        # the stop path only receives text, not decoder revision metadata.
         if not decoded_so_far.startswith(state.scanned_text):
             state.blocks = None
             state.scanned = 0
