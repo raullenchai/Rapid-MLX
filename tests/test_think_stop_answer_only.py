@@ -266,7 +266,7 @@ def test_inkling_cached_answer_start_recomputes_when_marker_moves(suffix):
     assert find_stop_in_answer(replaced, ["STOP"], scope) == ("STOP", start + 1)
 
 
-def test_inkling_revision_window_stays_bounded_as_output_grows():
+def test_inkling_scan_state_tracks_decoded_text_by_reference():
     from rapid_mlx.reasoning.inkling_parser import THINKING, InklingReasoningParser
 
     scope = build_reasoning_stop_scope(
@@ -278,8 +278,7 @@ def test_inkling_revision_window_stays_bounded_as_output_grows():
         assert answer_start(decoded, scope) is None
         state = scope._inkling_state
         assert state.scanned == len(decoded)
-        assert state.scanned_window == decoded[-64:]
-        assert len(state.scanned_window) <= 64
+        assert state.scanned_text is decoded
 
 
 def test_inkling_answer_start_is_cached_after_text_marker(monkeypatch):
@@ -664,4 +663,21 @@ def test_inkling_cached_answer_start_reparses_when_earlier_marker_appears():
     # earlier one; the answer now starts after the earlier marker.
     replaced = THINKING + TEXT + TEXT + " x"
     assert len(replaced) == len(previous)
+    assert answer_start(replaced, scope) == len(THINKING + TEXT)
+
+
+def test_inkling_same_length_rewrite_before_window_is_reparsed():
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    previous = THINKING + "y" * len(TEXT) + "z" * 200
+    assert answer_start(previous, scope) is None
+    # A same-length rewrite far before the tail exposes a complete marker.
+    replaced = THINKING + TEXT + "z" * 200
     assert answer_start(replaced, scope) == len(THINKING + TEXT)
