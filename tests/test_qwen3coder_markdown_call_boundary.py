@@ -101,6 +101,48 @@ def test_held_example_after_wrapper_only_chunk_does_not_repeat_intro():
     assert content.count(_call("Example")) == 1
 
 
+@pytest.mark.parametrize("lead_in", ["<b>Use `", "<toolkit>Use `", "\n<b>Use `"])
+def test_held_cutoff_inside_completed_call_preserves_structural_prose(lead_in: str):
+    intro = "Intro\n"
+    paris = _call("Paris")
+    example = lead_in + _call("Example")
+    rome = _call("Rome")
+    text = intro + paris + example + "`" + rome
+
+    calls, content = stream_chunks(
+        text,
+        REQUEST,
+        [intro, "<tool_call>", paris[len("<tool_call>") :] + example, "`" + rome],
+    )
+
+    assert calls == non_stream(text, REQUEST)[0]
+    assert content == non_stream(text, REQUEST)[1]
+    assert content.startswith(intro + lead_in.removesuffix("Use `"))
+    assert content.count(_call("Example")) == 1
+
+
+@pytest.mark.parametrize("rejected_last", [False, True])
+def test_held_markdown_does_not_drop_buffered_calls_around_rejected_sibling(
+    rejected_last: bool,
+):
+    paris = _call("Paris")
+    rome = _call("Rome")
+    example = "\nUse `" + _call("Example") + "`"
+    rejected = _call("Paris</parameter><parameter=unknown>ignored")
+    siblings = [rome, rejected] if rejected_last else [rejected, rome]
+    text = paris + example + "".join(siblings)
+
+    calls, content = stream_chunks(text, REQUEST, [paris, example, *siblings])
+
+    assert calls == [
+        ("get_weather", '{"city": "Paris"}'),
+        ("get_weather", '{"city": "Rome"}'),
+    ]
+    assert content.count(_call("Example")) == 1
+    assert _call("Paris") not in content
+    assert _call("Rome") not in content
+
+
 def test_pending_raw_argument_keeps_real_sibling_before_held_example():
     paris = _call("Paris")
     oslo = _call("Oslo")

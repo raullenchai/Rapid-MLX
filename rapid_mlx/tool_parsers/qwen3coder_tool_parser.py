@@ -1082,28 +1082,63 @@ class Qwen3CoderToolParser(ToolParser):
         self, model_output: str, request: dict[str, Any] | None = None
     ) -> dict | None:
         """Return un-emitted JSON after ambiguous raw or incomplete quoted XML."""
+        if (
+            self._markdown_held_start is None
+            and not self._legacy_raw_stream
+            and not (self.in_function and not self.json_closed)
+        ):
+            return None
+
         if self._markdown_held_start is not None:
             start = self._markdown_held_start
             self._markdown_held_start = None
+            # A held delta can begin after a wrapper token but before the
+            # function body that completes it. If that cutoff falls inside a
+            # structurally complete candidate, move to its original source
+            # boundary before comparing visible prefix content. The scanner
+            # already excludes Markdown examples and parameter-value data.
+            for _, span_start, span_end, _ in self._function_call_candidates(
+                model_output
+            ):
+                if not span_start < start < span_end:
+                    continue
+                function_start = model_output.find(
+                    self.tool_call_prefix, span_start, span_end
+                )
+                if (
+                    function_start >= 0
+                    and self._top_level_function_close(model_output, function_start)
+                    >= 0
+                ):
+                    start = span_start
+                    break
+
             delivered_count = len(self.prev_tool_call_arr)
+            pending_header = self._legacy_raw_stream or (
+                self.in_function and not self.json_closed
+            )
             # Counting already-emitted content/calls is speculative: extraction
             # mutates response flags and undeclared-drop counters. Keep all of
             # that state isolated from the authoritative full-response parse.
             prefix_result: ExtractedToolCallInformation = type(self)(
                 self.model_tokenizer
             ).extract_tool_calls(model_output[:start], request=request)
-            rejected = self._ambiguous_parameter_rejected
+            rejected_before_parse = self._ambiguous_parameter_rejected
             result = (
                 type(self)(self.model_tokenizer).extract_tool_calls(
                     model_output, request=request
                 )
-                if rejected
+                if rejected_before_parse
                 else self.extract_tool_calls(model_output, request=request)
             )
-            pending_calls = None if rejected else self._finalize_pending_call(result)
+            rejected = rejected_before_parse or self._ambiguous_parameter_rejected
+            unsafe_rejection = rejected and pending_header
+            pending_calls = (
+                None if unsafe_rejection else self._finalize_pending_call(result)
+            )
             if pending_calls is not None:
                 tool_calls = pending_calls
-            elif rejected or self._ambiguous_parameter_rejected:
+            elif unsafe_rejection:
                 tool_calls = []
             else:
                 fresh_start = delivered_count
@@ -1124,15 +1159,11 @@ class Qwen3CoderToolParser(ToolParser):
                 ]
             full_content = result.content or ""
             prefix_content = prefix_result.content or ""
-            # A wrapper-only prefix can parse framing as content although the
-            # full response recognizes it as call markup. Subtract only the
-            # bytes visible in both parses so earlier prose is not repeated.
-            common_prefix_len = 0
-            for emitted, visible in zip(prefix_content, full_content):
-                if emitted != visible:
-                    break
-                common_prefix_len += 1
-            content_delta = full_content[common_prefix_len:]
+            # The cutoff is aligned to source structure above, so the prefix
+            # parse describes the exact visible content already emitted before
+            # the held suffix. Do not infer that boundary from a character
+            # common prefix: prose beginning with '<' can resemble protocol.
+            content_delta = full_content[len(prefix_content) :]
             return {"content": content_delta, "tool_calls": tool_calls}
         result = self.extract_tool_calls(model_output, request=request)
         tool_calls = self._finalize_pending_call(result)

@@ -703,6 +703,14 @@ def test_streaming_unchanged_against_base():
                                 # skip_reasoning_parsing for the request-local
                                 # owner; test_selected_owner pins its output.
                                 "extract_tool_calls",
+                                # `_finalize_pending_call` is pinned by
+                                # test_finalize_skips_reparsing_completed_call_without_held_suffix
+                                # and the held-call boundary tests.
+                                "_finalize_pending_call",
+                                # Parameter values containing Markdown call
+                                # syntax are pinned by
+                                # test_inline_delimiter_in_genuine_call_arguments_are_opaque.
+                                "_inside_parameter_value",
                                 # #5636 rejects ambiguous undeclared-parameter
                                 # splicing; test_qwen3coder_undeclared_parameter
                                 # pins its streaming and final output.
