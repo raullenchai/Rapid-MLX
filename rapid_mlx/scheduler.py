@@ -11413,7 +11413,10 @@ class Scheduler:
             if stop_params and (
                 finish_reason is None
                 or (
-                    response.finish_reason in ("stop", "length")
+                    # Effective reason: a terminal stop or length step gets a
+                    # final scan before the held tail is released. (Only the
+                    # repetition guard above changes it, to "abort".)
+                    finish_reason in ("stop", "length")
                     if stop_holdback
                     else terminal_scoped_check
                 )
