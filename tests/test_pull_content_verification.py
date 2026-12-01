@@ -264,7 +264,12 @@ def test_pull_repairs_only_corrupt_blobs(
         assert completed == ["marker", "summary"]
         assert all(target.read_bytes() == good for target in targets.values())
     assert calls == names[1:]
-    assert targets[names[0]].stat() == untouched
+    after = targets[names[0]].stat()
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        untouched.st_ino,
+        untouched.st_size,
+        untouched.st_mtime_ns,
+    )
     assert unrelated.read_bytes() == b"unrelated"
 
 
