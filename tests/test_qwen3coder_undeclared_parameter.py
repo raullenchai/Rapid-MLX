@@ -23,7 +23,7 @@ from rapid_mlx.api.tool_calling import parse_tool_calls
 from rapid_mlx.config import get_config
 from rapid_mlx.service import helpers
 from rapid_mlx.tool_parsers.qwen3coder_tool_parser import Qwen3CoderToolParser
-from tests.qwen3coder_stream_harness import non_stream, stream
+from tests.qwen3coder_stream_harness import non_stream, stream, stream_chunks
 
 REQUEST = {
     "tools": [
@@ -126,6 +126,32 @@ def test_stream_does_not_attach_later_arguments_to_rejected_header(size):
             continue
         assert name == "other_terminal"
         assert parsed == {"command": "printf SECOND", "security_risk": "LOW"}
+
+
+def test_held_markdown_suffix_does_not_repair_rejected_header():
+    request = deepcopy(REQUEST)
+    other_tool = deepcopy(REQUEST["tools"][0])
+    other_tool["function"]["name"] = "other_terminal"
+    request["tools"].append(other_tool)
+    second = wire("printf SECOND", extra=False).replace(
+        "<function=terminal>", "<function=other_terminal>"
+    )
+    example = (
+        "\nUse `"
+        + wire().replace("<function=terminal>", "<function=other_terminal>")
+        + "`"
+    )
+    text = wire() + second + example
+
+    calls, content = stream_chunks(text, request, [wire(), second, example])
+
+    assert calls == [
+        (
+            "other_terminal",
+            '{"command": "printf SECOND", "security_risk": "LOW"}',
+        )
+    ]
+    assert content == example
 
 
 @pytest.mark.parametrize("size", [None, 0, 1, 13])

@@ -1085,16 +1085,29 @@ class Qwen3CoderToolParser(ToolParser):
         if self._markdown_held_start is not None:
             start = self._markdown_held_start
             self._markdown_held_start = None
+            delivered_count = len(self.prev_tool_call_arr)
             # Counting already-emitted content/calls is speculative: extraction
             # mutates response flags and undeclared-drop counters. Keep all of
             # that state isolated from the authoritative full-response parse.
             prefix_result: ExtractedToolCallInformation = type(self)(
                 self.model_tokenizer
             ).extract_tool_calls(model_output[:start], request=request)
-            result = self.extract_tool_calls(model_output, request=request)
-            return {
-                "content": (result.content or "")[len(prefix_result.content or "") :],
-                "tool_calls": [
+            rejected = self._ambiguous_parameter_rejected
+            result = (
+                type(self)(self.model_tokenizer).extract_tool_calls(
+                    model_output, request=request
+                )
+                if rejected
+                else self.extract_tool_calls(model_output, request=request)
+            )
+            pending_calls = None if rejected else self._finalize_pending_call(result)
+            if pending_calls is not None:
+                tool_calls = pending_calls
+            elif rejected or self._ambiguous_parameter_rejected:
+                tool_calls = []
+            else:
+                fresh_start = delivered_count
+                tool_calls = [
                     {
                         "index": index,
                         "id": call["id"],
@@ -1105,19 +1118,37 @@ class Qwen3CoderToolParser(ToolParser):
                         },
                     }
                     for index, call in enumerate(
-                        result.tool_calls[len(prefix_result.tool_calls) :],
-                        start=len(prefix_result.tool_calls),
+                        result.tool_calls[fresh_start:],
+                        start=fresh_start,
                     )
-                ],
-            }
+                ]
+            full_content = result.content or ""
+            prefix_content = prefix_result.content or ""
+            # A wrapper-only prefix can parse framing as content although the
+            # full response recognizes it as call markup. Subtract only the
+            # bytes visible in both parses so earlier prose is not repeated.
+            common_prefix_len = 0
+            for emitted, visible in zip(prefix_content, full_content):
+                if emitted != visible:
+                    break
+                common_prefix_len += 1
+            content_delta = full_content[common_prefix_len:]
+            return {"content": content_delta, "tool_calls": tool_calls}
+        result = self.extract_tool_calls(model_output, request=request)
+        tool_calls = self._finalize_pending_call(result)
+        if tool_calls is None:
+            return None
+        return {"tool_calls": tool_calls}
+
+    def _finalize_pending_call(
+        self, result: ExtractedToolCallInformation
+    ) -> list[dict[str, Any]] | None:
+        """Complete an already-started call and append parsed siblings at EOF."""
         pending_quote = self.in_function and not self.json_closed
         if not self._legacy_raw_stream and not pending_quote:
             return None
-        result = self.extract_tool_calls(model_output, request=request)
         if self._ambiguous_parameter_rejected:
-            # A header may already be on the wire. Do not close that pending
-            # call with arguments from a later accepted sibling: the filtered
-            # result's indices no longer identify the original raw calls.
+            # Never attach a later accepted sibling to a rejected wire header.
             return None
         if not result.tools_called or not result.tool_calls:
             return None
@@ -1144,7 +1175,8 @@ class Qwen3CoderToolParser(ToolParser):
             prefix = ", " if emitted and remaining else ""
             suffix = ""
         suffix += prefix + ", ".join(
-            f"{json.dumps(name, ensure_ascii=False)}: {json.dumps(_restore_json_value(value), ensure_ascii=False)}"
+            f"{json.dumps(name, ensure_ascii=False)}: "
+            f"{json.dumps(_restore_json_value(value), ensure_ascii=False)}"
             for name, value in remaining
         )
         suffix += "}"
@@ -1172,7 +1204,7 @@ class Qwen3CoderToolParser(ToolParser):
                     },
                 }
             )
-        return {"tool_calls": tool_calls}
+        return tool_calls
 
     def _parse_xml_function_call(
         self, function_call_str: str, tools: list[Any] | None
@@ -2006,6 +2038,36 @@ class Qwen3CoderToolParser(ToolParser):
             next_func = text.find(self.tool_call_prefix, i)
         return positions
 
+    def _inside_parameter_value(self, text: str, position: int) -> bool:
+        """Whether a candidate lies in a structurally open parameter value.
+
+        Markdown markers in tool arguments are data. Use the same top-level
+        function and JSON-string-aware parameter scanners as normal parsing so
+        the Markdown guard cannot claim an opener embedded in a real argument.
+        """
+        for function_start in self._function_start_positions(text):
+            if function_start >= position:
+                break
+            header_end = text.find(">", function_start + len(self.tool_call_prefix))
+            if header_end < 0:
+                continue
+            function_close = self._top_level_function_close(text, function_start)
+            function_end = function_close if function_close >= 0 else len(text)
+            cursor = header_end + 1
+            while cursor < function_end:
+                parameter_start = text.find(self.parameter_prefix, cursor, function_end)
+                if parameter_start < 0 or parameter_start >= position:
+                    break
+                parameter_header_end = text.find(">", parameter_start)
+                if parameter_header_end < 0 or parameter_header_end >= position:
+                    break
+                value_start = parameter_header_end + 1
+                parameter_close = self._find_parameter_close(text, value_start)
+                if parameter_close < 0 or parameter_close >= position:
+                    return value_start <= position
+                cursor = parameter_close + len(self.parameter_end_token)
+        return False
+
     def _markdown_code_ranges(
         self, text: str, *, pending: bool = False
     ) -> list[tuple[int, int]]:
@@ -2080,33 +2142,38 @@ class Qwen3CoderToolParser(ToolParser):
 
         if self._markdown_held_start is not None:
             return None
-        if not self.in_function and (not self.is_tool_call_started or self.json_closed):
-            # Only a new tool candidate needs the full Markdown context.
-            # Re-scanning prose on every token makes ordinary code spans
-            # quadratic even though no executable syntax was produced.
-            # Revisit enough of the previous delta to include any opener
-            # whose partial spelling crossed the chunk boundary.
-            candidates = list(
-                _STREAM_TOOL_CANDIDATE_RE.finditer(
-                    current_text,
-                    max(
-                        0,
-                        len(previous_text) - max(map(len, _STREAM_TOOL_MARKERS)) + 1,
-                    ),
-                )
+        # Check candidates even while a previous function is active. A coarse
+        # delta can contain a complete real call followed by an unclosed
+        # Markdown example; checking only the parser's prior state lets that
+        # example's opener win before its closing backtick arrives.
+        # Revisit enough of the previous delta to include a partial opener
+        # whose spelling crossed the chunk boundary.
+        candidates = list(
+            _STREAM_TOOL_CANDIDATE_RE.finditer(
+                current_text,
+                max(
+                    0,
+                    len(previous_text) - max(map(len, _STREAM_TOOL_MARKERS)) + 1,
+                ),
             )
-            ranges = (
-                self._markdown_code_ranges(current_text, pending=True)
-                if candidates
-                else []
-            )
-            for match in candidates:
-                pos = match.start()
-                if any(
-                    start <= pos < end for start, end in ranges
-                ) and not self._code_tracker.inside_fence(current_text, pos):
-                    self._markdown_held_start = len(previous_text)
-                    return None
+        )
+        ranges = (
+            self._markdown_code_ranges(current_text, pending=True) if candidates else []
+        )
+        for match in candidates:
+            pos = match.start()
+            if (
+                any(start <= pos < end for start, end in ranges)
+                and not self._code_tracker.inside_fence(current_text, pos)
+                and not self._inside_parameter_value(current_text, pos)
+            ):
+                # The complete candidate lives in Markdown. Hold this delta
+                # from its beginning so finalized extraction can preserve the
+                # example as content without exposing a quoted call. The held
+                # finalizer separately tracks which call headers reached the
+                # stream and completes only their missing argument suffixes.
+                self._markdown_held_start = min(len(previous_text), pos)
+                return None
 
         # Drain a chunk that closes the active function and contains another
         # complete function. The single-call state machine returns after the
