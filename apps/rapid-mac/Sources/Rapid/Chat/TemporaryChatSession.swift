@@ -34,20 +34,24 @@ final class TemporaryChatSession {
     let id: UUID
     let chat: ChatViewModel
     let documentCache: DocumentContentCache
+    /// Search and weather go through this instead of `URLSession.shared`, whose
+    /// cache and cookies persist on disk.
+    let networkSession: URLSession
 
     private let pageCache: BrowseContentCache
     private let storageRoot: URL
     private var isClosed = false
 
     /// - Parameter makeTools: builds the window's tool registry around its own
-    ///   document and page caches, so no extract reaches the shared ones.
+    ///   document and page caches and ephemeral network session, so nothing
+    ///   reaches the shared ones.
     init(
         id: UUID = UUID(),
         storageRoot: URL = TemporaryChatStorage.root(),
         server: ServerManager?,
         sampling: SamplingConfig?,
         client: ChatStreamClient = ChatStreamClient(),
-        makeTools: (DocumentContentCache, BrowseContentCache) -> any ToolRegistry
+        makeTools: (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry
     ) {
         self.id = id
         self.storageRoot = storageRoot
@@ -60,10 +64,12 @@ final class TemporaryChatSession {
         )
         self.documentCache = documents
         self.pageCache = pages
+        let network = URLSession(configuration: .ephemeral)
+        self.networkSession = network
         self.chat = ChatViewModel(
             client: client,
             chatBackendConfig: ChatBackendConfig(pinnedTo: .legacy),
-            tools: makeTools(documents, pages),
+            tools: makeTools(documents, pages, network),
             sampling: sampling,
             customInstructions: .ephemeral(),
             memoryStore: nil,
@@ -91,6 +97,7 @@ final class TemporaryChatSession {
         guard !isClosed else { return }
         isClosed = true
         chat.stop()
+        networkSession.invalidateAndCancel()
         documentCache.close()
         pageCache.close()
         TemporaryChatStorage.remove(windowID: id, in: storageRoot)

@@ -314,13 +314,14 @@ struct RapidApp: App {
         let temporaryChatController = TemporaryChatController(
             server: manager,
             sampling: samplingConfig,
-            makeTools: { documents, pages in
+            makeTools: { documents, pages, network in
                 CompositeToolRegistry(
                     builtin: BuiltinToolRegistry(
                         browseApproval: browseApprovalStore,
                         webSearch: webSearchConfig,
                         documentCache: documents,
-                        browseCache: pages
+                        browseCache: pages,
+                        networkSession: network
                     ),
                     mcp: mcpRegistry
                 )

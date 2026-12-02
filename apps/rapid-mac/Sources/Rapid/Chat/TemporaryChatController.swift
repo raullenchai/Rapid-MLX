@@ -11,7 +11,7 @@ final class TemporaryChatController {
     private let server: ServerManager?
     private let sampling: SamplingConfig?
     private let storageRoot: URL
-    private let makeTools: (DocumentContentCache, BrowseContentCache) -> any ToolRegistry
+    private let makeTools: (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry
 
     private(set) var session: TemporaryChatSession?
     var isConfirmingExit = false
@@ -21,7 +21,7 @@ final class TemporaryChatController {
         server: ServerManager?,
         sampling: SamplingConfig?,
         storageRoot: URL = TemporaryChatStorage.root(),
-        makeTools: @escaping (DocumentContentCache, BrowseContentCache) -> any ToolRegistry
+        makeTools: @escaping (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry
     ) {
         self.server = server
         self.sampling = sampling

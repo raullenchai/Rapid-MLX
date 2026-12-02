@@ -472,7 +472,7 @@ enum DevSnapshot {
                     .environment(settingsRouter)
                     .environment(CommandPaletteRequestCoordinator())
                     .environment(TemporaryChatController(
-                        server: server, sampling: sampling, makeTools: { _, _ in EmptyToolRegistry() }
+                        server: server, sampling: sampling, makeTools: { _, _, _ in EmptyToolRegistry() }
                     ))
                     .environment(installTracker)
                     // ``FailedReplaceBanner`` (rendered by ContentView when a

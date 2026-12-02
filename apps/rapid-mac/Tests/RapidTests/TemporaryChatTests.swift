@@ -18,7 +18,7 @@ struct TemporaryChatTests {
         storageRoot: URL = TemporaryChatStorage.root(),
         id: UUID = UUID(),
         protocolClass: AnyClass = TemporaryChatCaptureProtocol.self,
-        makeTools: @escaping (DocumentContentCache, BrowseContentCache) -> any ToolRegistry = { _, _ in
+        makeTools: @escaping (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry = { _, _, _ in
             EmptyToolRegistry()
         }
     ) -> TemporaryChatSession {
@@ -164,7 +164,7 @@ struct TemporaryChatTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var seenDocuments: DocumentContentCache?
         var seenPages: BrowseContentCache?
-        let session = makeSession(storageRoot: root) { documents, pages in
+        let session = makeSession(storageRoot: root) { documents, pages, _ in
             seenDocuments = documents
             seenPages = pages
             return BuiltinToolRegistry(documentCache: documents, browseCache: pages)
@@ -187,6 +187,51 @@ struct TemporaryChatTests {
             id: "2", name: "read_document", arguments: #"{"document_id":"\#(id.uuidString)"}"#
         ))
         #expect(shared.isError)
+    }
+
+    @Test("Search in a temporary chat runs on its own ephemeral session, not the shared one")
+    func temporaryRegistryAvoidsTheSharedSession() async throws {
+        let root = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let probe = NetworkSessionProbe()
+        let session = makeSession(storageRoot: root) { documents, pages, network in
+            BuiltinToolRegistry(
+                webSearchRunner: { _, _, _ in
+                    probe.seen = ToolNetworkSession.current
+                    return ToolCallResult(toolCallID: "", content: "ok", isError: false)
+                },
+                documentCache: documents,
+                browseCache: pages,
+                networkSession: network
+            )
+        }
+        defer { session.close() }
+
+        let configuration = session.networkSession.configuration
+        #expect(session.networkSession !== URLSession.shared)
+        #expect(configuration.urlCache !== URLCache.shared)
+        #expect(configuration.httpCookieStorage !== HTTPCookieStorage.shared)
+
+        _ = await session.chat.tools.run(ToolCall(
+            id: "1", name: "web_search", arguments: #"{"query":"private query"}"#
+        ))
+        #expect(probe.seen === session.networkSession)
+    }
+
+    @Test("Weather fetches through the registry's session")
+    func weatherUsesTheRegistrySession() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ToolRequestRecorder.self]
+        ToolRequestRecorder.reset()
+        let network = URLSession(configuration: configuration)
+        defer { network.invalidateAndCancel() }
+
+        let result = await BuiltinToolRegistry(networkSession: network).run(ToolCall(
+            id: "1", name: "weather", arguments: #"{"location":"Lisbon"}"#
+        ))
+
+        #expect(result.isError)
+        #expect(ToolRequestRecorder.hosts.contains { $0.hasSuffix("open-meteo.com") })
     }
 
     // MARK: - Lifecycle
@@ -303,7 +348,7 @@ struct TemporaryChatTests {
     private func makeController(root: URL) -> TemporaryChatController {
         TemporaryChatController(
             server: nil, sampling: nil, storageRoot: root,
-            makeTools: { _, _ in EmptyToolRegistry() }
+            makeTools: { _, _, _ in EmptyToolRegistry() }
         )
     }
 
@@ -518,6 +563,7 @@ struct TemporaryChatTests {
         #expect(app.contains("funcapplicationShouldTerminate("))
         #expect(app.contains("TemporaryChatController.askBeforeQuitting()"))
         #expect(app.contains("temporaryChat.closeForTermination()"))
+        #expect(app.contains("browseCache:pages,networkSession:network"))
         let tray = try strippedSource("Sources/Rapid/UI/MenuBarController.swift")
         #expect(tray.contains("temporaryChat.leave{chat?.newConversation()}"))
         #expect(!tray.contains("AppDelegate.shared.chat?.newConversation()"))
@@ -554,6 +600,33 @@ struct TemporaryChatTests {
         #expect(FileManager.default.fileExists(atPath: store.path))
         #expect(chat.conversations.count == 1)
     }
+}
+
+private final class NetworkSessionProbe: @unchecked Sendable {
+    var seen: URLSession?
+}
+
+/// Records the host of every request and fails it, so nothing leaves the test.
+private final class ToolRequestRecorder: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var recorded: [String] = []
+
+    static var hosts: [String] { lock.withLock { recorded } }
+    static func reset() { lock.withLock { recorded = [] } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.withLock { Self.recorded.append(request.url?.host ?? "") }
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private final class TemporaryChatCaptureProtocol: URLProtocol, @unchecked Sendable {
