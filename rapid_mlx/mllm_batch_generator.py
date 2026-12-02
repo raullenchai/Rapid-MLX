@@ -1777,8 +1777,10 @@ class MLLMBatchGenerator:
         prefix_len: int,
     ) -> None:
         """Store a stable-boundary snapshot for the next conversation turn."""
-        # The exact store can write through or spill during admission. Keep
-        # opted-out snapshots out of that store, including later shutdown saves.
+        # The exact store can write through or spill during admission, so it
+        # has no RAM-only mode. Opted-out multimodal requests therefore skip
+        # it entirely: they give up exact-snapshot reuse (documented in
+        # docs/reference/configuration.md) rather than risk a disk write.
         if not request.cache_persist:
             return
         cache = getattr(self, "_prefix_cache", None)
