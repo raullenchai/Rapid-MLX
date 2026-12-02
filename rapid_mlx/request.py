@@ -133,6 +133,9 @@ class SamplingParams:
     # Internal: token-routed streams retain immediate stop-prefix emission.
     stop_holdback: bool = True
 
+    # Retain RAM reuse, but exclude request-derived entries from disk writes.
+    cache_persist: bool = True
+
     def __post_init__(self):
         if self.stop is None:
             self.stop = []

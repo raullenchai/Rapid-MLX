@@ -619,6 +619,7 @@ def responses_to_openai(
         # model author's curated defaults.
         temperature=request.temperature,
         top_p=request.top_p,
+        cache_persist=request.cache_persist,
         # r6-A R6-H8: forward ``top_k`` so the Responses lane honours the
         # request-time sampling override. The schema-layer
         # ``_validate_nonnegative_int`` cap already 400'd pathological

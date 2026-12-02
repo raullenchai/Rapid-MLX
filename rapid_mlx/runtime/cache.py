@@ -288,7 +288,19 @@ def _save_radix_index_after_cache(engine, cache_dir: str) -> None:
     if radix is None:
         return
     try:
-        radix.save(os.path.join(cache_dir, "radix.index"))
+        with cache._lock:
+            if any(not entry.cache_persist for entry in cache._entries.values()):
+                from .radix_index import RadixPrefixIndex
+
+                radix = RadixPrefixIndex()
+                radix.rebuild_from_keys(
+                    [
+                        key
+                        for key, entry in cache._entries.items()
+                        if entry.cache_persist
+                    ]
+                )
+            radix.save(os.path.join(cache_dir, "radix.index"))
     except Exception as e:  # pragma: no cover — defensive
         logger.warning(f"[radix] save failed: {e}", exc_info=True)
 

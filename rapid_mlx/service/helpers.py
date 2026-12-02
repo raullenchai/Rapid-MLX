@@ -2478,6 +2478,8 @@ def build_extended_sampling_kwargs(request) -> dict:
         value = resolver(getattr(request, name, None))
         if value is not None:
             kwargs[name] = value
+    if getattr(request, "cache_persist", True) is False:
+        kwargs["cache_persist"] = False
     # SillyTavern's ``repetition_penalty_range`` (request-only, no cascade).
     window = getattr(request, "repetition_penalty_range", None)
     if isinstance(window, int) and not isinstance(window, bool):

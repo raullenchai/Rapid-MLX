@@ -169,6 +169,7 @@ _HARMONY_NO_THINKING_SUFFIX_TOKENS = (
 # processors as an ordered list. A route or engine refactor must therefore
 # update one contract instead of four independent generate/stream branches.
 _LANE_PARITY_SAMPLING_KEYS = (
+    "cache_persist",
     "repetition_penalty",
     "repetition_context_size",
     "presence_penalty",

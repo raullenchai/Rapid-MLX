@@ -34,7 +34,7 @@ import stat
 import struct
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .hybrid_state_checkpoints import (
@@ -1481,6 +1481,7 @@ class _CacheEntry:
     tokens: tuple[int, ...]
     cache: list[Any]
     memory_bytes: int
+    cache_persist: bool = field(default=True, kw_only=True)
     # #1103: True when any layer is a non-trimmable recurrent-state cache
     # (hybrid GatedDeltaNet / Mamba MoE). Computed once at creation so the
     # hybrid-bound eviction scan doesn't re-inspect layers per store.
@@ -1537,6 +1538,7 @@ class _CacheEntry:
         *,
         message_boundary: bool = False,
         message_boundary_sequence: int = 0,
+        cache_persist: bool = True,
     ) -> _CacheEntry:
         """Create a cache entry with memory estimation.
 
@@ -1551,6 +1553,7 @@ class _CacheEntry:
             tokens=tuple(tokens),
             cache=cache,
             memory_bytes=memory,
+            cache_persist=cache_persist,
             non_trimmable=_cache_has_non_trimmable(cache),
             message_boundary=message_boundary,
             message_boundary_sequence=message_boundary_sequence,
@@ -2812,6 +2815,7 @@ class MemoryAwarePrefixCache:
         evict_prefixes: bool = True,
         *,
         message_boundary: bool = False,
+        cache_persist: bool = True,
     ) -> bool:
         """
         Store KV cache for future reuse.
@@ -2828,6 +2832,8 @@ class MemoryAwarePrefixCache:
                 when storing prompt+output entries to preserve prompt-only
                 entries created by prompt_cache_save (those are the entries
                 that future requests will actually match).
+            cache_persist: False keeps this entry in RAM only. A later
+                duplicate store cannot re-enable persistence for that entry.
             message_boundary: Mark an exact conversational boundary. These
                 entries are preferred by deadline-limited disk persistence
                 because non-trimmable hybrid caches can only resume them at
@@ -2880,6 +2886,7 @@ class MemoryAwarePrefixCache:
         # Holds the lock briefly so the bump is consistent with concurrent fetch.
         with self._lock:
             if tokens_key in self._entries:
+                self._entries[tokens_key].cache_persist &= cache_persist
                 if message_boundary:
                     self._message_boundary_sequence += 1
                     existing = self._entries[tokens_key]
@@ -2912,7 +2919,12 @@ class MemoryAwarePrefixCache:
             )
 
         # Create entry and estimate memory (pure compute, no shared state).
-        entry = _CacheEntry.create(tokens, cache, message_boundary=message_boundary)
+        entry = _CacheEntry.create(
+            tokens,
+            cache,
+            message_boundary=message_boundary,
+            cache_persist=cache_persist,
+        )
 
         # Check if single entry exceeds limit
         if entry.memory_bytes > self._max_memory:
@@ -2927,6 +2939,7 @@ class MemoryAwarePrefixCache:
             # the same key while we were trimming/compressing outside the
             # lock. Just bump LRU and bail.
             if tokens_key in self._entries:
+                self._entries[tokens_key].cache_persist &= cache_persist
                 if message_boundary:
                     self._message_boundary_sequence += 1
                     existing = self._entries[tokens_key]
@@ -3310,7 +3323,7 @@ class MemoryAwarePrefixCache:
         cache_dir: str,
         should_abort=None,
     ) -> bool:
-        """Save all cache entries to disk using mlx_lm's safetensors format.
+        """Save disk-eligible cache entries using mlx_lm's safetensors format.
 
         The snapshot is committed via a directory-rename to make it
         all-or-nothing: writes go to ``<cache_dir>.new/``, then a
@@ -3376,9 +3389,9 @@ class MemoryAwarePrefixCache:
         # ``return False`` AFTER this point means we had entries but couldn't
         # commit them → "failed"; we default to that and flip to "committed"
         # only on the successful final return.
-        if not self._entries:
+        if not any(entry.cache_persist for entry in self._entries.values()):
             self._last_save_outcome = "empty"
-            logger.info("[cache_persist] nothing to save (0 entries)")
+            logger.info("[cache_persist] nothing to save (0 disk-eligible entries)")
             return False
 
         self._last_save_outcome = "failed"
@@ -3529,7 +3542,9 @@ class MemoryAwarePrefixCache:
         # docstring contract — auto-detect and adapt instead of
         # raising TypeError. Codex PR #667 round 3 BLOCKING-2.
         check_abort = _adapt_should_abort(should_abort)
-        entries_to_save = list(self._entries.items())
+        entries_to_save = [
+            (key, entry) for key, entry in self._entries.items() if entry.cache_persist
+        ]
         lru_rank = {tokens_key: rank for rank, tokens_key in enumerate(self._entries)}
         saved_lru_rank: dict[int, int] = {}
         if check_abort is not None:
