@@ -58,17 +58,11 @@ func cappedData(
     }
 }
 
-/// The session tool HTTP calls go through. A temporary chat's registry binds
-/// its own ephemeral one so queries never reach the shared on-disk cache.
-enum ToolNetworkSession {
-    @TaskLocal static var current: URLSession = .shared
-}
-
 private func streamCappedData(
     for request: URLRequest,
     byteCap: Int
 ) async throws -> (Data, URLResponse) {
-    let (stream, response) = try await ToolNetworkSession.current.bytes(for: request)
+    let (stream, response) = try await URLSession.shared.bytes(for: request)
     var data = Data()
     data.reserveCapacity(min(byteCap, 64 * 1024))
     for try await byte in stream {
