@@ -17,6 +17,7 @@ struct TemporaryChatTests {
     private func makeSession(
         storageRoot: URL = TemporaryChatStorage.root(),
         id: UUID = UUID(),
+        sampling: SamplingConfig? = nil,
         protocolClass: AnyClass = TemporaryChatCaptureProtocol.self,
         makeTools: @escaping (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry = { _, _, _ in
             EmptyToolRegistry()
@@ -29,7 +30,7 @@ struct TemporaryChatTests {
             id: id,
             storageRoot: storageRoot,
             server: nil,
-            sampling: nil,
+            sampling: sampling,
             client: ChatStreamClient(
                 baseURL: URL(string: "fake://temporary-chat")!,
                 session: URLSession(configuration: config)
@@ -306,6 +307,33 @@ struct TemporaryChatTests {
         #expect(system.hasPrefix(ChatViewModel.baseAssistantInstruction + "\n\n[CURRENT DATE]"))
         #expect(!system.contains("[GLOBAL USER INSTRUCTIONS]"))
         #expect(!system.contains("[CONVERSATION INSTRUCTIONS"))
+    }
+
+    @Test("Temporary chat requests disable disk prefix caching", arguments: [false, true])
+    func temporaryRequestsDisableDiskCache(withSampling: Bool) async throws {
+        let root = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "rapid-temp-cache-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = makeSession(
+            storageRoot: root,
+            sampling: withSampling ? SamplingConfig(defaults: defaults) : nil
+        )
+        defer { session.close() }
+
+        session.chat.send("Hello", alias: "test-model")
+        try await waitForTurn(session.chat)
+        let body = try #require(TemporaryChatCaptureProtocol.lastRequestBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["cache_persist"] as? Bool == false)
+
+        TemporaryChatCaptureProtocol.reset()
+        session.chat.regenerateLast(alias: "test-model")
+        try await waitForTurn(session.chat)
+        let retryBody = try #require(TemporaryChatCaptureProtocol.lastRequestBody)
+        let retryJSON = try #require(JSONSerialization.jsonObject(with: retryBody) as? [String: Any])
+        #expect(retryJSON["cache_persist"] as? Bool == false)
     }
 
     @Test("The ephemeral instructions config never touches preferences")
@@ -596,6 +624,9 @@ struct TemporaryChatTests {
         try await waitForTurn(chat)
         ConversationStore.flush()
 
+        let body = try #require(TemporaryChatCaptureProtocol.lastRequestBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["cache_persist"] == nil)
         #expect(chat.memoryStore === memory)
         #expect(FileManager.default.fileExists(atPath: store.path))
         #expect(chat.conversations.count == 1)

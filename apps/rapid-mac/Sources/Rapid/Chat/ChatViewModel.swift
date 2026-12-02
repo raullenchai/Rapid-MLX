@@ -365,6 +365,7 @@ final class ChatViewModel {
     /// transcripts never read or overwrite the user's conversation history.
     /// Production keeps the default enabled.
     private let persistsConversations: Bool
+    private let persistsPrefixCache: Bool
     private let conversationStoreURL: URL?
     private var drafts = ConversationDrafts()
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
@@ -471,7 +472,8 @@ final class ChatViewModel {
         onProductValueDelivered: @escaping @MainActor (ProductValueKind) -> Void = { _ in },
         onImageReplyDelivered: @escaping @MainActor () -> Void = {},
         documentCache: DocumentContentCache = .shared,
-        generatesTitles: Bool = true
+        generatesTitles: Bool = true,
+        persistsPrefixCache: Bool = true
     ) {
         self.client = client
         self.chatBackendConfig = chatBackendConfig ?? ChatBackendConfig()
@@ -485,6 +487,7 @@ final class ChatViewModel {
         self.memoryStore = memoryStore
         self.server = server
         self.persistsConversations = persistsConversations
+        self.persistsPrefixCache = persistsPrefixCache
         self.conversationStoreURL = conversationStoreURL
         self.onProductValueDelivered = onProductValueDelivered
         self.onImageReplyDelivered = onImageReplyDelivered
@@ -3131,7 +3134,8 @@ final class ChatViewModel {
                         resolved.repetitionPenaltyIsImplicitDefault,
                     tools: definitions.isEmpty ? nil : definitions,
                     enableThinking: resolved.enableThinking,
-                    supportsImageInput: wireSupportsImageInput
+                    supportsImageInput: wireSupportsImageInput,
+                    cachePersist: persistsPrefixCache ? nil : false
                 )
             } else {
                 request = ChatStreamClient.Request(
@@ -3140,7 +3144,8 @@ final class ChatViewModel {
                     maxTokens: isEarlyEmptyRetryRound ? 2048 : 4096,
                     tools: definitions.isEmpty ? nil : definitions,
                     enableThinking: false,
-                    supportsImageInput: wireSupportsImageInput
+                    supportsImageInput: wireSupportsImageInput,
+                    cachePersist: persistsPrefixCache ? nil : false
                 )
             }
             // Classify the delivered value from the authoritative wire
