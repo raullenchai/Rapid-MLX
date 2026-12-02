@@ -11469,7 +11469,13 @@ class Scheduler:
                             break
                 if stop_match is not None:
                     stop_str, idx = stop_match
-                    finish_reason = "stop"
+                    # A length limit already reported by the generator
+                    # sticks; the stop string is still trimmed from the text.
+                    length_wins = (
+                        finish_reason == "length" and not terminal_scoped_check
+                    )
+                    if not length_wins:
+                        finish_reason = "stop"
                     # H-03: pin WHICH user-supplied stop fired so
                     # the Anthropic adapter can surface
                     # ``stop_reason="stop_sequence"`` +
@@ -11477,7 +11483,8 @@ class Scheduler:
                     # OpenAI's ``finish_reason="stop"`` bucket
                     # already lumps EOS and stop-string together so
                     # the OpenAI surface ignores this field.
-                    output.matched_stop = stop_str
+                    if not length_wins:
+                        output.matched_stop = stop_str
                     trimmed_total = decoded_so_far[:idx]
                     request.output_text = trimmed_total
                     stop_trimmed = True

@@ -80,8 +80,11 @@ def test_stop_split_never_leaks_prefix(run, scope, split, decoder, finish):
     )
     assert outputs[0].new_text == prefix
     assert outputs[1].new_text == ""
-    assert outputs[1].matched_stop == "Question:"
-    assert outputs[1].finish_reason == "stop"
+    # A generator-reported length limit sticks without a reasoning scope
+    # (existing contract); the completed stop is still never streamed.
+    length_wins = finish == "length" and scope is None
+    assert outputs[1].matched_stop == (None if length_wins else "Question:")
+    assert outputs[1].finish_reason == ("length" if length_wins else "stop")
     assert outputs[1].output_text == "".join(o.new_text for o in outputs) == prefix
 
 
