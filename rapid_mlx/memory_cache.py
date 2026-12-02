@@ -4035,7 +4035,14 @@ class MemoryAwarePrefixCache:
         committed_entries = [entries_to_save[e["index"]] for e in index["entries"]]
         self._lock.acquire()
         try:
-            if any(not entry.cache_persist for _, entry in committed_entries):
+            # Also check the live entry: a key evicted and re-stored as
+            # RAM-only during serialization holds a new entry object.
+            # A key that was merely evicted stays committable.
+            if any(
+                not entry.cache_persist
+                or not getattr(self._entries.get(key), "cache_persist", True)
+                for key, entry in committed_entries
+            ):
                 shutil.rmtree(new_dir, ignore_errors=True)
                 logger.warning(
                     "[cache_persist] entry became RAM-only before commit; aborting save"

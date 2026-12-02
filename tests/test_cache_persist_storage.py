@@ -110,6 +110,29 @@ def test_snapshot_aborts_if_entry_becomes_private(tmp_path, monkeypatch, caplog,
         assert "aborting" in caplog.text
 
 
+@pytest.mark.parametrize("restore_persist", [False, True])
+def test_commit_checks_entry_reinserted_during_save(
+    tmp_path, monkeypatch, restore_persist
+):
+    from rapid_mlx import memory_cache
+
+    cache = fresh_cache()
+    tokens = [101, 102, 103]
+    assert cache.store(tokens, make_kvcache(3))
+    original = memory_cache._fsync_dir
+
+    def evict_and_restore(*args):
+        # Same key, new entry object: the snapshotted object stays persistable.
+        assert cache.remove(tokens)
+        assert cache.store(tokens, make_kvcache(3), cache_persist=restore_persist)
+        return original(*args)
+
+    monkeypatch.setattr(memory_cache, "_fsync_dir", evict_and_restore)
+    path = tmp_path / "cache"
+    assert cache.save_to_disk(str(path)) is restore_persist
+    assert path.exists() is restore_persist
+
+
 @pytest.mark.parametrize("late_persist", [False, True])
 def test_radix_uses_committed_keys_after_live_store(
     tmp_path, monkeypatch, late_persist
