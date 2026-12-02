@@ -384,6 +384,7 @@ def anthropic_to_openai(
         # Anthropic-compat clients of the model author's curated defaults.
         temperature=request.temperature,
         top_p=request.top_p,
+        cache_persist=request.cache_persist,
         top_k=request.top_k,
         stream=request.stream,
         stop=request.stop_sequences,

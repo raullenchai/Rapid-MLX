@@ -29,6 +29,15 @@ support text-only inputs. Requests containing image, video, or audio content
 parts return HTTP 400 before admission because media token counting is not yet
 supported in these modes.
 
+Chat, Completions, Responses, and Anthropic Messages accept the top-level
+`cache_persist` boolean extension (default `true`; SDK clients can use
+`extra_body={"cache_persist": False}`). Set it to `false` to prevent this
+request from populating on-disk prefix/KV caches, including checkpoints,
+exports, and later spills. Text cache entries may still be reused in RAM;
+multimodal exact snapshots are skipped. This does not delete existing disk
+entries. `/v1/cache/prefill` also accepts the field; `false` overrides
+`persist` and needs no `allow_disk_cache` consent.
+
 ## Speculative decoding options
 
 Speculative modes depend on the model and its matching draft checkpoint. Check the alias profile with `rapid-mlx info <alias>` and the current `--speculative-*` options with `rapid-mlx serve --help` before enabling one.

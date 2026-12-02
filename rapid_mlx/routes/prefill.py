@@ -52,6 +52,7 @@ class PrefillRequest(BaseModel):
     draft_key: str | None = Field(default=None, min_length=1, max_length=64)
     revision: int | None = Field(default=None, ge=0)
     persist: bool = False
+    cache_persist: bool = True
     enable_thinking: bool | None = None
     allow_disk_cache: bool = False
 
@@ -143,6 +144,7 @@ async def _warm(engine, body: PrefillRequest) -> dict:
     stream = engine.stream_chat(
         messages=messages,
         tools=tools,
+        cache_persist=body.cache_persist,
         max_tokens=1,
         temperature=0,
         enable_thinking=thinking,
@@ -181,7 +183,7 @@ async def _warm(engine, body: PrefillRequest) -> dict:
         "cached_tokens": getattr(last, "cached_tokens", 0),
         "cache_saved": False,
     }
-    if body.persist and not disk_caches.disabled():
+    if body.persist and body.cache_persist and not disk_caches.disabled():
         checkpoint_task = asyncio.create_task(
             asyncio.to_thread(save_prefix_cache_to_disk, 30)
         )
@@ -217,7 +219,7 @@ async def prefill(body: PrefillRequest, request: Request):
     cfg = get_config()
     if not cfg.ready or cfg.draining or cfg.engine is None:
         raise HTTPException(status_code=503, detail="Model is not ready")
-    if not disk_caches.disabled() and not body.allow_disk_cache:
+    if body.cache_persist and not disk_caches.disabled() and not body.allow_disk_cache:
         raise HTTPException(
             status_code=409,
             detail="Warm KV may be saved by the configured disk cache; set allow_disk_cache=true or disable disk caches",

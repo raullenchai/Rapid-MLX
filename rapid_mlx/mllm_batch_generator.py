@@ -531,6 +531,7 @@ class MLLMBatchRequest:
     within the batch generator.
     """
 
+    cache_persist: bool = field(default=True, kw_only=True)
     uid: int  # Unique identifier within the batch generator
     request_id: str  # External request ID
     prompt: str | list[int]  # Text prompt or an exact pre-tokenized workload
@@ -1776,6 +1777,12 @@ class MLLMBatchGenerator:
         prefix_len: int,
     ) -> None:
         """Store a stable-boundary snapshot for the next conversation turn."""
+        # The exact store can write through or spill during admission, so it
+        # has no RAM-only mode. Opted-out multimodal requests therefore skip
+        # it entirely: they give up exact-snapshot reuse (documented in
+        # docs/reference/configuration.md) rather than risk a disk write.
+        if not request.cache_persist:
+            return
         cache = getattr(self, "_prefix_cache", None)
         if (
             cache is None

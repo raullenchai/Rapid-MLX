@@ -265,6 +265,15 @@ def _common_prefix_len(a: list[int], b: list[int]) -> int:
     return low
 
 
+def _cache_persist_kwargs(request: Request) -> dict[str, Any]:
+    """Keep existing store defaults unless the request opts out."""
+    return (
+        {}
+        if getattr(request.sampling_params, "cache_persist", True)
+        else {"cache_persist": False}
+    )
+
+
 def _skip_prefix_cache(request: Request) -> bool:
     scoring = getattr(
         getattr(request, "sampling_params", None), "prompt_logprobs", None
@@ -5814,7 +5823,10 @@ class Scheduler:
             # that future requests with the same prefix but different
             # suffix get a prefix cache hit (critical for agentic multi-turn).
             stored = self.memory_aware_cache.store(
-                prompt_tokens, extracted_cache, evict_prefixes=False
+                prompt_tokens,
+                extracted_cache,
+                evict_prefixes=False,
+                **_cache_persist_kwargs(request),
             )
             _dt = _time.monotonic() - _t0
             if stored:
@@ -6338,6 +6350,7 @@ class Scheduler:
                     reconstructed,
                     evict_prefixes=False,
                     message_boundary=True,
+                    **_cache_persist_kwargs(request),
                 )
             except Exception as exc:
                 logger.debug(
@@ -9831,6 +9844,7 @@ class Scheduler:
                     list((request.prompt_token_ids or [])[:position]),
                     reconstructed,
                     evict_prefixes=False,
+                    **_cache_persist_kwargs(request),
                 )
             except Exception as exc:
                 logger.debug("[shared_prefix_snapshot] store failed: %s", exc)
@@ -11785,6 +11799,8 @@ class Scheduler:
         Any failure is swallowed with a debug log; the caller wraps this
         whole method in a broad try/except as belt-and-suspenders.
         """
+        if not getattr(request.sampling_params, "cache_persist", True):
+            return
         if request.sampling_params.prompt_logprobs is not None:
             return
         interval = getattr(self.config, "kv_disk_checkpoint_interval", 0)
@@ -11871,6 +11887,7 @@ class Scheduler:
             kv_dtype=state.kv_dtype,
             requires_full_checkpoint=state.requires_full_checkpoint,
             model_name=state.model_name,
+            **_cache_persist_kwargs(request),
         )
         state.last_checkpoint_at = new_offset
         if _path is None:
@@ -11971,6 +11988,7 @@ class Scheduler:
                                 full_token_sequence,
                                 request._extracted_cache,
                                 evict_prefixes=False,
+                                **_cache_persist_kwargs(request),
                             )
                             self._touch_boundary_entry(request)
                             _store_dt = _time.monotonic() - _store_t0

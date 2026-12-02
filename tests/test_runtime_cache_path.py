@@ -15,12 +15,31 @@ import os
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from rapid_mlx.runtime.cache import (
     _cached_model_revision,
     _resolved_model_source,
     get_cache_dir,
     pin_prefix_cache_identity,
 )
+
+
+@pytest.mark.parametrize("has_committed_keys", [False, True])
+def test_radix_save_without_committed_keys_uses_live_index(
+    tmp_path, monkeypatch, has_committed_keys
+):
+    from rapid_mlx.runtime import cache as runtime_cache
+    from rapid_mlx.runtime.radix_index import RadixPrefixIndex
+
+    radix = RadixPrefixIndex()
+    radix.insert([1, 2, 3])
+    cache = SimpleNamespace(_radix_index=radix)
+    if has_committed_keys:
+        cache.committed_keys = lambda _: None
+    monkeypatch.setattr(runtime_cache, "_resolve_memory_aware_cache", lambda _: cache)
+    runtime_cache._save_radix_index_after_cache(object(), str(tmp_path))
+    assert json.loads((tmp_path / "radix.index").read_text())["keys"] == [[1, 2, 3]]
 
 
 def _patched_cfg(name: str, kv_cache_dtype: str = "bf16"):

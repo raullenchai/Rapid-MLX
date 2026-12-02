@@ -1040,3 +1040,45 @@ async def test_active_revision_remains_stale_if_watermark_expires(monkeypatch):
     assert stale.value.status_code == 409
     engine.release.set()
     await first
+
+
+@pytest.mark.asyncio
+async def test_prefill_cache_persist_false_overrides_save_and_disk_consent(monkeypatch):
+    engine = FakeEngine()
+    engine.release.set()
+    monkeypatch.setattr(
+        api,
+        "get_config",
+        lambda: SimpleNamespace(ready=True, draining=False, engine=engine),
+    )
+    monkeypatch.setattr(api.disk_caches, "disabled", lambda: False)
+    monkeypatch.setattr(
+        api,
+        "enforce_context_length_for_messages",
+        lambda *args, **kwargs: 100,
+    )
+    monkeypatch.setattr(
+        api,
+        "save_prefix_cache_to_disk",
+        lambda *_: pytest.fail("opted-out prefill triggered a disk save"),
+    )
+    body = api.PrefillRequest(
+        kind="draft",
+        messages=[{"role": "user", "content": "private draft"}],
+        draft_key="private",
+        revision=1,
+        cache_persist=False,
+    )
+    result = await api.prefill(body, ConnectedRequest())
+    assert result["cache_saved"] is False
+    assert engine.calls[-1]["cache_persist"] is False
+    # An explicit save request also yields to cache_persist=false.
+    body = api.PrefillRequest(
+        kind="prefix",
+        messages=[{"role": "system", "content": "private prefix"}],
+        persist=True,
+        cache_persist=False,
+    )
+    result = await api._warm(engine, body)
+    assert result["cache_saved"] is False
+    assert engine.calls[-1]["cache_persist"] is False
