@@ -83,7 +83,7 @@ def test_adapter_preserves_explicit_and_requires_real_head(monkeypatch):
     import mlx.core as mx
 
     probe = Mock(side_effect=AssertionError("no hardware probe"))
-    monkeypatch.setattr(mx, "device_info", probe, raising=False)
+    monkeypatch.setitem(vars(mx), "device_info", probe)
     monkeypatch.setenv(ENV, "4")
     assert resolve_max_depth(model(), 2, explicit=True) == 2
     assert resolve_max_depth(object(), 1, explicit=False) == 1
@@ -93,7 +93,7 @@ def test_adapter_preserves_explicit_and_requires_real_head(monkeypatch):
 def test_adapter_defaults_and_override(monkeypatch):
     import mlx.core as mx
 
-    monkeypatch.setattr(mx, "device_info", lambda: {}, raising=False)
+    monkeypatch.setitem(vars(mx), "device_info", lambda: {})
     monkeypatch.delenv(ENV, raising=False)
     assert resolve_max_depth(model(), 1, explicit=False) == 1
     assert resolve_max_depth(model(), 3, explicit=False) == 3
@@ -156,7 +156,7 @@ def test_installed_gate_resolves_before_checkpoint_limit(monkeypatch, caplog):
     from rapid_mlx import scheduler as module
     from rapid_mlx.spec_decode.mtp import draft_k_controller_v2 as controller
 
-    monkeypatch.setattr(mx, "device_info", lambda: {}, raising=False)
+    monkeypatch.setitem(vars(mx), "device_info", lambda: {})
     monkeypatch.setenv(ENV, "4")
 
     class BoundaryReachedError(Exception):
