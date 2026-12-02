@@ -44,9 +44,11 @@ private struct ArtifactPanelHost: ViewModifier {
                 .frame(width: isFullScreen ? max(transcriptWidth, 1) : nil)
                 .frame(width: isFullScreen ? 0 : nil, alignment: .leading)
                 .clipped()
+                // Zero opacity also hides the transcript from accessibility.
+                // accessibilityHidden(false) here would override descendants'
+                // hidden decorative images and duplicate the picker buttons.
                 .opacity(isFullScreen ? 0 : 1)
                 .allowsHitTesting(!isFullScreen)
-                .accessibilityHidden(isFullScreen)
             if model.isOpen {
                 if !isFullScreen {
                     ArtifactPanelResizeHandle(model: model, effectiveWidth: panelWidth)
