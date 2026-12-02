@@ -15,6 +15,10 @@ own key in Settings → Tools).
 * Chat history (conversations, messages, attachments, folders) — stored
   under `~/Library/Application Support/Rapid/conversations.json` and
   never transmitted off-device.
+* Synthesized speech (the audio and the text it was made from) — the
+  latest 50 are kept under `~/Library/Application Support/Rapid/AudioArtifacts/`
+  so the Artifacts library can play them back, and are never transmitted
+  off-device.
 * Temporary chats (the incognito button on the New Chat page) are not added to
   that history, do not read or update memory, and ignore custom instructions.
   Their attachments and fetched pages live in a per-chat folder under
