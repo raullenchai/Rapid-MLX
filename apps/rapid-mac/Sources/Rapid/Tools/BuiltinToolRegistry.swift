@@ -47,6 +47,12 @@ final class BuiltinToolRegistry: ToolRegistry {
     /// Injected at the service boundary so the state transition can be tested
     /// without a live provider. Production always uses ``WebSearchTool/run``.
     private let webSearchRunner: WebSearchRunner
+    /// Page and document stores the tools read and write. Shared by default;
+    /// a temporary chat passes window-private ones.
+    private let documentCache: DocumentContentCache
+    private let browseCache: BrowseContentCache
+    /// What ``web_search`` and ``weather`` fetch through; see ``ToolNetworkSession``.
+    private let networkSession: URLSession
     private struct RejectedKeyRecoveryTransition {
         let rejectedRevision: UInt64
         let keylessRevision: UInt64
@@ -67,11 +73,17 @@ final class BuiltinToolRegistry: ToolRegistry {
                 provider: provider,
                 apiKey: apiKey
             )
-        }
+        },
+        documentCache: DocumentContentCache = .shared,
+        browseCache: BrowseContentCache = .shared,
+        networkSession: URLSession = .shared
     ) {
         self.browseApproval = browseApproval
         self.webSearch = webSearch
         self.webSearchRunner = webSearchRunner
+        self.documentCache = documentCache
+        self.browseCache = browseCache
+        self.networkSession = networkSession
     }
 
     var definitions: [ToolDefinition] {
@@ -84,29 +96,8 @@ final class BuiltinToolRegistry: ToolRegistry {
     }
 
     func run(_ call: ToolCall) async -> ToolCallResult {
-        let result: ToolCallResult
-        switch call.function.name {
-        case "web_search":
-            result = await runWebSearchWithCredentialRecovery(call)
-        case "browse":
-            result = await BrowseTool.run(
-                arguments: call.function.arguments,
-                approval: browseApproval
-            )
-        case "weather":
-            result = await WeatherTool.run(arguments: call.function.arguments)
-        case "read_document":
-            result = await ReadDocumentTool.run(arguments: call.function.arguments)
-        default:
-            // The model invented a tool name we don't ship — return an
-            // error result so it gets a chance to recover instead of
-            // throwing and tearing the chat loop down.
-            result = ToolCallResult(
-                toolCallID: call.id,
-                content: "unknown tool '\(call.function.name)' — available: web_search, browse, weather, read_document",
-                isError: true,
-                executed: false
-            )
+        let result = await ToolNetworkSession.$current.withValue(networkSession) {
+            await dispatch(call)
         }
         // The individual tools don't know the toolCallID at run time, so
         // fill it in here. Classification is centralised at this boundary:
@@ -124,6 +115,36 @@ final class BuiltinToolRegistry: ToolRegistry {
             failureKind: failureKind,
             executed: result.executed
         )
+    }
+
+    private func dispatch(_ call: ToolCall) async -> ToolCallResult {
+        switch call.function.name {
+        case "web_search":
+            return await runWebSearchWithCredentialRecovery(call)
+        case "browse":
+            return await BrowseTool.run(
+                arguments: call.function.arguments,
+                approval: browseApproval,
+                cache: browseCache
+            )
+        case "weather":
+            return await WeatherTool.run(arguments: call.function.arguments)
+        case "read_document":
+            return await ReadDocumentTool.run(
+                arguments: call.function.arguments,
+                cache: documentCache
+            )
+        default:
+            // The model invented a tool name we don't ship — return an
+            // error result so it gets a chance to recover instead of
+            // throwing and tearing the chat loop down.
+            return ToolCallResult(
+                toolCallID: call.id,
+                content: "unknown tool '\(call.function.name)' — available: web_search, browse, weather, read_document",
+                isError: true,
+                executed: false
+            )
+        }
     }
 
     /// Execute one web-search call, with one narrowly-scoped configuration
