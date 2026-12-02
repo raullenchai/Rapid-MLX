@@ -1559,10 +1559,7 @@ struct ContentView: View {
                     : []
             )
             .overlay(alignment: .topTrailing) {
-                if temporaryChat.isActive || chat.messages.isEmpty {
-                    TemporaryChatToggle(isOn: temporaryChat.isActive) { temporaryChat.toggle() }
-                        .padding(RapidTheme.Space.md)
-                }
+                TemporaryChatToggleOverlay(chat: chat, controller: temporaryChat)
             }
         case .missing:
             missingOverlay
