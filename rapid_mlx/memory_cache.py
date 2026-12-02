@@ -4038,7 +4038,7 @@ class MemoryAwarePrefixCache:
             return False
         # Serialize the final privacy check with duplicate stores through the
         # swap (including recovery), without locking any entry writes.
-        committed_entries = [entries_to_save[e["index"]] for e in index["entries"]]
+        committed_entries = [entries_to_save[e["index"]] for e in verified]
         self._lock.acquire()
         try:
             # Also check the live entry: a key evicted and re-stored as

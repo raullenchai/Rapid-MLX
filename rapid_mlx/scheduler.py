@@ -265,7 +265,7 @@ def _common_prefix_len(a: list[int], b: list[int]) -> int:
     return low
 
 
-def _cache_persist_kwargs(request: Request) -> dict[str, bool]:
+def _cache_persist_kwargs(request: Request) -> dict[str, Any]:
     """Keep existing store defaults unless the request opts out."""
     return (
         {}
