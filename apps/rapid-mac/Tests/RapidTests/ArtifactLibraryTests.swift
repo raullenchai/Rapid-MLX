@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Rapid
 
@@ -258,6 +259,56 @@ struct ArtifactLibraryTests {
 @MainActor
 @Suite("Artifact panel behaviour")
 struct ArtifactPanelBehaviourTests {
+
+    @Test("The host preserves hidden decorations and hides only the full-screen transcript")
+    func transcriptAccessibility() async throws {
+        let model = ArtifactPanelModel()
+        let stage = GoldenStage(
+            VStack {
+                Image(systemName: "star").accessibilityHidden(true)
+                Text("Transcript").accessibilityIdentifier("Artifact.Test.Transcript")
+                Menu { Button("Model choice") {} } label: {
+                    HStack {
+                        Image(systemName: "circle").accessibilityHidden(true)
+                        Text("Model")
+                        Image(systemName: "chevron.down").accessibilityHidden(true)
+                    }
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .accessibilityIdentifier("ModelPickerBar.ModelMenu")
+            }
+            .artifactPanel(model: model, messages: [])
+        )
+        func expectVisibleTranscript() {
+            let tree = stage.tree()
+            #expect(tree.contains { $0.id == "Artifact.Test.Transcript" })
+            #expect(tree.filter { $0.id == "ModelPickerBar.ModelMenu" }.count == 1)
+            #expect(!tree.contains { $0.role == "AXImage" })
+        }
+
+        try await stage.waitForIdentifier("Artifact.Test.Transcript")
+        expectVisibleTranscript()
+
+        // Keep the panel empty so this exercises the host without a web view.
+        model.open(ArtifactItem(id: "x", kind: .html, source: "<html></html>"))
+        model.messagesDidChange([])
+        try await stage.waitForIdentifier("Artifact.Panel.Resize")
+        expectVisibleTranscript()
+
+        try stage.press("Artifact.Panel.FullScreen")
+        try await stage.waitForIdentifierGone("Artifact.Test.Transcript")
+        #expect(!stage.identifiers().contains("ModelPickerBar.ModelMenu"))
+        #expect(stage.identifiers().contains("Artifact.Panel.Close"))
+
+        try stage.press("Artifact.Panel.FullScreen")
+        try await stage.waitForIdentifier("Artifact.Test.Transcript")
+        expectVisibleTranscript()
+        try stage.press("Artifact.Panel.Close")
+        try await stage.waitForIdentifierGone("Artifact.Panel")
+        expectVisibleTranscript()
+    }
 
     @Test("The panel opens in the side position and toggles full screen")
     func fullScreen() {
