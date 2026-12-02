@@ -288,6 +288,14 @@ def _save_radix_index_after_cache(engine, cache_dir: str) -> None:
     if radix is None:
         return
     try:
+        saved_keys = getattr(cache, "_last_saved_keys", None)
+        if saved_keys is not None:
+            from .radix_index import RadixPrefixIndex
+
+            radix = RadixPrefixIndex()
+            radix.rebuild_from_keys(list(saved_keys))
+            radix.save(os.path.join(cache_dir, "radix.index"))
+            return
         # Snapshot eligible keys under the lock; rebuild and write without it
         # so live prefix-cache fetches and stores are not blocked by file I/O.
         with cache._lock:

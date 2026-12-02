@@ -77,6 +77,62 @@ def test_mixed_snapshot_and_radix_exclude_private_tokens(tmp_path, monkeypatch):
     assert private in cache  # Filtering never mutates the live store/index.
 
 
+@pytest.mark.parametrize("stage", ["after_snapshot", "before_commit"])
+def test_snapshot_aborts_if_entry_becomes_private(tmp_path, monkeypatch, caplog, stage):
+    from rapid_mlx import memory_cache
+
+    cache = fresh_cache()
+    tokens = [101, 102, 103]
+    assert cache.store(tokens, make_kvcache(3))
+    hook = (
+        "_resolve_persist_min_free_disk_bytes"
+        if stage == "after_snapshot"
+        else "_fsync_dir"
+    )
+    original = getattr(memory_cache, hook)
+
+    def flip_private(*args):
+        # Exercise the duplicate-store path, including its lock, during save.
+        assert cache.store(tokens, make_kvcache(3), cache_persist=False)
+        return original(*args)
+
+    monkeypatch.setattr(memory_cache, hook, flip_private)
+    path = tmp_path / "cache"
+    assert not cache.save_to_disk(str(path))
+    assert cache._last_save_outcome == "failed"
+    assert cache._last_saved_keys is None
+    assert not path.exists()
+    assert not (tmp_path / "cache.new").exists()
+    assert not list(tmp_path.rglob("*.safetensors"))
+    assert not list(tmp_path.rglob("*tokens.bin"))
+    if stage == "before_commit":
+        assert "cache_persist" in caplog.text
+        assert "aborting" in caplog.text
+
+
+@pytest.mark.parametrize("late_persist", [False, True])
+def test_radix_uses_committed_keys_after_live_store(
+    tmp_path, monkeypatch, late_persist
+):
+    cache = fresh_cache()
+    cache._radix_index = RadixPrefixIndex()
+    saved, skipped, late = [101, 102, 103], [201, 202, 203], [301, 302, 303]
+    assert cache.store(saved, make_kvcache(3))
+    assert cache.store(skipped, make_kvcache(3))
+    path = tmp_path / "cache"
+    admissions = iter([False, True])
+    assert cache.save_to_disk(str(path), should_abort=lambda _: next(admissions))
+    assert cache.store(late, make_kvcache(3), cache_persist=late_persist)
+    monkeypatch.setattr(runtime_cache, "_resolve_memory_aware_cache", lambda _: cache)
+    runtime_cache._save_radix_index_after_cache(object(), str(path))
+    assert json.loads((path / "radix.index").read_text())["keys"] == [saved]
+    assert cache._last_saved_keys == frozenset({tuple(saved)})
+    restored = fresh_cache()
+    assert restored.load_from_disk(str(path)) == 1
+    assert set(restored._entries) == set(cache._last_saved_keys)
+    assert skipped in cache and late in cache
+
+
 def test_scheduler_checkpoint_opt_out_writes_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(dkc, "get_default_root", lambda: str(tmp_path))
     sched = _make_scheduler()

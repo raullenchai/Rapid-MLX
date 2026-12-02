@@ -2327,6 +2327,7 @@ class MemoryAwarePrefixCache:
         #   _last_load_bytes: the exact KV byte total this load installed
         #     (0 on an aborted replace / empty load), computed under _lock.
         self._last_save_outcome: str = "empty"
+        self._last_saved_keys: frozenset[tuple[int, ...]] | None = None
         self._last_load_bytes: int = 0
 
         # Guards _entries / _sorted_keys mutations against concurrent
@@ -3389,7 +3390,15 @@ class MemoryAwarePrefixCache:
         # ``return False`` AFTER this point means we had entries but couldn't
         # commit them → "failed"; we default to that and flip to "committed"
         # only on the successful final return.
-        if not any(entry.cache_persist for entry in self._entries.values()):
+        self._last_saved_keys = None
+        with self._lock:
+            entries_to_save = [
+                (key, entry)
+                for key, entry in self._entries.items()
+                if entry.cache_persist
+            ]
+            lru_rank = {key: rank for rank, key in enumerate(self._entries)}
+        if not entries_to_save:
             self._last_save_outcome = "empty"
             logger.info("[cache_persist] nothing to save (0 disk-eligible entries)")
             return False
@@ -3542,10 +3551,6 @@ class MemoryAwarePrefixCache:
         # docstring contract — auto-detect and adapt instead of
         # raising TypeError. Codex PR #667 round 3 BLOCKING-2.
         check_abort = _adapt_should_abort(should_abort)
-        entries_to_save = [
-            (key, entry) for key, entry in self._entries.items() if entry.cache_persist
-        ]
-        lru_rank = {tokens_key: rank for rank, tokens_key in enumerate(self._entries)}
         saved_lru_rank: dict[int, int] = {}
         if check_abort is not None:
             # For non-trimmable hybrid caches, a longer completion tail cannot
@@ -3662,6 +3667,8 @@ class MemoryAwarePrefixCache:
                             f"({free_bytes / _BYTES_PER_MB:.0f}MB free)"
                         )
                         continue
+                if not entry.cache_persist:
+                    continue
                 _save_prompt_cache_compat(
                     entry_path,
                     persist_cache,
@@ -4023,7 +4030,17 @@ class MemoryAwarePrefixCache:
         except OSError as exc:
             logger.warning("[cache_persist] cannot protect snapshot files: %s", exc)
             return False
+        # Serialize the final privacy check with duplicate stores through the
+        # swap (including recovery), without locking any entry writes.
+        committed_entries = [entries_to_save[e["index"]] for e in index["entries"]]
+        self._lock.acquire()
         try:
+            if any(not entry.cache_persist for _, entry in committed_entries):
+                shutil.rmtree(new_dir, ignore_errors=True)
+                logger.warning(
+                    "[cache_persist] entry became RAM-only before commit; aborting save"
+                )
+                return False
             if os.path.exists(cache_dir):
                 os.rename(cache_dir, old_dir)
             os.rename(new_dir, cache_dir)
@@ -4066,6 +4083,10 @@ class MemoryAwarePrefixCache:
                     "[cache_persist] kept existing cache_dir, dropped "
                     "stale .new from failed rename"
                 )
+        finally:
+            if rename_committed:
+                self._last_saved_keys = frozenset(key for key, _ in committed_entries)
+            self._lock.release()
 
         # Drop the now-redundant .old — but ONLY if the new snapshot
         # made it into cache_dir. Codex round-1 BLOCKING: pre-fix this
