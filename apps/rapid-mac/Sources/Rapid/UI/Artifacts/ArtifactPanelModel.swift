@@ -163,14 +163,19 @@ final class ArtifactPanelModel {
     }
 }
 
-/// Cheap enough to compute on every chat view update: it never reads message
-/// text, only its length.
+/// Cheap on every chat view update: an unchanged message's text shares
+/// storage with the previous fingerprint, so comparing it reads no bytes.
 struct ArtifactMessageFingerprint: Equatable {
     let id: UUID
     let status: ChatMessage.Status
-    let length: Int
+    let content: String
 
     static func of(_ messages: [ChatMessage]) -> [ArtifactMessageFingerprint] {
-        messages.map { .init(id: $0.id, status: $0.status, length: $0.content.utf8.count) }
+        messages.map { .init(id: $0.id, status: $0.status, content: $0.content) }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.status == rhs.status
+            && lhs.content.utf8.count == rhs.content.utf8.count && lhs.content == rhs.content
     }
 }

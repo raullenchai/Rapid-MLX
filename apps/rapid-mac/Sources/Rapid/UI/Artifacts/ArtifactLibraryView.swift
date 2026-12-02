@@ -65,6 +65,12 @@ struct ArtifactLibraryView: View {
         }
         .background(RapidTheme.surfaceCanvas)
         .task(id: refreshKey) { await library.refresh(conversations: conversations) }
+        .onChange(of: library.items) { _, _ in
+            guard let shown = opened else { return }
+            let current = library.current(shown)
+            if current != shown { opened = current }
+            if current == nil { selection = nil }
+        }
         .accessibilityIdentifier("Artifact.Library")
     }
 

@@ -398,14 +398,17 @@ struct ArtifactPanelModelTests {
         #expect(model.panelWidth == ArtifactPanelModel.widthRange.upperBound)
     }
 
-    @Test("Fingerprints change with status and length, not with identity of the array")
+    @Test("Fingerprints change with status and content, not with identity of the array")
     func fingerprint() {
         var m = message(.assistant, "abc")
         let before = ArtifactMessageFingerprint.of([m])
         #expect(before == ArtifactMessageFingerprint.of([m]))
         m.content = "abcd"
         #expect(before != ArtifactMessageFingerprint.of([m]))
-        m.content = "abc"
+        m.content = "xyz"
+        #expect(before != ArtifactMessageFingerprint.of([m]), "same length, different text")
+        m.content = "ab" + "c"
+        #expect(before == ArtifactMessageFingerprint.of([m]), "same text in new storage")
         m.status = .streaming
         #expect(before != ArtifactMessageFingerprint.of([m]))
     }

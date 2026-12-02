@@ -154,6 +154,11 @@ final class ArtifactLibrary {
     func audioURL(for entry: AudioArtifactStore.Entry) -> URL { audioStore.fileURL(for: entry) }
     func imageURL(for id: UUID) -> URL { imageStore.imageURL(id) }
 
+    /// The listed version of `item`; nil once its source is gone.
+    func current(_ item: ArtifactLibraryItem) -> ArtifactLibraryItem? {
+        items.first { $0.id == item.id }
+    }
+
     // MARK: Chats
 
     private func chatItems(in conversations: [ChatConversation]) async -> [ArtifactLibraryItem] {

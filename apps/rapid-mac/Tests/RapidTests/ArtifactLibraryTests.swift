@@ -220,6 +220,21 @@ struct ArtifactLibraryTests {
         #expect(library.items.isEmpty)
     }
 
+    @Test("An opened item is no longer current once its chat is deleted")
+    func deletedChatClosesItem() async throws {
+        let (library, _, _, dirs) = makeLibrary()
+        defer { dirs.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let kept = chat("Kept", content: "```mermaid\ngraph TD\n  A --> B\n```", at: 1)
+        let doomed = chat("Doomed", content: "```html\n\(page)\n```", at: 2)
+        await library.refresh(conversations: [kept, doomed])
+        let opened = try #require(library.items.first { $0.kind == .page })
+        #expect(library.current(opened) == opened)
+
+        await library.refresh(conversations: [kept])
+        #expect(library.current(opened) == nil)
+        #expect(library.items.count == 1)
+    }
+
     @Test("The image store lists metadata without reading pixels or writing")
     func imageMetadata() async throws {
         let root = directory("meta-images")
@@ -322,6 +337,13 @@ struct ArtifactNavigationWiringTests {
         let content = try source("UI/ContentView.swift")
         #expect(content.contains("case .artifacts:"))
         #expect(content.contains("ArtifactLibraryView("))
+    }
+
+    @Test("The library page drops an opened item that a refresh no longer lists")
+    func openedItemFollowsRefresh() throws {
+        let view = try source("UI/Artifacts/ArtifactLibraryView.swift")
+        #expect(view.contains(".onChange(of: library.items)"))
+        #expect(view.contains("library.current(shown)"))
     }
 
     @Test("The side panel is only reachable from an inline Open button")
