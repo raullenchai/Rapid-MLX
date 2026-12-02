@@ -49,6 +49,7 @@ from ..prompt_token_reuse import (
 )
 from ..utils.chat_template import apply_chat_template as shared_apply_chat_template
 from .base import BaseEngine, GenerationOutput
+from .routed_stop_buffer import RoutedStopBuffer
 
 ADMISSION_ORPHAN_GRACE_SECONDS = 2.0
 TOOL_GRAMMAR_DRAIN_SECONDS = 5.0
@@ -5126,14 +5127,17 @@ class BatchedEngine(BaseEngine):
         self,
         outputs: AsyncIterator[GenerationOutput],
         router: OutputRouter | None,
+        *,
+        stop_buffer: RoutedStopBuffer | None = None,
     ) -> AsyncIterator[GenerationOutput]:
         """Attach semantic channels to streamed chat tokens when supported.
 
         This intentionally emits one GenerationOutput per routed token, even
         when an upstream flush contains multiple tokens, so downstream
         postprocessing sees clean channel boundaries. For the common
-        stream_interval=1 case, preserve the scheduler's incremental
-        detokenizer text instead of re-decoding the token in the router.
+        stream_interval=1 case without stops, preserve the scheduler's
+        incremental detokenizer text. Stop-enabled requests consistently use
+        router text, including deferred events and finalization.
         """
         if router is None:
             async for output in outputs:
@@ -5146,7 +5150,7 @@ class BatchedEngine(BaseEngine):
                 continue
 
             token_ids = output.tokens
-            if not token_ids:
+            if not token_ids and stop_buffer is None:
                 yield output
                 continue
 
@@ -5180,8 +5184,8 @@ class BatchedEngine(BaseEngine):
                     # router suppresses tokens during RouterState.TOOL_CALL and
                     # emits once on the end marker with event.text carrying the
                     # full decoded body. The single-token-flush optimization
-                    # (use output.new_text) is correct for one-token-in /
-                    # one-event-out channels (CONTENT, REASONING), but for
+                    # (use output.new_text) is retained without stops for
+                    # CONTENT/REASONING, but for
                     # TOOL_CALL it would override the accumulated body with
                     # just the end-marker token's text, dropping the body on
                     # the floor and breaking streaming tool calls for gemma4
@@ -5195,7 +5199,9 @@ class BatchedEngine(BaseEngine):
                         token_logprob = None
                     else:
                         event_text = (
-                            output.new_text if len(token_ids) == 1 else event.text
+                            output.new_text
+                            if len(token_ids) == 1 and stop_buffer is None
+                            else event.text
                         )
                         token_logprob = (
                             lps_per_step[tok_idx]
@@ -5218,16 +5224,23 @@ class BatchedEngine(BaseEngine):
                     "OutputRouter failed; falling back to legacy parsers: %s", e
                 )
                 router = None
+                if stop_buffer is not None:
+                    for held in stop_buffer.release():
+                        yield held
+                    stop_buffer = None
                 yield output
                 continue
 
             if not routed_outputs:
                 if output.finished:
                     finalized = self._finalize_output_router(router, output)
-                    yield finalized or self._routed_finish_sentinel(output)
-                continue
+                    routed_outputs.append(
+                        finalized or self._routed_finish_sentinel(output)
+                    )
+                else:
+                    continue
 
-            if output.finished:
+            elif output.finished:
                 finalized = self._finalize_output_router(router, output)
                 if finalized is None:
                     routed_outputs[-1] = replace(
@@ -5242,7 +5255,11 @@ class BatchedEngine(BaseEngine):
                     routed_outputs.append(finalized)
 
             for routed in routed_outputs:
-                yield routed
+                if stop_buffer is None:
+                    yield routed
+                else:
+                    for buffered in stop_buffer.feed(routed):
+                        yield buffered
 
     async def stream_chat(
         self,
@@ -5483,7 +5500,14 @@ class BatchedEngine(BaseEngine):
         # route publishes the public request id with its first SSE frame; if a
         # forced prefix were yielded first, an immediate cancel could race the
         # scheduler registration and return 404 for a live request.
-        routed_stream = self._stream_with_output_router(stream, router)
+        stop_options = {}
+        if router is not None and any(kwargs.get("stop") or ()):
+            stop_options["stop_buffer"] = RoutedStopBuffer(
+                kwargs["stop"],
+                harmony=router.map.format_tag == "harmony",
+                answer_scoped=kwargs.get("reasoning_stop_scope") is not None,
+            )
+        routed_stream = self._stream_with_output_router(stream, router, **stop_options)
 
         async def _first_engine_output() -> GenerationOutput | None:
             try:
