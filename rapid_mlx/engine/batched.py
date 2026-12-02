@@ -4060,6 +4060,7 @@ class BatchedEngine(BaseEngine):
                 top_p=top_p,
                 stop=stop or [],
                 prompt_logprobs=kwargs.pop("_prompt_logprobs", None),
+                stop_holdback=kwargs.pop("_stop_holdback", True),
                 **_sp_kwargs,
             )
 
@@ -5466,6 +5467,8 @@ class BatchedEngine(BaseEngine):
         kwargs["_clean_prompt_active"] = (
             context is not None and context.initial_channel == "reasoning"
         )
+        if router is not None:
+            kwargs["_stop_holdback"] = False
         stream = self.stream_generate(
             prompt=prompt,
             max_tokens=max_tokens,
