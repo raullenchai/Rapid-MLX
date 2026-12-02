@@ -11537,6 +11537,11 @@ class Scheduler:
                         if any(s.startswith(text[-size:]) for s in stop_params):
                             safe_upto -= size
                             break
+                # Character offsets follow the decoder's own contract:
+                # ``IncrementalDecoder.add_token`` already streams
+                # ``full_text[len(prev_text):]``, so the emitted surface is
+                # treated as append-only there too; this boundary adds no
+                # new assumption about revised prefixes.
                 emitted = request.stop_text_len or 0
                 output.new_text = text[emitted:safe_upto]
                 request.stop_text_len = safe_upto
