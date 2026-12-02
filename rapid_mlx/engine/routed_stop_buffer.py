@@ -18,21 +18,45 @@ class RoutedStopBuffer:
         self.answer_scoped = answer_scoped
         self.answer_started = False
         self.stopped = False
-        self.pending: GenerationOutput | None = None
+        self.matched_stop: str | None = None
+        self.pending: list[GenerationOutput] = []
+
+    @staticmethod
+    def _emit(
+        output: GenerationOutput, segments: list[GenerationOutput], text: str
+    ) -> GenerationOutput:
+        logprobs = []
+        for segment in segments:
+            if isinstance(segment.logprobs, list):
+                logprobs.extend(segment.logprobs)
+            elif segment.logprobs is not None:
+                logprobs.append(segment.logprobs)
+        return replace(
+            output,
+            new_text=text,
+            tokens=[token for segment in segments for token in segment.tokens],
+            logprobs=logprobs or None,
+        )
 
     def release(self) -> list[GenerationOutput]:
         """Drain the held suffix once, retaining its original channel."""
-        if self.pending is None:
+        if not self.pending:
             return []
-        pending, self.pending = self.pending, None
-        return [pending]
+        pending, self.pending = self.pending, []
+        return [self._emit(pending[-1], pending, "".join(s.new_text for s in pending))]
 
     def feed(self, output: GenerationOutput) -> list[GenerationOutput]:
         if self.stopped:
             return (
                 [
                     replace(
-                        output, new_text="", tokens=[], tool_calls=None, logprobs=None
+                        output,
+                        new_text="",
+                        tokens=[],
+                        tool_calls=None,
+                        logprobs=None,
+                        finish_reason="stop",
+                        matched_stop=self.matched_stop,
                     )
                 ]
                 if output.finished
@@ -42,9 +66,7 @@ class RoutedStopBuffer:
         emitted = []
         # Never join text across semantic boundaries or move a held suffix
         # past a tool payload. Only the current channel can have pending text.
-        if self.pending is not None and _lane(self.pending.channel) != _lane(
-            output.channel
-        ):
+        if self.pending and _lane(self.pending[0].channel) != _lane(output.channel):
             emitted.extend(self.release())
 
         # ``None`` is unrouted text after a router failure: it stays on the
@@ -61,30 +83,21 @@ class RoutedStopBuffer:
             emitted.append(output)
             return emitted
 
-        for pending in self.release():
-            logprobs = []
-            for item in (pending, output):
-                if isinstance(item.logprobs, list):
-                    logprobs.extend(item.logprobs)
-                elif item.logprobs is not None:
-                    logprobs.append(item.logprobs)
+        segments = self.pending + [output]
+        self.pending = []
+        # An empty terminal sentinel carries no channel of its own.
+        if output.channel is None and not output.new_text:
+            output = replace(output, channel=segments[0].channel)
+        text = "".join(segment.new_text for segment in segments)
+        matches = [(text.find(stop), stop) for stop in self.stops if stop in text]
+        if matches:
+            safe, self.matched_stop = min(matches, key=lambda match: match[0])
+            self.stopped = True
             output = replace(
                 output,
-                # An empty terminal sentinel carries no channel of its own.
-                channel=(
-                    pending.channel
-                    if output.channel is None and not output.new_text
-                    else output.channel
-                ),
-                new_text=pending.new_text + output.new_text,
-                tokens=pending.tokens + output.tokens,
-                logprobs=logprobs or None,
+                finish_reason="stop" if output.finished else output.finish_reason,
+                matched_stop=self.matched_stop,
             )
-        text = output.new_text
-        matches = [text.find(stop) for stop in self.stops if stop in text]
-        if matches:
-            safe = min(matches)
-            self.stopped = True
         else:
             held = max(
                 (
@@ -96,23 +109,23 @@ class RoutedStopBuffer:
                 default=0,
             )
             safe = len(text) if output.finished else len(text) - held
-            if safe < len(text):
-                self.pending = replace(
-                    output,
-                    new_text=text[safe:],
-                    # A token can straddle the visible/held text boundary.
-                    # Emit its metadata once, with its first visible text.
-                    tokens=[] if safe else output.tokens,
-                    logprobs=None if safe else output.logprobs,
-                    finished=False,
-                    finish_reason=None,
+        visible = []
+        offset = 0
+        for segment in segments:
+            end = offset + len(segment.new_text)
+            if end <= safe:
+                visible.append(segment)
+            elif not self.stopped:
+                # A segment's metadata follows its last visible character.
+                # Retain it with held text, or discard it if a stop cuts it.
+                self.pending.append(
+                    replace(
+                        segment,
+                        new_text=segment.new_text[max(0, safe - offset) :],
+                        finished=False,
+                        finish_reason=None,
+                    )
                 )
-        emitted.append(
-            replace(
-                output,
-                new_text=text[:safe],
-                tokens=output.tokens if safe else [],
-                logprobs=output.logprobs if safe else None,
-            )
-        )
+            offset = end
+        emitted.append(self._emit(output, visible, text[:safe]))
         return emitted

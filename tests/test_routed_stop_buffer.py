@@ -27,6 +27,7 @@ def stream():
         harmony=False,
         scheduler_text=None,
         fail_at=None,
+        matched_stop=None,
     ):
         class Router:
             map = SimpleNamespace(format_tag="harmony" if harmony else "gemma4")
@@ -86,7 +87,9 @@ def stream():
         ]
         assert sum(o.finished for o in outputs) == 1
         assert outputs[-1].finished
-        assert outputs[-1].finish_reason == finish
+        assert outputs[-1].finish_reason == ("stop" if matched_stop else finish)
+        if matched_stop is not None:
+            assert outputs[-1].matched_stop == matched_stop
         assert outputs[-1].completion_tokens == len(events)
         assert outputs[-1].timing_metrics == {"decode_s": 1}
         assert all(o.cached_tokens == 7 for o in outputs)
@@ -114,7 +117,9 @@ async def test_split_stop_and_everything_after_it_are_hidden(
     events = [event("answer ")] + [None] * (interval - 1)
     events += [event("Question:"[:split])] + [None] * (interval - 1)
     events += [event("Question:"[split:] + " tail"), event("later")]
-    outputs = await stream(events, interval=interval, finish=finish)
+    outputs = await stream(
+        events, interval=interval, finish=finish, matched_stop="Question:"
+    )
     assert "".join(o.new_text for o in outputs) == "answer "
 
 
@@ -374,10 +379,62 @@ def test_metadata_for_visible_text_is_neither_lost_nor_duplicated():
     buffer = RoutedStopBuffer(["Question:"], harmony=False, answer_scoped=False)
     first_lp, last_lp = object(), object()
     outputs = buffer.feed(chunk("answer Ques", 1, logprobs=[first_lp]))
+    assert outputs[0].new_text == "answer "
+    assert outputs[0].tokens == []
+    assert outputs[0].logprobs is None
     outputs += buffer.feed(chunk("t!", 2, finished=True, logprobs=[last_lp]))
     assert "".join(o.new_text for o in outputs) == "answer Quest!"
     assert [t for o in outputs for t in o.tokens] == [1, 2]
     assert [p for o in outputs for p in (o.logprobs or [])] == [first_lp, last_lp]
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("terminal_at_stop", [False, True])
+def test_stop_after_visible_text_discards_straddling_segment_metadata(
+    held, terminal_at_stop
+):
+    buffer = RoutedStopBuffer(["Question:"], harmony=False, answer_scoped=False)
+    visible_lp = object()
+    outputs = buffer.feed(chunk("visible ", 0, logprobs=[visible_lp]))
+    outputs += buffer.feed(
+        chunk(
+            "answer Ques" if held else "answer Question: tail",
+            1,
+            finished=terminal_at_stop and not held,
+            logprobs=[object()],
+        )
+    )
+    if held:
+        outputs += buffer.feed(
+            chunk("tion: tail", 2, finished=terminal_at_stop, logprobs=[object()])
+        )
+    if not terminal_at_stop:
+        outputs += buffer.feed(chunk("later", 3, finished=True, logprobs=[object()]))
+    assert "".join(o.new_text for o in outputs) == "visible answer "
+    assert [t for o in outputs for t in o.tokens] == [0]
+    assert [p for o in outputs for p in (o.logprobs or [])] == [visible_lp]
+    assert outputs[-1].finished
+    assert outputs[-1].finish_reason == "stop"
+    assert outputs[-1].matched_stop == "Question:"
+    assert buffer.release() == []
+
+
+def test_released_segment_metadata_precedes_new_held_suffix():
+    buffer = RoutedStopBuffer(["Question:"], harmony=False, answer_scoped=False)
+    first_lp, next_lp, last_lp = object(), object(), object()
+    outputs = buffer.feed(chunk("answer Ques", 0, logprobs=[first_lp]))
+    assert outputs[0].tokens == []
+    assert outputs[0].logprobs is None
+    released = buffer.feed(chunk("t! Ques", 1, logprobs=[next_lp]))
+    assert released[0].new_text == "Quest! "
+    assert released[0].tokens == [0]
+    assert released[0].logprobs == [first_lp]
+    final = buffer.feed(chunk("t!", 2, finished=True, logprobs=[last_lp]))
+    assert final[0].new_text == "Quest!"
+    assert final[0].tokens == [1, 2]
+    assert final[0].logprobs == [next_lp, last_lp]
+    assert final[0].finish_reason == "length"
+    assert final[0].matched_stop is None
 
 
 def test_stop_discards_hidden_metadata_but_keeps_visible_metadata():

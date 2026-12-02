@@ -5227,7 +5227,11 @@ class BatchedEngine(BaseEngine):
 
             if not routed_outputs:
                 if output.finished:
-                    finalized = self._finalize_output_router(router, output)
+                    finalized = (
+                        self._finalize_output_router(router, output)
+                        if router is not None
+                        else None
+                    )
                     routed_outputs.append(
                         finalized or self._routed_finish_sentinel(output)
                     )
