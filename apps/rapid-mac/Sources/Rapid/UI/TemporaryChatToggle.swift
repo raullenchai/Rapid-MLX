@@ -1,5 +1,19 @@
 import SwiftUI
 
+/// Keep transcript observation in this leaf: reading messages in ContentView's
+/// overlay builder would invalidate the whole window on every streamed update.
+struct TemporaryChatToggleOverlay: View {
+    let chat: ChatViewModel
+    let controller: TemporaryChatController
+
+    var body: some View {
+        if controller.isActive || chat.messages.isEmpty {
+            TemporaryChatToggle(isOn: controller.isActive) { controller.toggle() }
+                .padding(RapidTheme.Space.md)
+        }
+    }
+}
+
 /// The incognito control on the New Chat page. Pressing it again leaves
 /// temporary mode.
 struct TemporaryChatToggle: View {

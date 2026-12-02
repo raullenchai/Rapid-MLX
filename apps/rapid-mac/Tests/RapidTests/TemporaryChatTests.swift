@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import SwiftUI
 import Testing
 @testable import Rapid
 
@@ -567,6 +569,52 @@ struct TemporaryChatTests {
     }
 
     // MARK: - Exit paths
+
+    private final class ObservationFlag: @unchecked Sendable {
+        var changed = false
+    }
+
+    @Test("The temporary toggle observes transcript changes without subscribing its parent")
+    func toggleIsolatesTranscriptObservation() throws {
+        let root = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chat = ChatViewModel(persistsConversations: false)
+        let controller = makeController(root: root)
+        var reply = ChatMessage(role: .assistant, content: "First token")
+        chat.devSeedMessages([reply])
+        let parent = ObservationFlag()
+        withObservationTracking {
+            _ = Color.clear.overlay(alignment: .topTrailing) {
+                TemporaryChatToggleOverlay(chat: chat, controller: controller)
+            }
+        } onChange: {
+            parent.changed = true
+        }
+        for _ in 0..<25 {
+            reply.content += " next token"
+            chat.devSeedMessages([reply])
+        }
+        #expect(!parent.changed)
+
+        // The leaf still observes emptiness, so returning to New Chat reveals
+        // the toggle without making the window shell observe the transcript.
+        let leaf = ObservationFlag()
+        withObservationTracking {
+            _ = TemporaryChatToggleOverlay(chat: chat, controller: controller).body
+        } onChange: {
+            leaf.changed = true
+        }
+        chat.newConversation()
+        #expect(leaf.changed)
+        #expect(!parent.changed)
+    }
+
+    @Test("The window shell delegates temporary-toggle visibility to its leaf view")
+    func toggleVisibilityStaysOutOfWindowShell() throws {
+        let content = try strippedSource("Sources/Rapid/UI/ContentView.swift")
+        #expect(content.contains("TemporaryChatToggleOverlay(chat:chat,controller:temporaryChat)"))
+        #expect(!content.contains("chat.messages.isEmpty"))
+    }
 
     private func strippedSource(_ relativePath: String) throws -> String {
         let root = URL(fileURLWithPath: #filePath)
