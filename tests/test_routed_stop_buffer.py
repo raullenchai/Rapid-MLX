@@ -6,13 +6,15 @@ from types import SimpleNamespace
 import pytest
 
 from rapid_mlx.engine.base import GenerationOutput
-from rapid_mlx.engine.batched import BatchedEngine
+from rapid_mlx.engine.routed_stop_buffer import RoutedStopBuffer
 from rapid_mlx.output_router import Channel, RouterEvent
 from rapid_mlx.reasoning.think_stop import ReasoningStopScope
 
 
 @pytest.fixture
 def stream():
+    from rapid_mlx.engine.batched import BatchedEngine
+
     async def run(
         events,
         *,
@@ -24,11 +26,14 @@ def stream():
         scope=None,
         harmony=False,
         scheduler_text=None,
+        fail_at=None,
     ):
         class Router:
             map = SimpleNamespace(format_tag="harmony" if harmony else "gemma4")
 
             def feed(self, token_id):
+                if token_id == fail_at:
+                    raise ValueError("broken router")
                 return events[token_id]
 
             def finalize(self):
@@ -255,3 +260,133 @@ async def test_unscoped_reasoning_stops_and_harmony_later_reasoning_does_not(str
     assert visible(unscoped) == [("content", "answer ")]
     harmony = await stream(events, harmony=True)
     assert visible(harmony) == [("content", "answer "), ("reasoning", "Question:")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harmony", [False, True])
+@pytest.mark.parametrize("interval", [1, 2])
+@pytest.mark.parametrize(
+    "chunks,expected",
+    [
+        (["answer Ques", "tion: tail", "later"], "answer "),
+        (["answer Ques", "t! Ques", "tion: tail", "later"], "answer Quest! "),
+        (["answer Question:", "tail", "later"], "answer "),
+        (["answer ", "Ques", "tion: tail"], "answer "),
+        (["answer Ques", "t!", "done"], "answer Quest!done"),
+    ],
+)
+async def test_router_failure_keeps_enforcing_stops(
+    stream, harmony, interval, chunks, expected
+):
+    events = [event(chunks[0])] + [None] * (interval - 1)
+    events.extend(event(chunk) for chunk in chunks[1:])
+    outputs = await stream(events, harmony=harmony, interval=interval, fail_at=interval)
+    assert "".join(o.new_text for o in outputs) == expected
+    # Fallback text keeps its unrouted channel for the legacy parsers.
+    assert all(o.channel in ("content", None) for o in outputs)
+    if "tion:" in "".join(chunks):
+        assert outputs[-1].new_text == ""
+        assert outputs[-1].tokens == []
+        assert outputs[-1].logprobs is None
+        assert outputs[-1].tool_calls is None
+
+
+@pytest.mark.asyncio
+async def test_router_failure_without_stops_preserves_raw_fallback(stream):
+    outputs = await stream(
+        [event("first"), event("second"), event("third")],
+        stops=(),
+        fail_at=1,
+    )
+    assert visible(outputs) == [
+        ("content", "first"),
+        (None, "second"),
+        (None, "third"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harmony", [False, True])
+@pytest.mark.parametrize("stops", [("later", "STOP"), ("STOP", "STOP longer")])
+async def test_earliest_stop_wins_regardless_of_list_order(stream, harmony, stops):
+    outputs = await stream(
+        [event("answer STOP longer and later")], stops=stops, harmony=harmony
+    )
+    assert "".join(o.new_text for o in outputs) == "answer "
+
+
+def chunk(text, token, *, channel="content", finished=False, logprobs=None):
+    return GenerationOutput(
+        text="",
+        new_text=text,
+        tokens=[token],
+        logprobs=logprobs,
+        channel=channel,
+        finished=finished,
+        finish_reason="length" if finished else None,
+    )
+
+
+@pytest.mark.parametrize("release", ["mismatch", "finish", "channel", "explicit"])
+@pytest.mark.parametrize("lp_shape", ["scalar", "list", "none"])
+def test_held_metadata_follows_released_text_once(release, lp_shape):
+    buffer = RoutedStopBuffer(["Question:"], harmony=False, answer_scoped=False)
+    lps = [object(), object(), object(), object()]
+
+    def lp(i):
+        return (
+            None if lp_shape == "none" else [lps[i]] if lp_shape == "list" else lps[i]
+        )
+
+    outputs = []
+    for i, text in enumerate(["Q", "ue", "s"]):
+        outputs.extend(buffer.feed(chunk(text, i, logprobs=lp(i))))
+    assert all(
+        o.new_text == "" and o.tokens == [] and o.logprobs is None for o in outputs
+    )
+    if release == "explicit":
+        outputs.extend(buffer.release())
+        assert buffer.release() == []
+    else:
+        outputs.extend(
+            buffer.feed(
+                chunk(
+                    "t!" if release == "mismatch" else "",
+                    3,
+                    channel="tool_call" if release == "channel" else "content",
+                    finished=release == "finish",
+                    logprobs=lp(3),
+                )
+            )
+        )
+    content = [o for o in outputs if o.channel == "content" and o.new_text]
+    assert "".join(o.new_text for o in content) == (
+        "Quest!" if release == "mismatch" else "Ques"
+    )
+    expected_tokens = [0, 1, 2, 3] if release in ("mismatch", "finish") else [0, 1, 2]
+    assert [t for o in content for t in o.tokens] == expected_tokens
+    assert [p for o in content for p in (o.logprobs or [])] == (
+        [] if lp_shape == "none" else lps[: len(expected_tokens)]
+    )
+
+
+def test_metadata_for_visible_text_is_neither_lost_nor_duplicated():
+    buffer = RoutedStopBuffer(["Question:"], harmony=False, answer_scoped=False)
+    first_lp, last_lp = object(), object()
+    outputs = buffer.feed(chunk("answer Ques", 1, logprobs=[first_lp]))
+    outputs += buffer.feed(chunk("t!", 2, finished=True, logprobs=[last_lp]))
+    assert "".join(o.new_text for o in outputs) == "answer Quest!"
+    assert [t for o in outputs for t in o.tokens] == [1, 2]
+    assert [p for o in outputs for p in (o.logprobs or [])] == [first_lp, last_lp]
+
+
+def test_stop_discards_hidden_metadata_but_keeps_visible_metadata():
+    buffer = RoutedStopBuffer(["Question:"], harmony=False, answer_scoped=False)
+    visible_lp = object()
+    outputs = buffer.feed(chunk("answer ", 0, logprobs=[visible_lp]))
+    outputs += buffer.feed(chunk("Ques", 1, logprobs=[object()]))
+    outputs += buffer.feed(chunk("tion: tail", 2, logprobs=[object()]))
+    outputs += buffer.feed(chunk("later", 3, finished=True, logprobs=[object()]))
+    assert "".join(o.new_text for o in outputs) == "answer "
+    assert [t for o in outputs for t in o.tokens] == [0]
+    assert [p for o in outputs for p in (o.logprobs or [])] == [visible_lp]

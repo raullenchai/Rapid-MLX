@@ -5139,14 +5139,13 @@ class BatchedEngine(BaseEngine):
         incremental detokenizer text. Stop-enabled requests consistently use
         router text, including deferred events and finalization.
         """
-        if router is None:
-            async for output in outputs:
-                yield output
-            return
-
         async for output in outputs:
             if router is None:
-                yield output
+                if stop_buffer is None:
+                    yield output
+                else:
+                    for buffered in stop_buffer.feed(output):
+                        yield buffered
                 continue
 
             token_ids = output.tokens
@@ -5224,12 +5223,7 @@ class BatchedEngine(BaseEngine):
                     "OutputRouter failed; falling back to legacy parsers: %s", e
                 )
                 router = None
-                if stop_buffer is not None:
-                    for held in stop_buffer.release():
-                        yield held
-                    stop_buffer = None
-                yield output
-                continue
+                routed_outputs = [output]
 
             if not routed_outputs:
                 if output.finished:
@@ -5240,7 +5234,7 @@ class BatchedEngine(BaseEngine):
                 else:
                     continue
 
-            elif output.finished:
+            elif output.finished and router is not None:
                 finalized = self._finalize_output_router(router, output)
                 if finalized is None:
                     routed_outputs[-1] = replace(
