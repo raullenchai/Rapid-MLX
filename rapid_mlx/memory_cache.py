@@ -2327,7 +2327,9 @@ class MemoryAwarePrefixCache:
         #   _last_load_bytes: the exact KV byte total this load installed
         #     (0 on an aborted replace / empty load), computed under _lock.
         self._last_save_outcome: str = "empty"
-        self._last_saved_keys: frozenset[tuple[int, ...]] | None = None
+        # Keys committed to each snapshot directory (realpath), updated under
+        # _lock in the same critical section as that directory's rename.
+        self._committed_keys_by_dir: dict[str, frozenset[tuple[int, ...]]] = {}
         self._last_load_bytes: int = 0
 
         # Guards _entries / _sorted_keys mutations against concurrent
@@ -3319,6 +3321,11 @@ class MemoryAwarePrefixCache:
     # Disk persistence — survives server restarts
     # -----------------------------------------------------------------
 
+    def committed_keys(self, cache_dir: str) -> frozenset[tuple[int, ...]] | None:
+        """Keys in the snapshot this process last committed to ``cache_dir``."""
+        with self._lock:
+            return self._committed_keys_by_dir.get(os.path.realpath(cache_dir))
+
     def save_to_disk(
         self,
         cache_dir: str,
@@ -3390,7 +3397,6 @@ class MemoryAwarePrefixCache:
         # ``return False`` AFTER this point means we had entries but couldn't
         # commit them → "failed"; we default to that and flip to "committed"
         # only on the successful final return.
-        self._last_saved_keys = None
         with self._lock:
             entries_to_save = [
                 (key, entry)
@@ -4092,7 +4098,9 @@ class MemoryAwarePrefixCache:
                 )
         finally:
             if rename_committed:
-                self._last_saved_keys = frozenset(key for key, _ in committed_entries)
+                self._committed_keys_by_dir[os.path.realpath(cache_dir)] = frozenset(
+                    key for key, _ in committed_entries
+                )
             self._lock.release()
 
         # Drop the now-redundant .old — but ONLY if the new snapshot

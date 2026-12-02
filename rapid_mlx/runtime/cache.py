@@ -288,7 +288,8 @@ def _save_radix_index_after_cache(engine, cache_dir: str) -> None:
     if radix is None:
         return
     try:
-        saved_keys = getattr(cache, "_last_saved_keys", None)
+        committed_keys = getattr(cache, "committed_keys", None)
+        saved_keys = committed_keys(cache_dir) if committed_keys else None
         if saved_keys is not None:
             from .radix_index import RadixPrefixIndex
 

@@ -100,7 +100,7 @@ def test_snapshot_aborts_if_entry_becomes_private(tmp_path, monkeypatch, caplog,
     path = tmp_path / "cache"
     assert not cache.save_to_disk(str(path))
     assert cache._last_save_outcome == "failed"
-    assert cache._last_saved_keys is None
+    assert cache.committed_keys(str(path)) is None
     assert not path.exists()
     assert not (tmp_path / "cache.new").exists()
     assert not list(tmp_path.rglob("*.safetensors"))
@@ -149,10 +149,10 @@ def test_radix_uses_committed_keys_after_live_store(
     monkeypatch.setattr(runtime_cache, "_resolve_memory_aware_cache", lambda _: cache)
     runtime_cache._save_radix_index_after_cache(object(), str(path))
     assert json.loads((path / "radix.index").read_text())["keys"] == [saved]
-    assert cache._last_saved_keys == frozenset({tuple(saved)})
+    assert cache.committed_keys(str(path)) == frozenset({tuple(saved)})
     restored = fresh_cache()
     assert restored.load_from_disk(str(path)) == 1
-    assert set(restored._entries) == set(cache._last_saved_keys)
+    assert set(restored._entries) == set(cache.committed_keys(str(path)))
     assert skipped in cache and late in cache
 
 
