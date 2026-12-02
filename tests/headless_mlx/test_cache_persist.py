@@ -87,11 +87,9 @@ def test_mllm_scheduler_carries_policy_into_batch(value):
     assert captured[0].cache_persist is (value is not False)
 
 
-@pytest.mark.parametrize("value", [None, False, True])
-def test_text_disk_snapshot_with_stubbed_tensor_serializer(
-    tmp_path, monkeypatch, value
-):
-    """Exercise real snapshot/token/index IO; only tensor serialization is inert."""
+@pytest.fixture
+def snapshot_cache(monkeypatch):
+    """Real snapshot IO with inert tensors, shared by Linux race regressions."""
     import importlib
     import json
     import struct
@@ -100,9 +98,7 @@ def test_text_disk_snapshot_with_stubbed_tensor_serializer(
     tensor_cache = importlib.import_module("mlx_lm.models.cache")
 
     from rapid_mlx import memory_cache as mc
-    from rapid_mlx.runtime import cache as runtime_cache
     from rapid_mlx.runtime.radix_index import RadixPrefixIndex
-    from tests.test_agent_session_prefix_cache import _KVLayer
 
     if isinstance(tensor_cache, MagicMock):
         monkeypatch.setitem(
@@ -114,11 +110,25 @@ def test_text_disk_snapshot_with_stubbed_tensor_serializer(
         Path(path).write_bytes(struct.pack("<Q", len(header)) + header)
 
     monkeypatch.setattr(mc, "_save_prompt_cache_compat", save_tensors)
-    cache = mc.MemoryAwarePrefixCache(
+    return mc.MemoryAwarePrefixCache(
         object(),
         mc.MemoryCacheConfig(max_memory_mb=64, max_entries=2),
         radix_index=RadixPrefixIndex(),
     )
+
+
+@pytest.mark.parametrize("value", [None, False, True])
+def test_text_disk_snapshot_with_stubbed_tensor_serializer(
+    tmp_path, monkeypatch, value, snapshot_cache
+):
+    """Exercise real snapshot/token/index IO; only tensor serialization is inert."""
+    import json
+
+    from rapid_mlx import memory_cache as mc
+    from rapid_mlx.runtime import cache as runtime_cache
+    from tests.test_agent_session_prefix_cache import _KVLayer
+
+    cache = snapshot_cache
     private = [101, 102, 103]
     public = [201, 202, 203]
     kwargs = {} if value is None else {"cache_persist": value}
@@ -171,3 +181,112 @@ def test_scheduler_prompt_and_completion_keep_policy(monkeypatch, value):
     assert sched.memory_aware_cache._entries[completion].cache_persist is (
         value is not False
     )
+
+
+@pytest.mark.parametrize("first_persist", [False, True])
+def test_duplicate_during_unlocked_trim_keeps_opt_out(
+    monkeypatch, snapshot_cache, first_persist
+):
+    from rapid_mlx import memory_cache as mc
+    from tests.test_agent_session_prefix_cache import _KVLayer
+
+    tokens = [101, 102, 103]
+    original = mc._trim_to_offset
+
+    def concurrent_store(layers):
+        # Insert after the first lookup, before the locked duplicate recheck.
+        monkeypatch.setattr(mc, "_trim_to_offset", original)
+        assert snapshot_cache.store(tokens, [_KVLayer(64)], cache_persist=first_persist)
+        return original(layers)
+
+    monkeypatch.setattr(mc, "_trim_to_offset", concurrent_store)
+    assert snapshot_cache.store(tokens, [_KVLayer(64)], cache_persist=not first_persist)
+    assert len(snapshot_cache) == 1
+    assert not snapshot_cache._entries[tuple(tokens)].cache_persist
+
+
+@pytest.mark.parametrize(
+    "stage", ["private_from_start", "before_write", "before_commit", "reinserted"]
+)
+def test_private_snapshot_leaves_no_artifacts(
+    tmp_path, monkeypatch, snapshot_cache, stage, caplog
+):
+    from rapid_mlx import memory_cache as mc
+    from tests.test_agent_session_prefix_cache import _KVLayer
+
+    tokens = [101, 102, 103]
+    cache = snapshot_cache
+    assert cache.store(
+        tokens, [_KVLayer(64)], cache_persist=stage != "private_from_start"
+    )
+    if stage != "private_from_start":
+        hook = (
+            "_resolve_persist_min_free_disk_bytes"
+            if stage == "before_write"
+            else "_fsync_dir"
+        )
+        original = getattr(mc, hook)
+
+        def flip_private(*args):
+            if stage == "reinserted":
+                assert cache.remove(tokens)
+            assert cache.store(tokens, [_KVLayer(64)], cache_persist=False)
+            return original(*args)
+
+        monkeypatch.setattr(mc, hook, flip_private)
+    path = tmp_path / "snapshot"
+    assert not cache.save_to_disk(str(path))
+    assert cache._last_save_outcome == (
+        "empty" if stage == "private_from_start" else "failed"
+    )
+    assert cache.committed_keys(str(path)) is None
+    assert not path.exists()
+    assert not (tmp_path / "snapshot.new").exists()
+    assert not list(tmp_path.rglob("*.safetensors"))
+    assert not list(tmp_path.rglob("*tokens.bin"))
+    assert tokens in cache
+    if stage in ("before_commit", "reinserted"):
+        assert "entry became RAM-only before commit; aborting save" in caplog.text
+
+
+def test_checkpoint_opt_out_skips_extraction_and_disk(tmp_path, monkeypatch):
+    import importlib
+
+    from rapid_mlx.runtime import disk_kv_checkpoint as dkc
+    from rapid_mlx.scheduler import Scheduler
+    from tests.test_agent_session_prefix_cache import _KVLayer
+
+    extract = MagicMock(side_effect=AssertionError("must not extract private KV"))
+    sched = SimpleNamespace(_batch_generator=extract)
+    request = SimpleNamespace(sampling_params=SimpleNamespace(cache_persist=False))
+    Scheduler._maybe_disk_checkpoint(sched, request, SimpleNamespace())
+    extract.assert_not_called()
+    writer = MagicMock(side_effect=AssertionError("must not serialize private KV"))
+    monkeypatch.setattr(
+        importlib.import_module("mlx_lm.models.cache"), "save_prompt_cache", writer
+    )
+    assert (
+        dkc.write_checkpoint(
+            [_KVLayer(64)],
+            root=str(tmp_path),
+            req_hash="private",
+            token_offset=256,
+            cache_persist=False,
+        )
+        is None
+    )
+    writer.assert_not_called()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_mllm_opt_out_skips_exact_store():
+    from rapid_mlx.mllm_batch_generator import MLLMBatchGenerator, MLLMBatchRequest
+
+    store = MagicMock()
+    gen = SimpleNamespace(_prefix_cache=store, _prefix_cache_mode="exact")
+    request = MLLMBatchRequest(
+        uid=0, request_id="private", prompt="prompt", cache_persist=False
+    )
+    request.full_prompt_token_ids = [1, 2, 3]
+    MLLMBatchGenerator._store_exact_text_prefix(gen, request, [], prefix_len=3)
+    store.store_exact_cache.assert_not_called()

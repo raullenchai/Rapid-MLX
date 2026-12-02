@@ -297,17 +297,6 @@ def _save_radix_index_after_cache(engine, cache_dir: str) -> None:
             radix.rebuild_from_keys(list(saved_keys))
             radix.save(os.path.join(cache_dir, "radix.index"))
             return
-        # Snapshot eligible keys under the lock; rebuild and write without it
-        # so live prefix-cache fetches and stores are not blocked by file I/O.
-        with cache._lock:
-            entries = list(cache._entries.items())
-        if any(not entry.cache_persist for _, entry in entries):
-            from .radix_index import RadixPrefixIndex
-
-            radix = RadixPrefixIndex()
-            radix.rebuild_from_keys(
-                [key for key, entry in entries if entry.cache_persist]
-            )
         radix.save(os.path.join(cache_dir, "radix.index"))
     except Exception as e:  # pragma: no cover — defensive
         logger.warning(f"[radix] save failed: {e}", exc_info=True)
