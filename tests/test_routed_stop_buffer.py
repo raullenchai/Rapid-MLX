@@ -456,3 +456,10 @@ async def test_same_start_stops_report_the_shorter_match(stream, stops):
     assert "".join(o.new_text for o in outputs) == "answer "
     assert outputs[-1].finish_reason == "stop"
     assert outputs[-1].matched_stop == "STOP"
+
+
+def test_scalar_stop_is_one_string():
+    from rapid_mlx.engine.routed_stop_buffer import RoutedStopBuffer
+
+    buffer = RoutedStopBuffer("Question:", harmony=False, answer_scoped=False)
+    assert buffer.stops == ("Question:",)

@@ -12,7 +12,9 @@ def _lane(channel: str | None) -> str | None:
 
 
 class RoutedStopBuffer:
-    def __init__(self, stops: list[str], *, harmony: bool, answer_scoped: bool):
+    def __init__(self, stops: str | list[str], *, harmony: bool, answer_scoped: bool):
+        if isinstance(stops, str):
+            stops = [stops]
         self.stops = tuple(stop for stop in stops if stop)
         self.harmony = harmony
         self.answer_scoped = answer_scoped
