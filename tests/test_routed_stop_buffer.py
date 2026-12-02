@@ -447,3 +447,12 @@ def test_stop_discards_hidden_metadata_but_keeps_visible_metadata():
     assert "".join(o.new_text for o in outputs) == "answer "
     assert [t for o in outputs for t in o.tokens] == [0]
     assert [p for o in outputs for p in (o.logprobs or [])] == [visible_lp]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stops", [("STOP longer", "STOP"), ("STOP", "STOP longer")])
+async def test_same_start_stops_report_the_shorter_match(stream, stops):
+    outputs = await stream([event("answer STOP longer tail")], stops=stops)
+    assert "".join(o.new_text for o in outputs) == "answer "
+    assert outputs[-1].finish_reason == "stop"
+    assert outputs[-1].matched_stop == "STOP"

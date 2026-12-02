@@ -91,7 +91,10 @@ class RoutedStopBuffer:
         text = "".join(segment.new_text for segment in segments)
         matches = [(text.find(stop), stop) for stop in self.stops if stop in text]
         if matches:
-            safe, self.matched_stop = min(matches, key=lambda match: match[0])
+            # At the same start, the shorter stop completes first.
+            safe, self.matched_stop = min(
+                matches, key=lambda match: (match[0], len(match[1]))
+            )
             self.stopped = True
             output = replace(
                 output,
