@@ -145,6 +145,8 @@ struct ChatStreamClient {
         private static let glm53TensorFoldAlias = "glm5.3-flash-tensorfold"
         private static let desktopRepetitionPenaltyDefault = 1.1
 
+        /// Nil preserves engine defaults; false keeps prefix cache entries in memory only.
+        let cachePersist: Bool?
         let alias: String
         let messages: [Wire.Message]
         /// Local identity only; never encoded into the API request.
@@ -219,9 +221,11 @@ struct ChatStreamClient {
             tools: [ToolDefinition]? = nil,
             enableThinking: Bool = false,
             forcedTool: String? = nil,
-            supportsImageInput: Bool? = nil
+            supportsImageInput: Bool? = nil,
+            cachePersist: Bool? = nil
         ) {
             self.alias = alias
+            self.cachePersist = cachePersist
             let modelMessages = messages.filter { $0.wireVisibility == .model }
             var imageMessageIndex: Int?
             if supportsImageInput ?? ModelBrandStyle.supportsImageInput(forAlias: alias),
@@ -486,7 +490,8 @@ struct ChatStreamClient {
             // their Jinja chat template either way.
             chat_template_kwargs: request.enableThinking
                 ? nil
-                : .init(enable_thinking: false)
+                : .init(enable_thinking: false),
+            cache_persist: request.cachePersist
         )
         let encoder = JSONEncoder()
         // Deterministic key order, because this body is not just transport:
@@ -979,6 +984,7 @@ enum Wire {
         /// unknown variables. Encoded only when non-nil so the wire
         /// body stays clean when thinking is opt-in.
         let chat_template_kwargs: ChatTemplateKwargs?
+        var cache_persist: Bool? = nil
 
         struct StreamOptions: Encodable {
             let include_usage: Bool

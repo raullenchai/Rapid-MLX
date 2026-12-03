@@ -76,7 +76,8 @@ final class TemporaryChatSession {
             server: server,
             persistsConversations: false,
             documentCache: documents,
-            generatesTitles: false
+            generatesTitles: false,
+            persistsPrefixCache: false
         )
     }
 
