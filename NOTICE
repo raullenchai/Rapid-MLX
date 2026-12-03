@@ -175,6 +175,11 @@ Local-search PDF extraction uses the separately distributed pypdf package
 (https://github.com/py-pdf/pypdf), licensed under BSD-3-Clause. Its distribution
 includes the applicable copyright and license text; it is not vendored here.
 
+The `/v1/embeddings` response encoder uses the separately distributed orjson
+package (https://github.com/ijl/orjson), whose distribution carries MPL-2.0
+together with a choice of Apache-2.0 or MIT. It is a declared dependency installed
+from its own distribution, not vendored here.
+
 The optional TensorFold Qwen3.8-27B decoder uses the separately distributed
 z-lab/Qwen3.8-27B-DFlash2 weights. Its model card states Apache-2.0. Rapid-MLX
 does not distribute those weights.

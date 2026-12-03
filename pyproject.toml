@@ -84,6 +84,15 @@ dependencies = [
     "tokenizers>=0.19.0,<0.23",
     "huggingface-hub>=1.1.0,<2",
     "numpy>=1.24.0,<3",
+    # JSON encoder for /v1/embeddings: CPython's `json` needs ~39 ms to format a
+    # 256x768 float batch because it repr()s every value at float64 precision;
+    # orjson writes the same numbers in ~3 ms. Imported directly by
+    # `rapid_mlx/routes/embeddings.py`, which falls back to `json` when the
+    # package is missing so an exotic install degrades to the old behaviour.
+    # The floor is the recursion-depth advisory fix (GHSA-hx9q-6w63-j58v,
+    # PYSEC-2026-107): this route only serializes and never parses, but a lower
+    # floor leaves pip-audit red on every lockfile that resolves it.
+    "orjson>=3.11.6,<4",
     # Imported directly by the vendored LTX-2.5 runtime; also a transitive
     # dependency of mlx-lm, but the runtime contract is declared here.
     "safetensors>=0.4.0,<0.9",
