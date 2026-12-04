@@ -213,22 +213,40 @@ def test_qwen4_vendored_loader_passes_effective_quantization_overlay(
         )
 
 
-@pytest.mark.parametrize("alias", ["qwen4-35b", "qwen4-35b-a3b-4bit"])
+_QWEN4_ALIASES = {
+    # Default alias: the 4-bit text backbone plus the native MTP head.
+    "qwen4-35b": (
+        "rapid-mlx/Qwen4-35B-A3B-4bit-MTP",
+        "78bde02ce951cb2336663e10c2ab14ad0f5ee903",
+        True,
+    ),
+    "qwen4-35b-a3b-4bit": (
+        "mlx-community/Qwen4-35B-A3B-4bit-text",
+        "a273992c21ffb7ce7fdfd67c360a6497d5bb364f",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("alias", sorted(_QWEN4_ALIASES))
 def test_qwen4_alias_metadata(alias):
+    hf_path, revision, native_mtp = _QWEN4_ALIASES[alias]
     profile = detect_model_config(alias)
-    assert profile.hf_path == "mlx-community/Qwen4-35B-A3B-4bit-text"
+    assert profile.hf_path == hf_path
     aliases = json.loads(
         (Path(__file__).parents[1] / "rapid_mlx/aliases.json").read_text()
     )
-    assert aliases[alias]["revision"] == "a273992c21ffb7ce7fdfd67c360a6497d5bb364f"
+    assert aliases[alias]["revision"] == revision
     assert profile.tool_call_parser == "qwen3_coder_xml"
     assert profile.reasoning_parser == "qwen3"
     assert profile.is_moe and profile.is_hybrid and profile.is_hybrid_explicit
     assert profile.is_text_only and profile.experimental
     assert profile.min_memory_gb == 48
     assert not profile.supports_spec_decode
-    assert not profile.mtp_default_enabled
-    assert not profile.supports_native_mtp
+    assert profile.mtp_default_enabled is native_mtp
+    assert profile.supports_native_mtp is native_mtp
+    if native_mtp:
+        assert aliases[alias]["mtp_speculative_tokens"] == 1
 
 
 @pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_moe_text"])
