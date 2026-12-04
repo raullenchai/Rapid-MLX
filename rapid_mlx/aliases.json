@@ -558,6 +558,7 @@
     "supports_spec_decode": false,
     "mtp_default_enabled": false,
     "min_memory_gb": 48,
+    "enforce_min_memory": true,
     "total_params_b": 35,
     "active_params_b": 3,
     "experimental": true
@@ -575,6 +576,7 @@
     "supports_spec_decode": false,
     "mtp_default_enabled": false,
     "min_memory_gb": 48,
+    "enforce_min_memory": true,
     "total_params_b": 35,
     "active_params_b": 3,
     "experimental": true
