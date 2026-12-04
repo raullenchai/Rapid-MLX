@@ -90,6 +90,204 @@ def test_config_normalizes_checkpoint_full_attention_to_qsa():
     assert args.linear_num_value_heads // args.linear_num_key_heads == 3
 
 
+@pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_moe_text"])
+def test_qwen4_moe_config_normalizes_indexed_attention(model_type):
+    config = asdict(_args())
+    config["model_type"] = "qwen4_moe_text"
+    config["layer_types"] = ["linear_attention", "indexed_attention"]
+    params = {"model_type": model_type, "text_config": config}
+    model = Model(ModelArgs.from_dict(params))
+    assert model.layers[1].is_linear is False
+    assert model.language_model.args.layer_types == _args().layer_types
+    assert ModelArgs.from_dict({**config, "model_type": model_type}).text_config == {
+        **config,
+        "model_type": model_type,
+    }
+
+
+def test_qwen4_moe_remapping_on_production_loader_registration():
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from rapid_mlx.utils.tokenizer import _register_vendored_archs, _VENDORED_MODEL_TYPES
+_register_vendored_archs()
+from mlx_lm.utils import MODEL_REMAPPING, _get_classes
+import sys
+module = sys.modules['mlx_lm.models.qwen4_exp']
+for kind in ('qwen4_moe', 'qwen4_moe_text'):
+    assert MODEL_REMAPPING[kind] == 'qwen4_exp'
+    assert kind in _VENDORED_MODEL_TYPES
+    assert _get_classes({'model_type': kind}) == (module.Model, module.ModelArgs)
+""",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_qwen4_moe_sanitize_unstacked_experts_and_skip_non_text_weights():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_args())))
+    weights = {}
+    for expert in reversed(range(4)):
+        for projection in ("gate_proj", "up_proj", "down_proj"):
+            weights[
+                f"model.language_model.layers.0.mlp.experts.{expert}.{projection}.weight"
+            ] = mx.full((4, 8), expert)
+    for prefix in (
+        "model.visual.",
+        "model.vision_tower.",
+        "visual.",
+        "vision_tower.",
+        "mtp.",
+        "model.mtp.",
+        "model.language_model.mtp.",
+    ):
+        # Orphan FP8 scales in skipped towers must never be dequantized.
+        weights[prefix + "weight_scale_inv"] = mx.ones((1, 1))
+    sanitized = model.sanitize(weights)
+    assert len(sanitized) == 3
+    for projection in ("gate_proj", "up_proj", "down_proj"):
+        stacked = sanitized[
+            f"language_model.model.layers.0.mlp.switch_mlp.{projection}.weight"
+        ]
+        assert stacked.shape == (4, 4, 8)
+        for expert in range(4):
+            assert mx.all(stacked[expert] == expert).item()
+    assert len(weights) == 19
+
+
+def test_qwen4_moe_sanitize_fp8_block_scales_before_expert_stacking():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_args())))
+    weights = {}
+    scales = mx.array([[1, 2], [3, 4]], dtype=mx.float32)
+    for expert in range(4):
+        prefix = f"model.layers.0.mlp.experts.{expert}.gate_proj"
+        # E4M3 byte 0x38 is exactly 1.0, including in the partial edge blocks.
+        weights[prefix + ".weight"] = mx.full((129, 130), 0x38, dtype=mx.uint8)
+        weights[prefix + ".weight_scale_inv"] = scales * (expert + 1)
+    sanitized = model.sanitize(weights)
+    result = sanitized["language_model.model.layers.0.mlp.switch_mlp.gate_proj.weight"]
+    expected = np.repeat(
+        np.repeat(np.array([[1, 2], [3, 4]]), 128, axis=0), 128, axis=1
+    )[:129, :130]
+    assert result.dtype == mx.bfloat16
+    for expert in range(4):
+        np.testing.assert_array_equal(
+            np.asarray(result[expert].astype(mx.float32)), expected * (expert + 1)
+        )
+    assert not any(key.endswith("weight_scale_inv") for key in sanitized)
+
+
+@pytest.mark.parametrize("fp8", [False, True])
+def test_qwen4_moe_sanitize_ngram_weight_scale(fp8):
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    prefix = "model.layers.0.ple.ple_embedding.ngram_embedding."
+    source = (
+        mx.full((4, 2), 0x38, dtype=mx.uint8)
+        if fp8
+        else mx.ones((4, 2), dtype=mx.uint32)
+    )
+    weights = {
+        prefix + "weight_scale": mx.array([2.0]),
+        prefix + "shard_0.weight": source,
+        prefix + "shard_0.scales": mx.full((4, 1), 3.0),
+        prefix + "shard_0.biases": mx.full((4, 1), -1.0),
+    }
+    result = model.sanitize(weights)
+    base = "language_model." + prefix + "shards.0."
+    expected = mx.full((4, 2), 2.0) if fp8 else source
+    assert mx.array_equal(result[base + "weight"], expected).item()
+    assert mx.all(result[base + "scales"] == 6).item()
+    assert mx.all(result[base + "biases"] == -2).item()
+    assert prefix + "weight_scale" in weights
+    assert len(result) == 3
+
+
+def test_qwen4_moe_sanitize_converted_ple_and_fused_hc_layout():
+    from mlx.utils import tree_flatten
+
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    embedding = model.layers[0].ple.ple_embedding
+    sizes = embedding.ngram_heads_vocab_sizes.tolist()
+    rows = sum(sizes)
+    prefix = "model.layers.0.ple.ple_embedding."
+    weights = {}
+    expected = {}
+    for leaf in ("weight", "scales", "biases"):
+        table = mx.arange(rows * 2).reshape(rows, 2)
+        offset = 0
+        for head, size in enumerate(sizes):
+            weights[f"{prefix}ngram_embedding.{head}.{leaf}"] = table[
+                offset : offset + size
+            ]
+            offset += size
+        total_rows = embedding.ngram_embedding.rows_per_shard * 4
+        expected[leaf] = mx.pad(table, [(0, total_rows - rows), (0, 0)])
+        weights[
+            f"model.layers.0.attn_hyper_connection.input_mix_weight_down.{leaf}"
+        ] = mx.arange(14).reshape(7, 2)
+    result = model.sanitize(weights)
+    for leaf, table in expected.items():
+        shards = [
+            result[f"language_model.{prefix}ngram_embedding.shards.{shard}.{leaf}"]
+            for shard in range(4)
+        ]
+        assert mx.array_equal(mx.concatenate(shards), table).item()
+        base = "language_model.model.layers.0.attn_hyper_connection."
+        assert mx.array_equal(
+            result[base + f"input_mix_weight_down.{leaf}"], mx.arange(6).reshape(3, 2)
+        ).item()
+        assert mx.array_equal(
+            result[base + f"block_inject_weight.{leaf}"], mx.arange(6, 14).reshape(4, 2)
+        ).item()
+    for name in ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets"):
+        assert mx.array_equal(
+            result["language_model." + prefix + name], getattr(embedding, name)
+        ).item()
+    original = dict(tree_flatten(model.parameters()))
+    # Existing vendored-layout tensors are left identical by the new mapping.
+    preserved = model.sanitize(original)
+    assert all(preserved[key] is value for key, value in original.items())
+
+
+def test_qwen4_moe_sanitize_converted_ple_without_quantization_leaves():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    embedding = model.layers[0].ple.ple_embedding
+    sizes = embedding.ngram_heads_vocab_sizes.tolist()
+    prefix = "model.layers.0.ple.ple_embedding."
+    weights = {
+        f"{prefix}ngram_embedding.{head}.weight": mx.ones((size, 2))
+        for head, size in enumerate(sizes)
+    }
+    result = model.sanitize(weights)
+    shards = [
+        key
+        for key in result
+        if key.startswith(f"language_model.{prefix}ngram_embedding.shards.")
+    ]
+    assert shards and all(key.endswith(".weight") for key in shards)
+
+
+def test_qwen4_moe_sanitize_rejects_wrong_per_head_ple_rows():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    embedding = model.layers[0].ple.ple_embedding
+    weights = {
+        f"model.layers.0.ple.ple_embedding.ngram_embedding.{head}.weight": mx.zeros(
+            (size + 1, 1)
+        )
+        for head, size in enumerate(embedding.ngram_heads_vocab_sizes.tolist())
+    }
+    with pytest.raises(ValueError, match="per-head PLE rows"):
+        model.sanitize(weights)
+
+
 def test_config_rejects_partial_indexer_contract():
     with pytest.raises(ValueError, match="complete indexer contract"):
         _args(indexer_budget=None)

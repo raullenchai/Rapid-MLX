@@ -1330,7 +1330,7 @@ def _detect_metadata_config(
             reasoning_parser="qwen3",
         )
         reasons.append("Nemotron Puzzle text architecture")
-    elif "qwen4_exp" in model_types:
+    elif model_types & {"qwen4_exp", "qwen4_moe", "qwen4_moe_text"}:
         settings.update(
             is_hybrid=True,
             is_hybrid_explicit=True,
