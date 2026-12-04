@@ -326,3 +326,34 @@ def test_small_path_uses_two_launches(monkeypatch, rows, pending):
 def test_general_affine_uses_native_projections(bits, rows):
     module, x, write = hc(rows, mx.bfloat16, bits=bits, group=64)
     compare(module, x, write, f"general affine bits={bits} rows={rows}")
+
+
+def test_direct_declines_cover_every_guard(monkeypatch):
+    module, x, _ = hc(2, mx.bfloat16, bits=4)
+    assert kernels.fused_hc_forward(module, x[:, :0]) == (None, "geometry")
+
+    bad_norm, x2, _ = hc(2, mx.bfloat16, bits=4)
+    bad_norm.hc_norm.weight = bad_norm.hc_norm.weight[:-1]
+    assert kernels.fused_hc_forward(bad_norm, x2) == (None, "norm")
+
+    bad_weight, x3, _ = hc(2, mx.bfloat16, bits=4)
+    down = bad_weight.input_mix_weight_down
+    down.weight = down.weight.astype(mx.int32)
+    assert kernels.fused_hc_forward(bad_weight, x3) == (
+        None,
+        "unsupported_projection",
+    )
+
+    monkeypatch.setattr(kernels.mx, "default_device", lambda: mx.cpu)
+    assert kernels.fused_hc_forward(module, x) == (None, "no_metal")
+
+
+def test_stats_aggregate_fallback_reasons():
+    module, x, _ = hc(2, mx.bfloat16, bits=None)
+    module.train()
+    q4.set_qwen4_fused_hc_mode(module)
+    module(x)
+    module(x)
+    receipt = q4.qwen4_fused_hc_stats(module)
+    assert receipt["fallbacks"] == 2
+    assert receipt["fallback_reasons"] == {"training": 2}
