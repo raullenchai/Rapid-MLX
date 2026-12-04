@@ -305,7 +305,9 @@ def test_qwen4_native_mtp_defaults_to_one_and_bounds_explicit_chain():
 
     assert _resolve_mtp_depth_for_model("qwen4_exp", 3, explicit=False) == 1
     assert _resolve_mtp_depth_for_model("qwen4_moe", 3, explicit=False) == 1
-    assert _resolve_mtp_depth_for_model("qwen4_moe", 2, explicit=True) == 2
+    assert _resolve_mtp_depth_for_model("qwen4_moe", 1, explicit=True) == 1
+    with pytest.raises(ValueError, match=r"num_speculative_tokens=1"):
+        _resolve_mtp_depth_for_model("qwen4_moe", 2, explicit=True)
     assert _resolve_mtp_depth_for_model("qwen3_5", 3, explicit=True) == 3
     assert _resolve_mtp_depth_for_model("qwen4_exp", 2, explicit=True) == 2
     with pytest.raises(ValueError, match=r"num_speculative_tokens in \[1, 2\]"):

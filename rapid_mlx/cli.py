@@ -2166,9 +2166,17 @@ def _resolve_mtp_depth_for_model(
         # K=2 is an explicit-only capability because its indexed-QSA speedup
         # is qualified at ultra-long context, not across shorter prompts.
         return 1
+    if model_type == "qwen4_moe":
+        # Only K=1 is qualified for Qwen4 MoE; the chained K=2 path was
+        # qualified on Flash-Next's long-context indexed-QSA workload only.
+        if requested != 1:
+            raise ValueError(
+                "Qwen4 native MTP currently supports num_speculative_tokens=1"
+            )
+        return requested
     if requested not in {1, 2}:
         raise ValueError(
-            "Qwen3.8 Flash-Next and Qwen4 native MTP currently supports "
+            "Qwen3.8 Flash-Next native MTP currently supports "
             "num_speculative_tokens in [1, 2]"
         )
     return requested
