@@ -908,7 +908,7 @@ class GatedDeltaNet(nn.Module):
                 and not self.training
                 and state is not None
                 and self.head_k_dim == 128
-                and self.head_v_dim % 8 == 0
+                and self.head_v_dim % 16 == 0  # 8 rows per SIMD group x 2 groups
                 and not record_rollback
             ):
                 packed = _packed_gdn_decode(
