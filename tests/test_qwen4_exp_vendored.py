@@ -3250,3 +3250,238 @@ def test_qwen4_mtp_index_initial_boundary_is_reversible():
     assert qsa.trim(1) == 1
     assert qsa.offset == 0
     np.testing.assert_array_equal(np.array(qsa.raw_ring), np.zeros((1, 2, 2)))
+
+
+@pytest.mark.parametrize("dtype", [mx.float32, mx.float16, mx.bfloat16])
+def test_packed_gdn_decode_matches_legacy_recurrence_over_multiple_steps(
+    dtype, request
+):
+    if not mx.metal.is_available():
+        pytest.skip("requires a Metal GPU")
+    previous_device = mx.default_device()
+    request.addfinalizer(lambda: mx.set_default_device(previous_device))
+    mx.set_default_device(mx.gpu)
+    rng = np.random.default_rng(93)
+
+    def values(shape, scale=0.1):
+        return mx.array(rng.normal(size=shape) * scale, dtype=dtype)
+
+    # Include batching and a three-to-one value/key head ratio.
+    state = mx.zeros((2, 6, 128, 128), dtype=mx.float32)
+    packed_state = mx.zeros_like(state)
+    a_log = values((6,)).astype(mx.float32)
+    dt_bias = values((6,))
+    for _ in range(16):
+        q = values((2, 1, 2, 128))
+        k = values((2, 1, 2, 128))
+        v = values((2, 1, 6, 128))
+        alpha, beta = values((2, 1, 6)), values((2, 1, 6))
+        expected, state = gated_delta_update(
+            q, k, v, alpha, beta, a_log, dt_bias, state, use_kernel=True
+        )
+        actual, packed_state = qwen4_exp._packed_gdn_decode(
+            q, k, v, alpha, beta, a_log, dt_bias, packed_state
+        )
+        mx.eval(expected, actual, state, packed_state)
+        # The upstream explicit tree matches current simd_sum lowering; allow
+        # only float accumulation error if a later Metal compiler changes it.
+        np.testing.assert_allclose(
+            np.array(packed_state), np.array(state), rtol=1e-5, atol=1e-6
+        )
+        tolerance = (
+            1e-3 if dtype == mx.float16 else 8e-3 if dtype == mx.bfloat16 else 1e-5
+        )
+        np.testing.assert_allclose(
+            np.array(actual.astype(mx.float32)),
+            np.array(expected.astype(mx.float32)),
+            rtol=tolerance,
+            atol=1e-6,
+        )
+
+
+@pytest.mark.parametrize("dtype", [mx.float32, mx.float16, mx.bfloat16])
+def test_compiled_decode_norms_keep_epsilon_and_gain_precision(dtype):
+    rng = np.random.default_rng(81)
+    # Tiny values distinguish epsilon after sum from epsilon after mean.
+    x = mx.array(rng.normal(size=(1, 1, 2, 128)) * 1e-3, dtype=dtype)
+    q, k = qwen4_exp._normalize_gdn_qk(x, x, 128**-0.5)
+    values = np.array(x.astype(mx.float32)).astype(np.float64)
+    expected_k = values / np.sqrt(np.sum(values**2, axis=-1, keepdims=True) + 1e-6)
+    expected_q = expected_k / np.sqrt(128)
+    tolerance = 3e-2 if dtype == mx.bfloat16 else 4e-3 if dtype == mx.float16 else 1e-6
+    np.testing.assert_allclose(
+        np.array(q.astype(mx.float32)), expected_q, rtol=tolerance, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.array(k.astype(mx.float32)), expected_k, rtol=tolerance, atol=1e-6
+    )
+
+    norm = ZeroCenteredRMSNorm(256, group_size=128)
+    norm.weight = mx.array(rng.normal(size=(256,)) * 1e-3, dtype=mx.float32)
+    actual = norm(x.reshape(1, 1, 256))
+    gamma = 1 + np.array(norm.weight).astype(np.float64).reshape(2, 128)
+    expected = (
+        values / np.sqrt(np.mean(values**2, axis=-1, keepdims=True) + 1e-6) * gamma
+    )
+    np.testing.assert_allclose(
+        np.array(actual.astype(mx.float32)),
+        expected.reshape(1, 1, 256),
+        rtol=tolerance,
+        atol=1e-6,
+    )
+
+
+@pytest.mark.parametrize("ngram_size", [2, 3, 4])
+def test_ngram_decode_rows_match_segment_oracle(ngram_size):
+    """Hash only new positions without changing EOS or global shard addresses."""
+    args = _args(
+        ngram_size=ngram_size,
+        heads_per_ngram=2,
+        eos_token_id=[30, 31],
+        ngram_vocab_size_base=17,
+        make_ngram_vocab_size_divisible_by=4,
+        split_ngram_parts=4,
+    )
+    embedding = NGramEmbedding(
+        args, embedding_dim=(ngram_size - 1) * 8, ple_layer_index=0
+    )
+    tokens = [[1, 2, 30, 3, 4, 31, 31, 5, 6], [31, 7, 8, 9, 30, 10, 11, 12, 13]]
+    mults = embedding.layer_multipliers.tolist()
+    sizes = embedding.ngram_heads_vocab_sizes.tolist()
+    offsets = embedding.ngram_heads_offsets.tolist()
+    expected = []
+    for sequence in tokens:
+        row, segment = [], []
+        for token in sequence:
+            history = [token] + list(reversed(segment[-(ngram_size - 1) :]))
+            history += [30] * (ngram_size - len(history))
+            hashed, heads = token * mults[0], []
+            for shift in range(1, ngram_size):
+                hashed ^= history[shift] * mults[shift]
+                # Signed int64 multiplication/XOR, including overflow.
+                signed = (hashed + 2**63) % 2**64 - 2**63
+                for head in range((shift - 1) * 2, shift * 2):
+                    heads.append(signed % sizes[head] + offsets[head])
+            row.append(heads)
+            if token in (30, 31):
+                segment = []
+            else:
+                segment.append(token)
+        expected.append(row)
+    ids = mx.array(tokens)
+    whole = embedding.compute_ids(ids)
+    cache = Qwen4ExpStateCache(size=4)
+    # Exercise multiple compiled sequence shapes as well as single-token decode.
+    chunks = [embedding.compute_ids(ids[:, :3], cache)]
+    chunks.extend(
+        embedding.compute_ids(ids[:, step : step + 1], cache) for step in range(3, 9)
+    )
+    actual = mx.concatenate(chunks, axis=1)
+    mx.eval(whole, actual, cache.state)
+    np.testing.assert_array_equal(np.array(whole), expected)
+    np.testing.assert_array_equal(np.array(actual), expected)
+
+
+def test_qsa_skips_unused_query_transform_but_keeps_index_state(monkeypatch):
+    args = _args(indexer_budget=8, indexer_compress_ratio=2)
+    indexer = QSAIndexer(args)
+    cache = QSAIndexCache(compress_ratio=2)
+    norm = indexer.q_layernorm
+
+    def unused_query(*_args, **_kwargs):
+        pytest.fail("dense attention must not normalize index queries")
+
+    monkeypatch.setattr(indexer, "q_layernorm", unused_query)
+    for step in range(5):
+        assert indexer(mx.ones((1, 1, 8)), cache, physical_kv_length=step + 1) is None
+    mx.eval(cache.state)
+    assert cache.offset == 5
+    assert cache._compressed_count == 2
+    monkeypatch.setattr(indexer, "q_layernorm", norm)
+    selected = indexer(mx.ones((1, 5, 8)), cache, physical_kv_length=10)
+    assert selected is not None
+    mx.eval(selected.token_indices, cache.state)
+    assert cache.offset == 10
+
+
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
+def test_qsa_decode_gathers_selected_rows_from_allocated_cache(
+    monkeypatch, batched, dtype
+):
+    """Multiple KV heads and left-padded rows must use allocated-buffer strides."""
+    args = _args(
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        indexer_budget=2,
+        indexer_compress_ratio=2,
+    )
+    attention = QSAAttention(args)
+    attention.set_dtype(dtype)
+    rng = np.random.default_rng(18)
+    lengths = (7, 11) if batched else (7,)
+
+    def prefill():
+        rows = []
+        for length in lengths:
+            cache = CacheList(KVCache(), QSAIndexCache(2))
+            prompt = mx.array(rng.normal(size=(1, length, 8)), dtype=dtype)
+            result = attention(prompt, cache)
+            mx.eval(result, cache.state)
+            rows.append(cache)
+        return CacheList.merge(rows) if batched else rows[0]
+
+    reference_cache = prefill()
+    rng = np.random.default_rng(18)
+    fast_cache = prefill()
+    x = mx.array(rng.normal(size=(len(lengths), 1, 8)), dtype=dtype)
+    # Training mode retains the dense oracle; this attention has no dropout.
+    expected = attention(x, reference_cache)
+    mx.eval(expected, reference_cache.state)
+    attention.eval()
+
+    def no_dense_mask(_self):
+        pytest.fail("single-token sparse decode must gather selected rows")
+
+    monkeypatch.setattr(qwen4_exp._QSASelection, "dense_mask", no_dense_mask)
+    actual = attention(x, fast_cache)
+    mx.eval(actual, fast_cache.state)
+    tolerance = 2e-2 if dtype == mx.bfloat16 else 2e-5
+    np.testing.assert_allclose(
+        np.array(actual.astype(mx.float32)),
+        np.array(expected.astype(mx.float32)),
+        rtol=tolerance,
+        atol=tolerance,
+    )
+    np.testing.assert_array_equal(
+        np.array(fast_cache[1].offset), np.array(reference_cache[1].offset)
+    )
+
+
+def test_packed_gdn_kernel_is_unavailable_without_metal(monkeypatch):
+    qwen4_exp._qwen4_packed_gdn_kernel.cache_clear()
+    monkeypatch.setattr(qwen4_exp.mx.metal, "is_available", lambda: False)
+    try:
+        assert qwen4_exp._qwen4_packed_gdn_kernel() is None
+    finally:
+        qwen4_exp._qwen4_packed_gdn_kernel.cache_clear()
+
+
+def _packed_gdn_inputs(state_dtype=mx.float32):
+    query = mx.zeros((1, 1, 2, 128))
+    value = mx.zeros((1, 1, 2, 16))
+    gate = mx.zeros((1, 1, 2))
+    state = mx.zeros((1, 2, 16, 128), dtype=state_dtype)
+    return query, query, value, gate, gate, mx.zeros((2,)), mx.zeros((2,)), state
+
+
+def test_packed_gdn_decode_declines_non_fp32_state():
+    assert qwen4_exp._packed_gdn_decode(*_packed_gdn_inputs(mx.float16)) is None
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="needs Metal")
+def test_packed_gdn_decode_declines_non_fp32_decay(monkeypatch):
+    monkeypatch.setattr(
+        qwen4_exp, "compute_g", lambda *args: mx.zeros((1, 1, 2), dtype=mx.float16)
+    )
+    assert qwen4_exp._packed_gdn_decode(*_packed_gdn_inputs()) is None
