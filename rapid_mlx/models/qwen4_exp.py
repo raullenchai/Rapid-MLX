@@ -60,6 +60,7 @@ from ..kernels.qwen4_fused_gdn_decode import (  # noqa: E402
     probe_qwen4_fused_gdn_decode,
     qwen4_fused_gdn_decode,
 )
+from ..kernels.qwen4_fused_hc import fused_hc_forward  # noqa: E402
 from .qwen4_exp_cache import QSAIndexCache, Qwen4ExpStateCache  # noqa: E402
 
 _FUSED_GDN_MODES = ("stock", "fused")
@@ -68,6 +69,8 @@ _FAST_RMSNORM_MODES = ("stock", "fast_fp32")
 _FAST_RMSNORM_DEFAULT = (
     "fast_fp32" if env_truthy("RAPID_MLX_QWEN4_FAST_RMSNORM") else "stock"
 )
+_FUSED_HC_MODES = ("stock", "fused")
+_FUSED_HC_DEFAULT = "stock" if env_falsey("RAPID_MLX_QWEN4_FUSED_HC") else "fused"
 
 
 @mx.compile
@@ -576,11 +579,12 @@ class SigmoidRMSNormGated(nn.Module):
 
 
 class GatedResidual(nn.Module):
-    """Exact four-stream read mixer and per-branch write gate."""
+    """Four-stream read mixer and per-branch write gate."""
 
     def __init__(self, args: TextModelArgs, *, use_combine: bool = True):
         super().__init__()
         self.hc_count = args.hc_count
+        self.hc_lowrank = args.hc_lowrank
         self.hidden_size = args.hidden_size
         hc_width = self.hc_count * self.hidden_size
         self.hc_norm = ZeroCenteredRMSNorm(
@@ -591,13 +595,41 @@ class GatedResidual(nn.Module):
         self.block_inject_weight = (
             nn.Linear(hc_width, self.hc_count, bias=False) if use_combine else None
         )
+        self.fused_hc_mode = _FUSED_HC_DEFAULT
+        self.fused_hc_calls = 0
+        self.fused_hc_fallbacks = 0
+        self.fused_hc_fallback_reasons: dict[str, int] = {}
+        self._fused_hc_explicit = False
 
-    def __call__(self, hyper_input: mx.array):
+    def _fused_hc_enabled(self) -> bool:
+        return self.fused_hc_mode != "stock" and (
+            self._fused_hc_explicit or not env_falsey("RAPID_MLX_QWEN4_FUSED_HC")
+        )
+
+    def __call__(
+        self, hyper_input: mx.array, *, write: tuple[mx.array, mx.array] | None = None
+    ):
         expected = self.hc_count * self.hidden_size
         if hyper_input.shape[-1] != expected:
             raise ValueError(
                 f"Qwen4-Exp HC expected {expected} features, got {hyper_input.shape[-1]}"
             )
+        if self._fused_hc_enabled():
+            result, reason = fused_hc_forward(self, hyper_input, write=write)
+            if result is not None:
+                self.fused_hc_calls += 1
+                record_fastpath("hc", True)
+                return result
+            self.fused_hc_fallbacks += 1
+            key = reason or "unknown"
+            self.fused_hc_fallback_reasons[key] = (
+                self.fused_hc_fallback_reasons.get(key, 0) + 1
+            )
+            record_fastpath("hc", False, reason)
+        else:
+            record_fastpath("hc", False, "disabled")
+        if write is not None:
+            hyper_input = _hc_inject(write[0], hyper_input, write[1])
         normalized = self.hc_norm(hyper_input)
         mix = nn.silu(self.input_mix_weight_down(normalized) / self.hc_count)
         mix = self.input_mix_weight_up(mix)
@@ -606,9 +638,45 @@ class GatedResidual(nn.Module):
         )
         mixed = _hc_read(mix, streams)
         if self.block_inject_weight is None:
-            return mixed
+            return (mixed, hyper_input) if write is not None else mixed
         injection = 2 * mx.sigmoid(self.block_inject_weight(normalized) / self.hc_count)
         return mixed, hyper_input, injection
+
+
+def set_qwen4_fused_hc_mode(model: nn.Module, mode: str = "fused") -> int:
+    """Select fused or stock HC, overriding the environment default."""
+    if mode not in _FUSED_HC_MODES:
+        raise ValueError(f"unknown fused HC mode {mode!r}; expected {_FUSED_HC_MODES}")
+    hcs = [m for _, m in model.named_modules() if isinstance(m, GatedResidual)]
+    for m in hcs:
+        m.fused_hc_mode, m._fused_hc_explicit = mode, True
+    return len(hcs)
+
+
+def qwen4_fused_hc_mode_counts(model: nn.Module) -> dict[str, int]:
+    counts = {mode: 0 for mode in _FUSED_HC_MODES}
+    for _, m in model.named_modules():
+        if isinstance(m, GatedResidual):
+            counts[m.fused_hc_mode] += 1
+    return counts
+
+
+def qwen4_fused_hc_stats(model: nn.Module) -> dict[str, Any]:
+    """Aggregate dispatch counters without evaluating device arrays."""
+    reasons: dict[str, int] = {}
+    calls = fallbacks = 0
+    for _, m in model.named_modules():
+        if isinstance(m, GatedResidual):
+            calls += m.fused_hc_calls
+            fallbacks += m.fused_hc_fallbacks
+            for k, v in m.fused_hc_fallback_reasons.items():
+                reasons[k] = reasons.get(k, 0) + v
+    return {
+        "fused_calls": calls,
+        "fallbacks": fallbacks,
+        "fallback_reasons": reasons,
+        "packed_modules": 0,
+    }
 
 
 class MLP(nn.Module):
@@ -2183,8 +2251,15 @@ class DecoderLayer(nn.Module):
         record_rollback: bool = False,
         record_qsa_rollback: bool = False,
         target_verify: bool = False,
-    ) -> mx.array:
+        write=None,
+        defer_write: bool = False,
+    ) -> Any:
+        # Returns ``(residual, output, injection)`` when ``defer_write`` is set
+        # so the next layer's fused HC can apply the write; else one array.
         if self.ple is not None:
+            if write is not None:
+                hidden_states = self._combine(write[0], hidden_states, write[1])
+                write = None
             hidden_states = hidden_states + self.ple(
                 hidden_states,
                 input_ids,
@@ -2192,7 +2267,9 @@ class DecoderLayer(nn.Module):
                 mask,
                 record_rollback=record_rollback,
             )
-        mixed, residual, injection = self.attn_hyper_connection(hidden_states)
+        mixed, residual, injection = self.attn_hyper_connection(
+            hidden_states, write=write
+        )
         if self.is_linear:
             output = self.linear_attn(
                 mixed,
@@ -2207,10 +2284,12 @@ class DecoderLayer(nn.Module):
                 mask=mask,
                 record_rollback=record_qsa_rollback,
             )
-        hidden_states = self._combine(output, residual, injection)
-
-        mixed, residual, injection = self.mlp_hyper_connection(hidden_states)
+        mixed, residual, injection = self.mlp_hyper_connection(
+            residual, write=(output, injection)
+        )
         output = self.mlp(mixed, target_verify=target_verify or record_rollback)
+        if defer_write:
+            return residual, output, injection
         return self._combine(output, residual, injection)
 
 
@@ -2270,9 +2349,17 @@ class Qwen4ExpTextModel(nn.Module):
             and hidden_states.shape[0] == 1
             and 1 <= hidden_states.shape[1] <= 8
         )
+        # A replaced or wrapped mixer without the fused path keeps stock writes.
+        fused_enabled = getattr(self.hyper_connection_mixer, "_fused_hc_enabled", None)
+        defer_write = (
+            not self.training and callable(fused_enabled) and bool(fused_enabled())
+        )
+        write: tuple[mx.array, mx.array] | None = None
         for layer, layer_cache in zip(self.layers, cache):
             hidden_states = layer(
                 hidden_states,
+                write=write,
+                defer_write=defer_write,
                 input_ids=inputs,
                 mask=linear_mask if layer.is_linear else attention_mask,
                 cache=layer_cache,
@@ -2284,10 +2371,20 @@ class Qwen4ExpTextModel(nn.Module):
                 # and the hidden state handed to the drafter as K changes.
                 target_verify=return_hidden or record_rollback,
             )
+            if defer_write:
+                hidden_states, pending_output, pending_injection = hidden_states
+                write = (pending_output, pending_injection)
             if eager_dispatch:
-                mx.async_eval(hidden_states)
+                mx.async_eval(
+                    (hidden_states, *write) if write is not None else hidden_states
+                )
             record_fastpath("eager", eager_dispatch, "disabled_or_shape_or_training")
-        output = self.hyper_connection_mixer(hidden_states)
+        if write is not None:
+            output, hidden_states = self.hyper_connection_mixer(
+                hidden_states, write=write
+            )
+        else:
+            output = self.hyper_connection_mixer(hidden_states)
         return (output, hidden_states) if return_hidden else output
 
 
