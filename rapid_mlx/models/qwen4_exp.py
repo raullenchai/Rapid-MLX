@@ -22,7 +22,7 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from .. import _mlx_compat as _mlx_compat
-from .._env import env_truthy
+from .._env import env_falsey, env_truthy
 
 _mlx_compat.install()
 
@@ -817,10 +817,20 @@ class GatedDeltaNet(nn.Module):
         record_rollback: bool = False,
     ) -> mx.array:
         batch, length, _ = inputs.shape
-        mixed = self.in_proj_qkv(inputs)
-        z = self.in_proj_z(inputs)
-        beta = self.in_proj_b(inputs)
-        alpha = self.in_proj_a(inputs)
+        if (
+            hasattr(self, "in_proj_fused")
+            and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION")
+            and not self.training
+            and not record_rollback
+        ):
+            from ..gdn_in_proj_fusion import _fused_projections
+
+            mixed, z, beta, alpha = _fused_projections(self, inputs)
+        else:
+            mixed = self.in_proj_qkv(inputs)
+            z = self.in_proj_z(inputs)
+            beta = self.in_proj_b(inputs)
+            alpha = self.in_proj_a(inputs)
 
         fused = self._try_fused_decode(
             mixed,
@@ -2236,6 +2246,13 @@ class Qwen4ExpTextModel(nn.Module):
             else cache[attention_index][0]
         )
         attention_mask = create_attention_mask(hidden_states, attention_cache)
+        eager_dispatch = (
+            not env_falsey("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH")
+            and not self.training
+            and hidden_states.shape[0] == 1
+            and 1 <= hidden_states.shape[1] <= 8
+            and not (return_hidden or record_rollback or record_qsa_rollback)
+        )
         for layer, layer_cache in zip(self.layers, cache):
             hidden_states = layer(
                 hidden_states,
@@ -2245,6 +2262,8 @@ class Qwen4ExpTextModel(nn.Module):
                 record_rollback=record_rollback,
                 record_qsa_rollback=record_qsa_rollback,
             )
+            if eager_dispatch:
+                mx.async_eval(hidden_states)
         output = self.hyper_connection_mixer(hidden_states)
         return (output, hidden_states) if return_hidden else output
 

@@ -296,6 +296,7 @@ def _block_classes():
     families = (
         ("mlx_lm.models.qwen3_next", "Qwen3NextSparseMoeBlock"),
         ("mlx_vlm.models.qwen3_5_moe.language", "Qwen3_5MoeSparseMoeBlock"),
+        ("rapid_mlx.models.qwen4_exp", "SparseMoeBlock"),
     )
     return tuple(
         cls
@@ -366,11 +367,14 @@ def _patch_class(cls):
     if cls.__dict__.get("_rapid_affine4_patched", False):
         return
     original = cls.__call__
+    qwen4 = cls.__module__ == "rapid_mlx.models.qwen4_exp"
 
-    def call(self, x):
+    def call(self, x, **kwargs):
         if (
             getattr(self, "_rapid_affine4", False)
             and not env_falsey("RAPID_MLX_QWEN35_AFFINE4")
+            and (not kwargs or (qwen4 and kwargs == {"target_verify": False}))
+            and not getattr(self, "training", False)
             and x.ndim == 3
             and x.shape[0] == 1
             and 1 <= x.shape[1] <= 9
@@ -378,7 +382,7 @@ def _patch_class(cls):
             and x.dtype == mx.bfloat16
         ):
             return forward(self, x)
-        return original(self, x)
+        return original(self, x, **kwargs)
 
     cls.__call__ = call
     cls._rapid_affine4_patched = True

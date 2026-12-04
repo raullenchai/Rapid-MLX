@@ -150,16 +150,30 @@ def _composed(probs: mx.array, top_k: int) -> tuple[mx.array, mx.array]:
     return indices, scores / scores.sum(axis=-1, keepdims=True)
 
 
-def _probe(num_experts: int, top_k: int, dtype: mx.Dtype) -> bool:
+def _probe(num_experts: int, top_k: int, dtype: mx.Dtype, route=None) -> bool:
     # No RNG: model loading must not perturb the caller's sampling state.
     base = mx.arange(num_experts, dtype=mx.float32)
-    logits = mx.stack([mx.sin(base * 0.731 + row) for row in range(_MAX_ROWS)])
+    logits = mx.stack([mx.sin(base * 0.731 + row) for row in range(_MAX_ROWS)]).astype(
+        dtype
+    )
     inputs = [
-        mx.softmax(logits.astype(dtype), axis=-1, precise=True),
-        mx.ones((_MAX_ROWS, num_experts), dtype=dtype),
+        (mx.softmax(logits, axis=-1, precise=True), logits),
+        (mx.ones((_MAX_ROWS, num_experts), dtype=dtype), mx.zeros_like(logits)),
     ]
-    for probs in inputs:
-        expected_i, expected_s = _composed(probs, top_k)
+    if route is not None:
+        inputs = [
+            (probs[:rows][None], raw[:rows][None])
+            for probs, raw in inputs
+            for rows in (1, _MAX_ROWS)
+        ]
+    for probs, raw in inputs:
+        if route is None:
+            expected_i, expected_s = _composed(probs, top_k)
+        else:
+            # Qwen4's reference routing tail is compiled. Qualify against that
+            # actual rounding/composition contract.
+            expected_i, expected_s = route(raw, top_k, True)
+            probs = mx.softmax(raw, axis=-1, precise=True)
         actual_i, actual_s = fused_router_topk(probs, top_k)
         mx.eval(expected_i, expected_s, actual_i, actual_s)
         if not (
@@ -175,9 +189,16 @@ def _patch_class(block_class: type) -> None:
         return
     original = cast(Callable[[Any, mx.array], mx.array], block_class.__call__)
 
-    def patched(self, x: mx.array) -> mx.array:
-        if not _eligible(x, self):
-            return original(self, x)
+    qwen4 = block_class.__module__ == "rapid_mlx.models.qwen4_exp"
+
+    def patched(self, x: mx.array, **kwargs) -> mx.array:
+        if (
+            (kwargs and not (qwen4 and kwargs == {"target_verify": False}))
+            or env_falsey("RAPID_MLX_QWEN35_MOE_ROUTER")
+            or getattr(self, "training", False)
+            or not _eligible(x, self)
+        ):
+            return original(self, x, **kwargs)
         gates = mx.softmax(self.gate(x), axis=-1, precise=True)
         indices, scores = fused_router_topk(gates, self.top_k)
         routed = self.switch_mlp(x, indices)
@@ -215,6 +236,9 @@ def install_qwen35_moe_router(model: Any) -> int:
         vlm_block = getattr(vlm_qwen, "Qwen3_5MoeSparseMoeBlock", None)
         if vlm_block is not None:
             block_classes.append(vlm_block)
+    qwen4 = sys.modules.get("rapid_mlx.models.qwen4_exp")
+    if qwen4 is not None:
+        block_classes.append(qwen4.SparseMoeBlock)
     named_modules = getattr(model, "named_modules", None)
     if not block_classes or not callable(named_modules):
         return 0
@@ -230,9 +254,15 @@ def install_qwen35_moe_router(model: Any) -> int:
         and int(getattr(block, "num_experts", 0)) % 32 == 0
         and 1 <= int(getattr(block, "top_k", 0)) <= _MAX_TOP_K
     }
+    probe_args = (
+        (qwen4._moe_route,)
+        if qwen4 is not None
+        and any(type(block) is qwen4.SparseMoeBlock for block in blocks)
+        else ()
+    )
     try:
         if not signatures or any(
-            not _probe(num_experts, top_k, dtype)
+            not _probe(num_experts, top_k, dtype, *probe_args)
             for num_experts, top_k in signatures
             for dtype in (mx.bfloat16, mx.float16)
         ):
