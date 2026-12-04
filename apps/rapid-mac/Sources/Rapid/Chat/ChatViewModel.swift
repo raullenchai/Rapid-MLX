@@ -774,6 +774,10 @@ final class ChatViewModel {
         return servingLane == "text"
     }
 
+    var backgroundCompletionClient: BackgroundCompletionClient {
+        BackgroundCompletionClient(cachePersist: persistsPrefixCache ? nil : false)
+    }
+
     /// Ask the model to name this conversation and to propose what to ask
     /// next. Runs at the turn boundary; every reason not to is checked here,
     /// on the main actor, before anything is spawned.
@@ -790,6 +794,7 @@ final class ChatViewModel {
         let conversationID = activeConversationID
         let epoch = conversationEpoch
         let transcript = messages
+        let client = backgroundCompletionClient
         followUp = .pending
         followUpAnchorID = turn.assistantID
         // Alias, endpoint, and credential are one lifecycle snapshot. Reading
@@ -811,7 +816,7 @@ final class ChatViewModel {
                 ) else { return nil }
                 guard let prompt = ConversationTitleSuggestion.messages(forFirstExchange: transcript)
                 else { return nil }
-                return await BackgroundCompletionClient().complete(
+                return await client.complete(
                     prompt, target: target, maxTokens: 24,
                     temperature: 0.2, deadline: .seconds(15)
                 )
@@ -829,7 +834,6 @@ final class ChatViewModel {
                 self.clearFollowUps(anchoredTo: turn.assistantID)
                 return
             }
-            let client = BackgroundCompletionClient()
             let followUpPrompt = FollowUpSuggestion.messages(forTurn: transcript)
             let suggestions: String?
             if let followUpPrompt {
