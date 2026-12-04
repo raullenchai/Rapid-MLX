@@ -2996,6 +2996,7 @@ def _config_vetted_mtp_supports_spec_decode(model_type: str | None) -> bool:
         "qwen3_5_moe",
         "hy_v3",
         "qwen4_exp",
+        "qwen4_moe",
         "gemma4",
         "gemma4_unified",
     }

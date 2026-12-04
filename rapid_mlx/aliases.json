@@ -546,8 +546,8 @@
     "mtp_speculative_tokens": 3
   },
   "qwen4-35b": {
-    "hf_path": "mlx-community/Qwen4-35B-A3B-4bit-text",
-    "revision": "a273992c21ffb7ce7fdfd67c360a6497d5bb364f",
+    "hf_path": "rapid-mlx/Qwen4-35B-A3B-4bit-MTP",
+    "revision": "78bde02ce951cb2336663e10c2ab14ad0f5ee903",
     "model_type": "qwen4_moe",
     "tool_call_parser": "qwen3_coder_xml",
     "reasoning_parser": "qwen3",
@@ -556,7 +556,9 @@
     "is_moe": true,
     "is_text_only": true,
     "supports_spec_decode": false,
-    "mtp_default_enabled": false,
+    "supports_native_mtp": true,
+    "mtp_speculative_tokens": 1,
+    "mtp_default_enabled": true,
     "min_memory_gb": 48,
     "enforce_min_memory": true,
     "total_params_b": 35,

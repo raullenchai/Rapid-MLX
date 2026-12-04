@@ -62,6 +62,10 @@ _MTP_INJECT_DISPATCH: dict[str, tuple[str, str]] = {
         "rapid_mlx.spec_decode.mtp.qwen4_exp_inject",
         "inject_qwen4_exp_mtp_support",
     ),
+    "qwen4_moe": (
+        "rapid_mlx.spec_decode.mtp.qwen4_exp_inject",
+        "inject_qwen4_exp_mtp_support",
+    ),
     # Gemma 4 assistant-sidecar MTP. Eligibility remains explicit-sidecar-only
     # in detect.py; registering the family here does not auto-enable it.
     "gemma4": (
@@ -93,6 +97,10 @@ _MTP_VALIDATE_DISPATCH: dict[str, tuple[str, str]] = {
         "validate_hy3_mtp_support",
     ),
     "qwen4_exp": (
+        "rapid_mlx.spec_decode.mtp.qwen4_exp_inject",
+        "validate_qwen4_exp_mtp_support",
+    ),
+    "qwen4_moe": (
         "rapid_mlx.spec_decode.mtp.qwen4_exp_inject",
         "validate_qwen4_exp_mtp_support",
     ),
