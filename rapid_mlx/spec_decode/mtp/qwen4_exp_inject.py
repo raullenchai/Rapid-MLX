@@ -130,12 +130,19 @@ def _build_mtp(inner: Any):
             )
             branches = self.fc_hidden(branches)
             multi_hidden = (branches + embedding[..., None, :]).flatten(-2)
+            defer_write = (
+                not self.training and self.hyper_connection_mixer._fused_hc_enabled()
+            )
             multi_hidden = self.layers[0](
                 multi_hidden,
+                defer_write=defer_write,
                 input_ids=mx.zeros(token_embeddings.shape[:-1], dtype=mx.uint32),
                 mask=None,
                 cache=cache[0],
             )
+            write = None
+            if defer_write:
+                multi_hidden, *write = multi_hidden
             eager = (
                 not env_falsey("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH")
                 and not self.training
@@ -143,9 +150,16 @@ def _build_mtp(inner: Any):
                 and 1 <= multi_hidden.shape[1] <= 8
             )
             if eager:
-                mx.async_eval(multi_hidden)
+                mx.async_eval(
+                    (multi_hidden, *write) if write is not None else multi_hidden
+                )
             record("eager", eager, "disabled_or_shape_or_training")
-            sample_hidden = self.hyper_connection_mixer(multi_hidden)
+            if write is not None:
+                sample_hidden, multi_hidden = self.hyper_connection_mixer(
+                    multi_hidden, write=write
+                )
+            else:
+                sample_hidden = self.hyper_connection_mixer(multi_hidden)
             return sample_hidden, multi_hidden
 
     import mlx.core as mx

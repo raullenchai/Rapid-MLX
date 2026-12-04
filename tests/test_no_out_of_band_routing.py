@@ -327,6 +327,8 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # changes only the normalization implementation after model selection;
         # prefill and other model families retain their existing path.
         "RAPID_MLX_QWEN4_FAST_RMSNORM",
+        # Opt-out of packed/compiled HC decode for an already-selected model.
+        "RAPID_MLX_QWEN4_FUSED_HC",
         # Opt-in file-backed storage and bounded row-cache size for the PLE
         # table of an already-selected Qwen4 checkpoint. The sidecar is bound
         # to that checkpoint's exact index, geometry, and sampled contents; it
