@@ -22,7 +22,9 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from .. import _mlx_compat as _mlx_compat
-from .._env import env_truthy
+from .._env import env_falsey, env_truthy
+from ..qwen4_fastpath_stats import record as record_fastpath
+from ..qwen4_fastpath_stats import trace_forward
 
 _mlx_compat.install()
 
@@ -637,7 +639,16 @@ class SparseMoeBlock(nn.Module):
         self.sharding_group = None
 
     def __call__(self, x: mx.array, *, target_verify: bool = False) -> mx.array:
+        if not type(self).__dict__.get("_rapid_affine4_patched", False):
+            record_fastpath("affine4", False, "unenrolled")
+        if not type(self).__dict__.get("_rapid_qwen35_router_patched", False):
+            record_fastpath("router", False, "unenrolled")
         indices, scores = _moe_route(self.gate(x), self.top_k, self.norm_topk_prob)
+        return self._routed_output(x, indices, scores, target_verify=target_verify)
+
+    def _routed_output(self, x, indices, scores, *, target_verify=False):
+        # Keep verification's unsorted gather geometry when using the exact
+        # fused router too. Calling SwitchGLU directly can sort wider slabs.
         if target_verify and x.ndim == 3 and x.shape[1] > 1:
             batch, steps, width = x.shape
             experts_per_token = indices.shape[-1]
@@ -817,10 +828,20 @@ class GatedDeltaNet(nn.Module):
         record_rollback: bool = False,
     ) -> mx.array:
         batch, length, _ = inputs.shape
-        mixed = self.in_proj_qkv(inputs)
-        z = self.in_proj_z(inputs)
-        beta = self.in_proj_b(inputs)
-        alpha = self.in_proj_a(inputs)
+        if (
+            hasattr(self, "in_proj_fused")
+            and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION")
+            and not self.training
+        ):
+            from ..gdn_in_proj_fusion import _fused_projections
+
+            mixed, z, beta, alpha = _fused_projections(self, inputs)
+        else:
+            record_fastpath("gdn_projection", False, "disabled_or_unpacked")
+            mixed = self.in_proj_qkv(inputs)
+            z = self.in_proj_z(inputs)
+            beta = self.in_proj_b(inputs)
+            alpha = self.in_proj_a(inputs)
 
         fused = self._try_fused_decode(
             mixed,
@@ -830,6 +851,11 @@ class GatedDeltaNet(nn.Module):
             mask,
             cache,
             record_rollback=record_rollback,
+        )
+        record_fastpath(
+            "gdn_recurrence",
+            fused is not None,
+            "rollback" if record_rollback else "stock_or_ineligible",
         )
         if fused is not None:
             return fused
@@ -2156,6 +2182,7 @@ class DecoderLayer(nn.Module):
         cache: Any | None,
         record_rollback: bool = False,
         record_qsa_rollback: bool = False,
+        target_verify: bool = False,
     ) -> mx.array:
         if self.ple is not None:
             hidden_states = hidden_states + self.ple(
@@ -2183,7 +2210,7 @@ class DecoderLayer(nn.Module):
         hidden_states = self._combine(output, residual, injection)
 
         mixed, residual, injection = self.mlp_hyper_connection(hidden_states)
-        output = self.mlp(mixed, target_verify=record_rollback)
+        output = self.mlp(mixed, target_verify=target_verify or record_rollback)
         return self._combine(output, residual, injection)
 
 
@@ -2205,6 +2232,7 @@ class Qwen4ExpTextModel(nn.Module):
             None,
         )
 
+    @trace_forward("target")
     def __call__(
         self,
         inputs: mx.array,
@@ -2236,6 +2264,12 @@ class Qwen4ExpTextModel(nn.Module):
             else cache[attention_index][0]
         )
         attention_mask = create_attention_mask(hidden_states, attention_cache)
+        eager_dispatch = (
+            not env_falsey("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH")
+            and not self.training
+            and hidden_states.shape[0] == 1
+            and 1 <= hidden_states.shape[1] <= 8
+        )
         for layer, layer_cache in zip(self.layers, cache):
             hidden_states = layer(
                 hidden_states,
@@ -2244,7 +2278,15 @@ class Qwen4ExpTextModel(nn.Module):
                 cache=layer_cache,
                 record_rollback=record_rollback,
                 record_qsa_rollback=record_qsa_rollback,
+                # MTP's singleton/park target must use the same expert math
+                # as verification. Affine4 is approximate, while the verify
+                # path is exact; mixing them changes the target distribution
+                # and the hidden state handed to the drafter as K changes.
+                target_verify=return_hidden or record_rollback,
             )
+            if eager_dispatch:
+                mx.async_eval(hidden_states)
+            record_fastpath("eager", eager_dispatch, "disabled_or_shape_or_training")
         output = self.hyper_connection_mixer(hidden_states)
         return (output, hidden_states) if return_hidden else output
 

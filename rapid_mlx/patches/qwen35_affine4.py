@@ -19,6 +19,7 @@ import mlx.core as mx
 from .._env import env_falsey
 from ..lattice import QWEN35_AFFINE4, ModelProfile, enabled, resolve, runtime_context
 from ..lattice.fusion import install_enabled
+from ..qwen4_fastpath_stats import record
 
 logger = logging.getLogger(__name__)
 _GATE = None
@@ -238,6 +239,7 @@ def forward(block, x):
         dw, ds, db = dp.weight, dp.scales, dp.biases
     logits = block.gate(x)
     inds, scores, glog = fused_route(block, x, logits)
+    record("router", True)
     shared = block.shared_expert(x)
     act = gate(
         inputs=[
@@ -296,6 +298,7 @@ def _block_classes():
     families = (
         ("mlx_lm.models.qwen3_next", "Qwen3NextSparseMoeBlock"),
         ("mlx_vlm.models.qwen3_5_moe.language", "Qwen3_5MoeSparseMoeBlock"),
+        ("rapid_mlx.models.qwen4_exp", "SparseMoeBlock"),
     )
     return tuple(
         cls
@@ -366,19 +369,32 @@ def _patch_class(cls):
     if cls.__dict__.get("_rapid_affine4_patched", False):
         return
     original = cls.__call__
+    qwen4 = cls.__module__ == "rapid_mlx.models.qwen4_exp"
 
-    def call(self, x):
+    def call(self, x, **kwargs):
         if (
             getattr(self, "_rapid_affine4", False)
             and not env_falsey("RAPID_MLX_QWEN35_AFFINE4")
+            and (not kwargs or (qwen4 and kwargs == {"target_verify": False}))
+            and not getattr(self, "training", False)
             and x.ndim == 3
             and x.shape[0] == 1
             and 1 <= x.shape[1] <= 9
             and x.shape[2] == 2048
             and x.dtype == mx.bfloat16
         ):
+            if qwen4:
+                record("affine4", True)
             return forward(self, x)
-        return original(self, x)
+        if qwen4:
+            record(
+                "affine4",
+                False,
+                "target_verify"
+                if kwargs.get("target_verify")
+                else "disabled_or_ineligible",
+            )
+        return original(self, x, **kwargs)
 
     cls.__call__ = call
     cls._rapid_affine4_patched = True
