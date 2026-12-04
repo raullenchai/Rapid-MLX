@@ -621,8 +621,9 @@ class GatedResidual(nn.Module):
                 record_fastpath("hc", True)
                 return result
             self.fused_hc_fallbacks += 1
-            self.fused_hc_fallback_reasons[reason] = (
-                self.fused_hc_fallback_reasons.get(reason, 0) + 1
+            key = reason or "unknown"
+            self.fused_hc_fallback_reasons[key] = (
+                self.fused_hc_fallback_reasons.get(key, 0) + 1
             )
             record_fastpath("hc", False, reason)
         else:
@@ -2252,7 +2253,9 @@ class DecoderLayer(nn.Module):
         target_verify: bool = False,
         write=None,
         defer_write: bool = False,
-    ) -> mx.array:
+    ) -> Any:
+        # Returns ``(residual, output, injection)`` when ``defer_write`` is set
+        # so the next layer's fused HC can apply the write; else one array.
         if self.ple is not None:
             if write is not None:
                 hidden_states = self._combine(write[0], hidden_states, write[1])
@@ -2349,7 +2352,7 @@ class Qwen4ExpTextModel(nn.Module):
         defer_write = (
             not self.training and self.hyper_connection_mixer._fused_hc_enabled()
         )
-        write = None
+        write: tuple[mx.array, mx.array] | None = None
         for layer, layer_cache in zip(self.layers, cache):
             hidden_states = layer(
                 hidden_states,
@@ -2367,7 +2370,8 @@ class Qwen4ExpTextModel(nn.Module):
                 target_verify=return_hidden or record_rollback,
             )
             if defer_write:
-                hidden_states, *write = hidden_states
+                hidden_states, pending_output, pending_injection = hidden_states
+                write = (pending_output, pending_injection)
             if eager_dispatch:
                 mx.async_eval(
                     (hidden_states, *write) if write is not None else hidden_states
