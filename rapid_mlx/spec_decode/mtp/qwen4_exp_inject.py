@@ -18,11 +18,14 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+_TEXT_MODEL_TYPES = frozenset({"qwen4_exp_text", "qwen4_moe_text"})
+
+
 def _resolve_inner(model: Any) -> Any | None:
     inner = getattr(model, "language_model", None)
-    if inner is not None and getattr(inner, "model_type", None) == "qwen4_exp_text":
+    if inner is not None and getattr(inner, "model_type", None) in _TEXT_MODEL_TYPES:
         return inner
-    if getattr(model, "model_type", None) == "qwen4_exp_text":
+    if getattr(model, "model_type", None) in _TEXT_MODEL_TYPES:
         return model
     return None
 

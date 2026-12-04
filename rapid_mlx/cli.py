@@ -2141,7 +2141,7 @@ def _apply_mtp_cli_model_type_reconciliation(
         print(f"error: {exc}", file=sys.stderr)
         _serve_usage_exit()
     if (
-        _eligibility_model_type == "qwen4_exp"
+        _eligibility_model_type in {"qwen4_exp", "qwen4_moe"}
         and explicit_depth
         and scheduler_config.mtp_max_k == 2
     ):
@@ -2159,7 +2159,7 @@ def _resolve_mtp_depth_for_model(
 ) -> int:
     """Return the validated native-MTP depth for a checkpoint family."""
 
-    if model_type != "qwen4_exp":
+    if model_type not in {"qwen4_exp", "qwen4_moe"}:
         return requested
     if not explicit:
         # Keep the production default at the previously qualified K=1.
@@ -2168,7 +2168,7 @@ def _resolve_mtp_depth_for_model(
         return 1
     if requested not in {1, 2}:
         raise ValueError(
-            "Qwen3.8 Flash-Next native MTP currently supports "
+            "Qwen3.8 Flash-Next and Qwen4 native MTP currently supports "
             "num_speculative_tokens in [1, 2]"
         )
     return requested
