@@ -244,6 +244,35 @@ def _render(report: dict) -> None:
     print(f"  Every model measured on this Mac: {report['leaderboard_url']}")
 
 
+def _offer_share(report: dict, share_args: list[str]) -> None:
+    print()
+    if report["community"] is None and report["community_note"] is None:
+        chip = report["chip"].removeprefix("Apple ")
+        print(
+            f"You'd be the first {chip} on this model. "
+            "Add this run to the community leaderboard."
+        )
+    else:
+        print(
+            "Help people with a Mac like yours: add this run to the community leaderboard."
+        )
+
+    share_command = report["share_command"]
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(f"Share it: {share_command}")
+        return
+
+    try:
+        answer = input("Share it? You'll see exactly what is sent first. [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        answer = ""
+    if answer.strip().lower() in {"y", "yes"}:
+        subprocess.run([sys.executable, "-m", "rapid_mlx", *share_args], check=False)
+    else:
+        print(f"Not shared. Share later: {share_command}")
+
+
 def speed_command(model: str | None, *, json_output: bool) -> int:
     from rapid_mlx.cli import _scan_running_servers
 
@@ -314,15 +343,16 @@ def speed_command(model: str | None, *, json_output: bool) -> int:
 
     rows, note = _summary()
     community, alternatives = _compare(rows, chip, memory, repo, rate, method)
-    if not community and note is None:
-        note = "You’d be the first for this model on this chip. Your result is the baseline for now."
+    run_id = run["run_id"]
+    share_args = ["benchmark", "share", run_id]
     report = {
         "schema_version": 1,
         "model": alias,
         "repo_id": repo,
         "model_note": model_note,
         "case_id": _CASE,
-        "run_id": run["run_id"],
+        "run_id": run_id,
+        "share_command": shlex.join(["rapid-mlx", *share_args]),
         "chip": chip,
         "memory_gib": memory,
         "decode_tps": rate,
@@ -336,7 +366,13 @@ def speed_command(model: str | None, *, json_output: bool) -> int:
         "leaderboard_url": mac_url(chip, memory),
     }
     if json_output:
+        if community is None and note is None:
+            report["community_note"] = (
+                "You’d be the first for this model on this chip. "
+                "Your result is the baseline for now."
+            )
         print(json.dumps(report))
     else:
         _render(report)
+        _offer_share(report, share_args)
     return 0

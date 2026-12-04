@@ -2,6 +2,7 @@
 
 import io
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -220,7 +221,10 @@ def test_speed_report(monkeypatch, capsys, rows, json_output, benchmark_child):
     [
         (10, "Normal speed for this model"),
         (5, "About 100% faster"),
-        (None, "You’d be the first for this model on this chip."),
+        (
+            None,
+            "You'd be the first M5 Pro on this model. Add this run to the community leaderboard.",
+        ),
     ],
 )
 def test_speed_report_peer_verdict(monkeypatch, capsys, rows, reference, message):
@@ -233,6 +237,97 @@ def test_speed_report_peer_verdict(monkeypatch, capsys, rows, reference, message
     monkeypatch.setattr(speed, "_measure", Mock(return_value=run))
     assert doctor() == 0
     assert message in capsys.readouterr().out
+
+
+@pytest.fixture
+def share_io(monkeypatch, benchmark_child):
+    run = json.loads((_FIXTURES / "community_bench_cached_run.json").read_text())
+    run["run_id"] = "run with spaces; echo example"
+    command = "rapid-mlx benchmark share 'run with spaces; echo example'"
+    benchmark_child(run)
+    summary = Mock(return_value=([], None))
+    monkeypatch.setattr(speed, "_summary", summary)
+
+    prompt = Mock(return_value="")
+    share = Mock(return_value=SimpleNamespace(returncode=7))
+    monkeypatch.setattr("builtins.input", prompt)
+    monkeypatch.setattr(speed.subprocess, "run", share)
+
+    def invoke(*flags, stdin_tty=True, stdout_tty=True):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: stdin_tty)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout_tty)
+        return doctor(*flags)
+
+    return SimpleNamespace(
+        run_id=run["run_id"],
+        command=command,
+        summary=summary,
+        invoke=invoke,
+        prompt=prompt,
+        share=share,
+    )
+
+
+def test_speed_share_yes(capsys, share_io):
+    share_io.prompt.return_value = " YES "
+    assert share_io.invoke() == 0
+
+    share_io.prompt.assert_called_once_with(
+        "Share it? You'll see exactly what is sent first. [y/N] "
+    )
+    share_io.share.assert_called_once_with(
+        [sys.executable, "-m", "rapid_mlx", "benchmark", "share", share_io.run_id],
+        check=False,
+    )
+    assert "Not shared." not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer", ["n", "", EOFError, KeyboardInterrupt])
+def test_speed_share_declined(capsys, share_io, answer):
+    if isinstance(answer, str):
+        share_io.prompt.return_value = answer
+    else:
+        share_io.prompt.side_effect = answer
+    assert share_io.invoke() == 0
+    share_io.prompt.assert_called_once()
+    share_io.share.assert_not_called()
+    assert capsys.readouterr().out.endswith(
+        f"Not shared. Share later: {share_io.command}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("stdin_tty", "stdout_tty", "note"),
+    [
+        (False, True, "Offline. Showing your measurement only."),
+        (
+            True,
+            False,
+            "Community measurements are unavailable. Showing your measurement only.",
+        ),
+    ],
+)
+def test_speed_share_noninteractive(capsys, share_io, stdin_tty, stdout_tty, note):
+    share_io.summary.return_value = ([], note)
+    assert share_io.invoke(stdin_tty=stdin_tty, stdout_tty=stdout_tty) == 0
+    share_io.prompt.assert_not_called()
+    share_io.share.assert_not_called()
+    out = capsys.readouterr().out
+    assert note in out
+    assert out.endswith(
+        "\n\nHelp people with a Mac like yours: add this run to the community leaderboard.\n"
+        f"Share it: {share_io.command}\n"
+    )
+
+
+def test_speed_share_json(capsys, share_io):
+    assert share_io.invoke("--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["schema_version"] == 1
+    assert report["share_command"] == share_io.command
+    assert "Your result is the baseline for now." in report["community_note"]
+    share_io.prompt.assert_not_called()
+    share_io.share.assert_not_called()
 
 
 def test_no_adverse_conditions(capsys):
