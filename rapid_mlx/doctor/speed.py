@@ -46,8 +46,13 @@ def _measure(alias: str, *, progress: bool) -> dict:
     command = [sys.executable, "-m", "rapid_mlx", "benchmark", "run", alias, "--json"]
     if progress:
         command.append("--progress")
-    pipes = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    with ThreadPoolExecutor(1) as reader, subprocess.Popen(command, **pipes) as child:
+    with (
+        ThreadPoolExecutor(1) as reader,
+        subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        ) as child,
+    ):
+        assert child.stdout is not None and child.stderr is not None
         stdout = reader.submit(child.stdout.read)
         error = ""
         for line in child.stderr:
@@ -65,7 +70,10 @@ def _measure(alias: str, *, progress: bool) -> dict:
         except (ValueError, KeyError, TypeError):
             message = f"benchmark exited with status {status}"
         raise RuntimeError(message)
-    return json.loads(output)
+    run = json.loads(output)
+    if not isinstance(run, dict):
+        raise ValueError("Expected a benchmark JSON object")
+    return run
 
 
 def _summary() -> tuple[list[dict], str | None]:
@@ -98,7 +106,11 @@ def _stats(rows: list[dict], local_method: str) -> dict | None:
             if not isinstance(person, dict) or not isinstance(person.get("key"), str):
                 continue
             rate = person.get("median")
-            if type(rate) in (int, float) and 0 < rate < math.inf:
+            if (
+                isinstance(rate, (int, float))
+                and not isinstance(rate, bool)
+                and 0 < rate < math.inf
+            ):
                 rates[person["key"]].append(rate)
                 methods.add(method)
                 if method == local_method:
@@ -246,13 +258,13 @@ def speed_command(model: str | None, *, json_output: bool) -> int:
             retry = ["rapid-mlx", "doctor", "--speed"]
             if retry_model != "(unknown)":
                 retry += ["--model", retry_model]
-            retry = shlex.join(retry)
+            retry_command = shlex.join(retry)
             if json_output:
                 print(json.dumps(payload))
             else:
                 print(
                     f"{message}\nIt holds that model's memory, so a second copy would"
-                    f" skew the result.\nStop it first, then run: {retry}",
+                    f" skew the result.\nStop it first, then run: {retry_command}",
                     file=sys.stderr,
                 )
             return 2

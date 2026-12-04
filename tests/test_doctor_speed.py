@@ -38,6 +38,22 @@ def mock_process_scan(monkeypatch):
     return process_iter
 
 
+@pytest.fixture
+def benchmark_child(monkeypatch):
+    child = MagicMock()
+    monkeypatch.setattr(speed.subprocess, "Popen", child)
+
+    def setup(run, *, stderr=(), status=0):
+        child.return_value.__enter__.return_value = Mock(
+            stdout=io.StringIO(json.dumps(run)),
+            stderr=stderr,
+            wait=Mock(return_value=status),
+        )
+        return child
+
+    return setup
+
+
 @pytest.mark.parametrize("json_output", [False, True])
 @pytest.mark.parametrize("state", ["lan", "starting", "uninspectable", "unknown_port"])
 def test_serve_process_blocks_measurement(
@@ -108,8 +124,54 @@ def test_compare_prefers_method_and_falls_back(rows):
     assert community["method_fallback"] and community["median"] == 20
 
 
+def test_stats_skips_invalid_contributors():
+    rows = [
+        {"contributor_decode": {}},
+        {
+            "contributor_decode": [
+                None,
+                {"median": 100},
+                {"key": "bool", "median": True},
+                {"key": "missing"},
+                {"key": "valid", "median": 20.5},
+            ]
+        },
+    ]
+    stats = speed._stats(rows, "none")
+    assert (stats["n_contributors"], stats["median"]) == (1, 20.5)
+
+
+def test_resolve_falls_back_when_alias_has_no_plan(monkeypatch):
+    requested = "qwen3.5-4b-4bit"
+    plan = Mock(side_effect=[ValueError, {"model": {"repo_id": _REPO}}])
+    monkeypatch.setattr(speed, "plan_for_alias", plan)
+    alias, repo, note = speed._resolve(requested)
+    assert (alias, repo) == ("qwen3.5-9b-4bit", _REPO)
+    assert requested in note
+    assert [call.args for call in plan.call_args_list] == [(requested,), (alias,)]
+
+
+@pytest.mark.parametrize("source", ["offline", "available", "unavailable"])
+def test_summary(monkeypatch, rows, source):
+    monkeypatch.setattr(speed, "hub_offline_mode_active", lambda: source == "offline")
+    fetch = Mock(return_value=io.StringIO(json.dumps({"rows": rows})))
+    monkeypatch.setattr(speed, "urlopen", fetch)
+    if source == "offline":
+        assert speed._summary() == ([], "Offline. Showing your measurement only.")
+        fetch.assert_not_called()
+    elif source == "available":
+        assert speed._summary() == (rows, None)
+        fetch.assert_called_once_with(speed._SUMMARY_URL, timeout=5)
+    else:
+        fetch.side_effect = OSError
+        assert speed._summary() == (
+            [],
+            "Community measurements are unavailable. Showing your measurement only.",
+        )
+
+
 @pytest.mark.parametrize("json_output", [False, True])
-def test_speed_report(monkeypatch, capsys, rows, json_output):
+def test_speed_report(monkeypatch, capsys, rows, json_output, benchmark_child):
     run = json.loads((_FIXTURES / "community_bench_cached_run.json").read_text())
     run["execution"]["task"]["language"].pop("speculative_decoding")
     machine = run["machine"]
@@ -121,17 +183,13 @@ def test_speed_report(monkeypatch, capsys, rows, json_output):
     for sample in run["measurements"]:
         sample["decode_duration_ms"] = 51_100
     monkeypatch.setattr(speed, "_summary", lambda: (rows[:2] + rows[4:], None))
-    process = Mock(stdout=io.StringIO(json.dumps(run)), wait=Mock(return_value=0))
 
     def stderr():
         yield "\x1eWarming up\n"
         assert "Warming up" in capsys.readouterr().err
         yield '\x1e{"event":"case_started"}\n'
 
-    process.stderr = iter(()) if json_output else stderr()
-    child = MagicMock()
-    child.return_value.__enter__.return_value = process
-    monkeypatch.setattr(speed.subprocess, "Popen", child)
+    child = benchmark_child(run, stderr=() if json_output else stderr())
     flags = ("--json", "--model", "unregistered") if json_output else ()
     assert doctor(*flags) == 0
     command = child.call_args.args[0]
@@ -155,6 +213,26 @@ def test_speed_report(monkeypatch, capsys, rows, json_output):
             "Running on battery → plug in",
         ):
             assert line in out.out
+
+
+@pytest.mark.parametrize(
+    ("reference", "message"),
+    [
+        (10, "Normal speed for this model"),
+        (5, "About 100% faster"),
+        (None, "You’d be the first for this model on this chip."),
+    ],
+)
+def test_speed_report_peer_verdict(monkeypatch, capsys, rows, reference, message):
+    run = json.loads((_FIXTURES / "community_bench_cached_run.json").read_text())
+    run["machine"]["profile"].update(chip=_CHIP, memory_gib=48)
+    for sample in run["measurements"]:
+        sample["decode_duration_ms"] = 51_100
+    peer = dict(rows[0], contributor_decode=[{"key": "peer", "median": reference}])
+    monkeypatch.setattr(speed, "_summary", lambda: ([peer] if reference else [], None))
+    monkeypatch.setattr(speed, "_measure", Mock(return_value=run))
+    assert doctor() == 0
+    assert message in capsys.readouterr().out
 
 
 def test_no_adverse_conditions(capsys):
@@ -186,10 +264,26 @@ def test_retry_command_is_quoted_and_keeps_requested_model(
 
 
 @pytest.mark.parametrize("run", [[], {"measurements": None}, {"measurements": [1]}])
-def test_malformed_benchmark_json_is_a_controlled_failure(monkeypatch, capsys, run):
-    monkeypatch.setattr(speed, "_measure", lambda alias, **_: run)
+def test_malformed_benchmark_json_is_a_controlled_failure(capsys, benchmark_child, run):
+    benchmark_child(run)
     assert doctor("--json") == 1
     assert "error" in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    ("status", "stderr", "message"),
+    [
+        (1, '{"error": "benchmark failed"}', "benchmark failed"),
+        (2, "unexpected benchmark output", "benchmark exited with status 2"),
+        (0, "", "No completed pp2048-tg512 decode measurements"),
+    ],
+)
+def test_speed_failure_on_stderr(capsys, benchmark_child, status, stderr, message):
+    benchmark_child({"measurements": []}, stderr=[stderr], status=status)
+    assert doctor() == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.endswith(f"Speed check failed: {message}\n")
 
 
 @pytest.mark.parametrize("flag", [("--deep",), ("--summary",), ("--only", "system")])
