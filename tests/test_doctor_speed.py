@@ -187,7 +187,7 @@ def test_retry_command_is_quoted_and_keeps_requested_model(
 
 @pytest.mark.parametrize("run", [[], {"measurements": None}, {"measurements": [1]}])
 def test_malformed_benchmark_json_is_a_controlled_failure(monkeypatch, capsys, run):
-    monkeypatch.setattr(speed, "_measure", lambda alias: run)
+    monkeypatch.setattr(speed, "_measure", lambda alias, **_: run)
     assert doctor("--json") == 1
     assert "error" in json.loads(capsys.readouterr().out)
 
