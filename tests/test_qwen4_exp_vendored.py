@@ -3456,3 +3456,32 @@ def test_qsa_decode_gathers_selected_rows_from_allocated_cache(
     np.testing.assert_array_equal(
         np.array(fast_cache[1].offset), np.array(reference_cache[1].offset)
     )
+
+
+def test_packed_gdn_kernel_is_unavailable_without_metal(monkeypatch):
+    qwen4_exp._qwen4_packed_gdn_kernel.cache_clear()
+    monkeypatch.setattr(qwen4_exp.mx.metal, "is_available", lambda: False)
+    try:
+        assert qwen4_exp._qwen4_packed_gdn_kernel() is None
+    finally:
+        qwen4_exp._qwen4_packed_gdn_kernel.cache_clear()
+
+
+def _packed_gdn_inputs(state_dtype=mx.float32):
+    query = mx.zeros((1, 1, 2, 128))
+    value = mx.zeros((1, 1, 2, 16))
+    gate = mx.zeros((1, 1, 2))
+    state = mx.zeros((1, 2, 16, 128), dtype=state_dtype)
+    return query, query, value, gate, gate, mx.zeros((2,)), mx.zeros((2,)), state
+
+
+def test_packed_gdn_decode_declines_non_fp32_state():
+    assert qwen4_exp._packed_gdn_decode(*_packed_gdn_inputs(mx.float16)) is None
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="needs Metal")
+def test_packed_gdn_decode_declines_non_fp32_decay(monkeypatch):
+    monkeypatch.setattr(
+        qwen4_exp, "compute_g", lambda *args: mx.zeros((1, 1, 2), dtype=mx.float16)
+    )
+    assert qwen4_exp._packed_gdn_decode(*_packed_gdn_inputs()) is None
