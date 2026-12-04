@@ -273,20 +273,35 @@ def test_malformed_benchmark_json_is_a_controlled_failure(capsys, benchmark_chil
 @pytest.mark.parametrize(
     ("status", "stderr", "message"),
     [
-        (1, '{"error": "benchmark failed"}', "benchmark failed"),
-        (2, "unexpected benchmark output", "benchmark exited with status 2"),
-        (0, "", "No completed pp2048-tg512 decode measurements"),
+        (
+            1,
+            (
+                '{"error": "earlier failure"}\n',
+                '{"error": "benchmark failed"}\n',
+                '{"error": 42}\n',
+                "[]\n",
+                "cleanup finished\n",
+            ),
+            "benchmark failed",
+        ),
+        (2, ("  unexpected benchmark output\n", "\n"), "unexpected benchmark output"),
+        (2, (), "benchmark exited with status 2"),
+        (0, (), "No completed pp2048-tg512 decode measurements"),
     ],
 )
 def test_speed_failure_on_stderr(capsys, benchmark_child, status, stderr, message):
-    benchmark_child({"measurements": []}, stderr=[stderr], status=status)
+    benchmark_child({"measurements": []}, stderr=stderr, status=status)
     assert doctor() == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.endswith(f"Speed check failed: {message}\n")
 
 
-@pytest.mark.parametrize("flag", [("--deep",), ("--summary",), ("--only", "system")])
-def test_speed_rejects_other_doctor_modes(capsys, flag):
+@pytest.mark.parametrize(
+    "flag", [("--deep",), ("--summary",), ("--only", "system"), ("--dry-run",)]
+)
+def test_speed_rejects_other_doctor_modes(capsys, flag, benchmark_child):
+    child = benchmark_child({"measurements": []})
     assert doctor(*flag) == 2
-    assert "--speed cannot be combined with" in capsys.readouterr().err
+    assert f"--speed cannot be combined with {flag[0]}" in capsys.readouterr().err
+    child.assert_not_called()

@@ -54,22 +54,27 @@ def _measure(alias: str, *, progress: bool) -> dict:
     ):
         assert child.stdout is not None and child.stderr is not None
         stdout = reader.submit(child.stdout.read)
-        error = ""
+        stderr_lines = []
         for line in child.stderr:
             if line.startswith(benchmark_cli.PROGRESS_TAG):
                 payload = line.removeprefix(benchmark_cli.PROGRESS_TAG)
                 if progress and not payload.startswith("{"):
                     benchmark_cli._progress_to_stderr(payload.rstrip("\n"))
-            elif line.strip():
-                error = line
+            elif stripped := line.strip():
+                stderr_lines.append(stripped)
         status = child.wait()
         output = stdout.result()
     if status:
-        try:
-            message = json.loads(error)["error"]
-        except (ValueError, KeyError, TypeError):
-            message = f"benchmark exited with status {status}"
-        raise RuntimeError(message)
+        for line in reversed(stderr_lines):
+            try:
+                error = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(error, dict) and isinstance(error.get("error"), str):
+                raise RuntimeError(error["error"])
+        if stderr_lines:
+            raise RuntimeError(stderr_lines[-1])
+        raise RuntimeError(f"benchmark exited with status {status}")
     run = json.loads(output)
     if not isinstance(run, dict):
         raise ValueError("Expected a benchmark JSON object")

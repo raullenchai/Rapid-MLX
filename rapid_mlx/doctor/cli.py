@@ -414,18 +414,19 @@ def doctor_command(args: Any) -> None:
     fix = bool(getattr(args, "fix", False))
     dry_run = bool(getattr(args, "dry_run", False))
     assume_yes = bool(getattr(args, "yes", False))
+    speed = bool(getattr(args, "speed", False))
     # Selecting the deep section is itself an explicit opt-in. Without this,
     # ``--only deep`` filters out every normal builder while never registering
     # the deep builder, producing an empty successful report.
     deep = bool(getattr(args, "deep", False) or fix or (only and "deep" in only))
 
-    if dry_run and not fix:
+    if dry_run and not fix and not speed:
         print("error: --dry-run requires --fix", file=sys.stderr)
         sys.exit(2)
     if assume_yes and not fix:
         print("error: --yes requires --fix", file=sys.stderr)
         sys.exit(2)
-    if getattr(args, "speed", False):
+    if speed:
         extra = [
             flag
             for flag, on in (
@@ -434,6 +435,7 @@ def doctor_command(args: Any) -> None:
                 ("--verbose", verbose),
                 ("--only", raw_only is not None),
                 ("--skip", raw_skip is not None),
+                ("--dry-run", dry_run),
             )
             if on
         ]
