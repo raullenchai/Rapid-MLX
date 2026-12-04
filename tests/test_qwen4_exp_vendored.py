@@ -257,6 +257,24 @@ def test_qwen4_moe_sanitize_converted_ple_and_fused_hc_layout():
     assert all(preserved[key] is value for key, value in original.items())
 
 
+def test_qwen4_moe_sanitize_converted_ple_without_quantization_leaves():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    embedding = model.layers[0].ple.ple_embedding
+    sizes = embedding.ngram_heads_vocab_sizes.tolist()
+    prefix = "model.layers.0.ple.ple_embedding."
+    weights = {
+        f"{prefix}ngram_embedding.{head}.weight": mx.ones((size, 2))
+        for head, size in enumerate(sizes)
+    }
+    result = model.sanitize(weights)
+    shards = [
+        key
+        for key in result
+        if key.startswith(f"language_model.{prefix}ngram_embedding.shards.")
+    ]
+    assert shards and all(key.endswith(".weight") for key in shards)
+
+
 def test_qwen4_moe_sanitize_rejects_wrong_per_head_ple_rows():
     model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
     embedding = model.layers[0].ple.ple_embedding
