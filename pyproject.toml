@@ -105,6 +105,9 @@ dependencies = [
     "tabulate>=0.9.0,<0.11",
     "psutil>=5.9.0,<8",
     "fastapi>=0.100.0,<0.163",
+    # fastapi 0.162.7 telemetry calls the pre-1.46 get_logger signature;
+    # opentelemetry-api 1.46.0 turns every request into a 500.
+    "opentelemetry-api>=1.44.0,<1.46",
     "uvicorn>=0.23.0,<0.55",
     "mcp>=1.9.3,<2",  # ClientSessionGroup: official multi-server lifecycle for chat
     "jsonschema>=4.18.0,<5",
@@ -407,6 +410,9 @@ ci-linux = [
     # tests/test_ci_apple_coverage_union.py fails closed on any gap).
     "pydantic",
     "fastapi>=0.100.0,<0.163",
+    # fastapi 0.162.7 telemetry calls the pre-1.46 get_logger signature;
+    # opentelemetry-api 1.46.0 turns every request into a 500.
+    "opentelemetry-api>=1.44.0,<1.46",
     "jsonschema>=4.18.0,<5",
     "referencing>=0.28.4,<0.38",
     "psutil>=5.9.0,<8",
