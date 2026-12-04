@@ -2349,8 +2349,10 @@ class Qwen4ExpTextModel(nn.Module):
             and hidden_states.shape[0] == 1
             and 1 <= hidden_states.shape[1] <= 8
         )
+        # A replaced or wrapped mixer without the fused path keeps stock writes.
+        fused_enabled = getattr(self.hyper_connection_mixer, "_fused_hc_enabled", None)
         defer_write = (
-            not self.training and self.hyper_connection_mixer._fused_hc_enabled()
+            not self.training and callable(fused_enabled) and bool(fused_enabled())
         )
         write: tuple[mx.array, mx.array] | None = None
         for layer, layer_cache in zip(self.layers, cache):

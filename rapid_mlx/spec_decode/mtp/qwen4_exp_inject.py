@@ -130,8 +130,11 @@ def _build_mtp(inner: Any):
             )
             branches = self.fc_hidden(branches)
             multi_hidden = (branches + embedding[..., None, :]).flatten(-2)
+            fused_enabled = getattr(
+                self.hyper_connection_mixer, "_fused_hc_enabled", None
+            )
             defer_write = (
-                not self.training and self.hyper_connection_mixer._fused_hc_enabled()
+                not self.training and callable(fused_enabled) and bool(fused_enabled())
             )
             multi_hidden = self.layers[0](
                 multi_hidden,
