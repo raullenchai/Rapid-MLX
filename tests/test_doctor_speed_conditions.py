@@ -76,7 +76,8 @@ def test_healthy_speed_conditions_and_section_filter(probes):
         process("rapid-mlx", "/bin/rapid-mlx", "serve", "ollama"),
         process("vllm-mlx", "/bin/vllm"),
         process("ollama-helper"),
-        process("python", "/bin/python", "-m", "mlx_lm.server"),
+        process("python", "/bin/python", "-m", "http.server"),
+        process("python3", "/bin/python3", "-m"),
         process(None),
     ]
     report = eh.run_all(only={"speed"})
@@ -122,3 +123,20 @@ def test_fair_thermal_state_is_not_a_warning(probes):
     checks = {check.id: check for check in eh.section_speed().checks}
     assert checks["speed.thermal_state"].label == "Thermal state: Fair"
     assert checks["speed.thermal_state"].status == eh.CheckStatus.OK
+
+
+@pytest.mark.parametrize(
+    ("argv", "engine"),
+    [
+        (
+            ("/usr/bin/python3", "-m", "mlx_lm.server", "--port", "8080"),
+            "mlx_lm.server",
+        ),
+        (("python3.12", "-m", "vllm.entrypoints.openai.api_server"), "vLLM"),
+        (("/opt/py/bin/python", "-m", "llama_cpp.server"), "llama.cpp"),
+    ],
+)
+def test_python_module_launches_are_detected(probes, argv, engine):
+    _, processes = probes
+    processes.return_value = [process("Python", *argv)]
+    assert eh._other_inference_engines(float("inf")) == {engine}

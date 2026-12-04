@@ -4134,6 +4134,7 @@ _ENGINE_NAMES = {
     "llama-server": "llama.cpp",
     "llama.cpp": "llama.cpp",
     "mlx_lm.server": "mlx_lm.server",
+    "llama_cpp": "llama.cpp",
     "vllm": "vLLM",
     "exo": "exo",
 }
@@ -4155,6 +4156,12 @@ def _other_inference_engines(deadline: float) -> set[str] | None:
             }
             if names & {"rapid-mlx", "vllm-mlx"}:
                 continue
+            if any(name.startswith("python") for name in names) and "-m" in argv:
+                module_index = argv.index("-m") + 1
+                if module_index < len(argv):
+                    module = str(argv[module_index]).casefold()
+                    names.add(module)
+                    names.add(module.partition(".")[0])
             engines.update(_ENGINE_NAMES[name] for name in names & _ENGINE_NAMES.keys())
         return engines
     except Exception:  # noqa: BLE001 - optional OS probe; never surface process data
