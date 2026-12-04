@@ -105,7 +105,7 @@ def test_affine8_exact_zero_env(affine, monkeypatch, raw, enabled):
         ("qsa_stage1", 64, 65024, "applegpu_g14s"),
         ("qsa_indexed_splitk", 1, 65536, "applegpu_g15d"),
         ("qsa_indexed_splitk", 3, 16384, "applegpu_g15d"),
-        ("qsa_block_sparse", 64, 16384, None),
+        ("qsa_block_sparse", 64, 10240, None),
     ],
 )
 @pytest.mark.parametrize("delta", [-1, 0, 1])
@@ -136,9 +136,7 @@ def test_qsa_crossovers(monkeypatch, name, width, kv, arch, delta, width_delta):
     )
 
 
-@pytest.mark.parametrize(
-    "name", ["qsa_stage1", "qsa_indexed_splitk", "qsa_block_sparse"]
-)
+@pytest.mark.parametrize("name", ["qsa_stage1", "qsa_indexed_splitk"])
 @pytest.mark.parametrize(
     "raw,enabled",
     [
@@ -155,28 +153,51 @@ def test_qsa_crossovers(monkeypatch, name, width, kv, arch, delta, width_delta):
     ],
 )
 def test_qsa_opt_in(monkeypatch, name, raw, enabled):
-    """rapid_mlx/kernels/qsa_stage1.py:62, qsa_indexed_splitk.py:72, qsa_block_sparse.py:183 require opt-in."""
+    """rapid_mlx/kernels/qsa_stage1.py:62, qsa_indexed_splitk.py:72 require opt-in."""
     module = importlib.import_module("rapid_mlx.kernels." + name)
     monkeypatch.setattr(module, "mx", fake_mx())
     monkeypatch.delenv(module.ENABLE_ENV, raising=False)
     if raw is not None:
         monkeypatch.setenv(module.ENABLE_ENV, raw)
-    if name == "qsa_block_sparse":
-        reason = module.block_sparse_decline_reason(64, 65536)
-    else:
-        fn = (
-            module.qsa_stage1_decline_reason
-            if name == "qsa_stage1"
-            else module.indexed_splitk_decline_reason
-        )
-        reason = fn(
-            64 if name == "qsa_stage1" else 1,
-            65536,
-            batch_size=1,
-            mlx_version="0.32.2",
-            metal_architecture="applegpu_g15d",
-        )
+    fn = (
+        module.qsa_stage1_decline_reason
+        if name == "qsa_stage1"
+        else module.indexed_splitk_decline_reason
+    )
+    reason = fn(
+        64 if name == "qsa_stage1" else 1,
+        65536,
+        batch_size=1,
+        mlx_version="0.32.2",
+        metal_architecture="applegpu_g15d",
+    )
     assert reason == (None if enabled else "disabled")
+
+
+@pytest.mark.parametrize(
+    "raw,enabled",
+    [
+        (None, True),
+        ("", True),
+        ("1", True),
+        (" TRUE ", True),
+        ("enabled", True),
+        ("garbage", True),
+        ("0", False),
+        ("false", False),
+        (" 0 ", False),
+        ("OFF", False),
+    ],
+)
+def test_qsa_block_sparse_opt_out(monkeypatch, raw, enabled):
+    module = importlib.import_module("rapid_mlx.kernels.qsa_block_sparse")
+    monkeypatch.setattr(module, "mx", fake_mx())
+    monkeypatch.delenv(module.ENABLE_ENV, raising=False)
+    if raw is not None:
+        monkeypatch.setenv(module.ENABLE_ENV, raw)
+    assert module.block_sparse_decline_reason(64, 10240) == (
+        None if enabled else "disabled"
+    )
 
 
 @pytest.mark.parametrize("name", ["qsa_stage1", "qsa_indexed_splitk"])

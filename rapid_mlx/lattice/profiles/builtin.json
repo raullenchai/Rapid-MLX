@@ -755,11 +755,11 @@
       "workload": {},
       "knobs": {
         "qsa_block_sparse_min_query": 64,
-        "qsa_block_sparse_min_kv": 16384
+        "qsa_block_sparse_min_kv": 10240
       },
       "provenance": {
-        "evidence": "Existing QSA query and physical KV crossovers",
-        "hardware_scope": "Universal thresholds only; existing opt-in and capability checks remain authoritative."
+        "evidence": "Measured M3 Ultra Qwen4-35B-A3B prefill crossover (docs/engineering/performance/2026-12-04-qwen4-qsa-block-sparse-default.md)",
+        "hardware_scope": "Universal thresholds; RAPID_MLX_QSA_BLOCK_SPARSE=0 opt-out and layout checks remain authoritative."
       }
     },
     {

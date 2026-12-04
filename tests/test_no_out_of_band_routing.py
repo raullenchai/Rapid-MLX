@@ -263,10 +263,10 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # lazy graph is handed to Metal; model, parser, tier, and lane stay the
         # same, and the returned array is unchanged.
         "RAPID_MLX_QWEN35_EAGER_LAYER_DISPATCH",
-        # Opt-in direct QSA block-sparse attention on an already-selected
+        # Opt-out for default-on QSA block-sparse attention on an already-selected
         # Qwen4-Exp model. This changes only the prefill kernel after a measured
         # context crossover; model, parser, tier, and engine routing are
-        # unchanged. Unsupported layouts and the default path remain dense.
+        # unchanged. Unsupported layouts and explicit opt-out remain dense.
         "RAPID_MLX_QSA_BLOCK_SPARSE",
         # Opt-in indexed split-K kernel for the compact QSA selection of an
         # already-selected Qwen4-Exp model. The model/parser/lane are unchanged;

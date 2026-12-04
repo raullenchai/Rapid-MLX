@@ -46,24 +46,34 @@ def _args(**overrides) -> TextModelArgs:
 
 def test_qsa_gate_reports_each_decline_reason(monkeypatch):
     monkeypatch.delenv(qsa_block_sparse.ENABLE_ENV, raising=False)
-    assert qsa_block_sparse.block_sparse_decline_reason(64, 16_384) == "disabled"
-
+    assert qsa_block_sparse.block_sparse_decline_reason(64, 10_240) is None
     monkeypatch.setenv(qsa_block_sparse.ENABLE_ENV, "1")
+    assert qsa_block_sparse.block_sparse_decline_reason(64, 10_240) is None
+    for raw in ("0", "false"):
+        monkeypatch.setenv(qsa_block_sparse.ENABLE_ENV, raw)
+        assert qsa_block_sparse.block_sparse_decline_reason(64, 10_240) == "disabled"
+
+    monkeypatch.delenv(qsa_block_sparse.ENABLE_ENV)
     assert (
-        qsa_block_sparse.block_sparse_decline_reason(64, 16_384, training=True)
+        qsa_block_sparse.block_sparse_decline_reason(64, 10_240, training=True)
         == "training"
     )
     assert (
-        qsa_block_sparse.block_sparse_decline_reason(63, 16_384)
+        qsa_block_sparse.block_sparse_decline_reason(63, 10_240)
         == "query below crossover"
     )
+    for query in (1, 2, 3, 4, 8):
+        assert (
+            qsa_block_sparse.block_sparse_decline_reason(query, 49_152)
+            == "query below crossover"
+        )
     assert (
-        qsa_block_sparse.block_sparse_decline_reason(64, 16_383)
+        qsa_block_sparse.block_sparse_decline_reason(64, 10_239)
         == "physical KV below crossover"
     )
     monkeypatch.setattr(qsa_block_sparse.mx.metal, "is_available", lambda: False)
     assert (
-        qsa_block_sparse.block_sparse_decline_reason(64, 16_384)
+        qsa_block_sparse.block_sparse_decline_reason(64, 10_240)
         == "Metal runtime unavailable"
     )
 
@@ -275,12 +285,17 @@ class _FakeKVCache:
         return keys, values
 
 
-def test_qsa_attention_routes_compact_selection_and_records_construction(monkeypatch):
+@pytest.mark.parametrize("raw", [None, "1"])
+def test_qsa_attention_routes_compact_selection_and_records_construction(
+    monkeypatch, raw
+):
     args = _args()
     attention = QSAAttention(args)
     attention.eval()
     attention.indexer = _FakeIndexer()
-    monkeypatch.setenv(qsa_block_sparse.ENABLE_ENV, "1")
+    monkeypatch.delenv(qsa_block_sparse.ENABLE_ENV, raising=False)
+    if raw is not None:
+        monkeypatch.setenv(qsa_block_sparse.ENABLE_ENV, raw)
     observed = []
 
     def fake_sparse(
@@ -380,7 +395,7 @@ def test_qsa_attention_disabled_control_stays_dense(monkeypatch):
     attention = QSAAttention(args)
     attention.eval()
     attention.indexer = _FakeIndexer()
-    monkeypatch.delenv(qsa_block_sparse.ENABLE_ENV, raising=False)
+    monkeypatch.setenv(qsa_block_sparse.ENABLE_ENV, "0")
     sparse_called = False
     dense_masks = []
 

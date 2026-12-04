@@ -107,7 +107,7 @@ def old_qsa_reason(name, query, kv, *, enabled, training, batch, version, arch, 
     else:
         if query < 64:
             return "query below crossover"
-        minimum = 65024 if name == "qsa_stage1" else 16384
+        minimum = 65024 if name == "qsa_stage1" else 10240
     if kv < minimum:
         return "physical KV below crossover"
     if not metal:
@@ -144,7 +144,7 @@ def test_qsa_effective_grid(monkeypatch, name, device, version):
             if name == "qsa_indexed_splitk"
             else 65024
             if name == "qsa_stage1"
-            else 16384
+            else 10240
         )
         kv = minimum + delta
         monkeypatch.setenv(module.ENABLE_ENV, "1" if enabled else "0")
@@ -202,7 +202,7 @@ def overlay(monkeypatch, tmp_path, knobs, **selectors):
         ("qsa_indexed_splitk", 1, NAMES[3], 65536),
         ("qsa_indexed_splitk", 3, NAMES[3], 16384),
         ("qsa_block_sparse", 64, NAMES[4], 64),
-        ("qsa_block_sparse", 64, NAMES[5], 16384),
+        ("qsa_block_sparse", 64, NAMES[5], 10240),
     ],
 )
 def test_overlay_changes_effective_dispatch(
@@ -227,6 +227,9 @@ def test_overlay_changes_effective_dispatch(
         kv += int(knob.endswith("kv"))
         assert fn(query, kv, **kwargs) is None
         monkeypatch.delenv(module.ENABLE_ENV)
+        if name == "qsa_block_sparse":
+            assert fn(query, kv, **kwargs) is None
+            monkeypatch.setenv(module.ENABLE_ENV, "0")
         assert fn(query, kv, **kwargs) == "disabled"
         monkeypatch.setenv(module.ENABLE_ENV, "1")
         assert fn(query, kv, training=True, **kwargs) == "training"
@@ -237,13 +240,13 @@ def test_chip_specific_threshold_uses_actual_facts(monkeypatch, tmp_path, device
     overlay(
         monkeypatch,
         tmp_path,
-        {NAMES[5]: 16385},
+        {NAMES[5]: 10241},
         hardware=[dict(gpu_generation=15, tier="Ultra")],
         software={"mlx": "===0.32.2"},
     )
     module = setup(monkeypatch, "qsa_block_sparse", device)
     expected = "physical KV below crossover" if device == DEVICES[1] else None
-    assert module.block_sparse_decline_reason(64, 16384) == expected
+    assert module.block_sparse_decline_reason(64, 10240) == expected
     module.mx.device_info.assert_called_once()
 
 
@@ -344,7 +347,7 @@ def test_zero_thresholds_cannot_bypass_runtime_qualification(
         ("affine8_attention", 3, 8191),
         ("qsa_stage1", 64, 65023),
         ("qsa_indexed_splitk", 3, 16383),
-        ("qsa_block_sparse", 64, 16383),
+        ("qsa_block_sparse", 64, 10239),
     ),
 )
 def test_each_route_warm_thresholds_skip_resolution(monkeypatch, name, query, kv):
@@ -371,9 +374,9 @@ def test_missing_device_info_preserves_universal_thresholds(monkeypatch):
     module = setup(monkeypatch, "qsa_block_sparse", {})
     module.mx.device_info.side_effect = RuntimeError("unavailable")
     assert (
-        module.block_sparse_decline_reason(64, 16383) == "physical KV below crossover"
+        module.block_sparse_decline_reason(64, 10239) == "physical KV below crossover"
     )
-    assert module.block_sparse_decline_reason(64, 16384) is None
+    assert module.block_sparse_decline_reason(64, 10240) is None
     module.mx.device_info.assert_called_once()
 
 

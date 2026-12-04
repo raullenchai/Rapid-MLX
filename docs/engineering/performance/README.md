@@ -6,6 +6,7 @@ summary statistics, and limitations.
 
 ## Reports
 
+- [Qwen4 QSA block-sparse prefill default-on qualification (2026-12-04)](2026-12-04-qwen4-qsa-block-sparse-default.md)
 - [Pika H3 Flex Ref2VA reference-video memory (2026-11-03)](2026-11-03-pika-ref2va-reference-video-memory.md)
 - [First-token prefill contention benchmark and findings (2026-10-12)](2026-10-12-first-token-prefill.md)
 

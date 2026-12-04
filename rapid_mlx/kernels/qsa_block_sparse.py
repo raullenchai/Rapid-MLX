@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Opt-in block-sparse QSA prefill attention for Apple Silicon."""
+"""Block-sparse QSA prefill attention for Apple Silicon."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from functools import lru_cache
 
 import mlx.core as mx
 
-from .._env import env_truthy
+from .._env import env_falsey
 from ..lattice.attention import AttentionThresholds
 
 logger = logging.getLogger(__name__)
@@ -180,9 +180,8 @@ def block_sparse_decline_reason(
     *,
     training: bool = False,
 ) -> str | None:
-    """Return ``None`` when the opt-in route is eligible, else why it declined."""
-    enabled = env_truthy(ENABLE_ENV)
-    if not enabled:
+    """Return ``None`` when the default-on block-sparse route is eligible, else why it declined."""
+    if env_falsey(ENABLE_ENV):
         return "disabled"
     if training:
         return "training"
