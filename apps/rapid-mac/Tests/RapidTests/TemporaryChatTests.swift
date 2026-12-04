@@ -338,6 +338,35 @@ struct TemporaryChatTests {
         #expect(retryJSON["cache_persist"] as? Bool == false)
     }
 
+    @Test("Background requests inherit the chat's disk cache policy", arguments: [false, true])
+    func backgroundRequestsRespectDiskCachePolicy(temporary: Bool) async throws {
+        let root = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporarySession = makeSession(storageRoot: root)
+        defer { temporarySession.close() }
+        let chat = temporary ? temporarySession.chat : ChatViewModel(persistsConversations: false)
+        var client = chat.backgroundCompletionClient
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TemporaryChatCaptureProtocol.self]
+        let network = URLSession(configuration: config)
+        defer { network.invalidateAndCancel() }
+        client.session = network
+
+        let reply = await client.complete(
+            [ChatMessage(role: .user, content: "Suggest a follow-up")],
+            target: .init(port: 8000, bearer: nil, alias: "test-model"),
+            maxTokens: 96, temperature: 0.6, deadline: .seconds(5)
+        )
+        #expect(reply == "ok")
+        let body = try #require(TemporaryChatCaptureProtocol.lastRequestBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        if temporary {
+            #expect(json["cache_persist"] as? Bool == false)
+        } else {
+            #expect(json["cache_persist"] == nil)
+        }
+    }
+
     @Test("The ephemeral instructions config never touches preferences")
     func ephemeralInstructionsDoNotPersist() {
         let key = CustomInstructionsConfig.storageKey
