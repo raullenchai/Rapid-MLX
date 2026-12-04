@@ -19,6 +19,7 @@ import mlx.core as mx
 from .._env import env_falsey
 from ..lattice import QWEN35_AFFINE4, ModelProfile, enabled, resolve, runtime_context
 from ..lattice.fusion import install_enabled
+from ..qwen4_fastpath_stats import record
 
 logger = logging.getLogger(__name__)
 _GATE = None
@@ -238,6 +239,7 @@ def forward(block, x):
         dw, ds, db = dp.weight, dp.scales, dp.biases
     logits = block.gate(x)
     inds, scores, glog = fused_route(block, x, logits)
+    record("router", True)
     shared = block.shared_expert(x)
     act = gate(
         inputs=[
@@ -381,7 +383,17 @@ def _patch_class(cls):
             and x.shape[2] == 2048
             and x.dtype == mx.bfloat16
         ):
+            if qwen4:
+                record("affine4", True)
             return forward(self, x)
+        if qwen4:
+            record(
+                "affine4",
+                False,
+                "target_verify"
+                if kwargs.get("target_verify")
+                else "disabled_or_ineligible",
+            )
         return original(self, x, **kwargs)
 
     cls.__call__ = call

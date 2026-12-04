@@ -137,6 +137,8 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         "RAPID_MLX_GEMMA4_AFFINE4",  # Gemma 4 fused affine-4 MoE decode kill switch
         "RAPID_MLX_LFM2MOE_AFFINE4",  # LFM2-MoE fused affine-4 expert decode kill switch
         "RAPID_MLX_QWEN35_AFFINE4",
+        "RAPID_MLX_QWEN4_FASTPATH_STATS",  # host-only dispatch diagnostics
+        "RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH",  # native layer command submission
         # Singleton expert buffer binding; same model, kernels and arithmetic.
         "RAPID_MLX_QWEN35_AFFINE4_BANK_VIEWS",
         "RAPID_MLX_QWEN35_RESIDUAL_NORM",  # exact singleton residual/norm fusion

@@ -59,7 +59,9 @@ def assert_equal(left, right):
     assert projections._bytes_of(left) == projections._bytes_of(right)
 
 
-@pytest.mark.parametrize("rows,batch", [(1, 1), (8, 1), (9, 1), (16, 1), (4, 2)])
+@pytest.mark.parametrize(
+    "rows,batch", [(1, 1), (2, 1), (8, 1), (9, 1), (16, 1), (4, 2)]
+)
 def test_native_gdn_packing_preserves_outputs_and_caches(monkeypatch, rows, batch):
     monkeypatch.setenv("RAPID_MLX_GDN_IN_PROJ_FUSION", "1")
     model = container(q4.GatedDeltaNet(args()))
@@ -114,21 +116,34 @@ def test_projection_probe_decline_and_load_opt_out_leave_qwen4_stock(monkeypatch
     assert not hasattr(model.layer, "in_proj_fused")
 
 
-def test_projection_packing_keeps_rollback_call_on_split_path(monkeypatch):
+@pytest.mark.parametrize("rows", [2, 3, 8])
+def test_projection_packing_preserves_rollback_snapshots(monkeypatch, rows):
     monkeypatch.setenv("RAPID_MLX_GDN_IN_PROJ_FUSION", "1")
     model = container(q4.GatedDeltaNet(args()))
     nn.quantize(model, group_size=32, bits=4)
+
+    def run():
+        cache = Qwen4ExpStateCache(2)
+        mx.eval(model.layer(inputs(16), cache=cache), cache.state)
+        output = model.layer(inputs(rows), cache=cache, record_rollback=True)
+        mx.eval(output, cache.state, cache.rollback_state)
+        return output, cache
+
+    expected, before = run()
     assert projections.fuse_gdn_in_proj(model) == 1
-    monkeypatch.setattr(
-        projections, "_fused_projections", lambda *a: pytest.fail("packed")
-    )
-    cache = Qwen4ExpStateCache(2)
-    mx.eval(model.layer(inputs(), cache=cache, record_rollback=True), cache.state)
+    actual, after = run()
+    assert_equal(expected, actual)
+    for a, b in zip(before.state, after.state):
+        assert_equal(a, b)
+    for left, right in zip(before.rollback_state, after.rollback_state):
+        for a, b in zip(left, right):
+            if a is not None:
+                assert_equal(a, b)
 
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal router")
 @pytest.mark.parametrize("packed", [False, True])
-@pytest.mark.parametrize("rows", [1, 4, 8, 9])
+@pytest.mark.parametrize("rows", [1, 2, 4, 8, 9])
 def test_qwen4_router_and_gate_up_match_stock_and_restore_opt_out(
     monkeypatch, packed, rows
 ):
@@ -150,9 +165,8 @@ def test_qwen4_router_and_gate_up_match_stock_and_restore_opt_out(
     monkeypatch.setenv("RAPID_MLX_QWEN35_MOE_ROUTER", "1")
     assert router.install_qwen35_moe_router(model) == 1
     assert_equal(expected, model.layer(x, target_verify=False))
-    # Verify uses the native tokenwise path, including packed expert banks.
+    # The exact router also serves verify; preserve its expert gather geometry.
     verify = original(model.layer, x, target_verify=True)
-    monkeypatch.setattr(router, "fused_router_topk", lambda *a: pytest.fail("router"))
     assert_equal(verify, model.layer(x, target_verify=True))
     monkeypatch.setenv("RAPID_MLX_QWEN35_MOE_ROUTER", "0")
     assert_equal(expected, model.layer(x, target_verify=False))
@@ -191,7 +205,8 @@ def test_router_probe_qualifies_compiled_qwen4_tail_and_rejects_drift():
 
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal experts")
-def test_shared_affine4_kernels_match_small_qwen4_moe(monkeypatch):
+@pytest.mark.parametrize("rows", [1, 2])
+def test_shared_affine4_kernels_match_small_qwen4_moe(monkeypatch, rows):
     """Exercise the reused expert math without allocating production-size banks.
 
     The production installer retains its fixed geometry gate. Existing
@@ -200,7 +215,7 @@ def test_shared_affine4_kernels_match_small_qwen4_moe(monkeypatch):
     monkeypatch.setenv("RAPID_MLX_MOE_GATE_UP_FUSION", "1")
     model = container(q4.SparseMoeBlock(args()))
     nn.quantize(model, group_size=64, bits=4)
-    x = inputs()
+    x = inputs(rows)
     expected = model.layer(x)
     mx.eval(expected)
     assert moe_fusion.fuse_gate_up(model) == 1
@@ -222,9 +237,9 @@ def test_shared_affine4_kernels_match_small_qwen4_moe(monkeypatch):
             ("GS", 64),
             ("TOPK", 8),
         ],
-        grid=(32, 64, 8),
+        grid=(32, 64, 8 * rows),
         threadgroup=(32, 2, 1),
-        output_shapes=[(1, 8, 64)],
+        output_shapes=[(rows, 8, 64)],
         output_dtypes=[x.dtype],
     )[0]
     actual = down(
@@ -247,7 +262,7 @@ def test_shared_affine4_kernels_match_small_qwen4_moe(monkeypatch):
             ("TOPK", 8),
             ("SHARED", 1),
         ],
-        grid=(32, 128, 1),
+        grid=(32, 128, rows),
         threadgroup=(32, 2, 1),
         output_shapes=[x.shape],
         output_dtypes=[x.dtype],
@@ -283,7 +298,18 @@ def text_model():
     return model
 
 
-@pytest.mark.parametrize("rows", [1, 8, 9])
+def test_mtp_head_attached_to_eval_target_inherits_inference_mode():
+    from rapid_mlx.spec_decode.mtp.qwen4_exp_inject import inject_qwen4_exp_mtp_support
+
+    config = text_model().args
+    config.mtp_num_hidden_layers = 1
+    model = q4.TextModel(config)
+    model.eval()
+    assert inject_qwen4_exp_mtp_support(model, allow_random_init=True)
+    assert all(not module.training for _, module in model.mtp.named_modules())
+
+
+@pytest.mark.parametrize("rows", [1, 2, 8, 9])
 def test_eager_submission_preserves_values_and_cache_with_opt_out(monkeypatch, rows):
     model = text_model()
     tokens = mx.zeros((1, rows), mx.int32)
@@ -319,11 +345,30 @@ def test_eager_submission_preserves_values_and_cache_with_opt_out(monkeypatch, r
 @pytest.mark.parametrize(
     "option", ["return_hidden", "record_rollback", "record_qsa_rollback", "training"]
 )
-def test_eager_submission_excludes_capture_and_rollback(monkeypatch, option):
+def test_eager_submission_preserves_capture_and_rollback(monkeypatch, option):
     model = text_model()
     monkeypatch.setenv("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH", "1")
-    monkeypatch.setattr(mx, "async_eval", lambda *a: pytest.fail("submitted"))
     kwargs = {} if option == "training" else {option: True}
     if option == "training":
         model.train()
-    mx.eval(model(mx.zeros((1, 1), mx.int32), **kwargs))
+    tokens = mx.zeros((1, 2), mx.int32)
+
+    def run():
+        cache = [Qwen4ExpStateCache(2) for _ in model.layers]
+        result = model(tokens, cache=cache, **kwargs)
+        mx.eval(result, [c.state for c in cache], [c.rollback_state for c in cache])
+        return result, [c.state for c in cache], [c.rollback_state for c in cache]
+
+    monkeypatch.setenv("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH", "0")
+    expected = run()
+    submitted = []
+    submit = mx.async_eval
+    monkeypatch.setattr(mx, "async_eval", lambda x: (submitted.append(x), submit(x)))
+    monkeypatch.setenv("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH", "1")
+    actual = run()
+    assert len(submitted) == (0 if option == "training" else len(model.layers))
+    from mlx.utils import tree_flatten
+
+    for (_, a), (_, b) in zip(tree_flatten(expected), tree_flatten(actual)):
+        if isinstance(a, mx.array):
+            assert_equal(a, b)

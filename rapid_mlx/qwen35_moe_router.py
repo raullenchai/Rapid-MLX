@@ -23,6 +23,7 @@ import mlx.core as mx
 from ._env import env_falsey
 from .compiled_precision import gate_sigmoid
 from .lattice.fusion import install_enabled
+from .qwen4_fastpath_stats import record
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +165,7 @@ def _probe(num_experts: int, top_k: int, dtype: mx.Dtype, route=None) -> bool:
         inputs = [
             (probs[:rows][None], raw[:rows][None])
             for probs, raw in inputs
-            for rows in (1, _MAX_ROWS)
+            for rows in range(1, _MAX_ROWS + 1)
         ]
     for probs, raw in inputs:
         if route is None:
@@ -192,15 +193,28 @@ def _patch_class(block_class: type) -> None:
     qwen4 = block_class.__module__ == "rapid_mlx.models.qwen4_exp"
 
     def patched(self, x: mx.array, **kwargs) -> mx.array:
+        verify = qwen4 and kwargs == {"target_verify": True}
         if (
-            (kwargs and not (qwen4 and kwargs == {"target_verify": False}))
+            (
+                kwargs
+                and not (
+                    qwen4
+                    and kwargs in ({"target_verify": False}, {"target_verify": True})
+                )
+            )
             or env_falsey("RAPID_MLX_QWEN35_MOE_ROUTER")
             or getattr(self, "training", False)
             or not _eligible(x, self)
         ):
+            if qwen4:
+                record("router", False, "disabled_or_ineligible")
             return original(self, x, **kwargs)
+        if qwen4:
+            record("router", True)
         gates = mx.softmax(self.gate(x), axis=-1, precise=True)
         indices, scores = fused_router_topk(gates, self.top_k)
+        if verify:
+            return self._routed_output(x, indices, scores, target_verify=True)
         routed = self.switch_mlp(x, indices)
         routed = (routed * scores[..., None]).sum(axis=-2)
         shared = self.shared_expert(x)

@@ -51,6 +51,7 @@ from typing import Any
 import mlx.core as mx
 
 from .lattice.gdn import GDNPolicy
+from .qwen4_fastpath_stats import record
 
 logger = logging.getLogger(__name__)
 _POLICY = GDNPolicy(lambda: mx)
@@ -166,8 +167,10 @@ def _fused_projections(gdn: Any, inputs: mx.array):
         inputs.shape[0] * inputs.shape[1] <= max_rows
         and inputs.dtype in gdn._rapid_gdn_dtypes
     ):
+        record("gdn_projection", True)
         out = fused(inputs)
         return mx.split(out, bounds[:-1], axis=-1)
+    record("gdn_projection", False, "width_or_dtype")
     gs, bits = fused.group_size, fused.bits
     outs = []
     lo = 0

@@ -101,6 +101,9 @@ def test_moe_wrappers_preserve_qwen4_verify_and_opt_out(monkeypatch, kind, switc
         def __call__(self, x, *, target_verify=False):
             return "verify" if target_verify else "stock"
 
+        def _routed_output(self, x, indices, scores, *, target_verify=False):
+            return "verify"
+
     Block.__module__ = "rapid_mlx.models.qwen4_exp"
     block = Block()
     monkeypatch.setenv(switch, "1")
@@ -119,7 +122,11 @@ def test_moe_wrappers_preserve_qwen4_verify_and_opt_out(monkeypatch, kind, switc
     module._patch_class(Block)
     with pytest.raises(RuntimeError, match="fused reached"):
         block(x, target_verify=False)
-    assert block(x, target_verify=True) == "verify"
+    if kind == "router":
+        with pytest.raises(RuntimeError, match="fused reached"):
+            block(x, target_verify=True)
+    else:
+        assert block(x, target_verify=True) == "verify"
     monkeypatch.setenv(switch, "0")
     assert block(x, target_verify=False) == "stock"
     monkeypatch.setenv(switch, "1")
@@ -185,6 +192,9 @@ def native_text_call():
         create_ssm_mask=lambda *a: None,
         create_attention_mask=lambda *a: None,
     )
+    from rapid_mlx.qwen4_fastpath_stats import record, trace_forward
+
+    namespace.update(record_fastpath=record, trace_forward=trace_forward)
     exec(
         compile(ast.fix_missing_locations(module), "qwen4-native-loop", "exec"),
         namespace,
@@ -199,9 +209,9 @@ def native_text_call():
         (8, 1, "plain", 2),
         (9, 1, "plain", 0),
         (1, 2, "plain", 0),
-        (1, 1, "return_hidden", 0),
-        (1, 1, "record_rollback", 0),
-        (1, 1, "record_qsa_rollback", 0),
+        (1, 1, "return_hidden", 2),
+        (2, 1, "record_rollback", 2),
+        (3, 1, "record_qsa_rollback", 2),
         (1, 1, "training", 0),
     ],
 )
@@ -214,6 +224,9 @@ def test_native_eager_loop_submits_only_supported_calls(
         is_linear = True
 
         def __call__(self, value, **kwargs):
+            assert kwargs["target_verify"] == (
+                option in {"return_hidden", "record_rollback"}
+            )
             return value + 1
 
     owner = SimpleNamespace(
@@ -234,3 +247,194 @@ def test_native_eager_loop_submits_only_supported_calls(
     actual = call(owner, tokens, **kwargs)
     assert len(submitted) == expected
     np.testing.assert_array_equal(actual, original)
+
+
+def test_head_enrollment_runs_in_dependency_order_and_only_on_head(monkeypatch):
+    from rapid_mlx import moe_fusion, qwen35_moe_router
+    from rapid_mlx.patches import qwen35_affine4
+    from rapid_mlx.spec_decode.mtp.qwen4_exp_inject import _install_head_fastpaths
+
+    head = object()
+    calls = []
+    for module, name in (
+        (moe_fusion, "fuse_gate_up"),
+        (qwen35_moe_router, "install_qwen35_moe_router"),
+        (qwen35_affine4, "install_qwen35_affine4"),
+    ):
+        monkeypatch.setattr(
+            module, name, lambda model, name=name: calls.append((name, model))
+        )
+    _install_head_fastpaths(head)
+    assert calls == [
+        (name, head)
+        for name in (
+            "fuse_gate_up",
+            "install_qwen35_moe_router",
+            "install_qwen35_affine4",
+        )
+    ]
+
+
+@pytest.mark.parametrize("valid", [False, True])
+@pytest.mark.parametrize("training", [False, True])
+def test_injection_enrolls_after_weight_validation(monkeypatch, qwen4, valid, training):
+    import mlx.core as mx
+
+    from rapid_mlx import gdn_in_proj_fusion
+    from rapid_mlx.models import qwen4_norm_convention
+    from rapid_mlx.spec_decode.mtp import qwen4_exp_inject as inject
+
+    class Inner:
+        model_type = "qwen4_moe_text"
+        args = SimpleNamespace(mtp_num_hidden_layers=1)
+
+    inner = Inner()
+    inner.training = training
+    head = SimpleNamespace(
+        parameters=lambda: {},
+        load_weights=lambda *a, **k: calls.append("load"),
+        train=lambda mode: calls.append(("training", mode)),
+    )
+    calls = []
+    monkeypatch.setattr(inject, "_build_mtp", lambda _: head)
+    monkeypatch.setattr(inject, "_mtp_weight_files", lambda _: ["weights"])
+    tensor = SimpleNamespace(shape=(1,))
+    monkeypatch.setattr(
+        sys.modules["mlx.utils"],
+        "tree_flatten",
+        lambda _: [("weight", tensor)],
+        raising=False,
+    )
+    monkeypatch.setattr(
+        mx, "load", lambda _: {"mtp.weight": tensor} if valid else {}, raising=False
+    )
+    monkeypatch.setattr(mx, "eval", lambda *a: None, raising=False)
+    monkeypatch.setattr(qwen4, "ZeroCenteredRMSNorm", object, raising=False)
+    monkeypatch.setattr(
+        qwen4_norm_convention, "apply_qwen4_norm_convention", lambda *a: None
+    )
+    monkeypatch.setattr(
+        inject, "_install_head_fastpaths", lambda m: calls.append(("head", m))
+    )
+    monkeypatch.setattr(
+        gdn_in_proj_fusion,
+        "fuse_gdn_in_proj",
+        lambda m, **kw: calls.append(("target", m, kw)),
+    )
+    assert inject.inject_qwen4_exp_mtp_support(inner, mtp_sidecar="weights") == valid
+    assert calls == (
+        [
+            "load",
+            ("training", training),
+            ("head", head),
+            ("target", inner, {"retain_split": True}),
+        ]
+        if valid
+        else []
+    )
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_native_verify_projection_uses_qualified_packing(monkeypatch, enabled):
+    """Run the actual native projection/dispatch prefix with inert arrays."""
+    source = ast.parse((ROOT / "rapid_mlx/models/qwen4_exp.py").read_text())
+    cls = next(
+        n
+        for n in source.body
+        if isinstance(n, ast.ClassDef) and n.name == "GatedDeltaNet"
+    )
+    call = next(
+        n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__call__"
+    )
+    # Stop after the early fused-return branch; recurrence arithmetic requires MLX.
+    stop = next(
+        i
+        for i, n in enumerate(call.body)
+        if isinstance(n, ast.If) and ast.unparse(n.test) == "fused is not None"
+    )
+    call.body = call.body[: stop + 1]
+    from rapid_mlx import gdn_in_proj_fusion as fusion
+    from rapid_mlx.qwen4_fastpath_stats import record
+
+    packed = Mock(return_value=(1, 2, 3, 4))
+    monkeypatch.setattr(fusion, "_fused_projections", packed)
+    monkeypatch.setenv("RAPID_MLX_GDN_IN_PROJ_FUSION", str(int(enabled)))
+    namespace = dict(
+        env_falsey=env_falsey,
+        record_fastpath=record,
+        __name__="rapid_mlx.models.qwen4_exp",
+    )
+    module = ast.parse("from __future__ import annotations")
+    module.body.append(call)
+    exec(
+        compile(ast.fix_missing_locations(module), "qwen4-projection", "exec"),
+        namespace,
+    )
+    layer = SimpleNamespace(
+        in_proj_fused=object(),
+        training=False,
+        _try_fused_decode=lambda *a, **k: "done",
+        **{
+            name: lambda x: 0
+            for name in ("in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a")
+        },
+    )
+    assert (
+        namespace["__call__"](
+            layer, SimpleNamespace(shape=(1, 2, 128)), record_rollback=True
+        )
+        == "done"
+    )
+    assert packed.call_count == int(enabled)
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_all_on_mtp_target_excludes_approximate_experts(monkeypatch, rows):
+    """A parked singleton and a verify slab must share the target's math."""
+    affine = load_host_module("rapid_mlx.patches.qwen35_affine4")
+
+    class Block:
+        training = False
+        _rapid_affine4 = True
+
+        def __call__(self, x, *, target_verify=False):
+            return x + 1
+
+    Block.__module__ = "rapid_mlx.models.qwen4_exp"
+    affine.mx = SimpleNamespace(bfloat16=np.dtype("float32"))
+    fused = Mock(side_effect=lambda block, x: x + 0.5)
+    monkeypatch.setattr(affine, "forward", fused)
+    affine._patch_class(Block)
+    block = Block()
+    call, submitted = native_text_call()
+
+    class Layer:
+        is_linear = True
+
+        def __call__(self, x, **kwargs):
+            return block(x, target_verify=kwargs["target_verify"])
+
+    owner = SimpleNamespace(
+        args=SimpleNamespace(hc_count=4),
+        layers=[Layer()],
+        training=False,
+        _linear_index=0,
+        _attention_index=None,
+        embed_tokens=lambda x: np.zeros((*x.shape, 512), dtype=np.float32),
+        hyper_connection_mixer=lambda x: x,
+    )
+    tokens = np.zeros((1, rows), np.int32)
+    for eager in ("0", "1"):
+        monkeypatch.setenv("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH", eager)
+        for enabled in ("0", "1"):
+            monkeypatch.setenv("RAPID_MLX_QWEN35_AFFINE4", enabled)
+            output, hidden = call(
+                owner, tokens, return_hidden=True, record_rollback=rows > 1
+            )
+            np.testing.assert_array_equal(output, np.ones_like(output))
+            np.testing.assert_array_equal(hidden, output)
+    fused.assert_not_called()
+    assert len(submitted) == 2
+    # Ordinary decode/draft is still eligible for the existing affine kernel.
+    np.testing.assert_array_equal(call(owner, tokens), np.full((1, rows, 2048), 0.5))
+    fused.assert_called_once()
