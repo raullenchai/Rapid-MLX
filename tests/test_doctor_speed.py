@@ -183,3 +183,16 @@ def test_retry_command_is_quoted_and_keeps_requested_model(
     monkeypatch.setattr(speed, "_measure", Mock(side_effect=AssertionError))
     assert doctor(*flags) == 2
     assert capsys.readouterr().err.endswith(f"Stop it first, then run: {expected}\n")
+
+
+@pytest.mark.parametrize("run", [[], {"measurements": None}, {"measurements": [1]}])
+def test_malformed_benchmark_json_is_a_controlled_failure(monkeypatch, capsys, run):
+    monkeypatch.setattr(speed, "_measure", lambda alias: run)
+    assert doctor("--json") == 1
+    assert "error" in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("flag", [("--deep",), ("--summary",), ("--only", "system")])
+def test_speed_rejects_other_doctor_modes(capsys, flag):
+    assert doctor(*flag) == 2
+    assert "--speed cannot be combined with" in capsys.readouterr().err

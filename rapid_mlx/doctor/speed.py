@@ -276,7 +276,15 @@ def speed_command(model: str | None, *, json_output: bool) -> int:
         memory = profile.get("memory_gib") or hardware.host_memory_gib()
         language = run["execution"]["task"]["language"]
         method = language.get("speculative_decoding", {}).get("method") or "none"
-    except (OSError, RuntimeError, ValueError, KeyError) as exc:
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        IndexError,
+    ) as exc:
         message = _redact(str(exc))
         if json_output:
             print(json.dumps({"schema_version": 1, "error": message}))

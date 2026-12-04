@@ -426,6 +426,23 @@ def doctor_command(args: Any) -> None:
         print("error: --yes requires --fix", file=sys.stderr)
         sys.exit(2)
     if getattr(args, "speed", False):
+        extra = [
+            flag
+            for flag, on in (
+                ("--deep", getattr(args, "deep", False)),
+                ("--summary", summary_only),
+                ("--verbose", verbose),
+                ("--only", raw_only is not None),
+                ("--skip", raw_skip is not None),
+            )
+            if on
+        ]
+        if extra:
+            print(
+                f"error: --speed cannot be combined with {', '.join(extra)}",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         from .speed import speed_command
 
         sys.exit(speed_command(args.model, json_output=json_output))
