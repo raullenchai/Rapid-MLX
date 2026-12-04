@@ -2141,7 +2141,7 @@ def _apply_mtp_cli_model_type_reconciliation(
         print(f"error: {exc}", file=sys.stderr)
         _serve_usage_exit()
     if (
-        _eligibility_model_type in {"qwen4_exp", "qwen4_moe"}
+        _eligibility_model_type == "qwen4_exp"
         and explicit_depth
         and scheduler_config.mtp_max_k == 2
     ):
@@ -2159,21 +2159,13 @@ def _resolve_mtp_depth_for_model(
 ) -> int:
     """Return the validated native-MTP depth for a checkpoint family."""
 
-    if model_type not in {"qwen4_exp", "qwen4_moe"}:
+    if model_type != "qwen4_exp":
         return requested
     if not explicit:
         # Keep the production default at the previously qualified K=1.
         # K=2 is an explicit-only capability because its indexed-QSA speedup
         # is qualified at ultra-long context, not across shorter prompts.
         return 1
-    if model_type == "qwen4_moe":
-        # Only K=1 is qualified for Qwen4 MoE; the chained K=2 path was
-        # qualified on Flash-Next's long-context indexed-QSA workload only.
-        if requested != 1:
-            raise ValueError(
-                "Qwen4 native MTP currently supports num_speculative_tokens=1"
-            )
-        return requested
     if requested not in {1, 2}:
         raise ValueError(
             "Qwen3.8 Flash-Next native MTP currently supports "

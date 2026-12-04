@@ -156,18 +156,17 @@ def test_detect_eligibility_qwen3_5_accepts_text_config_mtp_layers():
     assert detect_mtp_eligibility(config) is MTPEligibility.CHAIN
 
 
-@pytest.mark.parametrize("outer", ["qwen4_exp", "qwen4_moe"])
-def test_detect_eligibility_qwen4_exp_accepts_nested_mtp_layer(outer):
-    """Flash-Next and Qwen4 MoE advertise the MTP head in nested text_config."""
+def test_detect_eligibility_qwen4_exp_accepts_nested_mtp_layer():
+    """Flash-Next advertises its native MTP head in nested text_config."""
     from rapid_mlx.spec_decode.mtp import (
         MTPEligibility,
         detect_mtp_eligibility,
     )
 
     config = {
-        "model_type": outer,
+        "model_type": "qwen4_exp",
         "text_config": {
-            "model_type": f"{outer}_text",
+            "model_type": "qwen4_exp_text",
             "mtp_num_hidden_layers": 1,
         },
     }

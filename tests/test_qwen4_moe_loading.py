@@ -213,40 +213,22 @@ def test_qwen4_vendored_loader_passes_effective_quantization_overlay(
         )
 
 
-_QWEN4_ALIASES = {
-    # Default alias: the 4-bit text backbone plus the native MTP head.
-    "qwen4-35b": (
-        "rapid-mlx/Qwen4-35B-A3B-4bit-MTP",
-        "78bde02ce951cb2336663e10c2ab14ad0f5ee903",
-        True,
-    ),
-    "qwen4-35b-a3b-4bit": (
-        "mlx-community/Qwen4-35B-A3B-4bit-text",
-        "a273992c21ffb7ce7fdfd67c360a6497d5bb364f",
-        False,
-    ),
-}
-
-
-@pytest.mark.parametrize("alias", sorted(_QWEN4_ALIASES))
+@pytest.mark.parametrize("alias", ["qwen4-35b", "qwen4-35b-a3b-4bit"])
 def test_qwen4_alias_metadata(alias):
-    hf_path, revision, native_mtp = _QWEN4_ALIASES[alias]
     profile = detect_model_config(alias)
-    assert profile.hf_path == hf_path
+    assert profile.hf_path == "mlx-community/Qwen4-35B-A3B-4bit-text"
     aliases = json.loads(
         (Path(__file__).parents[1] / "rapid_mlx/aliases.json").read_text()
     )
-    assert aliases[alias]["revision"] == revision
+    assert aliases[alias]["revision"] == "a273992c21ffb7ce7fdfd67c360a6497d5bb364f"
     assert profile.tool_call_parser == "qwen3_coder_xml"
     assert profile.reasoning_parser == "qwen3"
     assert profile.is_moe and profile.is_hybrid and profile.is_hybrid_explicit
     assert profile.is_text_only and profile.experimental
     assert profile.min_memory_gb == 48
     assert not profile.supports_spec_decode
-    assert profile.mtp_default_enabled is native_mtp
-    assert profile.supports_native_mtp is native_mtp
-    if native_mtp:
-        assert aliases[alias]["mtp_speculative_tokens"] == 1
+    assert not profile.mtp_default_enabled
+    assert not profile.supports_native_mtp
 
 
 @pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_moe_text"])
@@ -272,14 +254,12 @@ def test_qwen4_moe_unaliased_text_lane(monkeypatch, tmp_path, model_type):
     assert not api_utils.resolve_serving_lane_decision(str(tmp_path)).is_mllm
 
 
-def test_qwen4_moe_native_mtp_is_eligible_from_outer_config():
-    config = {"model_type": "qwen4_moe", "text_config": {"mtp_num_hidden_layers": 1}}
-    assert detect_mtp_eligibility(config) is MTPEligibility.CHAIN
-    # The inner text type is never the boot-gate model_type.
-    inner = {"model_type": "qwen4_moe_text", "mtp_num_hidden_layers": 1}
-    assert detect_mtp_eligibility(inner) is MTPEligibility.NONE
-    assert dispatch_mtp_inject(object(), "qwen4_moe_text") is False
-    assert dispatch_mtp_validate(object(), "qwen4_moe_text") is False
+@pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_moe_text"])
+def test_qwen4_moe_does_not_enable_mtp(model_type):
+    config = {"model_type": model_type, "text_config": {"mtp_num_hidden_layers": 1}}
+    assert detect_mtp_eligibility(config) is MTPEligibility.NONE
+    assert dispatch_mtp_inject(object(), model_type) is False
+    assert dispatch_mtp_validate(object(), model_type) is False
 
 
 @pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_moe_text"])
@@ -375,19 +355,3 @@ def test_qwen4_renderer_native_off_without_explicit_boolean():
         chat_template_kwargs={"reasoning_effort": "off"},
     )
     assert seen[0]["enable_thinking"] is False
-
-
-def test_qwen4_moe_text_model_resolves_for_native_mtp():
-    from types import SimpleNamespace
-
-    from rapid_mlx.spec_decode.mtp.dispatch import (
-        _MTP_INJECT_DISPATCH,
-        _MTP_VALIDATE_DISPATCH,
-    )
-    from rapid_mlx.spec_decode.mtp.qwen4_exp_inject import _resolve_inner
-
-    inner = SimpleNamespace(model_type="qwen4_moe_text")
-    assert _resolve_inner(SimpleNamespace(language_model=inner)) is inner
-    assert _resolve_inner(inner) is inner
-    assert _MTP_INJECT_DISPATCH["qwen4_moe"] == _MTP_INJECT_DISPATCH["qwen4_exp"]
-    assert _MTP_VALIDATE_DISPATCH["qwen4_moe"] == _MTP_VALIDATE_DISPATCH["qwen4_exp"]

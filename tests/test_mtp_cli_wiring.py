@@ -294,7 +294,6 @@ def test_config_vetted_mtp_support_allowlist_matches_runtime_families():
     assert _config_vetted_mtp_supports_spec_decode("qwen3_5") is True
     assert _config_vetted_mtp_supports_spec_decode("qwen3_5_moe") is True
     assert _config_vetted_mtp_supports_spec_decode("qwen4_exp") is True
-    assert _config_vetted_mtp_supports_spec_decode("qwen4_moe") is True
     assert _config_vetted_mtp_supports_spec_decode("gemma4") is True
     assert _config_vetted_mtp_supports_spec_decode("gemma4_unified") is True
     assert _config_vetted_mtp_supports_spec_decode(None) is False
@@ -304,10 +303,6 @@ def test_qwen4_native_mtp_defaults_to_one_and_bounds_explicit_chain():
     from rapid_mlx.cli import _resolve_mtp_depth_for_model
 
     assert _resolve_mtp_depth_for_model("qwen4_exp", 3, explicit=False) == 1
-    assert _resolve_mtp_depth_for_model("qwen4_moe", 3, explicit=False) == 1
-    assert _resolve_mtp_depth_for_model("qwen4_moe", 1, explicit=True) == 1
-    with pytest.raises(ValueError, match=r"num_speculative_tokens=1"):
-        _resolve_mtp_depth_for_model("qwen4_moe", 2, explicit=True)
     assert _resolve_mtp_depth_for_model("qwen3_5", 3, explicit=True) == 3
     assert _resolve_mtp_depth_for_model("qwen4_exp", 2, explicit=True) == 2
     with pytest.raises(ValueError, match=r"num_speculative_tokens in \[1, 2\]"):
@@ -845,10 +840,7 @@ def test_apply_mtp_dispatch_returns_attached_on_happy_path(monkeypatch):
     assert result == _batched._DISPATCH_ATTACHED
 
 
-@pytest.mark.parametrize("model_type", ["qwen4_exp", "qwen4_moe"])
-def test_apply_mtp_dispatch_uses_loaded_snapshot_for_qwen4_native_head(
-    monkeypatch, model_type
-):
+def test_apply_mtp_dispatch_uses_loaded_snapshot_for_qwen4_native_head(monkeypatch):
     """Flash-Next reads mtp.* from the exact snapshot selected by load."""
     from rapid_mlx.engine import batched as _batched
     from rapid_mlx.scheduler import SchedulerConfig
@@ -864,7 +856,7 @@ def test_apply_mtp_dispatch_uses_loaded_snapshot_for_qwen4_native_head(
 
     monkeypatch.setattr(_batched, "_run_dispatch_mtp_inject", fake_dispatch)
     model = object()
-    sc = SchedulerConfig(spec_decode="mtp", mtp_model_type=model_type)
+    sc = SchedulerConfig(spec_decode="mtp", mtp_model_type="qwen4_exp")
     result = _batched._apply_mtp_dispatch(
         model=model,
         model_name="qwen3.8-flash-next-4bit",
@@ -878,7 +870,7 @@ def test_apply_mtp_dispatch_uses_loaded_snapshot_for_qwen4_native_head(
         "model": model,
         "model_name": "qwen3.8-flash-next-4bit",
         "mtp_sidecar": "/cache/snapshots/immutable-revision",
-        "preferred_model_type": model_type,
+        "preferred_model_type": "qwen4_exp",
     }
     assert sc.mtp_sidecar is None
 
