@@ -298,9 +298,14 @@ def text_model():
     return model
 
 
-def test_mtp_head_attached_to_eval_target_inherits_inference_mode():
+def test_mtp_head_attached_to_eval_target_inherits_inference_mode(monkeypatch):
+    import mlx.nn as nn
+
     from rapid_mlx.spec_decode.mtp.qwen4_exp_inject import inject_qwen4_exp_mtp_support
 
+    # The tiny test dimensions are not divisible by the 4-bit group size, and
+    # this test is about training mode only, so keep the head unquantized.
+    monkeypatch.setattr(nn, "quantize", lambda *args, **kwargs: None)
     config = text_model().args
     config.mtp_num_hidden_layers = 1
     model = q4.TextModel(config)
