@@ -351,6 +351,9 @@ struct TemporaryChatTests {
         let network = URLSession(configuration: config)
         defer { network.invalidateAndCancel() }
         client.session = network
+        // The suite is serialized, so the two cases never overlap; reset the
+        // shared capture anyway so each case reads only its own request.
+        TemporaryChatCaptureProtocol.reset()
 
         let reply = await client.complete(
             [ChatMessage(role: .user, content: "Suggest a follow-up")],
