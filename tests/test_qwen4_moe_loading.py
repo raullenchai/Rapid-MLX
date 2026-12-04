@@ -1,6 +1,8 @@
 """Text-only Qwen4 MoE routing and catalog contracts; no model downloads."""
 
 import json
+import sys
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +22,7 @@ from rapid_mlx.utils.chat_template import (
     detect_native_reasoning_effort_levels,
     map_reasoning_effort_to_native,
 )
+from rapid_mlx.utils.tokenizer import _qwen4_quantization_override
 
 QWEN4_EFFORT_CLAUSE = """
 {% set reasoning_effort = reasoning_effort | default(none) %}
@@ -29,6 +32,185 @@ QWEN4_EFFORT_CLAUSE = """
 {% endif %}
 {{ reasoning_effort }} {{ enable_thinking }}
 """
+
+
+@pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_moe_text", "qwen4_exp"])
+def test_qwen4_quantization_paths_follow_wrapper(model_type):
+    q8 = {"bits": 8, "group_size": 64, "mode": "affine"}
+    config = {
+        "model_type": model_type,
+        "quantization": {
+            "bits": 4,
+            "group_size": 64,
+            "model.embed_tokens": q8,
+            "lm_head": q8,
+            "model.layers.0.linear_attn.in_proj_qkv": q8,
+            "model.layers.0.mlp.gate": False,
+            "language_model.model.layers.0.mlp.shared_expert_gate": q8,
+            "vision_tower.proj": q8,
+        },
+    }
+    original = deepcopy(config)
+    overlay = _qwen4_quantization_override(config)
+    assert overlay == {
+        "quantization": {
+            "bits": 4,
+            "group_size": 64,
+            "language_model.model.embed_tokens": q8,
+            "language_model.lm_head": q8,
+            "language_model.model.layers.0.linear_attn.in_proj_qkv": q8,
+            "language_model.model.layers.0.mlp.gate": False,
+            "language_model.model.layers.0.mlp.shared_expert_gate": q8,
+            "vision_tower.proj": q8,
+        }
+    }
+    assert config == original
+    assert _qwen4_quantization_override({**config, **overlay}) == overlay
+
+
+def test_qwen4_fused_input_mix_override_covers_block_inject_weight():
+    q8 = {"bits": 8, "group_size": 64}
+    block = "model.layers.3.hyper_connection."
+    config = {
+        "model_type": "qwen4_moe",
+        "quantization": {
+            "bits": 4,
+            "group_size": 64,
+            block + "input_mix_weight_down": q8,
+        },
+    }
+    quant = _qwen4_quantization_override(config)["quantization"]
+    target = "language_model." + block
+    assert quant[target + "input_mix_weight_down"] == q8
+    assert quant[target + "block_inject_weight"] == q8
+
+    explicit = {"bits": 4, "group_size": 32}
+    config["quantization"][block + "block_inject_weight"] = explicit
+    quant = _qwen4_quantization_override(config)["quantization"]
+    assert quant[target + "block_inject_weight"] == explicit
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("setting", [False, True, {"bits": 8, "group_size": 32}])
+def test_qwen4_per_head_quantization_maps_to_every_shard(nested, setting):
+    prefix = "language_model.model.layers.0.ple.ple_embedding.ngram_embedding"
+    quantization = {"bits": 4, "group_size": 64}
+    quantization.update({f"{prefix}.{head}": setting for head in range(4)})
+    text_config = {"ngram_size": 3, "heads_per_ngram": 2, "split_ngram_parts": 3}
+    config = {"model_type": "qwen4_moe", "quantization": quantization}
+    config.update({"text_config": text_config} if nested else text_config)
+    overlay = _qwen4_quantization_override(config)
+    expected = (
+        False
+        if setting is False
+        else {"bits": 4, "group_size": 64, "mode": "affine"}
+        | (setting if isinstance(setting, dict) else {})
+    )
+    assert overlay == {
+        "quantization": {
+            "bits": 4,
+            "group_size": 64,
+            **{f"{prefix}.shards.{shard}": expected for shard in range(3)},
+        }
+    }
+
+
+def test_qwen4_partial_per_head_overrides_use_checkpoint_defaults():
+    prefix = "model.layers.1.ple.ple_embedding.ngram_embedding"
+    config = {
+        "model_type": "qwen4_exp",
+        "quantization": {
+            "bits": 4,
+            "group_size": 64,
+            f"{prefix}.0": {"bits": 4, "group_size": 64},
+        },
+    }
+    result = _qwen4_quantization_override(config)["quantization"]
+    assert len(result) == 130  # Default: 128 PLE shards plus two scalar settings.
+    assert result[f"language_model.{prefix}.shards.127"] == {
+        "bits": 4,
+        "group_size": 64,
+        "mode": "affine",
+    }
+
+
+@pytest.mark.parametrize(
+    "setting", [{"bits": 8}, {"group_size": 32}, {"mode": "mxfp4"}, False]
+)
+def test_qwen4_rejects_incompatible_per_head_quantization(setting):
+    prefix = "model.layers.1.ple.ple_embedding.ngram_embedding"
+    config = {
+        "model_type": "qwen4_moe",
+        "quantization": {"bits": 4, "group_size": 64, f"{prefix}.0": setting},
+    }
+    with pytest.raises(ValueError, match=r"Qwen4.*layers\.1.*heads.*agree"):
+        _qwen4_quantization_override(config)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"model_type": "other", "quantization": {"model.embed_tokens": False}},
+        {"model_type": "qwen4_moe"},
+        {"model_type": "qwen4_exp", "quantization": None},
+        {"model_type": "qwen4_moe", "quantization": {"bits": 4, "group_size": 64}},
+        {
+            "model_type": "qwen4_exp",
+            "quantization": {"bits": 4, "group_size": 32, "mode": "affine"},
+        },
+    ],
+)
+def test_qwen4_without_per_module_overrides_is_unchanged(config):
+    original = deepcopy(config)
+    assert _qwen4_quantization_override(config) is None
+    assert config == original
+
+
+@pytest.mark.parametrize("mixed_precision", [False, True])
+@pytest.mark.parametrize("caller_override", [False, True])
+def test_qwen4_vendored_loader_passes_effective_quantization_overlay(
+    monkeypatch, tmp_path, mixed_precision, caller_override
+):
+    from rapid_mlx.utils import tokenizer
+
+    quantization = {"bits": 4, "group_size": 64}
+    if mixed_precision:
+        quantization["model.embed_tokens"] = {"bits": 8, "group_size": 64}
+    config = {"model_type": "qwen4_moe", "quantization": quantization}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    caller_config = {"quantization": {**quantization, "bits": 8}}
+    effective = {**config, **(caller_config if caller_override else {})}
+    expected = _qwen4_quantization_override(effective) or {
+        "quantization": effective["quantization"]
+    }
+    loader = object()
+    monkeypatch.setitem(sys.modules, "mlx_lm.utils", SimpleNamespace(load_model=loader))
+    monkeypatch.setitem(
+        sys.modules,
+        "rapid_mlx.fp8_repack",
+        SimpleNamespace(
+            is_fp8_block_checkpoint=lambda _: False, load_fp8_model_online=None
+        ),
+    )
+    monkeypatch.setattr(tokenizer, "_register_vendored_archs", lambda: None)
+    monkeypatch.setattr(tokenizer, "_uses_rapid_owned_runtime", lambda _: True)
+
+    class ReachedWeightLoaderError(Exception):
+        pass
+
+    def checked_load(actual_loader, path, *, model_config, trust_remote_code):
+        assert actual_loader is loader
+        assert path == tmp_path
+        actual = {**config, **model_config}
+        assert actual["quantization"] == expected["quantization"]
+        assert model_config["model_file"] is None
+        raise ReachedWeightLoaderError
+
+    monkeypatch.setattr(tokenizer, "load_model_checked", checked_load)
+    with pytest.raises(ReachedWeightLoaderError):
+        tokenizer._load_with_tokenizer_fallback(
+            str(tmp_path), model_config=caller_config if caller_override else None
+        )
 
 
 @pytest.mark.parametrize("alias", ["qwen4-35b", "qwen4-35b-a3b-4bit"])
