@@ -51,6 +51,7 @@ from packaging.version import InvalidVersion, Version
 
 from rapid_mlx import __version__ as _rapid_mlx_version
 from rapid_mlx._version_check import launcher_interpreter
+from rapid_mlx.community_bench import hardware
 from rapid_mlx.runtime.base_runtime import (
     homebrew_runtime_hint,
     is_homebrew_interpreter,
@@ -4120,6 +4121,121 @@ def section_deep_runtime(
     return section
 
 
+_SPEED_CONDITION_FIXES = {
+    "low_power_mode": "System Settings › Battery › Low Power Mode: Off",
+    "thermal_state": "let it cool, keep vents clear",
+    "memory_pressure": "close other apps or use a smaller model",
+    "power_source": "plug in",
+}
+_ENGINE_NAMES = {
+    "ollama": "Ollama",
+    "lm studio": "LM Studio",
+    "lms": "LM Studio",
+    "llama-server": "llama.cpp",
+    "llama.cpp": "llama.cpp",
+    "mlx_lm.server": "mlx_lm.server",
+    "vllm": "vLLM",
+    "exo": "exo",
+}
+
+
+def _other_inference_engines(deadline: float) -> set[str] | None:
+    try:
+        import psutil
+
+        engines: set[str] = set()
+        for process in psutil.process_iter(["name", "cmdline"]):
+            if time.monotonic() >= deadline:
+                return None
+            argv = process.info["cmdline"] or ()
+            names = {
+                os.path.basename(name).casefold()
+                for name in (process.info["name"], argv[0] if argv else None)
+                if name
+            }
+            if names & {"rapid-mlx", "vllm-mlx"}:
+                continue
+            engines.update(_ENGINE_NAMES[name] for name in names & _ENGINE_NAMES.keys())
+        return engines
+    except Exception:  # noqa: BLE001 - optional OS probe; never surface process data
+        return None
+
+
+def section_speed() -> Section:
+    section = Section("Speed conditions")
+    deadline = time.monotonic() + 0.8
+    conditions: dict[str, bool | int | str | None] = {}
+    engines = None
+    supported = False
+    try:
+        supported = hardware.is_apple_silicon()
+        if supported:
+            conditions = hardware.run_conditions(command_timeout_s=0.15)
+    except Exception:  # noqa: BLE001 - optional OS probes can fail independently of psutil
+        pass
+    if supported:
+        engines = _other_inference_engines(deadline)
+
+    for key, name, good, bad, ok, warning in (
+        (
+            "low_power_mode",
+            "Low Power Mode",
+            (False,),
+            (True,),
+            "Off",
+            "Low Power Mode is on",
+        ),
+        (
+            "thermal_state",
+            "Thermal state",
+            ("nominal", "fair"),
+            ("serious", "critical"),
+            "{}",
+            "Mac is {} (thermal throttling)",
+        ),
+        (
+            "memory_pressure",
+            "Memory pressure",
+            ("normal",),
+            ("warning", "critical"),
+            "Normal",
+            "Memory pressure is {}",
+        ),
+        (
+            "power_source",
+            "Power source",
+            ("ac",),
+            ("battery",),
+            "AC power",
+            "Running on battery",
+        ),
+    ):
+        value = conditions.get(key)
+        if value in bad:
+            label = f"{warning.format(value)} → {_SPEED_CONDITION_FIXES[key]}"
+            status = CheckStatus.WARN
+        elif value in good:
+            label = f"{name}: {ok.format(str(value).title())}"
+            status = CheckStatus.OK
+        else:
+            label, status = f"{name}: Unknown", CheckStatus.SKIPPED
+        section.add(label, status, check_id=f"speed.{key}")
+
+    if engines is None:
+        label, status = "Other local inference engines: Unknown", CheckStatus.SKIPPED
+    elif engines:
+        names = ", ".join(sorted(engines))
+        label = (
+            f"Other local inference engines: {names} → "
+            "they share GPU memory and bandwidth; quit them for best speed"
+        )
+        status = CheckStatus.WARN
+    else:
+        label, status = "Other local inference engines: None detected", CheckStatus.OK
+    section.add(label, status, check_id="speed.other_engines")
+    return section
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -4140,6 +4256,7 @@ _SECTION_BUILDERS = (
     section_optional_tools,
     section_agent_integrations,
     section_always_on_service,
+    section_speed,
 )
 
 # Select the diagnostic runtime once before any section that consumes it so
@@ -4165,6 +4282,7 @@ _SECTION_TITLES = {
     section_optional_tools: "Optional Tools",
     section_agent_integrations: "Agent Integrations",
     section_always_on_service: "Always-on Service",
+    section_speed: "Speed conditions",
 }
 
 _SECTION_IDS = {
@@ -4179,6 +4297,7 @@ _SECTION_IDS = {
     section_optional_tools: "tools.optional",
     section_agent_integrations: "agents",
     section_always_on_service: "service",
+    section_speed: "speed",
 }
 
 _DEEP_SECTION_BUILDERS = (section_deep_runtime,)
