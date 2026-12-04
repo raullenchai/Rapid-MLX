@@ -571,7 +571,7 @@ def _apply_mtp_dispatch(
 
     preferred_mt = getattr(scheduler_config, "mtp_model_type", None)
     sidecar = getattr(scheduler_config, "mtp_sidecar", None)
-    if preferred_mt == "qwen4_exp" and sidecar is None:
+    if preferred_mt in {"qwen4_exp", "qwen4_moe"} and sidecar is None:
         # Flash-Next stores its native MTP tensors beside the target tensors.
         # Use the exact immutable snapshot selected by this load rather than
         # resolving the mutable alias a second time or requiring users to pass

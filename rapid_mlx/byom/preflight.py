@@ -76,6 +76,8 @@ RAPID_MODEL_TYPES: frozenset[str] = frozenset(
         "nemotron_h_puzzle",
         "nemotron_labs_diffusion",
         "qwen4_exp",
+        "qwen4_moe",
+        "qwen4_moe_text",
     }
 )
 

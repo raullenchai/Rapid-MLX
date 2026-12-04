@@ -90,6 +90,280 @@ def test_config_normalizes_checkpoint_full_attention_to_qsa():
     assert args.linear_num_value_heads // args.linear_num_key_heads == 3
 
 
+@pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_moe_text"])
+def test_qwen4_moe_config_normalizes_indexed_attention(model_type):
+    config = asdict(_args())
+    config["model_type"] = "qwen4_moe_text"
+    config["layer_types"] = ["linear_attention", "indexed_attention"]
+    params = {"model_type": model_type, "text_config": config}
+    model = Model(ModelArgs.from_dict(params))
+    assert model.layers[1].is_linear is False
+    assert model.language_model.args.layer_types == _args().layer_types
+    assert ModelArgs.from_dict({**config, "model_type": model_type}).text_config == {
+        **config,
+        "model_type": model_type,
+    }
+
+
+def test_qwen4_moe_remapping_on_production_loader_registration():
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from rapid_mlx.utils.tokenizer import _register_vendored_archs, _VENDORED_MODEL_TYPES
+_register_vendored_archs()
+from mlx_lm.utils import MODEL_REMAPPING, _get_classes
+import sys
+module = sys.modules['mlx_lm.models.qwen4_exp']
+for kind in ('qwen4_moe', 'qwen4_moe_text'):
+    assert MODEL_REMAPPING[kind] == 'qwen4_exp'
+    assert kind in _VENDORED_MODEL_TYPES
+    assert _get_classes({'model_type': kind}) == (module.Model, module.ModelArgs)
+""",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_qwen4_moe_sanitize_unstacked_experts_and_skip_non_text_weights():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_args())))
+    weights = {}
+    for expert in reversed(range(4)):
+        for projection in ("gate_proj", "up_proj", "down_proj"):
+            weights[
+                f"model.language_model.layers.0.mlp.experts.{expert}.{projection}.weight"
+            ] = mx.full((4, 8), expert)
+    for prefix in (
+        "model.visual.",
+        "model.vision_tower.",
+        "visual.",
+        "vision_tower.",
+        "mtp.",
+        "model.mtp.",
+        "model.language_model.mtp.",
+    ):
+        # Orphan FP8 scales in skipped towers must never be dequantized.
+        weights[prefix + "weight_scale_inv"] = mx.ones((1, 1))
+    sanitized = model.sanitize(weights)
+    assert len(sanitized) == 3
+    for projection in ("gate_proj", "up_proj", "down_proj"):
+        stacked = sanitized[
+            f"language_model.model.layers.0.mlp.switch_mlp.{projection}.weight"
+        ]
+        assert stacked.shape == (4, 4, 8)
+        for expert in range(4):
+            assert mx.all(stacked[expert] == expert).item()
+    assert len(weights) == 19
+
+
+def test_qwen4_moe_sanitize_fp8_block_scales_before_expert_stacking():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_args())))
+    weights = {}
+    scales = mx.array([[1, 2], [3, 4]], dtype=mx.float32)
+    for expert in range(4):
+        prefix = f"model.layers.0.mlp.experts.{expert}.gate_proj"
+        # E4M3 byte 0x38 is exactly 1.0, including in the partial edge blocks.
+        weights[prefix + ".weight"] = mx.full((129, 130), 0x38, dtype=mx.uint8)
+        weights[prefix + ".weight_scale_inv"] = scales * (expert + 1)
+    sanitized = model.sanitize(weights)
+    result = sanitized["language_model.model.layers.0.mlp.switch_mlp.gate_proj.weight"]
+    expected = np.repeat(
+        np.repeat(np.array([[1, 2], [3, 4]]), 128, axis=0), 128, axis=1
+    )[:129, :130]
+    assert result.dtype == mx.bfloat16
+    for expert in range(4):
+        np.testing.assert_array_equal(
+            np.asarray(result[expert].astype(mx.float32)), expected * (expert + 1)
+        )
+    assert not any(key.endswith("weight_scale_inv") for key in sanitized)
+
+
+@pytest.mark.parametrize("fp8", [False, True])
+def test_qwen4_moe_sanitize_ngram_weight_scale(fp8):
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    prefix = "model.layers.0.ple.ple_embedding.ngram_embedding."
+    source = (
+        mx.full((4, 2), 0x38, dtype=mx.uint8)
+        if fp8
+        else mx.ones((4, 2), dtype=mx.uint32)
+    )
+    weights = {
+        prefix + "weight_scale": mx.array([2.0]),
+        prefix + "shard_0.weight": source,
+        prefix + "shard_0.scales": mx.full((4, 1), 3.0),
+        prefix + "shard_0.biases": mx.full((4, 1), -1.0),
+    }
+    result = model.sanitize(weights)
+    base = "language_model." + prefix + "shards.0."
+    expected = mx.full((4, 2), 2.0) if fp8 else source
+    assert mx.array_equal(result[base + "weight"], expected).item()
+    assert mx.all(result[base + "scales"] == 6).item()
+    assert mx.all(result[base + "biases"] == -2).item()
+    assert prefix + "weight_scale" in weights
+    assert len(result) == 3
+
+
+def test_qwen4_moe_sanitize_converted_ple_and_fused_hc_layout():
+    from mlx.utils import tree_flatten
+
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    embedding = model.layers[0].ple.ple_embedding
+    sizes = embedding.ngram_heads_vocab_sizes.tolist()
+    rows = sum(sizes)
+    prefix = "model.layers.0.ple.ple_embedding."
+    weights = {}
+    expected = {}
+    for leaf in ("weight", "scales", "biases"):
+        table = mx.arange(rows * 2).reshape(rows, 2)
+        offset = 0
+        for head, size in enumerate(sizes):
+            weights[f"{prefix}ngram_embedding.{head}.{leaf}"] = table[
+                offset : offset + size
+            ]
+            offset += size
+        total_rows = embedding.ngram_embedding.rows_per_shard * 4
+        expected[leaf] = mx.pad(table, [(0, total_rows - rows), (0, 0)])
+        weights[
+            f"model.layers.0.attn_hyper_connection.input_mix_weight_down.{leaf}"
+        ] = mx.arange(14).reshape(7, 2)
+    result = model.sanitize(weights)
+    for leaf, table in expected.items():
+        shards = [
+            result[f"language_model.{prefix}ngram_embedding.shards.{shard}.{leaf}"]
+            for shard in range(4)
+        ]
+        assert mx.array_equal(mx.concatenate(shards), table).item()
+        base = "language_model.model.layers.0.attn_hyper_connection."
+        assert mx.array_equal(
+            result[base + f"input_mix_weight_down.{leaf}"], mx.arange(6).reshape(3, 2)
+        ).item()
+        assert mx.array_equal(
+            result[base + f"block_inject_weight.{leaf}"], mx.arange(6, 14).reshape(4, 2)
+        ).item()
+    for name in ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets"):
+        assert mx.array_equal(
+            result["language_model." + prefix + name], getattr(embedding, name)
+        ).item()
+    original = dict(tree_flatten(model.parameters()))
+    # Existing vendored-layout tensors are left identical by the new mapping.
+    preserved = model.sanitize(original)
+    assert all(preserved[key] is value for key, value in original.items())
+
+
+def test_qwen4_moe_sanitize_converted_ple_without_quantization_leaves():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    embedding = model.layers[0].ple.ple_embedding
+    sizes = embedding.ngram_heads_vocab_sizes.tolist()
+    prefix = "model.layers.0.ple.ple_embedding."
+    weights = {
+        f"{prefix}ngram_embedding.{head}.weight": mx.ones((size, 2))
+        for head, size in enumerate(sizes)
+    }
+    result = model.sanitize(weights)
+    shards = [
+        key
+        for key in result
+        if key.startswith(f"language_model.{prefix}ngram_embedding.shards.")
+    ]
+    assert shards and all(key.endswith(".weight") for key in shards)
+
+
+def test_qwen4_moe_sanitize_rejects_wrong_per_head_ple_rows():
+    model = Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+    embedding = model.layers[0].ple.ple_embedding
+    weights = {
+        f"model.layers.0.ple.ple_embedding.ngram_embedding.{head}.weight": mx.zeros(
+            (size + 1, 1)
+        )
+        for head, size in enumerate(embedding.ngram_heads_vocab_sizes.tolist())
+    }
+    with pytest.raises(ValueError, match="per-head PLE rows"):
+        model.sanitize(weights)
+
+
+@pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_exp"])
+@pytest.mark.parametrize("mixed_precision", [False, True])
+def test_qwen4_loader_quantization_matches_synthetic_weights(
+    tmp_path, model_type, mixed_precision
+):
+    from mlx.utils import tree_flatten
+    from mlx_lm.utils import load_model
+
+    from rapid_mlx.utils.tokenizer import (
+        _qwen4_quantization_override,
+        _register_vendored_archs,
+    )
+
+    _register_vendored_archs()
+    args = _ple_args(hidden_size=64, ple_embed_dim=1024)
+    config = {"model_type": model_type, "text_config": asdict(args)}
+    source = Model(ModelArgs.from_dict(config))
+    weights = {
+        path.removeprefix("language_model."): value
+        for path, value in tree_flatten(source.parameters())
+    }
+    quantization = {"bits": 4, "group_size": 32}
+    config["quantization"] = quantization
+
+    def pack(path, bits, group_size):
+        packed = mx.quantize(weights.pop(path + ".weight"), group_size, bits)
+        for leaf, value in zip(("weight", "scales", "biases"), packed, strict=True):
+            weights[f"{path}.{leaf}"] = value
+
+    for path in ("model.embed_tokens", "lm_head"):
+        bits = 8 if mixed_precision else 4
+        pack(path, bits, 32)
+        if mixed_precision:
+            quantization[path] = {"bits": bits, "group_size": 32, "mode": "affine"}
+    router = "model.layers.0.mlp.gate.weight"
+    weights[router] = weights[router].astype(mx.bfloat16)
+    pack("model.layers.0.mlp.shared_expert_gate", 4, 32)
+
+    prefix = "model.layers.0.ple.ple_embedding.ngram_embedding"
+    embedding = source.layers[0].ple.ple_embedding
+    if mixed_precision:
+        table = mx.concatenate(
+            [weights.pop(f"{prefix}.shards.{shard}.weight") for shard in range(4)]
+        )
+        offset = 0
+        for head, rows in enumerate(embedding.ngram_heads_vocab_sizes.tolist()):
+            path = f"{prefix}.{head}"
+            weights[path + ".weight"] = table[offset : offset + rows]
+            pack(path, 4, 64)
+            quantization[path] = {"bits": 4, "group_size": 64}
+            offset += rows
+    else:
+        for shard in range(4):
+            pack(f"{prefix}.shards.{shard}", 4, 32)
+    weights["vision_tower.proj.weight"] = mx.ones((2, 2))
+    mx.save_safetensors(str(tmp_path / "model.safetensors"), weights)
+    (tmp_path / "config.json").write_text(json.dumps(config))
+
+    overlay = _qwen4_quantization_override(config)
+    loaded, _ = load_model(tmp_path, model_config=overlay)
+    assert loaded.model.embed_tokens.bits == (8 if mixed_precision else 4)
+    assert loaded.language_model.lm_head.bits == (8 if mixed_precision else 4)
+    assert type(loaded.layers[0].mlp.gate) is nn.Linear
+    assert loaded.layers[0].mlp.gate.weight.dtype == mx.bfloat16
+    assert loaded.layers[0].mlp.shared_expert_gate.bits == 4
+    for shard in loaded.layers[0].ple.ple_embedding.ngram_embedding.shards:
+        assert shard.bits == 4
+        assert shard.group_size == (64 if mixed_precision else 32)
+    expected = source.sanitize(weights)
+    actual = dict(tree_flatten(loaded.parameters()))
+    assert actual.keys() == expected.keys()
+    for path in actual:
+        assert actual[path].dtype == expected[path].dtype, path
+        assert mx.array_equal(actual[path], expected[path]).item(), path
+
+
 def test_config_rejects_partial_indexer_contract():
     with pytest.raises(ValueError, match="complete indexer contract"):
         _args(indexer_budget=None)
@@ -3052,3 +3326,238 @@ def test_qwen4_mtp_index_initial_boundary_is_reversible():
     assert qsa.trim(1) == 1
     assert qsa.offset == 0
     np.testing.assert_array_equal(np.array(qsa.raw_ring), np.zeros((1, 2, 2)))
+
+
+@pytest.mark.parametrize("dtype", [mx.float32, mx.float16, mx.bfloat16])
+def test_packed_gdn_decode_matches_legacy_recurrence_over_multiple_steps(
+    dtype, request
+):
+    if not mx.metal.is_available():
+        pytest.skip("requires a Metal GPU")
+    previous_device = mx.default_device()
+    request.addfinalizer(lambda: mx.set_default_device(previous_device))
+    mx.set_default_device(mx.gpu)
+    rng = np.random.default_rng(93)
+
+    def values(shape, scale=0.1):
+        return mx.array(rng.normal(size=shape) * scale, dtype=dtype)
+
+    # Include batching and a three-to-one value/key head ratio.
+    state = mx.zeros((2, 6, 128, 128), dtype=mx.float32)
+    packed_state = mx.zeros_like(state)
+    a_log = values((6,)).astype(mx.float32)
+    dt_bias = values((6,))
+    for _ in range(16):
+        q = values((2, 1, 2, 128))
+        k = values((2, 1, 2, 128))
+        v = values((2, 1, 6, 128))
+        alpha, beta = values((2, 1, 6)), values((2, 1, 6))
+        expected, state = gated_delta_update(
+            q, k, v, alpha, beta, a_log, dt_bias, state, use_kernel=True
+        )
+        actual, packed_state = qwen4_exp._packed_gdn_decode(
+            q, k, v, alpha, beta, a_log, dt_bias, packed_state
+        )
+        mx.eval(expected, actual, state, packed_state)
+        # The upstream explicit tree matches current simd_sum lowering; allow
+        # only float accumulation error if a later Metal compiler changes it.
+        np.testing.assert_allclose(
+            np.array(packed_state), np.array(state), rtol=1e-5, atol=1e-6
+        )
+        tolerance = (
+            1e-3 if dtype == mx.float16 else 8e-3 if dtype == mx.bfloat16 else 1e-5
+        )
+        np.testing.assert_allclose(
+            np.array(actual.astype(mx.float32)),
+            np.array(expected.astype(mx.float32)),
+            rtol=tolerance,
+            atol=1e-6,
+        )
+
+
+@pytest.mark.parametrize("dtype", [mx.float32, mx.float16, mx.bfloat16])
+def test_compiled_decode_norms_keep_epsilon_and_gain_precision(dtype):
+    rng = np.random.default_rng(81)
+    # Tiny values distinguish epsilon after sum from epsilon after mean.
+    x = mx.array(rng.normal(size=(1, 1, 2, 128)) * 1e-3, dtype=dtype)
+    q, k = qwen4_exp._normalize_gdn_qk(x, x, 128**-0.5)
+    values = np.array(x.astype(mx.float32)).astype(np.float64)
+    expected_k = values / np.sqrt(np.sum(values**2, axis=-1, keepdims=True) + 1e-6)
+    expected_q = expected_k / np.sqrt(128)
+    tolerance = 3e-2 if dtype == mx.bfloat16 else 4e-3 if dtype == mx.float16 else 1e-6
+    np.testing.assert_allclose(
+        np.array(q.astype(mx.float32)), expected_q, rtol=tolerance, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.array(k.astype(mx.float32)), expected_k, rtol=tolerance, atol=1e-6
+    )
+
+    norm = ZeroCenteredRMSNorm(256, group_size=128)
+    norm.weight = mx.array(rng.normal(size=(256,)) * 1e-3, dtype=mx.float32)
+    actual = norm(x.reshape(1, 1, 256))
+    gamma = 1 + np.array(norm.weight).astype(np.float64).reshape(2, 128)
+    expected = (
+        values / np.sqrt(np.mean(values**2, axis=-1, keepdims=True) + 1e-6) * gamma
+    )
+    np.testing.assert_allclose(
+        np.array(actual.astype(mx.float32)),
+        expected.reshape(1, 1, 256),
+        rtol=tolerance,
+        atol=1e-6,
+    )
+
+
+@pytest.mark.parametrize("ngram_size", [2, 3, 4])
+def test_ngram_decode_rows_match_segment_oracle(ngram_size):
+    """Hash only new positions without changing EOS or global shard addresses."""
+    args = _args(
+        ngram_size=ngram_size,
+        heads_per_ngram=2,
+        eos_token_id=[30, 31],
+        ngram_vocab_size_base=17,
+        make_ngram_vocab_size_divisible_by=4,
+        split_ngram_parts=4,
+    )
+    embedding = NGramEmbedding(
+        args, embedding_dim=(ngram_size - 1) * 8, ple_layer_index=0
+    )
+    tokens = [[1, 2, 30, 3, 4, 31, 31, 5, 6], [31, 7, 8, 9, 30, 10, 11, 12, 13]]
+    mults = embedding.layer_multipliers.tolist()
+    sizes = embedding.ngram_heads_vocab_sizes.tolist()
+    offsets = embedding.ngram_heads_offsets.tolist()
+    expected = []
+    for sequence in tokens:
+        row, segment = [], []
+        for token in sequence:
+            history = [token] + list(reversed(segment[-(ngram_size - 1) :]))
+            history += [30] * (ngram_size - len(history))
+            hashed, heads = token * mults[0], []
+            for shift in range(1, ngram_size):
+                hashed ^= history[shift] * mults[shift]
+                # Signed int64 multiplication/XOR, including overflow.
+                signed = (hashed + 2**63) % 2**64 - 2**63
+                for head in range((shift - 1) * 2, shift * 2):
+                    heads.append(signed % sizes[head] + offsets[head])
+            row.append(heads)
+            if token in (30, 31):
+                segment = []
+            else:
+                segment.append(token)
+        expected.append(row)
+    ids = mx.array(tokens)
+    whole = embedding.compute_ids(ids)
+    cache = Qwen4ExpStateCache(size=4)
+    # Exercise multiple compiled sequence shapes as well as single-token decode.
+    chunks = [embedding.compute_ids(ids[:, :3], cache)]
+    chunks.extend(
+        embedding.compute_ids(ids[:, step : step + 1], cache) for step in range(3, 9)
+    )
+    actual = mx.concatenate(chunks, axis=1)
+    mx.eval(whole, actual, cache.state)
+    np.testing.assert_array_equal(np.array(whole), expected)
+    np.testing.assert_array_equal(np.array(actual), expected)
+
+
+def test_qsa_skips_unused_query_transform_but_keeps_index_state(monkeypatch):
+    args = _args(indexer_budget=8, indexer_compress_ratio=2)
+    indexer = QSAIndexer(args)
+    cache = QSAIndexCache(compress_ratio=2)
+    norm = indexer.q_layernorm
+
+    def unused_query(*_args, **_kwargs):
+        pytest.fail("dense attention must not normalize index queries")
+
+    monkeypatch.setattr(indexer, "q_layernorm", unused_query)
+    for step in range(5):
+        assert indexer(mx.ones((1, 1, 8)), cache, physical_kv_length=step + 1) is None
+    mx.eval(cache.state)
+    assert cache.offset == 5
+    assert cache._compressed_count == 2
+    monkeypatch.setattr(indexer, "q_layernorm", norm)
+    selected = indexer(mx.ones((1, 5, 8)), cache, physical_kv_length=10)
+    assert selected is not None
+    mx.eval(selected.token_indices, cache.state)
+    assert cache.offset == 10
+
+
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
+def test_qsa_decode_gathers_selected_rows_from_allocated_cache(
+    monkeypatch, batched, dtype
+):
+    """Multiple KV heads and left-padded rows must use allocated-buffer strides."""
+    args = _args(
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        indexer_budget=2,
+        indexer_compress_ratio=2,
+    )
+    attention = QSAAttention(args)
+    attention.set_dtype(dtype)
+    rng = np.random.default_rng(18)
+    lengths = (7, 11) if batched else (7,)
+
+    def prefill():
+        rows = []
+        for length in lengths:
+            cache = CacheList(KVCache(), QSAIndexCache(2))
+            prompt = mx.array(rng.normal(size=(1, length, 8)), dtype=dtype)
+            result = attention(prompt, cache)
+            mx.eval(result, cache.state)
+            rows.append(cache)
+        return CacheList.merge(rows) if batched else rows[0]
+
+    reference_cache = prefill()
+    rng = np.random.default_rng(18)
+    fast_cache = prefill()
+    x = mx.array(rng.normal(size=(len(lengths), 1, 8)), dtype=dtype)
+    # Training mode retains the dense oracle; this attention has no dropout.
+    expected = attention(x, reference_cache)
+    mx.eval(expected, reference_cache.state)
+    attention.eval()
+
+    def no_dense_mask(_self):
+        pytest.fail("single-token sparse decode must gather selected rows")
+
+    monkeypatch.setattr(qwen4_exp._QSASelection, "dense_mask", no_dense_mask)
+    actual = attention(x, fast_cache)
+    mx.eval(actual, fast_cache.state)
+    tolerance = 2e-2 if dtype == mx.bfloat16 else 2e-5
+    np.testing.assert_allclose(
+        np.array(actual.astype(mx.float32)),
+        np.array(expected.astype(mx.float32)),
+        rtol=tolerance,
+        atol=tolerance,
+    )
+    np.testing.assert_array_equal(
+        np.array(fast_cache[1].offset), np.array(reference_cache[1].offset)
+    )
+
+
+def test_packed_gdn_kernel_is_unavailable_without_metal(monkeypatch):
+    qwen4_exp._qwen4_packed_gdn_kernel.cache_clear()
+    monkeypatch.setattr(qwen4_exp.mx.metal, "is_available", lambda: False)
+    try:
+        assert qwen4_exp._qwen4_packed_gdn_kernel() is None
+    finally:
+        qwen4_exp._qwen4_packed_gdn_kernel.cache_clear()
+
+
+def _packed_gdn_inputs(state_dtype=mx.float32):
+    query = mx.zeros((1, 1, 2, 128))
+    value = mx.zeros((1, 1, 2, 16))
+    gate = mx.zeros((1, 1, 2))
+    state = mx.zeros((1, 2, 16, 128), dtype=state_dtype)
+    return query, query, value, gate, gate, mx.zeros((2,)), mx.zeros((2,)), state
+
+
+def test_packed_gdn_decode_declines_non_fp32_state():
+    assert qwen4_exp._packed_gdn_decode(*_packed_gdn_inputs(mx.float16)) is None
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="needs Metal")
+def test_packed_gdn_decode_declines_non_fp32_decay(monkeypatch):
+    monkeypatch.setattr(
+        qwen4_exp, "compute_g", lambda *args: mx.zeros((1, 1, 2), dtype=mx.float16)
+    )
+    assert qwen4_exp._packed_gdn_decode(*_packed_gdn_inputs()) is None

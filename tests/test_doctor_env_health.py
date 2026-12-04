@@ -4312,6 +4312,7 @@ def test_run_all_returns_all_sections():
         "Optional Tools",
         "Agent Integrations",
         "Always-on Service",
+        "Speed conditions",
     ]
     assert titles == expected, (
         f"sections drifted from spec order. got {titles}, expected {expected}"

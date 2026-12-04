@@ -3095,9 +3095,7 @@ def _add_doctor_parser(
     # Model-validation tiers (smoke/check/full/benchmark) moved to
     # ``rapid-mlx bench --tier ...`` as of v0.7.22.
     #
-    # The legacy positional ``tier`` plus ``--model``, ``--models``, and
-    # ``--update-baselines`` are intentionally retained (SUPPRESSed from
-    # --help) for one release so users hitting the old form
+    # Keep parsing the legacy tier and its flags so users hitting the old form
     # ``rapid-mlx doctor check --model qwen3.5-9b-4bit`` get the actionable
     # bench redirect from ``doctor_command`` instead of an argparse
     # ``unrecognized arguments`` wall. Codex review round 1 flagged this:
@@ -3136,7 +3134,13 @@ def _add_doctor_parser(
         action="store_true",
         help="Run opt-in dependency, DNS, and route probes (up to 75 seconds)",
     )
-    doctor_parser.add_argument(
+    doctor_mode = doctor_parser.add_mutually_exclusive_group()
+    doctor_mode.add_argument(
+        "--speed",
+        action="store_true",
+        help="Measure model speed and compare it with similar Macs",
+    )
+    doctor_mode.add_argument(
         "--fix",
         action="store_true",
         help=(
@@ -3166,6 +3170,7 @@ def _add_doctor_parser(
         "tools.optional",
         "agents",
         "service",
+        "speed",
         "deep",
     )
     doctor_parser.add_argument(
@@ -3182,13 +3187,12 @@ def _add_doctor_parser(
         metavar="SECTION",
         help="Skip this section ID (repeatable)",
     )
-    # Legacy compatibility shims — accepted-but-ignored so the redirect
-    # message in ``doctor_command`` can fire (see comment above).
     doctor_parser.add_argument(
         "--model",
-        default=None,
-        help=argparse.SUPPRESS,
+        metavar="ALIAS",
+        help="With --speed, choose the model to measure",
     )
+    # Legacy compatibility shims for the removed tiers.
     doctor_parser.add_argument(
         "--models",
         default=None,

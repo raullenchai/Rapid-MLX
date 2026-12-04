@@ -15,14 +15,20 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from rapid_mlx._env import env_falsey
+from rapid_mlx.qwen4_fastpath_stats import record, trace_forward
+
 logger = logging.getLogger(__name__)
+
+
+_TEXT_MODEL_TYPES = frozenset({"qwen4_exp_text", "qwen4_moe_text"})
 
 
 def _resolve_inner(model: Any) -> Any | None:
     inner = getattr(model, "language_model", None)
-    if inner is not None and getattr(inner, "model_type", None) == "qwen4_exp_text":
+    if inner is not None and getattr(inner, "model_type", None) in _TEXT_MODEL_TYPES:
         return inner
-    if getattr(model, "model_type", None) == "qwen4_exp_text":
+    if getattr(model, "model_type", None) in _TEXT_MODEL_TYPES:
         return model
     return None
 
@@ -115,6 +121,7 @@ def _build_mtp(inner: Any):
             self.layers = [DecoderLayer(mtp_args, 0)]
             self.hyper_connection_mixer = GatedResidual(mtp_args, use_combine=False)
 
+        @trace_forward("draft")
         def __call__(self, hidden_states, token_embeddings, cache):
             embedding = self.fc_embedding(self.pre_fc_norm_embedding(token_embeddings))
             shape = hidden_states.shape
@@ -129,6 +136,15 @@ def _build_mtp(inner: Any):
                 mask=None,
                 cache=cache[0],
             )
+            eager = (
+                not env_falsey("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH")
+                and not self.training
+                and multi_hidden.shape[0] == 1
+                and 1 <= multi_hidden.shape[1] <= 8
+            )
+            if eager:
+                mx.async_eval(multi_hidden)
+            record("eager", eager, "disabled_or_shape_or_training")
             sample_hidden = self.hyper_connection_mixer(multi_hidden)
             return sample_hidden, multi_hidden
 
@@ -148,6 +164,25 @@ def _build_mtp(inner: Any):
         class_predicate=predicate,
     )
     return mtp
+
+
+def _install_head_fastpaths(mtp):
+    # The server's base-model installers ran before this head existed. Enroll
+    # only the newly loaded head, once, in the same dependency order, after
+    # validation/load. Never walk/repack the target during decode.
+    from rapid_mlx.moe_fusion import fuse_gate_up
+    from rapid_mlx.patches.qwen35_affine4 import install_qwen35_affine4
+    from rapid_mlx.qwen35_moe_router import install_qwen35_moe_router
+
+    for install in (fuse_gate_up, install_qwen35_moe_router, install_qwen35_affine4):
+        try:
+            install(mtp)
+        except Exception:
+            logger.warning(
+                "[mtp.qwen4] optional head fast path declined: %s",
+                install.__name__,
+                exc_info=True,
+            )
 
 
 def inject_qwen4_exp_mtp_support(
@@ -213,6 +248,17 @@ def inject_qwen4_exp_mtp_support(
         else:
             mx.eval(mtp.parameters())
 
+        # MLX modules start in training mode. This head is attached after the
+        # loaded target was put into eval mode, so it must inherit that state
+        # explicitly or every inference-only draft fast path stays disabled.
+        mtp.train(inner.training)
+        _install_head_fastpaths(mtp)
+        # The generic MTP GDN enrollment policy currently qualifies Qwen3.5
+        # only. Qwen4's native rollback body keeps split attributes and its
+        # projection installer independently byte-probes every short width.
+        from rapid_mlx.gdn_in_proj_fusion import fuse_gdn_in_proj
+
+        fuse_gdn_in_proj(inner, retain_split=True)
         original_class = type(inner)
 
         class _Qwen4ExpWithMTP(original_class):  # type: ignore[valid-type, misc]

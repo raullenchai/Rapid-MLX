@@ -13,15 +13,18 @@ milestones have independent numerical and lifecycle coverage.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, partial
 from typing import Any, cast
 
 import mlx.core as mx
 import mlx.nn as nn
 
 from .. import _mlx_compat as _mlx_compat
-from .._env import env_truthy
+from .._env import env_falsey, env_truthy
+from ..qwen4_fastpath_stats import record as record_fastpath
+from ..qwen4_fastpath_stats import trace_forward
 
 _mlx_compat.install()
 
@@ -32,7 +35,7 @@ from mlx_lm.models.base import (  # noqa: E402
     scaled_dot_product_attention,
 )
 from mlx_lm.models.cache import CacheList, KVCache  # noqa: E402
-from mlx_lm.models.gated_delta import gated_delta_update  # noqa: E402
+from mlx_lm.models.gated_delta import compute_g, gated_delta_update  # noqa: E402
 from mlx_lm.models.rope_utils import initialize_rope  # noqa: E402
 from mlx_lm.models.switch_layers import SwitchGLU  # noqa: E402
 
@@ -65,6 +68,224 @@ _FAST_RMSNORM_MODES = ("stock", "fast_fp32")
 _FAST_RMSNORM_DEFAULT = (
     "fast_fp32" if env_truthy("RAPID_MLX_QWEN4_FAST_RMSNORM") else "stock"
 )
+
+
+@mx.compile
+def _zero_centered_rms_norm(x, weight, eps):
+    # Keep the residual-weight ABI and the single final activation cast. A
+    # BF16 rms_norm followed by a gain multiply rounds at a different boundary.
+    dtype = x.dtype
+    x = x.astype(mx.float32)
+    x = x * mx.rsqrt(mx.mean(mx.square(x), axis=-1, keepdims=True) + eps)
+    return (x * (1.0 + weight.astype(mx.float32))).astype(dtype)
+
+
+@partial(mx.compile, shapeless=True)
+def _normalize_gdn_qk(query, key, inv_scale):
+    # Upstream mlx-lm layers/recurrent.py uses fused RMSNorm here (MIT,
+    # Copyright © 2025 Apple Inc.). Compile Rapid's L2 equations instead:
+    # retain epsilon after sum and the intermediate BF16 rounding boundaries.
+    query = query * mx.rsqrt(mx.sum(mx.square(query), axis=-1, keepdims=True) + 1e-6)
+    key = key * mx.rsqrt(mx.sum(mx.square(key), axis=-1, keepdims=True) + 1e-6)
+    return query * inv_scale, key
+
+
+@partial(mx.compile, shapeless=True)
+def _gdn_output_gate(normalized, gate, activation):
+    dtype = normalized.dtype
+    gate = gate.astype(mx.float32)
+    gate = mx.sigmoid(gate) if activation == "sigmoid" else nn.silu(gate)
+    return (normalized.astype(mx.float32) * gate).astype(dtype)
+
+
+@mx.compile
+def _hc_read(mix, streams):
+    return mx.mean(mx.sigmoid(mix).reshape(streams.shape) * streams, axis=-2)
+
+
+@mx.compile
+def _hc_inject(output, residual, injection):
+    injected = output[..., None, :] * injection[..., :, None]
+    return residual + injected.flatten(-2)
+
+
+@mx.compile
+def _moe_route(logits, top_k, norm_topk_prob):
+    # Retain full-softmax selection: a BF16 softmax can tie logits that were
+    # distinct before rounding, so selecting logits directly can change experts.
+    gates = mx.softmax(logits, axis=-1, precise=True)
+    indices = mx.argpartition(gates, kth=-top_k, axis=-1)[..., -top_k:]
+    scores = mx.take_along_axis(gates, indices, axis=-1)
+    if norm_topk_prob:
+        scores = scores / scores.sum(axis=-1, keepdims=True)
+    return indices, scores
+
+
+@mx.compile
+def _ngram_ids(history, mults, sizes, offsets, eos_ids, ngram_size, heads_per_ngram):
+    # Adapted from mlx-lm models/qwen4_exp/layers.py (MIT,
+    # Copyright © 2026 Apple Inc.): slice only the new-token windows and
+    # accumulate each longer hash from the preceding one. Keep Rapid's reset
+    # at *every* declared EOS and its global sharded/sidecar row addresses.
+    context = ngram_size - 1
+    length = history.shape[1] - context
+    mixed = history[:, context:] * mults[0]
+    blocked = mx.zeros((history.shape[0], length), dtype=mx.bool_)
+    rows = []
+    for shift in range(1, ngram_size):
+        older = history[:, context - shift : context - shift + length]
+        for eos in eos_ids:
+            blocked = blocked | (older == eos)
+        token = mx.where(blocked, eos_ids[0], older)
+        mixed = mx.bitwise_xor(mixed, token * mults[shift])
+        start = (shift - 1) * heads_per_ngram
+        end = start + heads_per_ngram
+        rows.append(
+            mx.remainder(mixed[..., None], sizes[start:end]) + offsets[start:end]
+        )
+    return mx.concatenate(rows, axis=-1)
+
+
+# Adapted from mlx-lm kernels/gated_delta.py, _make_gated_delta_packed_kernel.
+# Copyright © 2025 Apple Inc. Used under the MIT License.
+@cache
+def _qwen4_packed_gdn_kernel():
+    """Eight value rows per SIMD group, preserving the upstream reduction tree."""
+    if not mx.metal.is_available():
+        return None
+
+    source = r"""
+        constexpr int lanes_per_row = 4;
+        constexpr int rows_per_simdgroup = 32 / lanes_per_row;
+        constexpr int values_per_lane = Dk / lanes_per_row;
+        constexpr int partials_per_lane = values_per_lane / 4;
+
+        auto n = thread_position_in_grid.z;
+        auto b_idx = n / Hv;
+        auto hv_idx = n % Hv;
+        auto hk_idx = hv_idx / (Hv / Hk);
+
+        auto lane = thread_index_in_simdgroup;
+        auto row_in_simdgroup = lane / lanes_per_row;
+        auto lane_in_row = lane & (lanes_per_row - 1);
+        auto row_group = thread_position_in_grid.y;
+        auto dv_idx = row_group * rows_per_simdgroup + row_in_simdgroup;
+
+        // q, k: [B, T, Hk, Dk]
+        auto q_ = q + (b_idx * T * Hk + hk_idx) * Dk + lane_in_row * values_per_lane;
+        auto k_ = k + (b_idx * T * Hk + hk_idx) * Dk + lane_in_row * values_per_lane;
+
+        // v, y: [B, T, Hv, Dv]
+        auto v_ = v + (b_idx * T * Hv + hv_idx) * Dv;
+        y += (b_idx * T * Hv + hv_idx) * Dv;
+
+        // state_in, state_out: [B, Hv, Dv, Dk]
+        auto i_state = state_in + (n * Dv + dv_idx) * Dk + lane_in_row * values_per_lane;
+        auto o_state = state_out + (n * Dv + dv_idx) * Dk + lane_in_row * values_per_lane;
+
+        float state[values_per_lane];
+        for (int i = 0; i < values_per_lane; ++i) {
+          state[i] = static_cast<float>(i_state[i]);
+        }
+
+        // g, beta: [B, T, Hv]
+        auto g_ = g + b_idx * T * Hv;
+        auto beta_ = beta + b_idx * T * Hv;
+
+        for (int t = 0; t < T; ++t) {
+          float gt = static_cast<float>(g_[hv_idx]);
+
+          // Partials mirror the generic kernel: each 4-element chain is one
+          // original lane's sequential accumulation.
+          float part[partials_per_lane];
+          for (int pb = 0; pb < partials_per_lane; ++pb) {
+            float acc = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+              int e = pb * 4 + i;
+              state[e] = state[e] * gt;
+              acc += state[e] * static_cast<float>(k_[e]);
+            }
+            part[pb] = acc;
+          }
+          // Butterfly levels xor 1,2,4 stay inside this lane (commutative
+          // pairwise tree); levels xor 8,16 become the row-group shuffles.
+          float kv_mem =
+              ((part[0] + part[1]) + (part[2] + part[3])) +
+              ((part[4] + part[5]) + (part[6] + part[7]));
+          kv_mem += simd_shuffle_xor(kv_mem, 1);
+          kv_mem += simd_shuffle_xor(kv_mem, 2);
+
+          auto delta =
+              (static_cast<float>(v_[dv_idx]) - kv_mem) *
+              static_cast<float>(beta_[hv_idx]);
+
+          for (int pb = 0; pb < partials_per_lane; ++pb) {
+            float acc = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+              int e = pb * 4 + i;
+              state[e] = state[e] + static_cast<float>(k_[e]) * delta;
+              acc += state[e] * static_cast<float>(q_[e]);
+            }
+            part[pb] = acc;
+          }
+          float out =
+              ((part[0] + part[1]) + (part[2] + part[3])) +
+              ((part[4] + part[5]) + (part[6] + part[7]));
+          out += simd_shuffle_xor(out, 1);
+          out += simd_shuffle_xor(out, 2);
+          if (lane_in_row == 0) {
+            y[dv_idx] = static_cast<InT>(out);
+          }
+
+          q_ += Hk * Dk;
+          k_ += Hk * Dk;
+          v_ += Hv * Dv;
+          y += Hv * Dv;
+          g_ += Hv;
+          beta_ += Hv;
+        }
+
+        for (int i = 0; i < values_per_lane; ++i) {
+          o_state[i] = static_cast<StT>(state[i]);
+        }
+    """
+    return mx.fast.metal_kernel(
+        name="qwen4_exp_gated_delta_step_packed_btree",
+        input_names=["q", "k", "v", "g", "beta", "state_in", "T"],
+        output_names=["y", "state_out"],
+        source=source,
+    )
+
+
+def _packed_gdn_decode(query, key, value, alpha, beta, a_log, dt_bias, state):
+    if (
+        state.dtype != mx.float32
+        or mx.default_device() != mx.gpu
+        or not mx.metal.is_available()
+    ):
+        return None
+    kernel = _qwen4_packed_gdn_kernel()
+    batch, length, key_heads, key_dim = key.shape
+    value_heads, value_dim = value.shape[2:]
+    decay = compute_g(a_log, alpha, dt_bias)
+    if decay.dtype != mx.float32:
+        return None
+    output, next_state = kernel(
+        inputs=[query, key, value, decay, mx.sigmoid(beta), state, length],
+        template=[
+            ("InT", query.dtype),
+            ("StT", state.dtype),
+            ("Dk", key_dim),
+            ("Dv", value_dim),
+            ("Hk", key_heads),
+            ("Hv", value_heads),
+        ],
+        grid=(32, value_dim // 8, batch * value_heads),
+        threadgroup=(32, 2, 1),
+        output_shapes=[(batch, length, value_heads, value_dim), state.shape],
+        output_dtypes=[query.dtype, state.dtype],
+    )
+    return output, next_state
 
 
 @dataclass
@@ -147,7 +368,9 @@ class TextModelArgs(BaseModelArgs):
             ]
         else:
             self.layer_types = [
-                "qwen_sparse_attention" if kind == "full_attention" else kind
+                "qwen_sparse_attention"
+                if kind in {"full_attention", "indexed_attention"}
+                else kind
                 for kind in self.layer_types
             ]
         self._validate()
@@ -302,6 +525,8 @@ class ZeroCenteredRMSNorm(nn.Module):
             weight = self.weight.reshape(-1, self.group_size)
         else:
             weight = self.weight
+        if self.fast_rmsnorm_mode == "stock":
+            return _zero_centered_rms_norm(x, weight, self.eps).reshape(original_shape)
         dtype = x.dtype
         normalized = x.astype(mx.float32)
         if self.fast_rmsnorm_mode == "fast_fp32":
@@ -346,10 +571,8 @@ class SigmoidRMSNormGated(nn.Module):
         # fused RMSNorm returns activation dtype before the gate multiplies in
         # FP32. Adapted from mlx-vlm ecf1aa0a62958ea770bc25c35e173effe142aa3c
         # (MIT).
-        normalized = mx.fast.rms_norm(hidden, self.weight, self.eps).astype(mx.float32)
-        gate = gate.astype(mx.float32)
-        gate = mx.sigmoid(gate) if self.activation == "sigmoid" else nn.silu(gate)
-        return (normalized * gate).astype(dtype)
+        normalized = mx.fast.rms_norm(hidden, self.weight, self.eps)
+        return _gdn_output_gate(normalized, gate, self.activation).astype(dtype)
 
 
 class GatedResidual(nn.Module):
@@ -377,12 +600,11 @@ class GatedResidual(nn.Module):
             )
         normalized = self.hc_norm(hyper_input)
         mix = nn.silu(self.input_mix_weight_down(normalized) / self.hc_count)
-        mix = mx.sigmoid(self.input_mix_weight_up(mix))
-        mix = mix.reshape(*mix.shape[:-1], self.hc_count, self.hidden_size)
+        mix = self.input_mix_weight_up(mix)
         streams = normalized.reshape(
             *normalized.shape[:-1], self.hc_count, self.hidden_size
         )
-        mixed = mx.mean(mix * streams, axis=-2)
+        mixed = _hc_read(mix, streams)
         if self.block_inject_weight is None:
             return mixed
         injection = 2 * mx.sigmoid(self.block_inject_weight(normalized) / self.hc_count)
@@ -417,11 +639,16 @@ class SparseMoeBlock(nn.Module):
         self.sharding_group = None
 
     def __call__(self, x: mx.array, *, target_verify: bool = False) -> mx.array:
-        gates = mx.softmax(self.gate(x), axis=-1, precise=True)
-        indices = mx.argpartition(gates, kth=-self.top_k, axis=-1)[..., -self.top_k :]
-        scores = mx.take_along_axis(gates, indices, axis=-1)
-        if self.norm_topk_prob:
-            scores = scores / scores.sum(axis=-1, keepdims=True)
+        if not type(self).__dict__.get("_rapid_affine4_patched", False):
+            record_fastpath("affine4", False, "unenrolled")
+        if not type(self).__dict__.get("_rapid_qwen35_router_patched", False):
+            record_fastpath("router", False, "unenrolled")
+        indices, scores = _moe_route(self.gate(x), self.top_k, self.norm_topk_prob)
+        return self._routed_output(x, indices, scores, target_verify=target_verify)
+
+    def _routed_output(self, x, indices, scores, *, target_verify=False):
+        # Keep verification's unsorted gather geometry when using the exact
+        # fused router too. Calling SwitchGLU directly can sort wider slabs.
         if target_verify and x.ndim == 3 and x.shape[1] > 1:
             batch, steps, width = x.shape
             experts_per_token = indices.shape[-1]
@@ -601,10 +828,20 @@ class GatedDeltaNet(nn.Module):
         record_rollback: bool = False,
     ) -> mx.array:
         batch, length, _ = inputs.shape
-        mixed = self.in_proj_qkv(inputs)
-        z = self.in_proj_z(inputs)
-        beta = self.in_proj_b(inputs)
-        alpha = self.in_proj_a(inputs)
+        if (
+            hasattr(self, "in_proj_fused")
+            and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION")
+            and not self.training
+        ):
+            from ..gdn_in_proj_fusion import _fused_projections
+
+            mixed, z, beta, alpha = _fused_projections(self, inputs)
+        else:
+            record_fastpath("gdn_projection", False, "disabled_or_unpacked")
+            mixed = self.in_proj_qkv(inputs)
+            z = self.in_proj_z(inputs)
+            beta = self.in_proj_b(inputs)
+            alpha = self.in_proj_a(inputs)
 
         fused = self._try_fused_decode(
             mixed,
@@ -614,6 +851,11 @@ class GatedDeltaNet(nn.Module):
             mask,
             cache,
             record_rollback=record_rollback,
+        )
+        record_fastpath(
+            "gdn_recurrence",
+            fused is not None,
+            "rollback" if record_rollback else "stock_or_ineligible",
         )
         if fused is not None:
             return fused
@@ -661,12 +903,7 @@ class GatedDeltaNet(nn.Module):
         # ecf1aa0a62958ea770bc25c35e173effe142aa3c (MIT); the previous
         # RMS-normalized form moved epsilon inside the mean and diverged on the
         # real q4 checkpoint.
-        inv_scale = key.shape[-1] ** -0.5
-        query = query * mx.rsqrt(
-            mx.sum(mx.square(query), axis=-1, keepdims=True) + 1e-6
-        )
-        key = key * mx.rsqrt(mx.sum(mx.square(key), axis=-1, keepdims=True) + 1e-6)
-        query = query * inv_scale
+        query, key = _normalize_gdn_qk(query, key, self.head_k_dim**-0.5)
         if record_rollback and cache is not None and length > 1:
             from rapid_mlx.kernels.qwen4_gdn_verify import (
                 gated_delta_verify_with_states,
@@ -690,18 +927,34 @@ class GatedDeltaNet(nn.Module):
                 finalize=True,
             )
         else:
-            output, state = gated_delta_update(
-                query,
-                key,
-                value,
-                alpha,
-                beta,
-                self.A_log,
-                self.dt_bias,
-                state,
-                mask,
-                use_kernel=not self.training,
-            )
+            packed = None
+            if (
+                length == 1
+                and mask is None
+                and not self.training
+                and state is not None
+                and self.head_k_dim == 128
+                and self.head_v_dim % 16 == 0  # 8 rows per SIMD group x 2 groups
+                and not record_rollback
+            ):
+                packed = _packed_gdn_decode(
+                    query, key, value, alpha, beta, self.A_log, self.dt_bias, state
+                )
+            if packed is not None:
+                output, state = packed
+            else:
+                output, state = gated_delta_update(
+                    query,
+                    key,
+                    value,
+                    alpha,
+                    beta,
+                    self.A_log,
+                    self.dt_bias,
+                    state,
+                    mask,
+                    use_kernel=not self.training,
+                )
         if cache is not None:
             cache[1] = state
             cache.advance(length)
@@ -839,6 +1092,13 @@ def apply_rotary_positions(
 
 
 @cache
+def _qwen4_inverse_frequency(rotary_dim: int, base: float):
+    return 1.0 / (
+        base ** (mx.arange(0, rotary_dim, 2, dtype=mx.float32) / float(rotary_dim))
+    )
+
+
+@cache
 def _qwen4_exp_rope_kernel(rotary_dim: int, position_ndim: int):
     """Build the architecture's half-split MRoPE forward kernel.
 
@@ -917,9 +1177,7 @@ def apply_qwen4_exp_rope(
 
     if positions.ndim == 1:
         positions = mx.broadcast_to(positions[None], (x.shape[0], positions.size))
-    inverse_frequency = 1.0 / (
-        base ** (mx.arange(0, rotary_dim, 2, dtype=mx.float32) / float(rotary_dim))
-    )
+    inverse_frequency = _qwen4_inverse_frequency(rotary_dim, base)
     kernel = _qwen4_exp_rope_kernel(rotary_dim, positions.ndim)
     if kernel is None:
         return apply_rotary_positions(
@@ -1049,19 +1307,6 @@ class QSAIndexer(nn.Module):
         if self.num_kv_heads != 1:
             raise ValueError("Qwen4-Exp QSA requires one indexer KV head")
         raw_keys = raw_keys.squeeze(2)
-        starts = mx.array([start for start, _ in valid_spans], dtype=mx.int64)
-        positions = (
-            mx.array(offsets, dtype=mx.int64)[:, None]
-            + mx.arange(length, dtype=mx.int64)[None, :]
-            - starts[:, None]
-        )
-        query = self.q_layernorm(query)
-        query = apply_qwen4_exp_rope(
-            query.transpose(0, 2, 1, 3),
-            positions,
-            rotary_dim=self.rotary_dim,
-            base=self.rope_theta,
-        ).transpose(0, 2, 1, 3)
 
         def transform_group(group: mx.array, start: int) -> mx.array:
             # The singleton axis is synthetic: preserve the parent forward's
@@ -1100,6 +1345,19 @@ class QSAIndexer(nn.Module):
         # (MIT), without its O(B*L*topk*K) token-mask materialization.
         if physical_kv_length // self.compress_ratio <= self.block_topk:
             return None
+        starts = mx.array([start for start, _ in valid_spans], dtype=mx.int64)
+        positions = (
+            mx.array(offsets, dtype=mx.int64)[:, None]
+            + mx.arange(length, dtype=mx.int64)[None, :]
+            - starts[:, None]
+        )
+        query = self.q_layernorm(query)
+        query = apply_qwen4_exp_rope(
+            query.transpose(0, 2, 1, 3),
+            positions,
+            rotary_dim=self.rotary_dim,
+            base=self.rope_theta,
+        ).transpose(0, 2, 1, 3)
         left_padding = (
             [0] * batch
             if cache.left_padding is None
@@ -1302,6 +1560,13 @@ class QSAAttention(nn.Module):
         )
         if index_cache is None:
             index_cache = QSAIndexCache(self.indexer.compress_ratio)
+        decode_gather = (
+            length == 1
+            and not self.training
+            and not hasattr(kv_cache, "bits")
+            and not any(index_cache._pending_left_padding)
+            and index_cache._valid_until is None
+        )
         selected = self.indexer(
             x,
             index_cache,
@@ -1440,6 +1705,30 @@ class QSAAttention(nn.Module):
             if output is None and decline_reason is not None:
                 self._record_block_sparse_decline(decline_reason)
 
+        if output is None and isinstance(selected, _QSASelection) and decode_gather:
+            # Adapted from mlx-lm models/qwen4_exp/layers.py (MIT,
+            # Copyright © 2026 Apple Inc.). Gather whole selected rows from
+            # the allocated buffers; flattening a sliced KV view would copy
+            # the entire context when B * kv_heads > 1. Explicitly enabled
+            # specialized kernels above retain priority over this fallback.
+            key_buffer = keys if kv_cache is None else kv_cache.keys
+            value_buffer = values if kv_cache is None else kv_cache.values
+            capacity = key_buffer.shape[2]
+            first = mx.arange(0, batch * self.num_key_value_heads * capacity, capacity)
+            rows = first.reshape(batch, self.num_key_value_heads, 1)
+            rows = rows + selected.token_indices[:, :1]
+            gathered_keys = mx.take(key_buffer.reshape(-1, self.head_dim), rows, axis=0)
+            gathered_values = mx.take(
+                value_buffer.reshape(-1, self.head_dim), rows, axis=0
+            )
+            output = mx.fast.scaled_dot_product_attention(
+                queries,
+                gathered_keys,
+                gathered_values,
+                scale=self.scale,
+                mask=selected.valid[:, None],
+            )
+
         if output is None:
             dense_selection = (
                 selected.dense_mask()
@@ -1462,6 +1751,13 @@ class QSAAttention(nn.Module):
                 cache=kv_cache,
                 scale=self.scale,
                 mask=additive_mask,
+            )
+        if selected is None:
+            # Like upstream's attention/index-cache dependency: decode below
+            # the sparse budget must still evaluate the otherwise unread index
+            # state. This bounds its lazy graph without a per-layer mx.eval.
+            output = mx.depends(
+                output, [state for state in index_cache.state if state is not None]
             )
         output = output.transpose(0, 2, 1, 3).reshape(batch, length, -1)
         return self.o_proj(output * mx.sigmoid(gate))
@@ -1710,25 +2006,15 @@ class NGramEmbedding(nn.Module):
                         for position in range(1, input_ids.shape[1])
                     ],
                 )
-        shifted = [
-            self._shift_right_ignore_eos(history, shift)
-            for shift in range(self.ngram_size)
-        ]
-        blocks = []
-        for ngram in range(2, self.ngram_size + 1):
-            start = (ngram - 2) * self.heads_per_ngram
-            end = start + self.heads_per_ngram
-            mixed = shifted[0] * self.layer_multipliers[0]
-            for position in range(1, ngram):
-                mixed = mx.bitwise_xor(
-                    mixed,
-                    shifted[position] * self.layer_multipliers[position],
-                )
-            sizes = self.ngram_heads_vocab_sizes[start:end]
-            offsets = self.ngram_heads_offsets[start:end]
-            ids = mx.remainder(mixed[..., None], sizes) + offsets
-            blocks.append(ids)
-        return mx.concatenate(blocks, axis=-1)[:, -input_ids.shape[1] :]
+        return _ngram_ids(
+            history,
+            self.layer_multipliers,
+            self.ngram_heads_vocab_sizes,
+            self.ngram_heads_offsets,
+            self.eos_token_ids,
+            self.ngram_size,
+            self.heads_per_ngram,
+        )
 
     def __call__(
         self,
@@ -1885,8 +2171,7 @@ class DecoderLayer(nn.Module):
         residual: mx.array,
         injection: mx.array,
     ) -> mx.array:
-        injected = output[..., None, :] * injection[..., :, None]
-        return residual + injected.flatten(-2)
+        return _hc_inject(output, residual, injection)
 
     def __call__(
         self,
@@ -1897,6 +2182,7 @@ class DecoderLayer(nn.Module):
         cache: Any | None,
         record_rollback: bool = False,
         record_qsa_rollback: bool = False,
+        target_verify: bool = False,
     ) -> mx.array:
         if self.ple is not None:
             hidden_states = hidden_states + self.ple(
@@ -1924,7 +2210,7 @@ class DecoderLayer(nn.Module):
         hidden_states = self._combine(output, residual, injection)
 
         mixed, residual, injection = self.mlp_hyper_connection(hidden_states)
-        output = self.mlp(mixed, target_verify=record_rollback)
+        output = self.mlp(mixed, target_verify=target_verify or record_rollback)
         return self._combine(output, residual, injection)
 
 
@@ -1938,7 +2224,15 @@ class Qwen4ExpTextModel(nn.Module):
             for layer_index in range(args.num_hidden_layers)
         ]
         self.hyper_connection_mixer = GatedResidual(args, use_combine=False)
+        self._linear_index = next(
+            (index for index, layer in enumerate(self.layers) if layer.is_linear), None
+        )
+        self._attention_index = next(
+            (index for index, layer in enumerate(self.layers) if not layer.is_linear),
+            None,
+        )
 
+    @trace_forward("target")
     def __call__(
         self,
         inputs: mx.array,
@@ -1957,25 +2251,25 @@ class Qwen4ExpTextModel(nn.Module):
         hidden_states = mx.tile(hidden_states, (1, 1, self.args.hc_count))
         if cache is None:
             cache = [None] * len(self.layers)
-        linear_index = next(
-            (index for index, layer in enumerate(self.layers) if layer.is_linear),
-            None,
-        )
+        linear_index = self._linear_index
         linear_mask = (
             None
             if linear_index is None
             else create_ssm_mask(hidden_states, cache[linear_index])
         )
-        attention_index = next(
-            (index for index, layer in enumerate(self.layers) if not layer.is_linear),
-            None,
-        )
+        attention_index = self._attention_index
         attention_cache = (
             None
             if attention_index is None or cache[attention_index] is None
             else cache[attention_index][0]
         )
         attention_mask = create_attention_mask(hidden_states, attention_cache)
+        eager_dispatch = (
+            not env_falsey("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH")
+            and not self.training
+            and hidden_states.shape[0] == 1
+            and 1 <= hidden_states.shape[1] <= 8
+        )
         for layer, layer_cache in zip(self.layers, cache):
             hidden_states = layer(
                 hidden_states,
@@ -1984,9 +2278,49 @@ class Qwen4ExpTextModel(nn.Module):
                 cache=layer_cache,
                 record_rollback=record_rollback,
                 record_qsa_rollback=record_qsa_rollback,
+                # MTP's singleton/park target must use the same expert math
+                # as verification. Affine4 is approximate, while the verify
+                # path is exact; mixing them changes the target distribution
+                # and the hidden state handed to the drafter as K changes.
+                target_verify=return_hidden or record_rollback,
             )
+            if eager_dispatch:
+                mx.async_eval(hidden_states)
+            record_fastpath("eager", eager_dispatch, "disabled_or_shape_or_training")
         output = self.hyper_connection_mixer(hidden_states)
         return (output, hidden_states) if return_hidden else output
+
+
+_EXPERT_RE = re.compile(
+    r"(.*\.mlp)\.experts\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight"
+)
+
+
+# FP8 decoding adapted from mlx-lm, Copyright © 2026 Apple Inc. (MIT).
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+def _dequant_fp8(weight: mx.array, scale_inv: mx.array) -> mx.array:
+    """Decode FP8 weights with one multiplicative scale per 128 x 128 block."""
+    rows, cols = weight.shape
+    weight = mx.from_fp8(weight, dtype=mx.bfloat16)
+    weight = mx.pad(weight, [(0, -rows % 128), (0, -cols % 128)])
+    padded_rows, padded_cols = weight.shape
+    weight = weight.reshape(padded_rows // 128, 128, padded_cols // 128, 128)
+    weight = weight * scale_inv[:, None, :, None]
+    return weight.reshape(padded_rows, padded_cols)[:rows, :cols].astype(mx.bfloat16)
 
 
 class TextModel(nn.Module):
@@ -2048,12 +2382,30 @@ class TextModel(nn.Module):
         weights = {
             key: value
             for key, value in weights.items()
-            if not key.startswith("mtp.") and ".visual." not in key
+            if not key.startswith(("mtp.", "model.mtp.", "visual.", "vision_tower."))
+            and not any(part in key for part in (".mtp.", ".visual.", ".vision_tower."))
         }
         if self.args.tie_word_embeddings:
             weights.pop("lm_head.weight", None)
+        for key in [key for key in weights if key.endswith(".weight_scale_inv")]:
+            weight_key = key[: -len("_scale_inv")]
+            weights[weight_key] = _dequant_fp8(weights[weight_key], weights.pop(key))
+        for key in [
+            key for key in weights if key.endswith("ngram_embedding.weight_scale")
+        ]:
+            prefix, scale = key[: -len("weight_scale")], weights.pop(key)
+            for name in [name for name in weights if name.startswith(prefix)]:
+                value = weights[name]
+                if value.dtype == mx.uint8 and name.endswith(".weight"):
+                    value = mx.from_fp8(value, dtype=scale.dtype)
+                if mx.issubdtype(value.dtype, mx.floating):
+                    weights[name] = value * scale
         sanitized = {}
+        experts = {}
         for key, value in weights.items():
+            if match := _EXPERT_RE.fullmatch(key):
+                experts.setdefault((match[1], match[3]), {})[int(match[2])] = value
+                continue
             if (
                 key.endswith("conv1d.weight")
                 and value.ndim == 3
@@ -2086,12 +2438,78 @@ class TextModel(nn.Module):
                 shard, leaf = suffix.split(".", 1)
                 key = f"{prefix}.ngram_embedding.shards.{int(shard)}.{leaf}"
             sanitized[key] = value
+        for (base, projection), parts in experts.items():
+            sanitized[f"{base}.switch_mlp.{projection}.weight"] = mx.stack(
+                [parts[index] for index in range(self.args.num_experts)]
+            )
+        self._sanitize_converted_layout(sanitized)
         from .qwen4_norm_convention import normalize_qwen4_checkpoint
 
         receipt = normalize_qwen4_checkpoint(self, sanitized, ZeroCenteredRMSNorm)
         if receipt is not None:
             self.norm_convention_receipt = receipt
         return sanitized
+
+    def _sanitize_converted_layout(self, weights):
+        """Restore the vendored parameter layout from mlx-lm conversions."""
+        for key in [
+            key for key in weights if key.endswith("input_mix_weight_down.weight")
+        ]:
+            if weights[key].shape[0] != self.args.hc_lowrank + self.args.hc_count:
+                continue
+            prefix = key[: -len("input_mix_weight_down.weight")]
+            for leaf in ("weight", "scales", "biases"):
+                name = f"{prefix}input_mix_weight_down.{leaf}"
+                if name in weights:
+                    value = weights[name]
+                    weights[name] = value[: self.args.hc_lowrank]
+                    weights[f"{prefix}block_inject_weight.{leaf}"] = value[
+                        self.args.hc_lowrank :
+                    ]
+
+        for key in [key for key in weights if key.endswith("ngram_embedding.0.weight")]:
+            prefix = key[: -len("ngram_embedding.0.weight")]
+            layer = int(key.split(".layers.")[1].split(".")[0])
+            embedding = self.layers[layer].ple.ple_embedding
+            table = embedding.ngram_embedding
+            sizes = embedding.ngram_heads_vocab_sizes.tolist()
+            for leaf in ("weight", "scales", "biases"):
+                if f"{prefix}ngram_embedding.0.{leaf}" not in weights:
+                    continue
+                heads = [
+                    weights.pop(f"{prefix}ngram_embedding.{head}.{leaf}")
+                    for head in range(len(sizes))
+                ]
+                if any(
+                    head.shape[0] != size
+                    for head, size in zip(heads, sizes, strict=True)
+                ):
+                    raise ValueError(
+                        "Qwen4 per-head PLE rows do not match configured vocabulary"
+                    )
+                # Slice only the rows needed by each target shard; never join
+                # the entire PLE table into one temporary allocation.
+                for shard in range(len(table.shards)):
+                    start = shard * table.rows_per_shard
+                    end = start + table.rows_per_shard
+                    pieces, offset = [], 0
+                    for size, head in zip(sizes, heads, strict=True):
+                        if start < offset + size and end > offset:
+                            pieces.append(
+                                head[max(start - offset, 0) : min(end - offset, size)]
+                            )
+                        offset += size
+                    value = mx.concatenate(pieces, axis=0)
+                    value = mx.pad(
+                        value, [(0, table.rows_per_shard - value.shape[0]), (0, 0)]
+                    )
+                    weights[f"{prefix}ngram_embedding.shards.{shard}.{leaf}"] = value
+            for name in (
+                "layer_multipliers",
+                "ngram_heads_vocab_sizes",
+                "ngram_heads_offsets",
+            ):
+                weights.setdefault(prefix + name, getattr(embedding, name))
 
     @property
     def quant_predicate(self):
@@ -2154,9 +2572,11 @@ class Model(nn.Module):
     def sanitize(self, weights):
         mapped = {}
         for key, value in weights.items():
-            if key.startswith("model.visual") or key.startswith("vision_tower"):
+            if key.startswith(
+                ("model.visual.", "model.vision_tower.", "visual.", "vision_tower.")
+            ):
                 continue
-            if key.startswith("mtp."):
+            if key.startswith(("mtp.", "model.mtp.")):
                 continue
             if key.startswith("model.language_model"):
                 key = key.replace("model.language_model", "language_model.model", 1)
