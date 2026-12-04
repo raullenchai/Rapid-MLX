@@ -1428,6 +1428,8 @@ is_vlm_model = is_mllm_model
 _VENDORED_TEXT_FALLBACK_MODEL_TYPES = (
     "muse_glimmer",
     "qwen4_exp",
+    "qwen4_moe",
+    "qwen4_moe_text",
     "lfm3",
     "inkling2_loop",
 )
@@ -1445,7 +1447,9 @@ def mllm_arch_unsupported_but_text_vendored(model_name: str) -> bool:
        package (including mlx-vlm not installed at all) — so the MLLM
        lane would crash at load.
 
-    Once mlx-vlm ships the arch (e.g. Blaizzy/mlx-vlm#1838 for
+    Explicitly text-only ports (lfm3 and Qwen4 MoE) retain text routing even
+    when a vision implementation is installed. For other fallback types,
+    once mlx-vlm ships the arch (e.g. Blaizzy/mlx-vlm#1838 for
     ``muse_glimmer``) the ``find_spec`` probe finds the package and this
     returns False, restoring normal multimodal routing without a code
     change.
@@ -1456,7 +1460,7 @@ def mllm_arch_unsupported_but_text_vendored(model_name: str) -> bool:
         return False
     if config.get("model_type") not in _VENDORED_TEXT_FALLBACK_MODEL_TYPES:
         return False
-    if config["model_type"] == "lfm3":
+    if config["model_type"] in {"lfm3", "qwen4_moe", "qwen4_moe_text"}:
         return True
     import importlib.util as _importlib_util
 

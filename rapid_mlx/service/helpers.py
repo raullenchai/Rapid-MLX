@@ -1823,7 +1823,7 @@ def _extract_thinking_from_request(request) -> bool | None:
     if (
         getattr(request, "enable_thinking", None) is None
         and isinstance(ctk, dict)
-        and ctk.get("reasoning_effort") == "no_think"
+        and ctk.get("reasoning_effort") in ("no_think", "off")
     ):
         return False
     return getattr(request, "enable_thinking", None)
@@ -1939,8 +1939,8 @@ def maybe_auto_disable_thinking_for_tools(request) -> bool:
 
 def _client_signalled_reasoning_intent(*sources) -> bool:
     """True iff any source carries an explicit reasoning-intent signal:
-    ``reasoning_max_tokens``, top-level ``reasoning_effort``, or the native
-    Responses ``reasoning={"effort": <non-null>}`` dict.
+    ``reasoning_max_tokens``, top-level or template-kwarg ``reasoning_effort``,
+    or the native Responses ``reasoning={"effort": <non-null>}`` dict.
 
     Single source of truth shared by the tool + casual-chat auto-disable
     gates so "the client asked for reasoning" is detected identically across
@@ -1952,6 +1952,12 @@ def _client_signalled_reasoning_intent(*sources) -> bool:
     for src in sources:
         if src is None:
             continue
+        template_kwargs = getattr(src, "chat_template_kwargs", None)
+        if (
+            isinstance(template_kwargs, dict)
+            and template_kwargs.get("reasoning_effort") is not None
+        ):
+            return True
         if getattr(src, "reasoning_max_tokens", None) is not None:
             return True
         if getattr(src, "reasoning_effort", None) is not None:

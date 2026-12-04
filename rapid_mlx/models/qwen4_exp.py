@@ -13,6 +13,7 @@ milestones have independent numerical and lifecycle coverage.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Any, cast
@@ -147,7 +148,9 @@ class TextModelArgs(BaseModelArgs):
             ]
         else:
             self.layer_types = [
-                "qwen_sparse_attention" if kind == "full_attention" else kind
+                "qwen_sparse_attention"
+                if kind in {"full_attention", "indexed_attention"}
+                else kind
                 for kind in self.layer_types
             ]
         self._validate()
@@ -1989,6 +1992,38 @@ class Qwen4ExpTextModel(nn.Module):
         return (output, hidden_states) if return_hidden else output
 
 
+_EXPERT_RE = re.compile(
+    r"(.*\.mlp)\.experts\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight"
+)
+
+
+# FP8 decoding adapted from mlx-lm, Copyright © 2026 Apple Inc. (MIT).
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+def _dequant_fp8(weight: mx.array, scale_inv: mx.array) -> mx.array:
+    """Decode FP8 weights with one multiplicative scale per 128 x 128 block."""
+    rows, cols = weight.shape
+    weight = mx.from_fp8(weight, dtype=mx.bfloat16)
+    weight = mx.pad(weight, [(0, -rows % 128), (0, -cols % 128)])
+    padded_rows, padded_cols = weight.shape
+    weight = weight.reshape(padded_rows // 128, 128, padded_cols // 128, 128)
+    weight = weight * scale_inv[:, None, :, None]
+    return weight.reshape(padded_rows, padded_cols)[:rows, :cols].astype(mx.bfloat16)
+
+
 class TextModel(nn.Module):
     def __init__(self, args: TextModelArgs):
         super().__init__()
@@ -2048,12 +2083,30 @@ class TextModel(nn.Module):
         weights = {
             key: value
             for key, value in weights.items()
-            if not key.startswith("mtp.") and ".visual." not in key
+            if not key.startswith(("mtp.", "model.mtp.", "visual.", "vision_tower."))
+            and not any(part in key for part in (".mtp.", ".visual.", ".vision_tower."))
         }
         if self.args.tie_word_embeddings:
             weights.pop("lm_head.weight", None)
+        for key in [key for key in weights if key.endswith(".weight_scale_inv")]:
+            weight_key = key[: -len("_scale_inv")]
+            weights[weight_key] = _dequant_fp8(weights[weight_key], weights.pop(key))
+        for key in [
+            key for key in weights if key.endswith("ngram_embedding.weight_scale")
+        ]:
+            prefix, scale = key[: -len("weight_scale")], weights.pop(key)
+            for name in [name for name in weights if name.startswith(prefix)]:
+                value = weights[name]
+                if value.dtype == mx.uint8 and name.endswith(".weight"):
+                    value = mx.from_fp8(value, dtype=scale.dtype)
+                if mx.issubdtype(value.dtype, mx.floating):
+                    weights[name] = value * scale
         sanitized = {}
+        experts = {}
         for key, value in weights.items():
+            if match := _EXPERT_RE.fullmatch(key):
+                experts.setdefault((match[1], match[3]), {})[int(match[2])] = value
+                continue
             if (
                 key.endswith("conv1d.weight")
                 and value.ndim == 3
@@ -2086,12 +2139,78 @@ class TextModel(nn.Module):
                 shard, leaf = suffix.split(".", 1)
                 key = f"{prefix}.ngram_embedding.shards.{int(shard)}.{leaf}"
             sanitized[key] = value
+        for (base, projection), parts in experts.items():
+            sanitized[f"{base}.switch_mlp.{projection}.weight"] = mx.stack(
+                [parts[index] for index in range(self.args.num_experts)]
+            )
+        self._sanitize_converted_layout(sanitized)
         from .qwen4_norm_convention import normalize_qwen4_checkpoint
 
         receipt = normalize_qwen4_checkpoint(self, sanitized, ZeroCenteredRMSNorm)
         if receipt is not None:
             self.norm_convention_receipt = receipt
         return sanitized
+
+    def _sanitize_converted_layout(self, weights):
+        """Restore the vendored parameter layout from mlx-lm conversions."""
+        for key in [
+            key for key in weights if key.endswith("input_mix_weight_down.weight")
+        ]:
+            if weights[key].shape[0] != self.args.hc_lowrank + self.args.hc_count:
+                continue
+            prefix = key[: -len("input_mix_weight_down.weight")]
+            for leaf in ("weight", "scales", "biases"):
+                name = f"{prefix}input_mix_weight_down.{leaf}"
+                if name in weights:
+                    value = weights[name]
+                    weights[name] = value[: self.args.hc_lowrank]
+                    weights[f"{prefix}block_inject_weight.{leaf}"] = value[
+                        self.args.hc_lowrank :
+                    ]
+
+        for key in [key for key in weights if key.endswith("ngram_embedding.0.weight")]:
+            prefix = key[: -len("ngram_embedding.0.weight")]
+            layer = int(key.split(".layers.")[1].split(".")[0])
+            embedding = self.layers[layer].ple.ple_embedding
+            table = embedding.ngram_embedding
+            sizes = embedding.ngram_heads_vocab_sizes.tolist()
+            for leaf in ("weight", "scales", "biases"):
+                if f"{prefix}ngram_embedding.0.{leaf}" not in weights:
+                    continue
+                heads = [
+                    weights.pop(f"{prefix}ngram_embedding.{head}.{leaf}")
+                    for head in range(len(sizes))
+                ]
+                if any(
+                    head.shape[0] != size
+                    for head, size in zip(heads, sizes, strict=True)
+                ):
+                    raise ValueError(
+                        "Qwen4 per-head PLE rows do not match configured vocabulary"
+                    )
+                # Slice only the rows needed by each target shard; never join
+                # the entire PLE table into one temporary allocation.
+                for shard in range(len(table.shards)):
+                    start = shard * table.rows_per_shard
+                    end = start + table.rows_per_shard
+                    pieces, offset = [], 0
+                    for size, head in zip(sizes, heads, strict=True):
+                        if start < offset + size and end > offset:
+                            pieces.append(
+                                head[max(start - offset, 0) : min(end - offset, size)]
+                            )
+                        offset += size
+                    value = mx.concatenate(pieces, axis=0)
+                    value = mx.pad(
+                        value, [(0, table.rows_per_shard - value.shape[0]), (0, 0)]
+                    )
+                    weights[f"{prefix}ngram_embedding.shards.{shard}.{leaf}"] = value
+            for name in (
+                "layer_multipliers",
+                "ngram_heads_vocab_sizes",
+                "ngram_heads_offsets",
+            ):
+                weights.setdefault(prefix + name, getattr(embedding, name))
 
     @property
     def quant_predicate(self):
@@ -2154,9 +2273,11 @@ class Model(nn.Module):
     def sanitize(self, weights):
         mapped = {}
         for key, value in weights.items():
-            if key.startswith("model.visual") or key.startswith("vision_tower"):
+            if key.startswith(
+                ("model.visual.", "model.vision_tower.", "visual.", "vision_tower.")
+            ):
                 continue
-            if key.startswith("mtp."):
+            if key.startswith(("mtp.", "model.mtp.")):
                 continue
             if key.startswith("model.language_model"):
                 key = key.replace("model.language_model", "language_model.model", 1)

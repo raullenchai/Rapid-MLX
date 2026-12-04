@@ -1056,6 +1056,14 @@ def _register_vendored_archs() -> None:
         else:
             _VENDORED_MODEL_TYPES.add("qwen4_exp")
 
+    if "qwen4_exp" in _VENDORED_MODEL_TYPES:
+        from mlx_lm.utils import MODEL_REMAPPING
+
+        # Both wrapper and standalone text configs use the same decoder.
+        MODEL_REMAPPING.setdefault("qwen4_moe", "qwen4_exp")
+        MODEL_REMAPPING.setdefault("qwen4_moe_text", "qwen4_exp")
+        _VENDORED_MODEL_TYPES.update({"qwen4_moe", "qwen4_moe_text"})
+
     if "mlx_lm.models.k2_horizon" not in sys.modules:
         # K2 Horizon dense text models use Rapid's standard language lane.
         # Keep the adapter independent of mlx-vlm and defer automatically when
