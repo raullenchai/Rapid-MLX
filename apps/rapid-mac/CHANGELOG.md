@@ -18,6 +18,39 @@ can actually understand.
 ## [Unreleased]
 
 
+
+## [1.1.4] — 2026-12-04
+
+The bundled engine is 1.1.4 and adds Qwen4-35B-A3B with native MTP on by default for `qwen4-35b`. In the app, temporary chats keep one-off conversations out of history, and the Artifacts library brings chat artifacts, generated images and speech together.
+
+### Performance
+
+- **Qwen4 decode optimizations**: measured server throughput without MTP increased from 41.0 to 48.0 tok/s on an M3 Ultra with greedy decoding and 512 generated tokens ([#6017](https://github.com/raullenchai/Rapid-MLX/pull/6017)).
+- **Qwen4-35B-A3B**: single-request decode with 4-bit weights went from 48 to 66.6 tokens per second on an M3 Ultra: native MTP brings it to 59.9, and the server's decode fast paths, now enabled for Qwen4 including the MTP draft and verify steps, add 11% more, measured through the server with a short prompt and 512 generated tokens. Long-prompt prefill is still slow: about 39 seconds to the first token at a 48k prompt on the same Mac ([#6019](https://github.com/raullenchai/Rapid-MLX/pull/6019), [#6027](https://github.com/raullenchai/Rapid-MLX/pull/6027)).
+
+### Features
+
+- **Qwen4-35B-A3B**: experimental support includes chat, tool calling and reasoning separated from the answer. Qwen4 aliases require at least 48 GB of memory. Native reasoning-effort settings are `xhigh`, `high`, `low` and `off`; set `chat_template_kwargs.reasoning_effort` to `off` to disable thinking. It is not in the app's model list yet; start it from the command line with `rapid-mlx serve qwen4-35b`, which downloads about 32 GB with the MTP head included. It supports text only; image input is not supported yet ([#6016](https://github.com/raullenchai/Rapid-MLX/pull/6016), [#6019](https://github.com/raullenchai/Rapid-MLX/pull/6019)).
+- **Temporary chat**: start an unsaved chat with memory and custom instructions off. Leaving a used temporary chat asks you to export it, discard it or cancel. Its prompt cache, including follow-up suggestions and titles, stays in memory only with the bundled engine ([#5938](https://github.com/raullenchai/Rapid-MLX/pull/5938), [#5999](https://github.com/raullenchai/Rapid-MLX/pull/5999), [#6004](https://github.com/raullenchai/Rapid-MLX/pull/6004), [#6025](https://github.com/raullenchai/Rapid-MLX/pull/6025)).
+- **Artifacts**: a sortable, filterable sidebar library lists chat artifacts, generated images and synthesized speech. Open HTML, SVG and Mermaid blocks in a resizable panel or full screen. HTML previews block network access, so external resources do not load. The latest 50 synthesized speech items are saved locally for replay ([#5929](https://github.com/raullenchai/Rapid-MLX/pull/5929)).
+- **Doctor speed check**: `rapid-mlx doctor --speed` compares generation speed with available community results for the same model. It prefers matching chip, memory and speculative method, and reports fallback comparisons. When comparable results exist, it reports whether speed is normal, suggests possible causes of slow performance and lists up to two faster models measured on Macs with the same chip and memory. Use `--model ALIAS` for a registered text benchmark; unsupported aliases report a fallback to `qwen3.5-9b-4bit` ([#6012](https://github.com/raullenchai/Rapid-MLX/pull/6012)).
+- **Speed sharing**: after a speed check, preview and explicitly approve sharing the result with the community leaderboard. Non-interactive and JSON runs only provide a share command ([#6018](https://github.com/raullenchai/Rapid-MLX/pull/6018)).
+- **Doctor checks**: plain `rapid-mlx doctor` checks power, thermal and memory conditions and competing inference processes without loading a model ([#6015](https://github.com/raullenchai/Rapid-MLX/pull/6015)).
+- **Prompt cache control**: API requests can set `cache_persist: false` to prevent prompt-cache and checkpoint writes while retaining text-prefix reuse in memory. Multimodal requests forgo exact-snapshot reuse ([#5999](https://github.com/raullenchai/Rapid-MLX/pull/5999)).
+
+### Bug fixes
+
+- **Model picker**: opening the picker while a reply streams is more responsive because streamed tokens no longer make the whole window update ([#6006](https://github.com/raullenchai/Rapid-MLX/pull/6006)).
+- **VoiceOver**: the artifact panel no longer exposes duplicate model pickers or hidden decorations when closed or docked ([#6003](https://github.com/raullenchai/Rapid-MLX/pull/6003)).
+- **PDF attachments**: text-layer PDFs with stray control characters no longer fail with "Binary content is not supported." Scanned and image-only PDFs are outside this fix ([#5986](https://github.com/raullenchai/Rapid-MLX/pull/5986)).
+- **Memory**: extraction uses only your messages as evidence and instructs the reviewer to exclude claims about the assistant's abilities and memories derived from attachment or tool failures. Previously saved memories remain available for manual deletion ([#5989](https://github.com/raullenchai/Rapid-MLX/pull/5989)).
+- **Stop strings**: Inkling 2 Mini matching begins at the first answer block; later reasoning blocks remain searchable. Streams hold back partial stop strings, including on output-routed chat streams. Answers removed entirely by a matched stop string remain empty instead of being replaced with reasoning ([#5994](https://github.com/raullenchai/Rapid-MLX/pull/5994), [#5995](https://github.com/raullenchai/Rapid-MLX/pull/5995), [#6000](https://github.com/raullenchai/Rapid-MLX/pull/6000), [#5997](https://github.com/raullenchai/Rapid-MLX/pull/5997)).
+- **Tool parsing**: the `hermes`, `nemotron` and `qwen3_coder_xml` parsers recover a trailing unfinished tool call at stream end when buffered parsing accepts it, even after earlier calls have been emitted ([#5993](https://github.com/raullenchai/Rapid-MLX/pull/5993)).
+- **Hy4 flash**: recognizes uppercase tool parameter types and attempts to evict weight shards from the page cache even when loading fails ([#5992](https://github.com/raullenchai/Rapid-MLX/pull/5992)).
+- **Qwen4 checkpoints**: per-module quantization overrides now load correctly, including the tested `unsloth/Qwen4-35B-A3B-MLX-4bit` conversion ([#6021](https://github.com/raullenchai/Rapid-MLX/pull/6021)).
+- **`rapid-mlx agents --test`**: no longer fails when a model returns a tool-call message with null content ([#6026](https://github.com/raullenchai/Rapid-MLX/pull/6026)).
+
+
 ## [1.1.3] — 2026-11-29
 
 The bundled engine makes Inkling 2 Mini about 40% faster and adds local LoRA fine-tuning from the command line. In the app, image and video models are now released when idle.
@@ -4731,7 +4764,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.3...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...HEAD
+[1.1.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.3...rapid-mac-v1.1.4
 [1.1.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.2...rapid-mac-v1.1.3
 [1.1.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.1...rapid-mac-v1.1.2
 [1.1.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.0...rapid-mac-v1.1.1
