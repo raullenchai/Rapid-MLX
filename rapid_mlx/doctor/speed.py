@@ -22,6 +22,7 @@ from rapid_mlx.model_aliases import catalog_alias_for, catalog_identity
 from rapid_mlx.model_metadata import hub_offline_mode_active
 
 from .cli import _redact
+from .env_health import _SPEED_CONDITION_FIXES
 
 _CASE = "pp2048-tg512"
 _DEFAULT = "qwen3.5-9b-4bit"
@@ -179,19 +180,21 @@ def _verdict(rate: float, reference: float) -> str:
 
 
 def _render_conditions(before: dict | None, after: dict | None) -> None:
-    fixes = {
-        "low_power_mode": "Low Power Mode is on → System Settings › Battery › Low Power Mode: Off",
-        "thermal_state": "Mac was {} (thermal throttling) → let it cool, keep vents clear",
-        "memory_pressure": "Memory pressure was {} → close other apps or use a smaller model",
-        "power_source": "Running on battery → plug in",
+    causes = {
+        "low_power_mode": "Low Power Mode is on",
+        "thermal_state": "Mac was {} (thermal throttling)",
+        "memory_pressure": "Memory pressure was {}",
+        "power_source": "Running on battery",
     }
     healthy = (None, False, "unknown", "nominal", "normal", "ac")
     messages = []
-    for key, fix in fixes.items():
+    for key, cause in causes.items():
         for snapshot in (after or {}, before or {}):
             value = snapshot.get(key)
             if value not in healthy:
-                messages.append(fix.format(value))
+                messages.append(
+                    f"{cause.format(value)} → {_SPEED_CONDITION_FIXES[key]}"
+                )
                 break
     for message in messages or ["No obvious cause found on this Mac."]:
         print(f"  {message}")

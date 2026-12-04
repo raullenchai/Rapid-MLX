@@ -3170,6 +3170,7 @@ def _add_doctor_parser(
         "tools.optional",
         "agents",
         "service",
+        "speed",
         "deep",
     )
     doctor_parser.add_argument(

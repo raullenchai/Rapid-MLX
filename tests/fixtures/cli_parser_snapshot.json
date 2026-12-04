@@ -3060,6 +3060,7 @@
         "tools.optional",
         "agents",
         "service",
+        "speed",
         "deep"
        ],
        "class": "argparse._AppendAction",
@@ -3089,6 +3090,7 @@
         "tools.optional",
         "agents",
         "service",
+        "speed",
         "deep"
        ],
        "class": "argparse._AppendAction",
