@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import shlex
 import subprocess
 import sys
 from collections import defaultdict
@@ -241,9 +242,11 @@ def speed_command(model: str | None, *, json_output: bool) -> int:
             else:
                 message = f"A Rapid-MLX server is running {server_model}, configured for port {port}."
                 payload.update(model=server_model, port=int(port))
-            retry = "rapid-mlx doctor --speed"
-            if server_model != "(unknown)":
-                retry += f" --model {server_model}"
+            retry_model = model if model is not None else server_model
+            retry = ["rapid-mlx", "doctor", "--speed"]
+            if retry_model != "(unknown)":
+                retry += ["--model", retry_model]
+            retry = shlex.join(retry)
             if json_output:
                 print(json.dumps(payload))
             else:

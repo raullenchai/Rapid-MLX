@@ -161,3 +161,25 @@ def test_no_adverse_conditions(capsys):
     nominal = dict(thermal_state="nominal", memory_pressure="normal", power_source="ac")
     speed._render_conditions(nominal, {"thermal_state": "unknown"})
     assert capsys.readouterr().out.strip() == "No obvious cause found on this Mac."
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ((), "rapid-mlx doctor --speed --model 'evil; touch /tmp/x'"),
+        (
+            ("--model", "qwen3.5-4b-4bit"),
+            "rapid-mlx doctor --speed --model qwen3.5-4b-4bit",
+        ),
+    ],
+)
+def test_retry_command_is_quoted_and_keeps_requested_model(
+    monkeypatch, capsys, flags, expected
+):
+    monkeypatch.setattr(
+        "rapid_mlx.cli._scan_running_servers",
+        lambda: [(42, "8002", "evil; touch /tmp/x", None)],
+    )
+    monkeypatch.setattr(speed, "_measure", Mock(side_effect=AssertionError))
+    assert doctor(*flags) == 2
+    assert capsys.readouterr().err.endswith(f"Stop it first, then run: {expected}\n")
