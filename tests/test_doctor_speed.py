@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import psutil
+import pytest
+
+from rapid_mlx.cli_parser import build_parser
+from rapid_mlx.doctor import speed
+from rapid_mlx.doctor.cli import doctor_command
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_CHIP = "Apple M5 Pro"
+_REPO = "mlx-community/Qwen3.5-9B-4bit"
+
+
+@pytest.fixture
+def rows():
+    return json.loads((_FIXTURES / "doctor_speed_summary.json").read_text())["rows"]
+
+
+def doctor(*flags):
+    args = build_parser().parse_args(["doctor", "--speed", *flags])
+    with pytest.raises(SystemExit) as exc:
+        doctor_command(args)
+    return exc.value.code
+
+
+@pytest.fixture(autouse=True)
+def mock_process_scan(monkeypatch):
+    monkeypatch.setattr("rapid_mlx.control.protocol.discover", lambda: [])
+    process_iter = Mock(return_value=[])
+    monkeypatch.setattr(psutil, "process_iter", process_iter)
+    return process_iter
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("state", ["lan", "starting", "uninspectable", "unknown_port"])
+def test_serve_process_blocks_measurement(
+    monkeypatch, capsys, mock_process_scan, state, json_output
+):
+    host = "192.168.1.4" if state == "lan" else "127.0.0.1"
+    port = 0 if state == "unknown_port" else 8002
+    argv = ["rapid-mlx", "serve", "running-model", "--host", host, "--port", str(port)]
+    proc = Mock(pid=42, info={"pid": 42, "cmdline": argv, "create_time": 1234.5})
+    proc.net_connections.return_value = []
+    if state == "lan":
+        proc.net_connections.return_value = [
+            SimpleNamespace(
+                status=psutil.CONN_LISTEN, laddr=SimpleNamespace(ip=host, port=port)
+            )
+        ]
+    elif state == "uninspectable":
+        argv.append("--future-option")
+        proc.net_connections.side_effect = psutil.AccessDenied(42)
+    mock_process_scan.return_value = [proc]
+    measure = Mock(
+        side_effect=AssertionError("benchmark started with a running server")
+    )
+    monkeypatch.setattr(speed, "_measure", measure)
+    flags = ("--json", "--model", "other") if json_output else ()
+    assert doctor(*flags) == 2
+
+    captured = capsys.readouterr()
+    unknown_details = state in ("uninspectable", "unknown_port")
+    message = (
+        "A Rapid-MLX server process (pid 42) is running."
+        if unknown_details
+        else "A Rapid-MLX server is running running-model, configured for port 8002."
+    )
+    if json_output:
+        expected = dict(schema_version=1, error="server_running")
+        if unknown_details:
+            expected.update(pid=42, message=message)
+        else:
+            expected.update(model="running-model", port=8002)
+        assert json.loads(captured.out) == expected
+    else:
+        assert captured.err.startswith(f"{message}\n")
+        assert "Stop it first, then run: rapid-mlx doctor --speed" in captured.err
+        if not unknown_details:
+            assert captured.err.endswith(" --model running-model\n")
+    measure.assert_not_called()
+    proc.net_connections.assert_not_called()
+
+
+def test_compare_prefers_method_and_falls_back(rows):
+    mtp = dict(rows[4], execution={"speculative_method": "mtp"})
+    rows.append(dict(mtp, contributor_decode=[{"key": "a", "median": 80}]))
+    community, alternatives = speed._compare(rows, _CHIP, 48, _REPO, 10, "mtp")
+    assert (community["median"], community["n_contributors"]) == (18.5, 2)
+    assert community["match"] == "same_chip_and_memory"
+    assert community["speculative_methods"] == ["mtp"]
+    assert not community["method_fallback"]
+    fallback, matched = alternatives
+    assert fallback["model"] == "qwen3.5-4b-4bit" and fallback["method_fallback"]
+    assert fallback["speculative_methods"] == ["none"]
+    assert matched["model"] == "qwen3.6-35b-4bit" and not matched["method_fallback"]
+    assert matched["median"] == 80
+    community, _ = speed._compare(rows, _CHIP, 48, _REPO, 10, "none")
+    assert (community["match"], community["median"]) == ("same_chip", 90)
+    community, _ = speed._compare(rows, _CHIP, 96, _REPO, 10, "dflash")
+    assert community["speculative_methods"] == ["mtp", "none"]
+    assert community["method_fallback"] and community["median"] == 20
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_speed_report(monkeypatch, capsys, rows, json_output):
+    run = json.loads((_FIXTURES / "community_bench_cached_run.json").read_text())
+    run["execution"]["task"]["language"].pop("speculative_decoding")
+    machine = run["machine"]
+    machine["profile"].update(chip=_CHIP, memory_gib=48)
+    machine["conditions_before"].update(low_power_mode=True, power_source="battery")
+    machine["conditions_after"].update(
+        thermal_state="serious", memory_pressure="warning"
+    )
+    for sample in run["measurements"]:
+        sample["decode_duration_ms"] = 51_100
+    monkeypatch.setattr(speed, "_summary", lambda: (rows[:2] + rows[4:], None))
+    process = Mock(stdout=io.StringIO(json.dumps(run)), wait=Mock(return_value=0))
+
+    def stderr():
+        yield "\x1eWarming up\n"
+        assert "Warming up" in capsys.readouterr().err
+        yield '\x1e{"event":"case_started"}\n'
+
+    process.stderr = iter(()) if json_output else stderr()
+    child = MagicMock()
+    child.return_value.__enter__.return_value = process
+    monkeypatch.setattr(speed.subprocess, "Popen", child)
+    flags = ("--json", "--model", "unregistered") if json_output else ()
+    assert doctor(*flags) == 0
+    command = child.call_args.args[0]
+    assert command[3:7] == ["benchmark", "run", "qwen3.5-9b-4bit", "--json"]
+    assert command[7:] == ([] if json_output else ["--progress"])
+    out = capsys.readouterr()
+    assert not out.err
+    if json_output:
+        report = json.loads(out.out)
+        assert report["run_id"] == run["run_id"] and report["decode_tps"] == 10
+        assert report["verdict"] == "slower" and report["community"]["method_fallback"]
+        assert report["conditions_before"] == machine["conditions_before"]
+        assert report["conditions_after"] == machine["conditions_after"]
+        assert "unregistered" in report["model_note"]
+    else:
+        for line in (
+            "Community runs used mtp; yours used none",
+            "Low Power Mode is on → System Settings › Battery › Low Power Mode: Off",
+            "Mac was serious (thermal throttling) → let it cool, keep vents clear",
+            "Memory pressure was warning → close other apps or use a smaller model",
+            "Running on battery → plug in",
+        ):
+            assert line in out.out
+
+
+def test_no_adverse_conditions(capsys):
+    nominal = dict(thermal_state="nominal", memory_pressure="normal", power_source="ac")
+    speed._render_conditions(nominal, {"thermal_state": "unknown"})
+    assert capsys.readouterr().out.strip() == "No obvious cause found on this Mac."

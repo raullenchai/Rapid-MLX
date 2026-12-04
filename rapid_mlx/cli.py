@@ -17853,7 +17853,7 @@ def main(*, _supervise=False):
     # Resolve model aliases before dispatch.
     #
     # The doctor subcommand is exempt for historical reasons (and as a
-    # belt-and-suspenders guard now that doctor doesn't take ``--model``):
+    # belt-and-suspenders guard for its plain, model-free invocation):
     # an env-health probe should never trigger an alias→path lookup.
     # ``service`` is exempt for the same class of reason: it embeds the
     # model string verbatim into the plist and runs its own (dry-run safe,

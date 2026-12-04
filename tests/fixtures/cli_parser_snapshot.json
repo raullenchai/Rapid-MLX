@@ -2992,6 +2992,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "speed",
+       "help": "Measure model speed and compare it with similar Macs",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--speed"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "fix",
        "help": "Plan and apply only verified repairs (bounded stages may total up to 3 minutes)",
        "metavar": null,
@@ -3096,8 +3111,8 @@
        "const": null,
        "default": null,
        "dest": "model",
-       "help": "==SUPPRESS==",
-       "metavar": null,
+       "help": "With --speed, choose the model to measure",
+       "metavar": "ALIAS",
        "nargs": null,
        "option_strings": [
         "--model"
@@ -3158,6 +3173,7 @@
         "json",
         "summary",
         "deep",
+        "speed",
         "fix",
         "dry_run",
         "yes",
@@ -3176,6 +3192,13 @@
         "verbose",
         "json",
         "summary"
+       ],
+       "required": false
+      },
+      {
+       "dests": [
+        "speed",
+        "fix"
        ],
        "required": false
       }

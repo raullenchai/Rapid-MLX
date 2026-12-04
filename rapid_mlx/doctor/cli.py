@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CLI entry point for ``rapid-mlx doctor`` — pure env-health probe.
-
-Doctor is now strictly about answering "is my install / environment broken?".
-Model-validation tiers (smoke / check / full / benchmark) moved to
-``rapid-mlx bench --tier ...`` in PRs #1-#3 of the doctor refactor series;
-this PR rips out the dispatch and leaves only the env-health surface.
+"""CLI entry point for environment health and opt-in speed diagnosis.
 
 Output is modelled on ``hermes doctor``: sections of one-line ✓/⚠/✗ probes,
 a summary, and an exit code (0 unless any ✗). Built-in I/O is timeout-bounded,
@@ -394,12 +389,7 @@ def _collection_failure_report(exc: Exception) -> Report:
 
 
 def doctor_command(args: Any) -> None:
-    """Render the env-health report and ``sys.exit`` with 0 or 1.
-
-    ``args`` is the argparse namespace from ``rapid_mlx.cli``. We only read
-    ``args.verbose`` (and reject the removed positional ``tier`` argument
-    with a clear pointer to ``rapid-mlx bench --tier ...``).
-    """
+    """Render the selected doctor report and exit with its status."""
     # Hard removal: PRs #1-#3 deprecated the tier subcommands; this PR closes
     # the door. If a user still types ``rapid-mlx doctor smoke`` they hit
     # this branch and get pointed at the replacement.
@@ -435,6 +425,10 @@ def doctor_command(args: Any) -> None:
     if assume_yes and not fix:
         print("error: --yes requires --fix", file=sys.stderr)
         sys.exit(2)
+    if getattr(args, "speed", False):
+        from .speed import speed_command
+
+        sys.exit(speed_command(args.model, json_output=json_output))
     if fix and not dry_run and not assume_yes and not sys.stdin.isatty():
         print(
             "error: --fix needs interactive confirmation or explicit --yes",
