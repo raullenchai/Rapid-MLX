@@ -288,6 +288,82 @@ def test_qwen4_moe_sanitize_rejects_wrong_per_head_ple_rows():
         model.sanitize(weights)
 
 
+@pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_exp"])
+@pytest.mark.parametrize("mixed_precision", [False, True])
+def test_qwen4_loader_quantization_matches_synthetic_weights(
+    tmp_path, model_type, mixed_precision
+):
+    from mlx.utils import tree_flatten
+    from mlx_lm.utils import load_model
+
+    from rapid_mlx.utils.tokenizer import (
+        _qwen4_quantization_override,
+        _register_vendored_archs,
+    )
+
+    _register_vendored_archs()
+    args = _ple_args(hidden_size=64, ple_embed_dim=1024)
+    config = {"model_type": model_type, "text_config": asdict(args)}
+    source = Model(ModelArgs.from_dict(config))
+    weights = {
+        path.removeprefix("language_model."): value
+        for path, value in tree_flatten(source.parameters())
+    }
+    quantization = {"bits": 4, "group_size": 32}
+    config["quantization"] = quantization
+
+    def pack(path, bits, group_size):
+        packed = mx.quantize(weights.pop(path + ".weight"), group_size, bits)
+        for leaf, value in zip(("weight", "scales", "biases"), packed, strict=True):
+            weights[f"{path}.{leaf}"] = value
+
+    for path in ("model.embed_tokens", "lm_head"):
+        bits = 8 if mixed_precision else 4
+        pack(path, bits, 32)
+        if mixed_precision:
+            quantization[path] = {"bits": bits, "group_size": 32, "mode": "affine"}
+    router = "model.layers.0.mlp.gate.weight"
+    weights[router] = weights[router].astype(mx.bfloat16)
+    pack("model.layers.0.mlp.shared_expert_gate", 4, 32)
+
+    prefix = "model.layers.0.ple.ple_embedding.ngram_embedding"
+    embedding = source.layers[0].ple.ple_embedding
+    if mixed_precision:
+        table = mx.concatenate(
+            [weights.pop(f"{prefix}.shards.{shard}.weight") for shard in range(4)]
+        )
+        offset = 0
+        for head, rows in enumerate(embedding.ngram_heads_vocab_sizes.tolist()):
+            path = f"{prefix}.{head}"
+            weights[path + ".weight"] = table[offset : offset + rows]
+            pack(path, 4, 64)
+            quantization[path] = {"bits": 4, "group_size": 64}
+            offset += rows
+    else:
+        for shard in range(4):
+            pack(f"{prefix}.shards.{shard}", 4, 32)
+    weights["vision_tower.proj.weight"] = mx.ones((2, 2))
+    mx.save_safetensors(str(tmp_path / "model.safetensors"), weights)
+    (tmp_path / "config.json").write_text(json.dumps(config))
+
+    overlay = _qwen4_quantization_override(config)
+    loaded, _ = load_model(tmp_path, model_config=overlay)
+    assert loaded.model.embed_tokens.bits == (8 if mixed_precision else 4)
+    assert loaded.language_model.lm_head.bits == (8 if mixed_precision else 4)
+    assert type(loaded.layers[0].mlp.gate) is nn.Linear
+    assert loaded.layers[0].mlp.gate.weight.dtype == mx.bfloat16
+    assert loaded.layers[0].mlp.shared_expert_gate.bits == 4
+    for shard in loaded.layers[0].ple.ple_embedding.ngram_embedding.shards:
+        assert shard.bits == 4
+        assert shard.group_size == (64 if mixed_precision else 32)
+    expected = source.sanitize(weights)
+    actual = dict(tree_flatten(loaded.parameters()))
+    assert actual.keys() == expected.keys()
+    for path in actual:
+        assert actual[path].dtype == expected[path].dtype, path
+        assert mx.array_equal(actual[path], expected[path]).item(), path
+
+
 def test_config_rejects_partial_indexer_contract():
     with pytest.raises(ValueError, match="complete indexer contract"):
         _args(indexer_budget=None)
