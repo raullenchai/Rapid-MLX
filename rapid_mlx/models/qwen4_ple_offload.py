@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Opt-in read-only safetensors PLE row gathering without resident tables."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+from collections import namedtuple
+from pathlib import Path
+
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
+
+from rapid_mlx._env import env_truthy
+
+PLE_OFFLOAD_ENV = "RAPID_MLX_QWEN4_PLE_OFFLOAD"
+_QWEN4_TYPES = frozenset({"qwen4_exp", "qwen4_moe", "qwen4_moe_text"})
+_DTYPES = {"U32": "<u4", "BF16": "<u2", "F16": "<f2", "F32": "<f4", "U8": "u1"}
+_PLE_META = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
+_Seg = namedtuple("_Seg", "row_start row_end weight scales biases")
+logger = logging.getLogger(__name__)
+
+
+def qwen4_ple_offload_enabled() -> bool:
+    return env_truthy(PLE_OFFLOAD_ENV)
+
+
+def ple_offload_model_config(model_path: str | Path, config: dict | None) -> dict:
+    ok = qwen4_ple_offload_enabled() and not os.environ.get("RAPID_MLX_QWEN4_PLE_NVME")
+    if ok and (config or {}).get("model_type") in _QWEN4_TYPES:
+        return {"ple_offload_model_path": str(Path(model_path).resolve())}
+    return {}
+
+
+def _to_mx(arr: np.ndarray) -> mx.array:
+    val = mx.array(arr)
+    return val.view(mx.bfloat16) if arr.dtype == np.dtype("<u2") else val
+
+
+class MemmapPLEEmbedding(nn.Module):
+    def __init__(self, tensors, ranges, dims, mode=None):
+        super().__init__()
+        self.dims, self._mmaps, self._segments, self.offloaded_bytes = dims, {}, [], 0
+        sig = None
+        try:
+            for prefix, start, end in ranges:
+                views = []
+                for leaf in ("weight", "scales", "biases"):
+                    info = tensors.get(f"{prefix}.{leaf}")
+                    if info is None:
+                        views.append(None)
+                        continue
+                    path, off, shape, dt, size = info
+                    mm = self._mmaps.setdefault(path, None)
+                    if mm is None:
+                        mm = self._mmaps[path] = np.memmap(path, np.uint8, mode="r")
+                    views.append(mm[off : off + size].view(dt).reshape(shape))
+                    self.offloaded_bytes += size
+                if views[0] is None or any(
+                    v is not None and v.shape[0] != end - start for v in views
+                ):
+                    raise ValueError("PLE segment row count mismatch")
+                cur = tuple(
+                    None if v is None else (v.shape[1], v.dtype.str) for v in views
+                )
+                if sig is not None and sig != cur:
+                    raise ValueError("PLE segments must share shape and dtype")
+                sig = cur
+                self._segments.append(_Seg(start, end, *views))
+            w, s, b = self._segments[0][2:]
+            self.total_rows, self._quantized = ranges[-1][2], s is not None
+            if self._quantized:
+                ok = w.dtype.str == "<u4" and not (w.shape[1] * 32) % dims
+                if not ok or dims % s.shape[1]:
+                    raise ValueError("invalid PLE quantization dimensions")
+                if b is not None and b.shape != s.shape:
+                    raise ValueError("PLE biases must match scales")
+                self.bits, self.group_size = w.shape[1] * 32 // dims, dims // s.shape[1]
+                self.mode = "affine" if b is not None else mode or "mxfp4"
+            elif b is not None or (w.shape[1], w.dtype.str) not in {
+                (dims, "<u2"),
+                (dims, "<f2"),
+                (dims, "<f4"),
+            }:
+                raise ValueError("invalid unquantized PLE weight")
+            dt = s.dtype if self._quantized else w.dtype
+            self._output_dtype = mx.bfloat16 if dt.kind == "u" else getattr(mx, str(dt))
+        except Exception:
+            self.close()
+            raise
+
+    def __call__(self, indices: mx.array) -> mx.array:
+        if not self._segments:
+            raise RuntimeError("MemmapPLEEmbedding is closed")
+        mx.eval(indices)
+        flat = np.asarray(indices, dtype=np.int64).reshape(-1)
+        if not flat.size:
+            return mx.zeros((*indices.shape, self.dims), dtype=self._output_dtype)
+        uniq, inv = np.unique(flat, return_inverse=True)
+        if uniq[0] < 0 or uniq[-1] >= self.total_rows:
+            raise IndexError("PLE row index out of bounds")
+        bufs = [
+            None if v is None else np.empty((uniq.size, v.shape[1]), dtype=v.dtype)
+            for v in self._segments[0][2:]
+        ]
+        for seg in self._segments:
+            lo = int(np.searchsorted(uniq, seg.row_start, side="left"))
+            hi = int(np.searchsorted(uniq, seg.row_end, side="left"))
+            if lo == hi:
+                continue
+            local = uniq[lo:hi] - seg.row_start
+            for buf, view in zip(bufs, seg[2:]):
+                if buf is not None:
+                    buf[lo:hi] = view[local]
+        w_mx, s_mx, b_mx = [None if x is None else _to_mx(x) for x in bufs]
+        rows = w_mx
+        if self._quantized:
+            rows = mx.dequantize(
+                w_mx, s_mx, b_mx, self.group_size, self.bits, mode=self.mode
+            )
+        return rows[mx.array(inv.astype(np.uint32))].reshape(*indices.shape, self.dims)
+
+    def close(self):
+        self._segments.clear()
+        for mm in self._mmaps.values():
+            if mm is not None:
+                mm._mmap.close()
+        self._mmaps.clear()
+
+
+def close_memmap_ple(model):
+    for layer in model.layers:
+        if layer.ple is not None:
+            table = layer.ple.ple_embedding.ngram_embedding
+            if isinstance(table, MemmapPLEEmbedding):
+                table.close()
+
+
+def _read_tensors(root: Path):
+    idx = root / "model.safetensors.index.json"
+    if idx.exists():
+        wmap = json.loads(idx.read_text())["weight_map"]
+        files = sorted({root / v for k, v in wmap.items() if "ngram_embedding" in k})
+    else:
+        files = sorted(root.glob("model*.safetensors"))
+    p_blobs = root.parent.parent / "blobs"
+    blobs = p_blobs.resolve() if root.parent.name == "snapshots" else None
+    tensors = {}
+    for src in files:
+        path = src.resolve()
+        if not path.is_relative_to(root) and not (blobs and path.is_relative_to(blobs)):
+            raise ValueError("PLE source path escapes model repository")
+        fsize = path.stat().st_size
+        with path.open("rb") as f:
+            raw = f.read(8)
+            hsize = int.from_bytes(raw, "little")
+            if len(raw) != 8 or not 0 < hsize <= min(fsize - 8, 64 * 1024**2):
+                raise ValueError("invalid safetensors header size")
+            header = json.loads(f.read(hsize))
+        for key, info in header.items():
+            if "ngram_embedding" not in key or any(
+                p in key.split(".") for p in ("visual", "vision_tower", "mtp")
+            ):
+                continue
+            if key.startswith("model.language_model"):
+                key = key.replace("model.language_model", "language_model.model", 1)
+            elif not key.startswith("language_model."):
+                key = "language_model." + key
+            shape, dt = info["shape"], np.dtype(_DTYPES[info["dtype"]])
+            s, e = info["data_offsets"]
+            bad = (
+                len(shape) != 2
+                or any(type(n) is not int or n <= 0 for n in shape)
+                or not 0 <= s <= e
+                or 8 + hsize + e > fsize
+                or e - s != math.prod(shape) * dt.itemsize
+            )
+            if bad or key in tensors:
+                raise ValueError("invalid or duplicate PLE safetensors entry")
+            tensors[key] = path, 8 + hsize + s, shape, dt, e - s
+    return tensors
+
+
+def install_memmap_ple(model, weights: dict, model_path: str | Path) -> dict:
+    layers = [(i, x.ple.ple_embedding) for i, x in enumerate(model.layers) if x.ple]
+    if not layers:
+        return weights
+    root = Path(model_path).resolve()
+    tensors = _read_tensors(root)
+    cfg_path = root / "config.json"
+    cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+    mode = (cfg.get("quantization") or {}).get("mode")
+    weights, total = dict(weights), 0
+    try:
+        for i, emb in layers:
+            base = f"language_model.model.layers.{i}.ple.ple_embedding."
+            pfx, tbl = base + "ngram_embedding", emb.ngram_embedding
+            if f"{pfx}.0.weight" in tensors:
+                offs = emb.ngram_heads_offsets.tolist()
+                szs = emb.ngram_heads_vocab_sizes.tolist()
+                ranges = [
+                    (f"{pfx}.{h}", o, o + n) for h, (o, n) in enumerate(zip(offs, szs))
+                ]
+            else:
+                stem = "shards." if f"{pfx}.shards.0.weight" in tensors else "shard_"
+                r = tbl.rows_per_shard
+                ranges = [
+                    (f"{pfx}.{stem}{s}", s * r, (s + 1) * r)
+                    for s in range(len(tbl.shards))
+                ]
+            dims = tbl.shards[0].weight.shape[1]
+            emb.ngram_embedding = rep = MemmapPLEEmbedding(tensors, ranges, dims, mode)
+            total += rep.offloaded_bytes
+            weights = {k: v for k, v in weights.items() if not k.startswith(pfx + ".")}
+            for name in _PLE_META:
+                weights.setdefault(base + name, getattr(emb, name))
+    except Exception:
+        close_memmap_ple(model)
+        raise
+    model._ple_offload_bytes, model._ple_offload_layers = total, len(layers)
+    return weights
+
+
+def log_ple_offload_memory(model, active_before: int) -> None:
+    saved = getattr(model, "_ple_offload_bytes", 0)
+    if saved:
+        active_after = mx.get_active_memory()
+        logger.debug(
+            f"PLE resident memory saved: {saved / 1024**2:.2f} MiB ({saved} bytes), "
+            f"{model._ple_offload_layers} layers; active before/after: "
+            f"{active_before} -> {active_after} (delta {active_after - active_before:+d} bytes)"
+        )
