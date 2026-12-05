@@ -213,7 +213,8 @@ def _probe_candidate(threadgroup_y: int) -> bool:
                 equal[1],
                 equal[2],
                 tuple(
-                    float(mx.max(mx.abs(left - right)).item()) for left, right in pairs
+                    float(mx.max(mx.abs(left - right)).item())  # type: ignore[arg-type]
+                    for left, right in pairs
                 ),
             )
             return False
@@ -414,7 +415,7 @@ def _structurally_eligible(layer: Any, *, allow_dense: bool = False) -> bool:
 
 # fmt: off
 _QWEN4_THREADGROUP_Y_CANDIDATES = (8, 16, 4, 32)
-_QWEN4_PROBES = {}
+_QWEN4_PROBES: dict[tuple[int, int, int, int, int], tuple[int, bool] | None] = {}
 _QWEN4_LOCK = Lock()
 
 
@@ -444,10 +445,11 @@ def _probe_qwen4_candidate(hk, hv, dk, dv, conv_kernel, threadgroup_y, conv_prec
 
     from .models.qwen4_exp import GatedDeltaNet
 
-    layer = GatedDeltaNet(SimpleNamespace(hidden_size=1, linear_num_key_heads=hk,
+    args: Any = SimpleNamespace(hidden_size=1, linear_num_key_heads=hk,
         linear_num_value_heads=hv, linear_key_head_dim=dk, linear_value_head_dim=dv,
         linear_conv_kernel_dim=conv_kernel, rms_norm_eps=1e-6,
-        output_gate_type="sigmoid", hidden_act="silu"))
+        output_gate_type="sigmoid", hidden_act="silu")
+    layer = GatedDeltaNet(args)
     layer.set_dtype(mx.bfloat16)
     layer.eval()
     for i, (owner, name, dt) in enumerate(((layer.conv1d, "weight", mx.bfloat16), (layer, "A_log", mx.float32),
@@ -528,7 +530,7 @@ def install_qwen4_fused_gdn_decode(model: Any) -> int:
                 if rps == 2 and mx.bfloat16 not in getattr(layer, "_rapid_gdn_dtypes", ()):
                     qmv = None
                 if qmv is not None:
-                    key = (linear.weight.shape, linear.bits, linear.group_size, rps)
+                    key = (linear.weight.shape, linear.bits, linear.group_size, rps)  # type: ignore[union-attr]
                     if key not in verdicts:
                         verdicts[key] = probe_one_row_qmv(qmv, linear, mx.bfloat16)
                     if not verdicts[key]:
