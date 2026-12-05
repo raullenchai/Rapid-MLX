@@ -99,10 +99,15 @@ class Qwen4Loop(nn.Module):
             }
             for p in range(1, num_passes)
         ]
-        # Packs ship both raw and tanh-folded gates; anything else (e.g. layer
-        # LoRAs) changes the reference math, so only all-zero extras are safe.
+        # Packs ship both raw and tanh-folded gates; the unused form of a gate
+        # we consumed is redundant. Anything else (e.g. layer LoRAs or gates
+        # for passes/layers outside the manifest) changes the reference math,
+        # so only all-zero extras are safe.
         for key in sorted(set(tensors) - used):
-            if _RAW_GATE.fullmatch(key) or not mx.any(tensors[key]).item():
+            match = _RAW_GATE.fullmatch(key)
+            if match and (match[1] + ("" if match[2] else "_tanh") in used):
+                continue
+            if not mx.any(tensors[key]).item():
                 continue
             raise ValueError(f"Qwen4 loop adapter has unsupported tensor {key}")
 
@@ -151,7 +156,7 @@ class Qwen4Loop(nn.Module):
 
 
 _RAW_GATE = re.compile(
-    r"pass\.\d+\.(workspace_entry\.gm|mixer\.\d+\.(gamma|one_plus_dkappa))(_tanh)?"
+    r"(pass\.\d+\.(?:workspace_entry\.gm|mixer\.\d+\.(?:gamma|one_plus_dkappa)))(_tanh)?"
 )
 LOOP_MODEL_TYPES = frozenset({"qwen4_exp", "qwen4_moe", "qwen4_moe_text"})
 

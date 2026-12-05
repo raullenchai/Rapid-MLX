@@ -181,6 +181,30 @@ def test_loader_extra_tensors_must_be_zero(tmp_path, value, ok):
             load_loop_adapter(model, 2, str(tmp_path))
 
 
+@pytest.mark.parametrize(
+    "key, ok",
+    [
+        # Raw counterpart of a consumed tanh-folded gate: redundant, ignored.
+        ("pass.1.mixer.2.gamma", True),
+        ("pass.1.workspace_entry.gm", True),
+        # Gates for a mixer layer or pass outside the manifest: rejected.
+        ("pass.1.mixer.9.gamma_tanh", False),
+        ("pass.5.workspace_entry.gm", False),
+    ],
+)
+def test_loader_extra_gates_only_for_consumed_counterparts(tmp_path, key, ok):
+    meta, weights = _adapter(2)
+    weights[key] = np.full((4, 8), 0.5, np.float32)
+    _write_adapter(tmp_path, meta, weights)
+    model = _model()
+    if ok:
+        load_loop_adapter(model, 2, str(tmp_path))
+        assert model.model.loop is not None
+    else:
+        with pytest.raises(ValueError, match=f"unsupported tensor {key}"):
+            load_loop_adapter(model, 2, str(tmp_path))
+
+
 def test_loader_accepts_qwen4_moe_model_type(tmp_path):
     _write_adapter(tmp_path, *_adapter(2))
     model = _model()
