@@ -2575,7 +2575,7 @@ class BatchedEngine(BaseEngine):
             from ..models.qwen4_loop import load_loop_adapter
 
             with startup_failure_boundary("weights_load"):
-                self._model_load_executor.submit(
+                self._model_load_executor.submit(  # type: ignore[attr-defined]
                     load_loop_adapter, self._model, *loop
                 ).result()
 
