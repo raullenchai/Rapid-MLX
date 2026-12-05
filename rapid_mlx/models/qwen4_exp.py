@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import mlx.core as mx
 import mlx.nn as nn
+import numpy as np
 
 from .. import _mlx_compat as _mlx_compat
 from .._env import env_falsey, env_truthy
@@ -109,6 +110,67 @@ def _gdn_output_gate(normalized, gate, activation):
 # rows; above this the stock grouped convolution is kept.
 _PLE_SHIFTED_CONV_MAX_ROWS = 16
 
+_PLE_QUANT_GATHER_CHUNK = 8
+_PLE_DENSE_GATHER_CHUNK = 28
+
+
+def _leading_row_alias(array: mx.array) -> mx.array:
+    # Bind a leading alias to avoid full-table command-buffer accounting.
+    # Retain the buffer address and >= 8 elements to force a device binding.
+    rows = max(1, -(-8 // max(1, array.shape[-1] if array.ndim else 1)))
+    if array.ndim < 2 or rows >= array.shape[0]:
+        return array
+    view = array[:rows]
+    mx.eval(array, view)
+
+    def address(a):
+        return np.frombuffer(memoryview(a), dtype=np.uint8).ctypes.data
+
+    aliases = memoryview(view).c_contiguous and address(view) == address(array)
+    return view if aliases else array
+
+
+@cache
+def _ple_quant_column_gather_kernel(cols: int):
+    names = [f"{prefix}{c}" for prefix in ("w", "s", "b") for c in range(cols)]
+    cases = "".join(f"case {c}: COPY_Q(w{c}, s{c}, b{c}); break;" for c in range(cols))
+    return mx.fast.metal_kernel(
+        name=f"ple_quant_columns_{cols}",
+        input_names=["idx", "starts", *names],
+        output_names=["packed", "sb"],
+        source=rf"""
+        #define COPY_Q(W, S, B) \
+        for (int j=0; j<WORDS; ++j) packed[out_idx*WORDS+j] = W[(size_t)local*WORDS+j]; \
+        for (int g=0; g<GROUPS; ++g) {{ \
+            sb[out_idx*GROUPS+g] = S[(size_t)local*GROUPS+g]; \
+            sb[((size_t)threads_per_grid.x*{cols}+out_idx)*GROUPS+g] = B[(size_t)local*GROUPS+g]; \
+        }}
+        uint r = thread_position_in_grid.x, c = thread_position_in_grid.y;
+        int64_t local = idx[(size_t)r * TOTAL_COLS + COL_OFFSET + c] - starts[c];
+        size_t out_idx = (size_t)r * {cols} + c;
+        switch(c) {{ {cases} }}
+        #undef COPY_Q
+        """,
+    )
+
+
+@cache
+def _ple_dense_column_gather_kernel(cols: int):
+    cases = "".join(f"case {c}: COPY_D(w{c}); break;" for c in range(cols))
+    return mx.fast.metal_kernel(
+        name=f"ple_dense_columns_{cols}",
+        input_names=["idx", "starts", *[f"w{c}" for c in range(cols)]],
+        output_names=["out"],
+        source=rf"""
+        #define COPY_D(W) \
+        for (int j=0; j<DIMS; ++j) out[((size_t)r*{cols}+c)*DIMS+j] = W[(size_t)local*DIMS+j];
+        uint r = thread_position_in_grid.x, c = thread_position_in_grid.y;
+        int64_t local = idx[(size_t)r * TOTAL_COLS + COL_OFFSET + c] - starts[c];
+        switch(c) {{ {cases} }}
+        #undef COPY_D
+        """,
+    )
+
 
 @mx.compile
 def _depthwise_dilated_conv(x, weight, dilation):
@@ -175,6 +237,16 @@ def _ngram_ids(history, mults, sizes, offsets, eos_ids, ngram_size, heads_per_ng
             mx.remainder(mixed[..., None], sizes[start:end]) + offsets[start:end]
         )
     return mx.concatenate(rows, axis=-1)
+
+
+@mx.compile
+def _ngram_ids_and_state(
+    previous, input_ids, mults, sizes, offsets, eos_ids, ngram_size, heads_per_ngram
+):
+    history = mx.concatenate([previous, input_ids.astype(mx.int64)], axis=1)
+    return _ngram_ids(
+        history, mults, sizes, offsets, eos_ids, ngram_size, heads_per_ngram
+    ), history[:, -(ngram_size - 1) :]
 
 
 # Adapted from mlx-lm kernels/gated_delta.py, _make_gated_delta_packed_kernel.
@@ -2125,6 +2197,76 @@ class ShardedEmbedding(nn.Module):
         tables = self.column_tables
         if indices.shape[-1] != len(tables):
             raise ValueError("PLE lookup columns do not match the packed tables")
+        quant, weight = self._column_quant, tables[0]["weight"]
+        dtype = tables[0]["scales"].dtype if quant is not None else weight.dtype
+        if (
+            indices.size > 0
+            and mx.default_device() == mx.gpu
+            and mx.metal.is_available()
+            and dtype in (mx.bfloat16, mx.float16, mx.float32)
+            and (quant is None or (quant[2] == "affine" and weight.dtype == mx.uint32))
+        ):
+            ncols, rows = len(tables), indices.size // len(tables)
+            leaves = ("weight", "scales", "biases") if quant else ("weight",)
+            chunk = _PLE_QUANT_GATHER_CHUNK if quant else _PLE_DENSE_GATHER_CHUNK
+            sources = [t[k] for t in tables for k in leaves]
+            cached = getattr(self, "_column_metal_cache", None)
+            if (
+                cached is None
+                or cached[0][0] is not tables
+                or cached[0][1] != chunk
+                or len(cached[0][2]) != len(sources)
+                # Aliases are only valid for the exact source tensors they were
+                # built from; any in-place table replacement must rebuild them.
+                or any(a is not b for a, b in zip(cached[0][2], sources))
+            ):
+                views = {k: [_leading_row_alias(t[k]) for t in tables] for k in leaves}
+                starts = [
+                    mx.array(self._column_starts[c : c + chunk], dtype=mx.int64)
+                    for c in range(0, ncols, chunk)
+                ]
+                self._column_metal_cache = ((tables, chunk, sources), views, starts)
+            _, views, starts = self._column_metal_cache
+            flat = mx.contiguous(indices.reshape(rows, ncols).astype(mx.int64))
+            parts = []
+            for col0, start in zip(range(0, ncols, chunk), starts):
+                cols = min(chunk, ncols - col0)
+                inputs = [flat, start] + [
+                    v for leaf in leaves for v in views[leaf][col0 : col0 + cols]
+                ]
+                template = [("T", dtype), ("TOTAL_COLS", ncols)]
+                template.append(("COL_OFFSET", col0))
+                width = weight.shape[-1]
+                shapes: list[tuple[int, ...]] = [(rows, cols, width)]
+                dtypes = [dtype]
+                if quant:
+                    groups = tables[0]["scales"].shape[-1]
+                    kernel = _ple_quant_column_gather_kernel(cols)
+                    template += [("WORDS", width), ("GROUPS", groups)]
+                    shapes.append((2, rows, cols, groups))
+                    dtypes = [mx.uint32, dtype]
+                else:
+                    kernel = _ple_dense_column_gather_kernel(cols)
+                    template += [("DIMS", width)]
+                result = kernel(
+                    inputs=inputs,
+                    template=template,
+                    grid=(rows, cols, 1),
+                    threadgroup=(max(1, min(rows, 256 // cols)), cols, 1),
+                    output_shapes=shapes,
+                    output_dtypes=dtypes,
+                )
+                parts.append((result[0], *result[1]) if quant else result)
+            merged = [
+                p[0] if len(p) == 1 else mx.concatenate(list(p), axis=1)
+                for p in zip(*parts)
+            ]
+            output = merged[0]
+            if quant:
+                output = mx.dequantize(
+                    *merged, group_size=quant[0], bits=quant[1], mode=quant[2]
+                )
+            return output.reshape(*indices.shape, -1)
         gathered = {
             leaf: mx.stack(
                 [
@@ -2253,6 +2395,24 @@ class NGramEmbedding(nn.Module):
         *,
         record_rollback: bool = False,
     ) -> mx.array:
+        if (
+            cache is not None
+            and cache[3] is not None
+            and cache.lengths is None
+            and not record_rollback
+        ):
+            ids, next_state = _ngram_ids_and_state(
+                cache[3],
+                input_ids,
+                self.layer_multipliers,
+                self.ngram_heads_vocab_sizes,
+                self.ngram_heads_offsets,
+                self.eos_token_ids,
+                self.ngram_size,
+                self.heads_per_ngram,
+            )
+            cache[3] = next_state
+            return cast(mx.array, ids)
         input_ids = input_ids.astype(mx.int64)
         if cache is not None and cache[3] is not None:
             previous = cache[3]
