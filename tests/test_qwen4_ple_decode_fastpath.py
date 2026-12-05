@@ -237,3 +237,29 @@ def test_tiny_column_tables(quantized):
     assert actual.shape == expected.shape
     assert mx.array_equal(actual, expected).item()
     assert packed._column_metal_cache is not None
+
+
+def test_column_cache_rebuilds_after_table_tensor_swap():
+    reference = qwen.ShardedEmbedding(6, 2, 2)
+    packed = qwen.ShardedEmbedding(6, 2, 2)
+    packed.update(reference.parameters())
+    assert packed.pack_columns([(0, 3), (3, 6)])
+    ids = mx.array([[0, 5], [2, 3]], dtype=mx.int64)
+    assert mx.array_equal(packed(ids), reference(ids)).item()
+    saved = packed._column_metal_cache
+    assert saved is not None
+
+    # Replace a packed tensor in place (same table list): the cached aliases
+    # must not keep serving the old weights.
+    table = packed.column_tables[0]
+    table["weight"] = table["weight"] + 1
+    actual = packed(ids)
+    assert packed._column_metal_cache is not saved
+    device = mx.default_device()
+    try:
+        mx.set_default_device(mx.cpu)
+        expected = packed(ids)
+    finally:
+        mx.set_default_device(device)
+    assert not mx.array_equal(actual, reference(ids)).item()
+    assert mx.array_equal(actual, expected).item()

@@ -2156,14 +2156,23 @@ class ShardedEmbedding(nn.Module):
             ncols, rows = len(tables), indices.size // len(tables)
             leaves = ("weight", "scales", "biases") if quant else ("weight",)
             chunk = _PLE_QUANT_GATHER_CHUNK if quant else _PLE_DENSE_GATHER_CHUNK
+            sources = [t[k] for t in tables for k in leaves]
             cached = getattr(self, "_column_metal_cache", None)
-            if cached is None or cached[0][0] is not tables or cached[0][1] != chunk:
+            if (
+                cached is None
+                or cached[0][0] is not tables
+                or cached[0][1] != chunk
+                or len(cached[0][2]) != len(sources)
+                # Aliases are only valid for the exact source tensors they were
+                # built from; any in-place table replacement must rebuild them.
+                or any(a is not b for a, b in zip(cached[0][2], sources))
+            ):
                 views = {k: [_leading_row_alias(t[k]) for t in tables] for k in leaves}
                 starts = [
                     mx.array(self._column_starts[c : c + chunk], dtype=mx.int64)
                     for c in range(0, ncols, chunk)
                 ]
-                self._column_metal_cache = ((tables, chunk), views, starts)
+                self._column_metal_cache = ((tables, chunk, sources), views, starts)
             _, views, starts = self._column_metal_cache
             flat = mx.contiguous(indices.reshape(rows, ncols).astype(mx.int64))
             parts = []
