@@ -2015,31 +2015,51 @@ class ShardedEmbedding(nn.Module):
             return False
         rows = self.rows_per_shard
         total = rows * len(shards)
+        if not ranges:
+            return False
         previous_end = 0
         for start, end in ranges:
             if not previous_end <= start < end <= total:
                 return False
             previous_end = end
         tables = []
-        for column, (start, end) in enumerate(ranges):
-            parts: dict[str, list[mx.array]] = {leaf: [] for leaf in leaves}
-            for shard_id in range(start // rows, (end - 1) // rows + 1):
-                low = max(start, shard_id * rows) - shard_id * rows
-                high = min(end, (shard_id + 1) * rows) - shard_id * rows
-                for leaf in leaves:
-                    parts[leaf].append(shards[shard_id][leaf][low:high])
-            packed = {
-                leaf: mx.contiguous(mx.concatenate(values, axis=0))
-                for leaf, values in parts.items()
-            }
-            mx.eval(packed)
-            tables.append(packed)
-            next_start = ranges[column + 1][0] if column + 1 < len(ranges) else total
-            for shard_id in range(next_start // rows):
-                shards[shard_id] = None  # type: ignore[call-overload]
-            self.shards = []  # drop the module's references before freeing
-            del parts
-            mx.clear_cache()
+        released = 0
+        try:
+            for column, (start, end) in enumerate(ranges):
+                parts: dict[str, list[mx.array]] = {leaf: [] for leaf in leaves}
+                for shard_id in range(start // rows, (end - 1) // rows + 1):
+                    low = max(start, shard_id * rows) - shard_id * rows
+                    high = min(end, (shard_id + 1) * rows) - shard_id * rows
+                    for leaf in leaves:
+                        parts[leaf].append(shards[shard_id][leaf][low:high])
+                packed = {
+                    leaf: mx.contiguous(mx.concatenate(values, axis=0))
+                    for leaf, values in parts.items()
+                }
+                mx.eval(packed)
+                tables.append(packed)
+                del parts
+                next_start = (
+                    ranges[column + 1][0] if column + 1 < len(ranges) else total
+                )
+                if next_start // rows > released:
+                    # Drop the module's references so released shards free.
+                    self.shards = []
+                    for shard_id in range(released, next_start // rows):
+                        shards[shard_id] = None  # type: ignore[call-overload]
+                    released = next_start // rows
+                    mx.clear_cache()
+        except Exception as exc:
+            del tables
+            if not released:
+                self.shards = shards  # nothing freed yet: keep the sharded path
+                mx.clear_cache()
+                raise
+            raise RuntimeError(
+                "PLE column packing failed after releasing embedding shards; "
+                "reload the model (set RAPID_MLX_QWEN4_PLE_COLUMNS=0 to skip "
+                "packing)"
+            ) from exc
         self.column_tables = tables
         self._column_starts = tuple(start for start, _ in ranges)
         self._column_quant = quant

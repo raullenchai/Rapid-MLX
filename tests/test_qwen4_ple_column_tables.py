@@ -49,11 +49,42 @@ def test_packed_columns_match_sharded_lookup(quantized):
     assert table.pack_columns(RANGES) is False  # idempotent
 
 
-@pytest.mark.parametrize("ranges", [[(0, 5), (4, 8)], [(0, 17)], [(3, 3)]], ids=str)
+@pytest.mark.parametrize("ranges", [[], [(0, 5), (4, 8)], [(0, 17)], [(3, 3)]], ids=str)
 def test_invalid_ranges_keep_shards(ranges):
     table = ShardedEmbedding(num_embeddings=16, dims=4, parts=4)
     assert table.pack_columns(ranges) is False
     assert len(table.shards) == 4
+
+
+def _fail_concatenate_on_call(monkeypatch, failing_call):
+    real = mx.concatenate
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == failing_call:
+            raise MemoryError("simulated allocation failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mx, "concatenate", flaky)
+
+
+def test_failure_before_release_keeps_shards(monkeypatch):
+    table = ShardedEmbedding(num_embeddings=16, dims=4, parts=4)
+    _fail_concatenate_on_call(monkeypatch, 1)
+    with pytest.raises(MemoryError):
+        table.pack_columns(RANGES)
+    assert len(table.shards) == 4
+    assert getattr(table, "column_tables", None) is None
+
+
+def test_failure_after_release_raises_clear_error(monkeypatch):
+    table = ShardedEmbedding(num_embeddings=16, dims=4, parts=4)
+    # One concatenate per leaf per column; the first column releases shard 0.
+    _fail_concatenate_on_call(monkeypatch, 2)
+    with pytest.raises(RuntimeError, match="RAPID_MLX_QWEN4_PLE_COLUMNS=0"):
+        table.pack_columns(RANGES)
+    assert getattr(table, "column_tables", None) is None
 
 
 def _ple_model():
