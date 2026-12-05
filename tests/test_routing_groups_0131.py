@@ -451,6 +451,7 @@ def test_force_text_speculative_reason(monkeypatch, vision, method, reason, fall
     )
 
 
+@pytest.mark.requires_mlx
 @pytest.mark.usefixtures("isolated_server_model_state")
 @pytest.mark.parametrize("pinned", [False, True], ids=["vision", "catalog-text-only"])
 @pytest.mark.parametrize("method", ["mtp", "suffix", None])
