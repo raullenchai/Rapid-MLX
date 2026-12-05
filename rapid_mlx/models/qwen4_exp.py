@@ -101,6 +101,30 @@ def _gdn_output_gate(normalized, gate, activation):
     return (normalized.astype(mx.float32) * gate).astype(dtype)
 
 
+# Decode and verify steps feed the PLE short convolution only a handful of new
+# rows; above this the stock grouped convolution is kept.
+_PLE_SHIFTED_CONV_MAX_ROWS = 16
+
+
+@mx.compile
+def _depthwise_dilated_conv(x, weight, dilation):
+    """Depthwise ``Conv1d`` over ``x`` as one multiply-add per kernel tap.
+
+    ``weight`` has the ``nn.Conv1d`` layout ``(channels, kernel, 1)``. The
+    grouped convolution kernel is slow for the few rows a decode step feeds
+    it. Compiled, the shifted sum is one fused kernel per row count; it
+    accumulates in float32 and rounds once to the input dtype.
+    """
+    kernel = weight.shape[1]
+    taps = weight[:, :, 0].T.astype(mx.float32)
+    rows = x.shape[1] - (kernel - 1) * dilation
+    out = x[:, :rows].astype(mx.float32) * taps[0]
+    for k in range(1, kernel):
+        start = k * dilation
+        out = out + x[:, start : start + rows].astype(mx.float32) * taps[k]
+    return out.astype(x.dtype)
+
+
 @mx.compile
 def _hc_read(mix, streams):
     return mx.mean(mx.sigmoid(mix).reshape(streams.shape) * streams, axis=-2)
@@ -2138,6 +2162,7 @@ class PLELayer(nn.Module):
             groups=hc_width,
             bias=False,
         )
+        self.conv_dilation = args.ngram_size
 
     def _short_conv(
         self,
@@ -2170,7 +2195,13 @@ class PLELayer(nn.Module):
                         for position in range(1, x.shape[1])
                     ],
                 )
-        return nn.silu(self.conv1d(conv_input))
+        if x.shape[1] <= _PLE_SHIFTED_CONV_MAX_ROWS:
+            convolved = _depthwise_dilated_conv(
+                conv_input, self.conv1d.weight, self.conv_dilation
+            )
+        else:
+            convolved = self.conv1d(conv_input)
+        return nn.silu(convolved)
 
     def __call__(
         self,
