@@ -554,6 +554,16 @@ def _add_serve_parser(
         "model", nargs="?", type=str, help="Model to serve"
     ).completer = alias_completer
     serve_parser.add_argument(
+        "--loop",
+        type=int,
+        default=1,
+        help="Qwen4-Exp core passes (1 disables looping). Disables speculative decoding and prefix reuse when active.",
+    )
+    serve_parser.add_argument(
+        "--loop-adapter",
+        help="Loop adapter directory or HF repo[:subdir] (default: MLX pack for the selected pass count).",
+    )
+    serve_parser.add_argument(
         "--cua-only",
         action="store_true",
         help=(

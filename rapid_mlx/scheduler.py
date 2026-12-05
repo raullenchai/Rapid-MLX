@@ -7502,7 +7502,12 @@ class Scheduler:
         sliding_slot_bytes = 0
         sliding_window = 0
         try:
-            model_config = getattr(self.model, "config", None)
+            loop_config = getattr(self.model, "_loop_cache_config", None)
+            model_config = (
+                loop_config
+                if isinstance(loop_config, dict)
+                else getattr(self.model, "config", None)
+            )
             if getattr(self, "_mllm_context_accounting", False):
                 model_config = None
             if model_config is not None:
