@@ -3,10 +3,15 @@
 
 from __future__ import annotations
 
-import mlx.core as mx
 import pytest
 
-from rapid_mlx.models.qwen4_norm_convention import normalize_qwen4_checkpoint
+pytestmark = pytest.mark.requires_mlx
+
+mx = pytest.importorskip("mlx.core")
+
+from rapid_mlx.models.qwen4_norm_convention import (  # noqa: E402
+    normalize_qwen4_checkpoint,
+)
 
 # Per-layer means of attn_hyper_connection.hc_norm.weight in the public
 # Qwen4-35B-A3B weights, zero-centered (4 of 40 anchors exceed 0.5).
