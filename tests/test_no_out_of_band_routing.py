@@ -338,6 +338,9 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # Set by the explicit --ssd-offload flag: keep an already-selected
         # Qwen4 checkpoint's PLE tables memory-mapped on SSD instead of RAM.
         "RAPID_MLX_QWEN4_PLE_OFFLOAD",
+        # Opt-out of the load-time per-head PLE table packing for an
+        # already-selected Qwen4 checkpoint; lookups are bit-identical either way.
+        "RAPID_MLX_QWEN4_PLE_COLUMNS",
         # Opt-in re-quantization of the lm_head when serving fp8-block
         # checkpoints through the load-time mxfp8 repack
         # (rapid_mlx/fp8_repack.py). A precision/speed knob on an

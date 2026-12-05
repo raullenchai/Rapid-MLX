@@ -2531,6 +2531,14 @@ class BatchedEngine(BaseEngine):
                     install_qwen35_fused_gdn_decode, self._model
                 ).result()
 
+            # Qwen4 PLE: one table per hash head so decode lookups stay on
+            # the device (no per-token host sync). Bit-identical rows.
+            from ..models.qwen4_exp import install_qwen4_ple_column_tables
+
+            self._model_load_executor.submit(  # type: ignore[attr-defined]
+                install_qwen4_ple_column_tables, self._model
+            ).result()
+
             from ..dense_decode_fusion import install_dense_decode_fusion
 
             self._model_load_executor.submit(  # type: ignore[attr-defined]

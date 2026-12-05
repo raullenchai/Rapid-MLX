@@ -670,6 +670,18 @@ class GatedResidual(nn.Module):
         return mixed, hyper_input, injection
 
 
+def install_qwen4_ple_column_tables(model: nn.Module) -> int:
+    """Pack resident PLE shards per hash head; ``RAPID_MLX_QWEN4_PLE_COLUMNS=0`` opts out."""
+    if env_falsey("RAPID_MLX_QWEN4_PLE_COLUMNS"):
+        return 0
+    packed = 0
+    for layer in getattr(model, "layers", ()):
+        ple = getattr(layer, "ple", None)
+        if isinstance(ple, PLELayer) and ple.ple_embedding.pack_column_tables():
+            packed += 1
+    return packed
+
+
 def set_qwen4_fused_hc_mode(model: nn.Module, mode: str = "fused") -> int:
     """Select fused or stock HC, overriding the environment default."""
     if mode not in _FUSED_HC_MODES:
@@ -1970,7 +1982,120 @@ class ShardedEmbedding(nn.Module):
         self.rows_per_shard = num_embeddings // parts
         self.shards = [nn.Embedding(self.rows_per_shard, dims) for _ in range(parts)]
 
+    def pack_columns(self, ranges: list[tuple[int, int]]) -> bool:
+        """Re-pack shards into one table per id column after loading.
+
+        Column ``c`` of every lookup holds rows in ``ranges[c]`` (one hash
+        head each). With one table per column a lookup is a plain device
+        gather, so decode no longer reads ids back to the host to pick
+        shards, which stalled the asynchronous decode pipeline every token.
+        Rows and their quantization are copied unchanged, so lookups are
+        bit-identical. Shards are released as soon as no later column needs
+        them, so the transient peak is about one column table.
+        """
+        shards = list(self.shards)
+        if not shards or getattr(self, "column_tables", None) is not None:
+            return False
+        first = shards[0]
+        if type(first) is nn.QuantizedEmbedding:
+            leaves: tuple[str, ...] = ("weight", "scales", "biases")
+            quant = (first.group_size, first.bits, first.mode)
+            if first.mode != "affine" or any(
+                type(s) is not nn.QuantizedEmbedding
+                or (s.group_size, s.bits, s.mode) != quant
+                or "biases" not in s
+                for s in shards
+            ):
+                return False
+        elif type(first) is nn.Embedding:
+            leaves, quant = ("weight",), None
+            if any(type(s) is not nn.Embedding for s in shards):
+                return False
+        else:
+            return False
+        rows = self.rows_per_shard
+        total = rows * len(shards)
+        if not ranges:
+            return False
+        previous_end = 0
+        for start, end in ranges:
+            if not previous_end <= start < end <= total:
+                return False
+            previous_end = end
+        tables = []
+        released = 0
+        try:
+            for column, (start, end) in enumerate(ranges):
+                parts: dict[str, list[mx.array]] = {leaf: [] for leaf in leaves}
+                for shard_id in range(start // rows, (end - 1) // rows + 1):
+                    low = max(start, shard_id * rows) - shard_id * rows
+                    high = min(end, (shard_id + 1) * rows) - shard_id * rows
+                    for leaf in leaves:
+                        parts[leaf].append(shards[shard_id][leaf][low:high])
+                packed = {
+                    leaf: mx.contiguous(mx.concatenate(values, axis=0))
+                    for leaf, values in parts.items()
+                }
+                mx.eval(packed)
+                tables.append(packed)
+                del parts
+                next_start = (
+                    ranges[column + 1][0] if column + 1 < len(ranges) else total
+                )
+                if next_start // rows > released:
+                    # Drop the module's references so released shards free.
+                    self.shards = []
+                    for shard_id in range(released, next_start // rows):
+                        shards[shard_id] = None  # type: ignore[call-overload]
+                    released = next_start // rows
+                    mx.clear_cache()
+        except Exception as exc:
+            del tables
+            if not released:
+                self.shards = shards  # nothing freed yet: keep the sharded path
+                mx.clear_cache()
+                raise
+            raise RuntimeError(
+                "PLE column packing failed after releasing embedding shards; "
+                "reload the model (set RAPID_MLX_QWEN4_PLE_COLUMNS=0 to skip "
+                "packing)"
+            ) from exc
+        self.column_tables = tables
+        self._column_starts = tuple(start for start, _ in ranges)
+        self._column_quant = quant
+        return True
+
+    def _column_lookup(self, indices: mx.array) -> mx.array:
+        tables = self.column_tables
+        if indices.shape[-1] != len(tables):
+            raise ValueError("PLE lookup columns do not match the packed tables")
+        gathered = {
+            leaf: mx.stack(
+                [
+                    mx.take(table[leaf], indices[..., column] - start, axis=0)
+                    for column, (table, start) in enumerate(
+                        zip(tables, self._column_starts)
+                    )
+                ],
+                axis=-2,
+            )
+            for leaf in tables[0]
+        }
+        if self._column_quant is None:
+            return gathered["weight"]
+        group_size, bits, mode = self._column_quant
+        return mx.dequantize(
+            gathered["weight"],
+            scales=gathered["scales"],
+            biases=gathered["biases"],
+            group_size=group_size,
+            bits=bits,
+            mode=mode,
+        )
+
     def __call__(self, indices: mx.array) -> mx.array:
+        if getattr(self, "column_tables", None) is not None:
+            return self._column_lookup(indices)
         shard_ids = indices // self.rows_per_shard
         # Evaluating at most 128 small integer ids selects only the embedding
         # shards needed by this request; it never materializes embedding rows.
@@ -2124,6 +2249,17 @@ class NGramEmbedding(nn.Module):
             record_rollback=record_rollback,
         )
         return self.ngram_embedding(ids).flatten(-2)
+
+    def pack_column_tables(self) -> bool:
+        """Re-pack the row shards into one table per hash head (see below)."""
+        table = self.ngram_embedding
+        if type(table) is not ShardedEmbedding:
+            return False  # SSD / NVMe replacements keep their own lookup.
+        sizes = [int(v) for v in self.ngram_heads_vocab_sizes.tolist()]
+        offsets = [int(v) for v in self.ngram_heads_offsets.tolist()]
+        return table.pack_columns(
+            [(start, start + size) for start, size in zip(offsets, sizes)]
+        )
 
 
 class PLELayer(nn.Module):
