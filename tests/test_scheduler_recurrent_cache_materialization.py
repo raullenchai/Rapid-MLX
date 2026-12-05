@@ -861,3 +861,28 @@ def test_barrier_realizes_arrays_cache_padding_metadata(monkeypatch):
         assert any(v is layer.left_padding for v in flat)
         assert any(v is layer.lengths for v in flat)
     assert second.left_padding.item() == 2 and second.lengths.item() == 6
+
+
+def test_barrier_realizes_nested_cache_list_padding(monkeypatch):
+    """CacheList children (Falcon-H1 Mamba + KV) need the same coverage."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
+
+    mamba = ArraysCache(2)
+    mamba.cache = [mx.zeros((1, 2)), mx.zeros((1, 2))]
+    mamba.left_padding = mx.array([3])
+    kv = KVCache()
+    kv.update_and_fetch(mx.zeros((1, 1, 1, 2)), mx.zeros((1, 1, 1, 2)))
+    layer = CacheList(mamba, kv)
+    scheduler = _scheduler_with([layer])
+    evaluated = []
+    real_eval = mx.eval
+
+    def evaluate(values):
+        evaluated.append(values)
+        real_eval(values)
+
+    monkeypatch.setattr(scheduler_module.mx, "eval", evaluate)
+    mamba.advance(1)
+    scheduler._materialize_active_recurrent_cache()
+    assert any(v is mamba.left_padding for v in evaluated[0] if isinstance(v, mx.array))

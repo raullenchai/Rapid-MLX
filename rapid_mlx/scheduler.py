@@ -12632,10 +12632,18 @@ class Scheduler:
                 # other layers' copies grow a one-scalar-per-step chain that
                 # exhausted Metal's 499000-buffer limit on long Qwen4 decodes
                 # (ml-explore/mlx-lm#1845).
-                for name in ("left_padding", "lengths"):
-                    value = getattr(layer, name, None)
-                    if isinstance(value, mx.array):
-                        padding.append(value)
+                # CacheList children (e.g. Falcon-H1's Mamba ArraysCache) are
+                # walked too: CacheList.state omits their metadata as well.
+                pending = [layer]
+                while pending:
+                    node = pending.pop()
+                    for name in ("left_padding", "lengths"):
+                        value = getattr(node, name, None)
+                        if isinstance(value, mx.array):
+                            padding.append(value)
+                    children = getattr(node, "caches", None)
+                    if isinstance(children, (list, tuple)):
+                        pending.extend(children)
         if not states:
             # No recurrent state to materialize (all-trimmable/dense lane): the
             # output-chain failure counter is scoped to an ACTIVE recurrent
