@@ -330,6 +330,16 @@
       "hf_path": "black-forest-labs/flux-3-image-klein-base",
       "reason": "Gated upstream under the FLUX Kommunity license; redistribution through the public mirror is not permitted, clients pull from Hugging Face after accepting the license.",
       "since": "2026-11-21"
+    },
+    {
+      "hf_path": "rapid-mlx/Qwen4-35B-A3B-4bit-MTP",
+      "reason": "experimental alias; clients pull from Hugging Face until the model is promoted and mirrored",
+      "since": "2026-12-04"
+    },
+    {
+      "hf_path": "mlx-community/Qwen4-35B-A3B-4bit-text",
+      "reason": "experimental alias; clients pull from Hugging Face until the model is promoted and mirrored",
+      "since": "2026-12-04"
     }
   ]
 }
