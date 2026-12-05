@@ -75,6 +75,38 @@ def test_invalid_loop_count_or_adapter(serve_preflight, capsys, flags):
     serve_preflight.read_metadata.assert_not_called()
 
 
+@pytest.mark.parametrize("passes", ["4", "8"])
+def test_loop_count_without_published_adapter(serve_preflight, capsys, passes):
+    args, serve = serve_preflight.run("--loop", passes)
+    with pytest.raises(SystemExit) as exc:
+        serve(args)
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert f"--loop {passes} has no published loop adapter" in err
+    assert "--loop 2, --loop 3" in err
+    assert "--loop-adapter" in err
+    serve_preflight.resolve.assert_not_called()
+    serve_preflight.read_metadata.assert_not_called()
+
+
+def test_custom_adapter_allows_unpublished_loop_count(
+    monkeypatch, serve_preflight, loop_module
+):
+    from rapid_mlx import disk_caches, log_file, server_exposure
+    from rapid_mlx.models.deepseek_v41_native import lanes
+
+    monkeypatch.setattr(lanes, "serve_lanes", Mock(return_value=1))
+    monkeypatch.setattr(log_file, "resolve_validated", Mock(return_value=(None, None)))
+    monkeypatch.setattr(disk_caches, "configure", Mock())
+    monkeypatch.setattr(
+        server_exposure, "normalize_bind_host", Mock(side_effect=StartupSentinelError)
+    )
+    args, serve = serve_preflight.run("--loop", "4", "--loop-adapter", "adapter")
+    with pytest.raises(StartupSentinelError):
+        serve(args)
+    serve_preflight.read_metadata.assert_called_once_with(serve_preflight.resolved)
+
+
 @pytest.mark.parametrize(
     ("model_type", "flags", "error"),
     [

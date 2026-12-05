@@ -76,6 +76,8 @@ _MODEL_CONSENT_REQUIRED_MESSAGE = (
 DEFAULT_SERVE_PORT = 8000
 DEFAULT_SERVE_PORT_CANDIDATES = 10
 DEFAULT_SYSTEM_ONE_PORT = 8700
+# Pass counts with a published default loop adapter (mlx/default_t{N}).
+_DEFAULT_LOOP_ADAPTER_PASSES = (2, 3)
 # Darwin's TCP_CONNECTION_INFO returns ``struct tcp_connection_info``.
 # Request a full, future-tolerant buffer instead of the one byte that happens
 # to contain ``tcpi_state``; kernels may reject undersized option buffers.
@@ -7357,6 +7359,18 @@ def serve_command(args):
     if loop_passes < 1 or (loop_passes == 1 and loop_adapter is not None):
         print(
             "error: --loop requires N >= 1 and --loop-adapter requires N > 1",
+            file=sys.stderr,
+        )
+        _serve_usage_exit()
+    if (
+        loop_passes > 1
+        and loop_adapter is None
+        and loop_passes not in _DEFAULT_LOOP_ADAPTER_PASSES
+    ):
+        supported = ", ".join(f"--loop {n}" for n in _DEFAULT_LOOP_ADAPTER_PASSES)
+        print(
+            f"error: --loop {loop_passes} has no published loop adapter; "
+            f"use {supported}, or pass your own with --loop-adapter",
             file=sys.stderr,
         )
         _serve_usage_exit()
