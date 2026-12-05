@@ -359,3 +359,30 @@ def test_unquantized_gather_dtypes(tmp_path, monkeypatch, dtype):
 def test_segments_must_tile_rows(ranges):
     with pytest.raises(ValueError, match="contiguous"):
         MemmapPLEEmbedding({}, ranges, 8)
+
+
+def test_overlay_resolves_hub_repo_id(monkeypatch, tmp_path):
+    """A repo id (lazy load path) maps to its cached snapshot, not a no-op."""
+    import huggingface_hub
+
+    from rapid_mlx.utils import tokenizer
+
+    monkeypatch.setenv("RAPID_MLX_QWEN4_PLE_OFFLOAD", "1")
+    monkeypatch.delenv("RAPID_MLX_QWEN4_PLE_NVME", raising=False)
+    monkeypatch.setattr(
+        huggingface_hub, "snapshot_download", lambda *_a, **_k: str(tmp_path)
+    )
+    overlay, _ = tokenizer._ple_offload_overlay(
+        "org/qwen4-repo", {"model_type": "qwen4_moe"}
+    )
+    assert overlay == {"ple_offload_model_path": str(tmp_path.resolve())}
+
+
+def test_no_tables_kept_on_ssd_warns(caplog):
+    import types
+
+    from rapid_mlx.models.qwen4_ple_offload import log_ple_offload_memory
+
+    with caplog.at_level("WARNING"):
+        log_ple_offload_memory(types.SimpleNamespace(), 0)
+    assert "loaded fully into memory" in caplog.text

@@ -2638,8 +2638,17 @@ def _deepseek_v4_quantization_override(
 def _ple_offload_overlay(model_path, config=None):
     from .._env import env_truthy
 
-    if not env_truthy("RAPID_MLX_QWEN4_PLE_OFFLOAD") or not Path(model_path).is_dir():
+    if not env_truthy("RAPID_MLX_QWEN4_PLE_OFFLOAD"):
         return {}, 0
+    if not Path(model_path).expanduser().is_dir():
+        # Hub repo id (lazy load path): use the already-downloaded snapshot.
+        try:
+            from huggingface_hub import snapshot_download as _hf_snapshot
+
+            model_path = _hf_snapshot(str(model_path), local_files_only=True)
+        except Exception:
+            return {}, 0
+    model_path = Path(model_path).expanduser()
     import mlx.core as mx
 
     from ..models.qwen4_ple_offload import ple_offload_model_config

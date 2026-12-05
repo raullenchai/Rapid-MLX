@@ -123,8 +123,10 @@ class MemmapPLEEmbedding(nn.Module):
                 if buf is not None:
                     buf[lo:hi] = view[local]
         w_mx, s_mx, b_mx = [None if x is None else _to_mx(x) for x in bufs]
+        assert w_mx is not None  # weight rows are always present
         rows = w_mx
         if self._quantized:
+            assert s_mx is not None
             rows = mx.dequantize(
                 w_mx, s_mx, b_mx, self.group_size, self.bits, mode=self.mode
             )
@@ -244,4 +246,9 @@ def log_ple_offload_memory(model, active_before: int) -> None:
             f"PLE resident memory saved: {saved / 1024**2:.2f} MiB ({saved} bytes), "
             f"{model._ple_offload_layers} layers; active before/after: "
             f"{active_before} -> {active_after} (delta {active_after - active_before:+d} bytes)"
+        )
+    else:
+        logger.warning(
+            "SSD mode (--ssd-offload) was requested, but no embedding tables "
+            "were kept on SSD; the model is loaded fully into memory."
         )
