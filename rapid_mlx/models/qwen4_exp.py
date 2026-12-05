@@ -2195,7 +2195,8 @@ class ShardedEmbedding(nn.Module):
                 )
                 parts.append((result[0], *result[1]) if quant else result)
             merged = [
-                p[0] if len(p) == 1 else mx.concatenate(p, axis=1) for p in zip(*parts)
+                p[0] if len(p) == 1 else mx.concatenate(list(p), axis=1)
+                for p in zip(*parts)
             ]
             output = merged[0]
             if quant:
@@ -2348,7 +2349,7 @@ class NGramEmbedding(nn.Module):
                 self.heads_per_ngram,
             )
             cache[3] = next_state
-            return ids
+            return cast(mx.array, ids)
         input_ids = input_ids.astype(mx.int64)
         if cache is not None and cache[3] is not None:
             previous = cache[3]
