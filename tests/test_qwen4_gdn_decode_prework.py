@@ -416,3 +416,20 @@ def test_kernel_rejects_invalid_arguments(kwargs, message):
             num_value_heads=4,
             **kwargs,
         )
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_cached_launch_tracks_norm_eps():
+    layer = make_layer()
+    enroll(layer)
+    fused_cache, stock_cache = make_cache(layer), make_cache(layer)
+    for step in range(3):
+        if step == 2:
+            layer.norm.eps = 1e-2
+        x = mx.random.normal((1, 1, 512), key=mx.random.key(40 + step))
+        x = x.astype(mx.bfloat16)
+        layer.set_fused_gdn_decode_mode("stock")
+        expected = layer(x, cache=stock_cache)
+        layer.set_fused_gdn_decode_mode("fused")
+        equal(layer(x, cache=fused_cache), expected)
+    assert layer.fused_gdn_decode_calls == 3

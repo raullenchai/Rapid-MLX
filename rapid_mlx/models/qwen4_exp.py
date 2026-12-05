@@ -1024,12 +1024,13 @@ class GatedDeltaNet(nn.Module):
         fast = self._rapid_qwen4_decode_fast
         if fast is not None and fast[0] is plan and fused_gdn_decode is _FUSED_GDN_DECODE:
             (_, iq, oq, in_m, out_m, cw, alog, dtb, nw, eps,
-             k, tpl, grid, tg, oshapes, odtypes, in_sh, c0_sh, c1_sh) = fast
+             k, tpl, grid, tg, oshapes, odtypes, in_sh, c0_sh, c1_sh, eps_v) = fast
             if (inputs.shape == in_sh and inputs.dtype == mx.bfloat16
                     and c0.shape == c0_sh and c0.dtype == mx.bfloat16
                     and c1.shape == c1_sh and c1.dtype == mx.float32
                     and self.conv1d.weight is cw and self.A_log is alog
                     and self.dt_bias is dtb and self.norm.weight is nw
+                    and self.norm.eps == eps_v
                     and getattr(self, "in_proj_fused", None) is in_m
                     and self.out_proj is out_m and iq.matches(in_m) and oq.matches(out_m)
                     and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION")):
@@ -1090,7 +1091,7 @@ class GatedDeltaNet(nn.Module):
                 self.conv1d.weight, self.A_log, self.dt_bias, self.norm.weight,
                 _eps_array(float(self.norm.eps)), *spec,
                 (1, 1, self.hidden_size), (1, self.conv_kernel_size - 1, self.conv_dim),
-                (1, self.num_v_heads, self.head_v_dim, self.head_k_dim))
+                (1, self.num_v_heads, self.head_v_dim, self.head_k_dim), self.norm.eps)
         return out_qmv(output) if out_qmv is not None and out_qmv.matches(self.out_proj) else self.out_proj(output)
 
     # fmt: on
