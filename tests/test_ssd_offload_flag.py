@@ -108,3 +108,23 @@ def test_pressure_warning_uses_ssd_footprint(monkeypatch, capsys, ssd):
     cli._check_memory_capacity("qwen4-35b")
     out = capsys.readouterr()
     assert ("likely too large" in out.out + out.err) is (not ssd)
+
+
+@pytest.mark.catalog_memory_preflight
+def test_memory_floor_refusal_prints_ssd_hint(monkeypatch, capsys):
+    from argparse import Namespace
+
+    from rapid_mlx import cli
+
+    monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: 36 * GIB)
+    monkeypatch.setattr(preflight, "mlx_recommended_working_set_bytes", lambda: None)
+    monkeypatch.setattr(
+        preflight, "_same_task_fitting_pick", lambda *a, **k: (None, None)
+    )
+    monkeypatch.setattr(preflight, "_emit_rejection", lambda *a: None)
+    monkeypatch.setattr(cli, "_cache_runnability", lambda *a: False)
+    with pytest.raises(SystemExit):
+        preflight._check_catalog_memory_fit(
+            Namespace(command="serve", model="qwen4-35b")
+        )
+    assert "--ssd-offload" in capsys.readouterr().err

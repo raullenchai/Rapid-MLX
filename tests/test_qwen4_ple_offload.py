@@ -387,3 +387,116 @@ def test_no_tables_kept_on_ssd_warns(caplog):
     with caplog.at_level("WARNING"):
         log_ple_offload_memory(types.SimpleNamespace(), 0)
     assert "loaded fully into memory" in caplog.text
+
+
+def _info(tmp_path, name, array):
+    path = tmp_path / f"{name}.bin"
+    data = np.ascontiguousarray(array)
+    data.tofile(path)
+    return (str(path), 0, data.shape, data.dtype, data.nbytes)
+
+
+def _seg(tmp_path, tag, rows, *, dims=64, dtype=np.float32, scales=None, biases=None):
+    tensors = {
+        f"{tag}.weight": _info(tmp_path, f"{tag}w", np.zeros((rows, dims), dtype))
+    }
+    if scales is not None:
+        tensors[f"{tag}.scales"] = _info(tmp_path, f"{tag}s", scales)
+    if biases is not None:
+        tensors[f"{tag}.biases"] = _info(tmp_path, f"{tag}b", biases)
+    return tensors
+
+
+def _q4(tmp_path, tag, rows, *, words=8, groups=2, biases=True):
+    tensors = {
+        f"{tag}.weight": _info(tmp_path, f"{tag}w", np.zeros((rows, words), np.uint32)),
+        f"{tag}.scales": _info(
+            tmp_path, f"{tag}s", np.zeros((rows, groups), np.float16)
+        ),
+    }
+    if biases:
+        b = np.zeros((rows, groups + (biases == "bad")), np.float16)
+        tensors[f"{tag}.biases"] = _info(tmp_path, f"{tag}b", b)
+    return tensors
+
+
+@pytest.mark.parametrize(
+    "case,match",
+    [
+        ("rows", "row count mismatch"),
+        ("shape", "share shape and dtype"),
+        ("quant_dims", "quantization dimensions"),
+        ("biases", "biases must match"),
+        ("unquantized", "invalid unquantized"),
+    ],
+)
+def test_malformed_segments_are_rejected(tmp_path, case, match):
+    if case == "rows":
+        tensors, ranges = _seg(tmp_path, "a", 3), [("a", 0, 4)]
+    elif case == "shape":
+        tensors = {**_seg(tmp_path, "a", 4), **_seg(tmp_path, "b", 4, dims=32)}
+        ranges = [("a", 0, 4), ("b", 4, 8)]
+    elif case == "quant_dims":
+        tensors, ranges = _q4(tmp_path, "a", 4, words=7), [("a", 0, 4)]
+    elif case == "biases":
+        tensors, ranges = _q4(tmp_path, "a", 4, biases="bad"), [("a", 0, 4)]
+    else:
+        tensors, ranges = _seg(tmp_path, "a", 4, dtype=np.int32), [("a", 0, 4)]
+    with pytest.raises(ValueError, match=match):
+        MemmapPLEEmbedding(tensors, ranges, 64)
+
+
+def test_closed_table_refuses_lookups(tmp_path):
+    table = MemmapPLEEmbedding(_seg(tmp_path, "a", 4), [("a", 0, 4)], 64)
+    table.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        table(mx.array([0]))
+
+
+def test_install_skips_models_without_ple():
+    import types
+
+    from rapid_mlx.models.qwen4_ple_offload import install_memmap_ple
+
+    model = types.SimpleNamespace(layers=[types.SimpleNamespace(ple=None)])
+    weights = {"w": 1}
+    assert install_memmap_ple(model, weights, "/nonexistent") is weights
+
+
+def test_install_failure_closes_tables(tmp_path, monkeypatch):
+    from rapid_mlx.models import qwen4_ple_offload
+
+    config = checkpoint(tmp_path, "shards-bf16")
+    model = load(tmp_path, config, monkeypatch, False)
+    closed = []
+    monkeypatch.setattr(qwen4_ple_offload, "close_memmap_ple", closed.append)
+
+    def boom(*_a, **_k):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(qwen4_ple_offload, "MemmapPLEEmbedding", boom)
+    with pytest.raises(ValueError, match="boom"):
+        qwen4_ple_offload.install_memmap_ple(model, {}, tmp_path)
+    assert closed == [model]
+
+
+def test_overlay_ignores_uncached_hub_repo(monkeypatch):
+    from rapid_mlx import model_downloads
+    from rapid_mlx.utils import tokenizer
+
+    monkeypatch.setenv("RAPID_MLX_QWEN4_PLE_OFFLOAD", "1")
+
+    def missing(*_a, **_k):
+        raise OSError("not cached")
+
+    monkeypatch.setattr(model_downloads, "snapshot_download", missing)
+    assert tokenizer._ple_offload_overlay("org/qwen4-repo") == ({}, 0)
+
+
+def test_ssd_mode_without_tables_warns_at_load(monkeypatch, caplog):
+    from rapid_mlx.utils import tokenizer
+
+    monkeypatch.setenv("RAPID_MLX_QWEN4_PLE_OFFLOAD", "1")
+    with caplog.at_level("WARNING"):
+        tokenizer._log_ple_offload(object(), {}, 0)
+    assert "loading fully into memory" in caplog.text
