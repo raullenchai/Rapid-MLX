@@ -12605,6 +12605,7 @@ class Scheduler:
             return 0
 
         states = []
+        padding = []
         for layer in cache:
             is_trimmable = getattr(layer, "is_trimmable", None)
             if callable(is_trimmable):
@@ -12625,6 +12626,24 @@ class Scheduler:
                 state = getattr(layer, "state", None)
                 if state is not None:
                     states.append(state)
+                # mlx-lm ``ArraysCache.advance()`` decrements ``left_padding``
+                # / ``lengths`` lazily on every forward, but ``state`` excludes
+                # them and only the first GDN layer's copy feeds the mask. The
+                # other layers' copies grow a one-scalar-per-step chain that
+                # exhausted Metal's 499000-buffer limit on long Qwen4 decodes
+                # (ml-explore/mlx-lm#1845).
+                # CacheList children (e.g. Falcon-H1's Mamba ArraysCache) are
+                # walked too: CacheList.state omits their metadata as well.
+                pending = [layer]
+                while pending:
+                    node = pending.pop()
+                    for name in ("left_padding", "lengths"):
+                        value = getattr(node, name, None)
+                        if isinstance(value, mx.array):
+                            padding.append(value)
+                    children = getattr(node, "caches", None)
+                    if isinstance(children, (list, tuple)):
+                        pending.extend(children)
         if not states:
             # No recurrent state to materialize (all-trimmable/dense lane): the
             # output-chain failure counter is scoped to an ACTIVE recurrent
@@ -12667,7 +12686,8 @@ class Scheduler:
         # already drained from the first. Dense lanes never reach here, so no
         # per-token eval is added to a dense batch.
         outputs, collection_error = self._collect_recurrent_outputs(generation_batch)
-        mx.eval(states)  # mA: unguarded, immediately-propagating cache barrier
+        # mA: unguarded, immediately-propagating cache barrier
+        mx.eval(states + padding if padding else states)
         self._retry_materialize_output_chain(outputs, collection_error=collection_error)
         return len(states)
 
