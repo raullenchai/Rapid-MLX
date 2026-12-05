@@ -7352,6 +7352,50 @@ def serve_command(args):
 
     from .models.deepseek_v41_native.lanes import serve_lanes
 
+    loop_passes = getattr(args, "loop", 1)
+    loop_adapter = getattr(args, "loop_adapter", None)
+    if loop_passes < 1 or (loop_passes == 1 and loop_adapter is not None):
+        print(
+            "error: --loop requires N >= 1 and --loop-adapter requires N > 1",
+            file=sys.stderr,
+        )
+        _serve_usage_exit()
+    if loop_passes > 1:
+        from .api.utils import _prefetch_config_for_degrade_probe
+        from .model_aliases import resolve_model, resolve_revision
+        from .model_metadata import read_model_metadata
+
+        model_ref = args.model
+        alias = getattr(args, "_original_alias", None)
+        if model_ref:
+            model_ref = (
+                alias
+                if alias and not os.path.isdir(model_ref) and resolve_revision(alias)
+                else resolve_model(model_ref)
+            )
+            _prefetch_config_for_degrade_probe(model_ref)
+        metadata = read_model_metadata(model_ref) if model_ref else None
+        from .models.qwen4_loop import LOOP_MODEL_TYPES
+
+        if (
+            metadata is None
+            or (metadata.config or {}).get("model_type") not in LOOP_MODEL_TYPES
+        ):
+            print(
+                "error: --loop requires a model with model_type qwen4_exp",
+                file=sys.stderr,
+            )
+            _serve_usage_exit()
+        if getattr(args, "mllm", False) or getattr(args, "force_spec_decode", False):
+            print(
+                "error: --loop requires text-only serving without speculative decoding",
+                file=sys.stderr,
+            )
+            _serve_usage_exit()
+        args.no_mllm = args.no_spec_decode = args.disable_prefix_cache = True
+        args.use_paged_cache = False
+        args.pflash = "off"
+
     try:
         args.dsv41_lanes = serve_lanes(
             getattr(args, "dsv41_lanes", 1), getattr(args, "model", None)
@@ -7381,7 +7425,9 @@ def serve_command(args):
     from rapid_mlx.local_models import flush_serve_startup_notes
 
     flush_serve_startup_notes(args)
-    disk_caches.configure(getattr(args, "disable_disk_caches", False))
+    disk_caches.configure(
+        getattr(args, "disable_disk_caches", False) or loop_passes > 1
+    )
     from .server import _resolve_api_key
     from .server_exposure import normalize_bind_host, validate_server_exposure
 
@@ -9276,6 +9322,7 @@ def serve_command(args):
             enable_disk_stream=getattr(args, "disk_stream", False),
             disk_stream_cache_gb=getattr(args, "disk_stream_cache_gb", 1.0),
             adapter_path=getattr(args, "adapter", None),
+            **({"loop": (loop_passes, loop_adapter)} if loop_passes > 1 else {}),
             effective_runtime_config=_effective_runtime_config,
         )
     except OptionalRuntimeMissing:

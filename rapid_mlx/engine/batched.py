@@ -1167,6 +1167,7 @@ class BatchedEngine(BaseEngine):
         gpu_memory_utilization: float | None = None,
         *,
         adapter_path: str | None = None,
+        loop: tuple[int, str | None] | None = None,
         force_text: bool = False,
         force_hybrid: bool = False,
         no_hybrid: bool = False,
@@ -1227,6 +1228,29 @@ class BatchedEngine(BaseEngine):
                 serving-lane decision. Kept on the live engine so model and
                 residency APIs report the decision that was actually loaded.
         """
+        self._loop = loop
+        if loop is not None:
+            from ..pflash import PFlashConfig
+            from ..scheduler import SchedulerConfig
+
+            sc = scheduler_config or SchedulerConfig()
+            if (
+                force_mllm
+                or force_spec_decode
+                or sc.spec_decode != "none"
+                or sc.enable_suffix_decoding
+            ):
+                raise ValueError(
+                    "--loop requires text-only serving without speculative decoding"
+                )
+            force_text = no_spec_decode = True
+            scheduler_config = replace(
+                sc,
+                enable_prefix_cache=False,
+                use_paged_cache=False,
+                pflash_config=PFlashConfig(),
+                kv_disk_checkpoint_interval=0,
+            )
         self._adapter = None
         self._adapter_cache_scope: ExitStack | None = None
         if adapter_path is not None:
@@ -2546,6 +2570,14 @@ class BatchedEngine(BaseEngine):
                 self._model,
                 spec_decode=getattr(self._scheduler_config, "spec_decode", "none"),
             ).result()
+
+        if loop := getattr(self, "_loop", None):
+            from ..models.qwen4_loop import load_loop_adapter
+
+            with startup_failure_boundary("weights_load"):
+                self._model_load_executor.submit(
+                    load_loop_adapter, self._model, *loop
+                ).result()
 
         # Capture persistence identity from the exact immutable snapshot
         # selected by the loader before this engine is published through

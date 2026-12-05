@@ -2626,6 +2626,7 @@ def load_model(
     prefill_step_size: int | None = None,
     *,
     adapter_path: str | None = None,
+    loop: tuple[int, str | None] | None = None,
     served_model_name: str | None = None,
     mtp: bool = False,
     max_tokens_is_explicit: bool | None = None,
@@ -3157,6 +3158,8 @@ def load_model(
     # already-resolved alias profile so the same call (alias-name or
     # full HF path) lands on the right lane without re-resolving.
     _profile_modality = _profile.modality if _profile is not None else "text"
+    if loop is not None and (_profile_modality != "text" or not _effective_force_text):
+        raise ValueError("--loop requires the qwen4_exp text lane")
     if adapter is not None:
         if _profile_modality != "text":
             raise ValueError(
@@ -3232,6 +3235,7 @@ def load_model(
         )
         _engine = BatchedEngine(
             **({"adapter_path": adapter.path} if adapter is not None else {}),
+            **({"loop": loop} if loop is not None else {}),
             model_name=_engine_model_path,
             profile_name=effective_model_alias,
             chat_template_id=(

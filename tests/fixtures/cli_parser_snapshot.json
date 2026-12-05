@@ -5448,6 +5448,36 @@
        "type": "builtins.str"
       },
       {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 1,
+       "dest": "loop",
+       "help": "Qwen4-Exp core passes (1 disables looping). Disables speculative decoding and prefix reuse when active.",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--loop"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "loop_adapter",
+       "help": "Loop adapter directory or HF repo[:subdir] (default: MLX pack for the selected pass count).",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--loop-adapter"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
        "class": "argparse._StoreTrueAction",
        "completer": null,
        "const": true,
@@ -7973,6 +8003,8 @@
        "description": null,
        "dests": [
         "help",
+        "loop",
+        "loop_adapter",
         "cua_only",
         "yes",
         "served_model_name",
