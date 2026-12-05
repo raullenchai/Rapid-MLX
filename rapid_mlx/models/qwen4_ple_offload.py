@@ -46,6 +46,13 @@ class MemmapPLEEmbedding(nn.Module):
         self.dims, self._mmaps, self._segments, self.offloaded_bytes = dims, {}, [], 0
         sig = None
         try:
+            expected = 0
+            for _prefix, start, end in ranges:
+                # Rows must tile [0, total) exactly: a gap would leave gather
+                # buffers uninitialized for in-bounds indices.
+                if start != expected or end <= start:
+                    raise ValueError("PLE segments must be contiguous from row 0")
+                expected = end
             for prefix, start, end in ranges:
                 views = []
                 for leaf in ("weight", "scales", "biases"):

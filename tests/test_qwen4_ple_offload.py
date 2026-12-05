@@ -350,3 +350,12 @@ def test_unquantized_gather_dtypes(tmp_path, monkeypatch, dtype):
     )
     assert table(mx.array([], dtype=mx.int32)).dtype == dtype
     close_memmap_ple(offload)
+
+
+@pytest.mark.parametrize(
+    "ranges",
+    [[("a", 0, 4), ("b", 5, 8)], [("a", 1, 4)], [("a", 0, 4), ("b", 2, 8)]],
+)
+def test_segments_must_tile_rows(ranges):
+    with pytest.raises(ValueError, match="contiguous"):
+        MemmapPLEEmbedding({}, ranges, 8)

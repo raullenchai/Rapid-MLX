@@ -79,7 +79,9 @@ def test_models_without_ssd_floor_unchanged(monkeypatch):
     assert preflight.ssd_offload_hint(profile, "qwen3.5-4b-4bit", 36 * GIB) is None
 
 
-def test_pressure_warning_uses_ssd_footprint(monkeypatch, capsys):
+@pytest.mark.parametrize("ssd", [False, True])
+def test_pressure_warning_uses_ssd_footprint(monkeypatch, capsys, ssd):
+    """28 GB free on a 36 GB Mac: the ~32 GB full footprint warns, 20 GB fits."""
     import types
 
     import huggingface_hub
@@ -95,9 +97,14 @@ def test_pressure_warning_uses_ssd_footprint(monkeypatch, capsys):
     monkeypatch.setattr(
         psutil,
         "virtual_memory",
-        lambda: types.SimpleNamespace(total=36 * GIB, available=30 * GIB),
+        lambda: types.SimpleNamespace(total=36 * GIB, available=28 * GIB),
     )
-    monkeypatch.setenv(preflight.SSD_OFFLOAD_ENV, "1")
+    import rapid_mlx.recommendations as recs
+
+    # Full-memory working set as published for the alias.
+    monkeypatch.setattr(recs, "recommendation_footprint_gb", lambda _alias: 32.0)
+    if ssd:
+        monkeypatch.setenv(preflight.SSD_OFFLOAD_ENV, "1")
     cli._check_memory_capacity("qwen4-35b")
     out = capsys.readouterr()
-    assert "likely too large" not in out.out + out.err
+    assert ("likely too large" in out.out + out.err) is (not ssd)
