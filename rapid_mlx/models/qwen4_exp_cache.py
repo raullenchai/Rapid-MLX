@@ -35,8 +35,22 @@ class Qwen4ExpStateCache(ArraysCache):
     atomic rollback contract when a single request leaves a batch.
     """
 
+    _rapid_native_batch_surface = True
     rollback_state: list[list[mx.array | None]] | None = None
     _rollback_slots: dict[int, list[mx.array]] | None = None
+
+    def extend(self, other):
+        a_batch = self.batch_size
+        b_batch = other.batch_size
+        super().extend(other)
+        self.rollback_state = None
+        self._rollback_slots = None
+        if (
+            all(item is None for item in self.cache)
+            and self.left_padding is None
+            and self.lengths is None
+        ):
+            self.left_padding = mx.zeros(a_batch + b_batch, dtype=mx.int32)
 
     def extract(self, idx):
         cache = type(self)(len(self.cache))
@@ -171,6 +185,7 @@ class Qwen4ExpStateCache(ArraysCache):
 class QSAIndexCache(ArraysCache):
     """Raw circular index keys plus persistent compressed-key state."""
 
+    _rapid_native_batch_surface = True
     step = 256
     rollback_state: list[tuple[list[int], list[int], list[int], mx.array]] | None = None
 
@@ -593,6 +608,7 @@ class QSAIndexCache(ArraysCache):
         self._compressed_counts = merged._compressed_counts
         self._pending_left_padding = merged._pending_left_padding
         self._valid_until = self._right_padding = None
+        self.rollback_state = None
 
     def extract(self, idx):
         cache = QSAIndexCache(self.compress_ratio)
@@ -666,6 +682,8 @@ class Qwen4MTPIndexCache(QSAIndexCache):
     the ordinary index path except for their bounded final two positions.
     """
 
+    # Draft rollback requires B=1; batched extract/extend/rollback is unsupported.
+    _rapid_native_batch_surface = False
     max_drafts = 2
 
     def _boundary(self, raw_keys):
