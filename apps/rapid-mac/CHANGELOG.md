@@ -19,6 +19,26 @@ can actually understand.
 
 
 
+
+## [1.1.5] — 2026-12-05
+
+The bundled engine is 1.1.5, bringing faster Qwen4-35B-A3B generation, `--ssd-offload` for 32 GB and 36 GB Macs, and fixes for Qwen4 stability, checkpoint loading and image-attachment guidance when speculative decoding is on. The Desktop app itself has no UI changes in this release.
+
+### Performance
+
+- **Qwen4-35B-A3B**: single-request generation is faster across decode and prefill (measured through the server with a 4-bit text checkpoint, greedy decoding and 256 generated tokens). Compared with a pre-release build, on an M5 Max (32-core GPU, 36 GB, `--ssd-offload`) decode rose from 101 to 127 tok/s at a 512-token prompt and from 95 to 115 tok/s at a 4k prompt, while 4k prefill rose from 2,896 to 3,412 tok/s (time to first token 1.50 s to 1.28 s). On an M4 Pro (48 GB) decode rose from 72 to 85 tok/s at a 512-token prompt and from 58 to 78 tok/s at a 4k prompt ([#6031](https://github.com/raullenchai/Rapid-MLX/pull/6031), [#6038](https://github.com/raullenchai/Rapid-MLX/pull/6038), [#6039](https://github.com/raullenchai/Rapid-MLX/pull/6039), [#6042](https://github.com/raullenchai/Rapid-MLX/pull/6042), [#6047](https://github.com/raullenchai/Rapid-MLX/pull/6047), [#6048](https://github.com/raullenchai/Rapid-MLX/pull/6048), [#6049](https://github.com/raullenchai/Rapid-MLX/pull/6049)).
+
+### Features
+
+- **Qwen4-35B-A3B on 32 GB and 36 GB Macs**: the bundled engine adds `--ssd-offload`, which streams per-layer embedding tables from SSD so active memory drops from about 32 GB to about 20 GB. SSD mode is off by default and not exposed in the Desktop UI yet; start it from the command line with `rapid-mlx serve qwen4-35b --ssd-offload` ([#6035](https://github.com/raullenchai/Rapid-MLX/pull/6035)).
+
+### Bug fixes
+
+- **Image attachments with speculative decoding**: when speculative decoding is enabled on a vision model, attaching a photo now explains that speculative decoding keeps the model on the text lane and how to turn it off, instead of showing a generic message that vision is unavailable ([#6045](https://github.com/raullenchai/Rapid-MLX/pull/6045)).
+- **Long Qwen4 generations**: long Qwen4-35B-A3B decodes no longer crash with `[metal::malloc] Resource limit (499000) exceeded` and abort active requests with HTTP 503 ([#6041](https://github.com/raullenchai/Rapid-MLX/pull/6041)).
+- **Qwen4 checkpoints**: zero-centered Qwen4-35B-A3B conversions, including 8-bit community checkpoints, now load instead of failing with a norm-convention error ([#6037](https://github.com/raullenchai/Rapid-MLX/pull/6037)).
+
+
 ## [1.1.4] — 2026-12-04
 
 The bundled engine is 1.1.4 and adds Qwen4-35B-A3B with native MTP on by default for `qwen4-35b`. In the app, temporary chats keep one-off conversations out of history, and the Artifacts library brings chat artifacts, generated images and speech together.
@@ -4765,7 +4785,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...HEAD
+[1.1.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...rapid-mac-v1.1.5
 [1.1.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.3...rapid-mac-v1.1.4
 [1.1.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.2...rapid-mac-v1.1.3
 [1.1.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.1...rapid-mac-v1.1.2
