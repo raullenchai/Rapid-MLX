@@ -8,6 +8,8 @@ import logging
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.requires_mlx
+
 mx = pytest.importorskip("mlx.core")
 from mlx.utils import tree_flatten
 from mlx_lm.utils import load_model
@@ -363,14 +365,13 @@ def test_segments_must_tile_rows(ranges):
 
 def test_overlay_resolves_hub_repo_id(monkeypatch, tmp_path):
     """A repo id (lazy load path) maps to its cached snapshot, not a no-op."""
-    import huggingface_hub
-
+    from rapid_mlx import model_downloads
     from rapid_mlx.utils import tokenizer
 
     monkeypatch.setenv("RAPID_MLX_QWEN4_PLE_OFFLOAD", "1")
     monkeypatch.delenv("RAPID_MLX_QWEN4_PLE_NVME", raising=False)
     monkeypatch.setattr(
-        huggingface_hub, "snapshot_download", lambda *_a, **_k: str(tmp_path)
+        model_downloads, "snapshot_download", lambda *_a, **_k: str(tmp_path)
     )
     overlay, _ = tokenizer._ple_offload_overlay(
         "org/qwen4-repo", {"model_type": "qwen4_moe"}

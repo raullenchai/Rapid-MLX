@@ -2643,9 +2643,9 @@ def _ple_offload_overlay(model_path, config=None):
     if not Path(model_path).expanduser().is_dir():
         # Hub repo id (lazy load path): use the already-downloaded snapshot.
         try:
-            from huggingface_hub import snapshot_download as _hf_snapshot
+            from rapid_mlx.model_downloads import snapshot_download
 
-            model_path = _hf_snapshot(str(model_path), local_files_only=True)
+            model_path = snapshot_download(str(model_path), local_files_only=True)
         except Exception:
             return {}, 0
     model_path = Path(model_path).expanduser()
