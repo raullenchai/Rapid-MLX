@@ -189,8 +189,10 @@ def test_dynamic_env_master_gates(policy, monkeypatch, raw):
     monkeypatch.setenv("RAPID_MLX_QWEN35_FUSED_GDN_DECODE", raw)
     modules = Mock(return_value=[])
     decode.install_qwen35_fused_gdn_decode(SimpleNamespace(named_modules=modules))
-    assert modules.call_count == (
-        0 if raw.strip().lower() in {"0", "false", "off"} else 1
+    # The Qwen4 GDN installer may walk the modules again once its model
+    # module is imported; the gate only decides whether any walk happens.
+    assert (modules.call_count > 0) == (
+        raw.strip().lower() not in {"0", "false", "off"}
     )
 
 

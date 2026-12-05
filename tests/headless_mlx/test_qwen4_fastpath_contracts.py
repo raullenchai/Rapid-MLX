@@ -40,7 +40,7 @@ def test_gdn_native_installer_packs_only_exact_qwen4_instances(monkeypatch, qwen
     parts = [SimpleNamespace() for _ in range(4)]
     monkeypatch.setattr(fusion, "_can_fuse", lambda g: not hasattr(g, "in_proj_fused"))
     monkeypatch.setattr(
-        fusion, "_probe_projection_parity", lambda g: frozenset({"bf16"})
+        fusion, "_probe_projection_parity", lambda g, **_: frozenset({"bf16"})
     )
     monkeypatch.setattr(fusion, "_proj_modules", lambda g: parts)
     clears = []
@@ -70,7 +70,7 @@ def test_gdn_native_probe_decline_preserves_model(monkeypatch, qwen4):
     fusion = load_host_module("rapid_mlx.gdn_in_proj_fusion")
     layer = qwen4.GatedDeltaNet()
     monkeypatch.setattr(fusion, "_can_fuse", lambda g: True)
-    monkeypatch.setattr(fusion, "_probe_projection_parity", lambda g: frozenset())
+    monkeypatch.setattr(fusion, "_probe_projection_parity", lambda g, **_: frozenset())
     monkeypatch.setattr(
         fusion, "_fuse_one", Mock(side_effect=AssertionError("mutation"))
     )
@@ -373,6 +373,7 @@ def test_native_verify_projection_uses_qualified_packing(monkeypatch, enabled):
     layer = SimpleNamespace(
         in_proj_fused=object(),
         training=False,
+        _try_installed_fused_decode=lambda *a, **k: None,
         _try_fused_decode=lambda *a, **k: "done",
         **{
             name: lambda x: 0
