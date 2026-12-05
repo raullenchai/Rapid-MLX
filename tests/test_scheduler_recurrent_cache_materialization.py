@@ -826,3 +826,38 @@ def test_materialize_with_empty_cache_resets_counter(monkeypatch):
         scheduler._recurrent_output_chain_batch
         is scheduler.batch_generator._generation_batch
     )
+
+
+def test_barrier_realizes_arrays_cache_padding_metadata(monkeypatch):
+    """GDN ``left_padding``/``lengths`` must ride the recurrent barrier.
+
+    ``ArraysCache.advance()`` rewrites both lazily every forward while
+    ``state`` omits them; on Qwen4 only the first GDN layer's copy feeds the
+    mask, so the rest grew one Metal buffer per layer per step until the
+    499000-buffer limit (ml-explore/mlx-lm#1845).
+    """
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache
+
+    first, second = ArraysCache(2), ArraysCache(2)
+    for layer in (first, second):
+        layer.cache = [mx.zeros((1, 2)), mx.zeros((1, 2))]
+        layer.left_padding = mx.array([3])
+        layer.lengths = mx.array([7])
+    scheduler = _scheduler_with([first, second])
+    evaluated = []
+    real_eval = mx.eval
+
+    def evaluate(values):
+        evaluated.append(values)
+        real_eval(values)
+
+    monkeypatch.setattr(scheduler_module.mx, "eval", evaluate)
+    for layer in (first, second):
+        layer.advance(1)
+    assert scheduler._materialize_active_recurrent_cache() == 2
+    flat = [v for v in evaluated[0] if isinstance(v, mx.array)]
+    for layer in (first, second):
+        assert any(v is layer.left_padding for v in flat)
+        assert any(v is layer.lengths for v in flat)
+    assert second.left_padding.item() == 2 and second.lengths.item() == 6
