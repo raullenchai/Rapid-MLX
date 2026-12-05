@@ -107,6 +107,9 @@ def _write_adapter(path, meta, weights):
 @pytest.mark.parametrize("passes", [2, 3])
 def test_loop_prefill_and_decode_match_full_forward(tmp_path, passes):
     model = _model()
+    # Inference mode on the text model only: exercises the eager per-layer
+    # dispatch without switching the tiny layers onto fused Metal kernels.
+    model.model._training = False
     _write_adapter(tmp_path, *_adapter(passes))
     load_loop_adapter(model, passes, str(tmp_path))
     tokens = mx.array([[1, 2, 3, 4]])
@@ -153,6 +156,8 @@ def test_loop_off_matches_stock_forward():
         ({"format": "other"}, None, "format"),
         ({"num_passes": 3}, None, "num_passes"),
         ({"loop_cd_omega": 0.1}, None, "loop_cd_omega"),
+        ({"mixer_source": "anchor"}, None, "core_exit and rms_match"),
+        ({"delta_rms_match": 1}, None, "must be a boolean"),
         ({}, "pass.1.mixer.2.gamma_tanh", "missing tensor"),
     ],
 )
@@ -211,3 +216,56 @@ def test_loader_accepts_qwen4_moe_model_type(tmp_path):
     model.model_type = "qwen4_moe"
     load_loop_adapter(model, 2, str(tmp_path))
     assert model.model.loop is not None
+
+
+@pytest.mark.parametrize(
+    "key, shape, error",
+    [
+        ("pass.1.mixer.2.gamma_tanh", (2, 8), "pass.1.mixer.2.gamma_tanh"),
+        ("workspace_entry.entry_a_t", (63, 3), "invalid workspace_entry.entry_a_t"),
+    ],
+)
+def test_loader_rejects_bad_tensor_shapes(tmp_path, key, shape, error):
+    meta, weights = _adapter(2)
+    weights[key] = np.zeros(shape, np.float32)
+    _write_adapter(tmp_path, meta, weights)
+    with pytest.raises(ValueError, match=error):
+        load_loop_adapter(_model(), 2, str(tmp_path))
+
+
+def test_loader_rejects_non_qwen4_model(tmp_path):
+    _write_adapter(tmp_path, *_adapter(2))
+    model = _model()
+    model.model_type = "llama"
+    with pytest.raises(ValueError, match="qwen4_exp"):
+        load_loop_adapter(model, 2, str(tmp_path))
+
+
+def test_loader_downloads_default_hub_pack(tmp_path, monkeypatch):
+    pack = tmp_path / "mlx" / "default_t2"
+    pack.mkdir(parents=True)
+    _write_adapter(pack, *_adapter(2))
+    calls = []
+
+    def fake_download(repo, allow_patterns):
+        calls.append((repo, allow_patterns))
+        return str(tmp_path)
+
+    monkeypatch.setattr("rapid_mlx.model_downloads.snapshot_download", fake_download)
+    model = _model()
+    load_loop_adapter(model, 2)
+    assert calls == [("sliderforthewin/Looped-Qwen4-35B-A3B", ["mlx/default_t2/*"])]
+    assert model.model.loop is not None
+    with pytest.raises(ValueError, match="relative Hub subdirectory"):
+        load_loop_adapter(_model(), 2, "org/repo:../x")
+
+
+def test_loop_forward_rejects_rollback_and_foreign_cache(tmp_path):
+    model = _model()
+    _write_adapter(tmp_path, *_adapter(2))
+    load_loop_adapter(model, 2, str(tmp_path))
+    tokens = mx.array([[1, 2]])
+    with pytest.raises(ValueError, match="make_cache"):
+        model(tokens, cache=model.make_cache()[:4])
+    with pytest.raises(ValueError, match="speculative rollback"):
+        model.model(tokens, cache=model.make_cache(), record_rollback=True)
