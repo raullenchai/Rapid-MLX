@@ -577,3 +577,18 @@ def test_folded_aliases_and_plan_invalidation(monkeypatch):
         object.__delattr__(block, "_rapid_affine4_folded_plan")
         assert_bits(actual, fused.forward_folded(block, x))
     assert not fused._folded_bank_views_enabled()
+
+
+def test_bank_bindings_fall_back_to_full_bank_without_buffer_address(monkeypatch):
+    block = make_block(monkeypatch, quant_gate=False)
+    pack(block)
+    gu = block.switch_mlp.gate_up_proj
+
+    def no_buffer(*args, **kwargs):
+        raise BufferError("no host address")
+
+    monkeypatch.setattr(fused.np, "frombuffer", no_buffer)
+    views = fused._bank_bindings(gu)
+    assert [v.shape for v in views] == [
+        a.shape for a in (gu.weight, gu.scales, gu.biases)
+    ]
