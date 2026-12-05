@@ -414,7 +414,7 @@ def _structurally_eligible(layer: Any, *, allow_dense: bool = False) -> bool:
 
 
 # fmt: off
-_QWEN4_THREADGROUP_Y_CANDIDATES = (8, 16, 4, 32)
+_QWEN4_THREADGROUP_Y_CANDIDATES = (16, 32, 8, 4)
 _QWEN4_PROBES: dict[tuple[int, int, int, int, int], tuple[int, bool] | None] = {}
 _QWEN4_LOCK = Lock()
 
@@ -464,12 +464,21 @@ def _probe_qwen4_candidate(hk, hv, dk, dv, conv_kernel, threadgroup_y, conv_prec
         qkv, z, beta, alpha = [(mx.random.normal((1, 1, n), key=mx.random.key(4100 + step * 4 + i)) * 0.3).astype(mx.bfloat16)
                               for i, n in enumerate((layer.conv_dim, hv * dv, hv, hv))]
         qkv[0, 0, 2 * hk * dk] = z[0, 0, 0] = -6.84375
+        if step == 0:
+            packed = fused_gdn_decode(mx.concatenate([qkv, z, beta, alpha], axis=-1),
+                None, None, None, fc, layer.conv1d.weight, layer.A_log, layer.dt_bias,
+                fs, layer.norm.weight, layer.norm.eps, threadgroup_y=threadgroup_y,
+                num_key_heads=hk, num_value_heads=hv, key_head_dim=dk,
+                value_head_dim=dv, conv_kernel=conv_kernel, conv_precise=conv_precise)
         out, conv, state = _qwen4_stock_step(layer, qkv, z, beta, alpha, conv, state)
         fo, fc, fs = fused_gdn_decode(qkv, z, beta, alpha, fc, layer.conv1d.weight,
             layer.A_log, layer.dt_bias, fs, layer.norm.weight, layer.norm.eps,
             threadgroup_y=threadgroup_y, num_key_heads=hk, num_value_heads=hv,
             key_head_dim=dk, value_head_dim=dv, conv_kernel=conv_kernel,
             qwen35_semantics=False, conv_precise=conv_precise)
+        if step == 0 and not all(_bytes_equal(a.view(t), b.view(t)) for a, b, t in
+                zip(packed, (fo, fc, fs), (mx.uint16, mx.uint16, mx.uint32))):
+            return False
         mx.eval(out, fo, conv, fc, state, fs)
         if not all(_bytes_equal(a.view(t), b.view(t)) for a, b, t in
                    ((out, fo, mx.uint16), (conv, fc, mx.uint16), (state, fs, mx.uint32))):

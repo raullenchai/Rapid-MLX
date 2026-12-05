@@ -59,6 +59,9 @@ from ..kernels.qsa_stage1 import (  # noqa: E402
     qsa_stage1_supported,
 )
 from ..kernels.qwen4_fused_gdn_decode import (  # noqa: E402
+    _eps_array,
+    _kernel,
+    _launch_spec,
     admit_qwen4_fused_gdn_decode,
     fused_gdn_decode,
     fused_gdn_runtime_supported,
@@ -68,6 +71,8 @@ from ..kernels.qwen4_fused_gdn_decode import (  # noqa: E402
 from ..kernels.qwen4_fused_hc import fused_hc_forward  # noqa: E402
 from ..kernels.qwen4_fused_qsa_decode import fused_qsa_decode_forward  # noqa: E402
 from .qwen4_exp_cache import QSAIndexCache, Qwen4ExpStateCache  # noqa: E402
+
+_FUSED_GDN_DECODE = fused_gdn_decode
 
 _FUSED_GDN_MODES = ("stock", "fused")
 _FUSED_GDN_DEFAULT = env_truthy("RAPID_MLX_QWEN4_FUSED_GDN_DECODE")
@@ -900,6 +905,7 @@ class GatedDeltaNet(nn.Module):
         self.sharding_group = None
         self.fused_gdn_decode_mode = "fused" if _FUSED_GDN_DEFAULT else "stock"
         self._rapid_qwen4_decode_plan = None
+        self._rapid_qwen4_decode_fast = None
         self.fused_gdn_decode_calls = 0
         self.fused_gdn_decode_fallbacks = 0
         self.fused_gdn_decode_last_fallback: str | None = None
@@ -1008,24 +1014,54 @@ class GatedDeltaNet(nn.Module):
     def _try_installed_fused_decode(self, inputs, mask, cache, *, record_rollback) -> mx.array | None:
         plan = self._rapid_qwen4_decode_plan
         if (plan is None or self.fused_gdn_decode_mode != "fused"
-                or inputs.shape != (1, 1, self.hidden_size) or inputs.dtype != mx.bfloat16
                 or mask is not None or record_rollback or self.training
-                or self.sharding_group is not None or cache is None
-                or cache[0] is None or cache[1] is None
+                or self.sharding_group is not None or cache is None):
+            return None
+        c0, c1 = cache[0], cache[1]
+        if (c0 is None or c1 is None
                 or getattr(cache, "lengths", None) is not None
-                or getattr(cache, "left_padding", None) is not None
-                or cache[0].shape != (1, self.conv_kernel_size - 1, self.conv_dim)
-                or cache[0].dtype != mx.bfloat16
-                or cache[1].shape != (1, self.num_v_heads, self.head_v_dim, self.head_k_dim)
-                or cache[1].dtype != mx.float32
-                or any(a.dtype != mx.bfloat16 for a in (self.conv1d.weight, self.dt_bias, self.norm.weight))
+                or getattr(cache, "left_padding", None) is not None):
+            return None
+        fast = self._rapid_qwen4_decode_fast
+        if fast is not None and fast[0] is plan and fused_gdn_decode is _FUSED_GDN_DECODE:
+            (_, iq, oq, in_m, out_m, cw, alog, dtb, nw, eps,
+             k, tpl, grid, tg, oshapes, odtypes, in_sh, c0_sh, c1_sh, eps_v) = fast
+            if (inputs.shape == in_sh and inputs.dtype == mx.bfloat16
+                    and c0.shape == c0_sh and c0.dtype == mx.bfloat16
+                    and c1.shape == c1_sh and c1.dtype == mx.float32
+                    and self.conv1d.weight is cw and self.A_log is alog
+                    and self.dt_bias is dtb and self.norm.weight is nw
+                    and self.norm.eps == eps_v
+                    and getattr(self, "in_proj_fused", None) is in_m
+                    and self.out_proj is out_m and iq.matches(in_m) and oq.matches(out_m)
+                    and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION")):
+                try:
+                    output, conv, state = k(
+                        inputs=[iq(inputs), c0, cw, alog, dtb, c1, nw, eps],
+                        template=tpl, grid=grid, threadgroup=tg,
+                        output_shapes=oshapes, output_dtypes=odtypes)
+                except Exception:
+                    return None
+                cache[0], cache[1] = conv, state
+                cache.advance(1)
+                self.fused_gdn_decode_calls += 1
+                record_fastpath("gdn_projection", True)
+                record_fastpath("gdn_recurrence", True, "installed")
+                return oq(output)
+        if (inputs.shape != (1, 1, self.hidden_size) or inputs.dtype != mx.bfloat16
+                or c0.shape != (1, self.conv_kernel_size - 1, self.conv_dim)
+                or c0.dtype != mx.bfloat16
+                or c1.shape != (1, self.num_v_heads, self.head_v_dim, self.head_k_dim)
+                or c1.dtype != mx.float32
+                or self.conv1d.weight.dtype != mx.bfloat16
+                or self.dt_bias.dtype != mx.bfloat16 or self.norm.weight.dtype != mx.bfloat16
                 or self.A_log.dtype not in (mx.bfloat16, mx.float32)):
             return None
         ty, precise, in_qmv, out_qmv = plan
         try:
             if hasattr(self, "in_proj_fused") and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION"):
                 if in_qmv is not None and in_qmv.matches(self.in_proj_fused):
-                    mixed, z, beta, alpha = mx.split(in_qmv(inputs), self._rapid_gdn_bounds[:-1], axis=-1)
+                    mixed, z, beta, alpha = in_qmv(inputs), None, None, None
                     record_fastpath("gdn_projection", True)
                 else:
                     from ..gdn_in_proj_fusion import _fused_projections
@@ -1034,8 +1070,8 @@ class GatedDeltaNet(nn.Module):
             else:
                 mixed, z, beta, alpha = [p(inputs) for p in (self.in_proj_qkv, self.in_proj_z, self.in_proj_b, self.in_proj_a)]
             output, conv, state = fused_gdn_decode(
-                mixed, z, beta, alpha, cache[0], self.conv1d.weight, self.A_log,
-                self.dt_bias, cache[1], self.norm.weight, self.norm.eps,
+                mixed, z, beta, alpha, c0, self.conv1d.weight, self.A_log,
+                self.dt_bias, c1, self.norm.weight, self.norm.eps,
                 threadgroup_y=ty, num_key_heads=self.num_k_heads,
                 num_value_heads=self.num_v_heads, key_head_dim=self.head_k_dim,
                 value_head_dim=self.head_v_dim, conv_kernel=self.conv_kernel_size,
@@ -1046,6 +1082,17 @@ class GatedDeltaNet(nn.Module):
         cache.advance(1)
         self.fused_gdn_decode_calls += 1
         record_fastpath("gdn_recurrence", True, "installed")
+        if (z is None and in_qmv is not None and out_qmv is not None
+                and out_qmv.matches(self.out_proj) and fused_gdn_decode is _FUSED_GDN_DECODE):
+            spec = _launch_spec(mx.bfloat16, self.num_k_heads, self.num_v_heads,
+                self.head_k_dim, self.head_v_dim, self.conv_kernel_size, ty, False,
+                precise, True, _kernel)
+            self._rapid_qwen4_decode_fast = (
+                plan, in_qmv, out_qmv, self.in_proj_fused, self.out_proj,
+                self.conv1d.weight, self.A_log, self.dt_bias, self.norm.weight,
+                _eps_array(float(self.norm.eps)), *spec,
+                (1, 1, self.hidden_size), (1, self.conv_kernel_size - 1, self.conv_dim),
+                (1, self.num_v_heads, self.head_v_dim, self.head_k_dim), self.norm.eps)
         return out_qmv(output) if out_qmv is not None and out_qmv.matches(self.out_proj) else self.out_proj(output)
 
     # fmt: on
@@ -2830,7 +2877,7 @@ class Qwen4ExpTextModel(nn.Module):
             not self.training and callable(fused_enabled) and bool(fused_enabled())
         )
         write: tuple[mx.array, mx.array] | None = None
-        for layer, layer_cache in zip(self.layers, cache):
+        for index, (layer, layer_cache) in enumerate(zip(self.layers, cache)):
             hidden_states = layer(
                 hidden_states,
                 write=write,
@@ -2849,7 +2896,7 @@ class Qwen4ExpTextModel(nn.Module):
             if defer_write:
                 hidden_states, pending_output, pending_injection = hidden_states
                 write = (pending_output, pending_injection)
-            if eager_dispatch:
+            if eager_dispatch and (index < 2 or index % 10 == 0):
                 mx.async_eval(
                     (hidden_states, *write) if write is not None else hidden_states
                 )

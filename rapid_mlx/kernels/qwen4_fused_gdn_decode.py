@@ -192,15 +192,15 @@ inline U mlx_softplus_fast(U x) {
 """
 
 
-_SOURCE = r"""
+def _source(*, packed: bool):
+    source = r"""
   const uint hv = threadgroup_position_in_grid.z;
   const uint hk = hv / RATIO;
   const uint lane = thread_position_in_threadgroup.x;
   const uint ty = thread_position_in_threadgroup.y;
-  const uint tid = thread_index_in_threadgroup;
+  const uint sg = simdgroup_index_in_threadgroup;
 
-  constexpr int NT = 32 * TY;
-  constexpr int NDK = DK / 32;
+  constexpr uint STRIDE4 = DK / 4;
   constexpr int NDV = DV / TY;
   constexpr uint KD = (uint)(HK * DK);
   constexpr uint VD = (uint)(HV * DV);
@@ -208,24 +208,22 @@ _SOURCE = r"""
 
   threadgroup float sq[DK];
   threadgroup float sk[DK];
-  threadgroup T sq_squared[DK];
-  threadgroup T sk_squared[DK];
   threadgroup float sv[DV];
   threadgroup float sy[DV];
   threadgroup float shr[4];
 
-  device const float* si = recurrent_state + (size_t)hv * DV * DK;
-  device float* so = recurrent_state_out + (size_t)hv * DV * DK;
-  float st[NDV][NDK];
+  device const float4* si4 = reinterpret_cast<device const float4*>(recurrent_state + (size_t)hv * DV * DK) + lane;
+  device float4* so4 = reinterpret_cast<device float4*>(recurrent_state_out + (size_t)hv * DV * DK) + lane;
+  float4 st4[NDV];
   for (int j = 0; j < NDV; ++j) {
     uint dv = ty + (uint)TY * (uint)j;
-    for (int i = 0; i < NDK; ++i)
-      st[j][i] = si[(size_t)dv * DK + NDK * lane + i];
+    st4[j] = si4[(size_t)dv * STRIDE4];
   }
 
-  for (uint idx = tid; idx < (uint)(2 * DK + DV); idx += NT) {
-    uint part = idx / (uint)DK;
-    uint d = idx - part * (uint)DK;
+  uint part = sg;
+  T act[4];
+  for (int i = 0; sg < 3u && i < 4; ++i) {
+    uint d = 4u * lane + i;
     uint c = part == 0u ? hk * DK + d
            : (part == 1u ? KD + hk * DK + d : 2u * KD + hv * DV + d);
     device const T* wc = conv_weight + (size_t)c * K;
@@ -238,9 +236,8 @@ _SOURCE = r"""
     // Qwen4 retains its original fast law and separate admission gate.
     T sig = CONV_PRECISE ? mlx_sigmoid_precise(xb) : mlx_sigmoid_fast(xb);
     T sl = xb * sig;
-    if (part == 0u) sq[d] = float(sl);
-    else if (part == 1u) sk[d] = float(sl);
-    else sv[d] = float(sl);
+    act[i] = sl;
+    if (part == 2u) sv[d] = float(sl);
     if (part == 2u || (hv % RATIO) == 0u) {
       for (uint tap = 0; tap + 2 < (uint)K; ++tap)
         conv_state_out[(size_t)tap * CD + c] =
@@ -249,7 +246,40 @@ _SOURCE = r"""
     }
   }
 
-  if (tid == 0u) {
+  if (part < 2u) {
+    bool is_q = part == 0u;
+    float sumsq = 0.0f;
+    T sq_sum = static_cast<T>(0);
+    for (int i = 0; i < 4; ++i) {
+      if constexpr (Q35) sumsq += float(act[i]) * float(act[i]);
+      else {
+        T sqv = static_cast<T>(act[i] * act[i]);
+        sq_sum = static_cast<T>(sqv + sq_sum);
+      }
+    }
+    float inv;
+    T scale;
+    if constexpr (Q35) {
+      sumsq = simd_sum(sumsq);
+      inv = metal::precise::rsqrt(sumsq / float(DK) + 1.0e-6f);
+      scale = is_q ? static_cast<T>(1.0f / float(DK))
+                   : static_cast<T>(metal::precise::rsqrt(float(DK)));
+    } else {
+      T pq = static_cast<T>(simd_sum(float(sq_sum)));
+      T denom = pq + static_cast<T>(1.0e-6f);
+      inv = float(static_cast<T>(metal::precise::rsqrt(denom)));
+      scale = static_cast<T>(0.08838834764831845f);
+    }
+    for (int i = 0; i < 4; ++i) {
+      T normed = Q35 ? static_cast<T>(float(act[i]) * inv)
+                    : static_cast<T>(act[i] * static_cast<T>(inv));
+      float value = float((Q35 || is_q) ? static_cast<T>(normed * scale) : normed);
+      if (is_q) sq[4u * lane + i] = value;
+      else sk[4u * lane + i] = value;
+    }
+  }
+
+  if (sg == 3u && lane == 0u) {
     T av = alpha[hv] + dt_bias[hv];
     T sp = mlx_softplus_fast(av);
     shr[2] = metal::precise::exp(
@@ -259,145 +289,106 @@ _SOURCE = r"""
     shr[3] = float(mlx_sigmoid_precise(beta[hv]));
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-
-  if constexpr (Q35) {
-    // Qwen3.5-family uses mx.fast.rms_norm: float32 mean-of-squares and
-    // reciprocal sqrt, cast back to T, then separate q/k scaling in T.
-    if (simdgroup_index_in_threadgroup == 0u) {
-      float pq = 0.0f, pk = 0.0f;
-      uint base = 4u * lane;
-      for (int i = 0; i < 4; ++i) {
-        pq += sq[base + i] * sq[base + i];
-        pk += sk[base + i] * sk[base + i];
-      }
-      pq = simd_sum(pq);
-      pk = simd_sum(pk);
-      if (lane == 0u) {
-        shr[0] = metal::precise::rsqrt(pq / float(DK) + 1.0e-6f);
-        shr[1] = metal::precise::rsqrt(pk / float(DK) + 1.0e-6f);
-      }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    T qscale = static_cast<T>(1.0f / float(DK));
-    T kscale = static_cast<T>(metal::precise::rsqrt(float(DK)));
-    for (uint d = tid; d < (uint)DK; d += NT) {
-      T q_normalized = static_cast<T>(sq[d] * shr[0]);
-      T k_normalized = static_cast<T>(sk[d] * shr[1]);
-      sq[d] = float(static_cast<T>(q_normalized * qscale));
-      sk[d] = float(static_cast<T>(k_normalized * kscale));
-    }
-  } else {
-    for (uint d = tid; d < (uint)DK; d += NT) {
-      T qv = static_cast<T>(sq[d]);
-      T kv = static_cast<T>(sk[d]);
-      sq_squared[d] = static_cast<T>(qv * qv);
-      sk_squared[d] = static_cast<T>(kv * kv);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (simdgroup_index_in_threadgroup == 0u) {
-      T pq = static_cast<T>(0), pk = static_cast<T>(0);
-      uint base = 4u * lane;
-      for (int i = 0; i < 4; ++i) {
-        pq = static_cast<T>(sq_squared[base + i] + pq);
-        pk = static_cast<T>(sk_squared[base + i] + pk);
-      }
-      pq = static_cast<T>(simd_sum(float(pq)));
-      pk = static_cast<T>(simd_sum(float(pk)));
-      if (lane == 0u) {
-        T eps = static_cast<T>(1.0e-6f);
-        T qdenom = pq + eps;
-        T kdenom = pk + eps;
-        shr[0] = float(static_cast<T>(metal::precise::rsqrt(qdenom)));
-        shr[1] = float(static_cast<T>(metal::precise::rsqrt(kdenom)));
-      }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    T qscale = static_cast<T>(0.08838834764831845f);
-    for (uint d = tid; d < (uint)DK; d += NT) {
-      T q_normalized = static_cast<T>(static_cast<T>(sq[d]) * static_cast<T>(shr[0]));
-      T k_normalized = static_cast<T>(static_cast<T>(sk[d]) * static_cast<T>(shr[1]));
-      sq[d] = float(static_cast<T>(q_normalized * qscale));
-      sk[d] = float(k_normalized);
-    }
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float4 qv = reinterpret_cast<threadgroup float4*>(sq)[lane];
+  float4 kv_vec = reinterpret_cast<threadgroup float4*>(sk)[lane];
 
   for (int j = 0; j < NDV; ++j) {
     uint dv = ty + (uint)TY * (uint)j;
+    float4 s4 = st4[j] * shr[2];
     float kv = 0.0f;
-    for (int i = 0; i < NDK; ++i) {
-      uint s = NDK * lane + i;
-      st[j][i] = st[j][i] * shr[2];
-      kv += st[j][i] * sk[s];
-    }
+    kv += s4.x * kv_vec.x;
+    kv += s4.y * kv_vec.y;
+    kv += s4.z * kv_vec.z;
+    kv += s4.w * kv_vec.w;
     kv = simd_sum(kv);
     float delta = (sv[dv] - kv) * shr[3];
+    s4.x = s4.x + kv_vec.x * delta;
+    s4.y = s4.y + kv_vec.y * delta;
+    s4.z = s4.z + kv_vec.z * delta;
+    s4.w = s4.w + kv_vec.w * delta;
     float out = 0.0f;
-    for (int i = 0; i < NDK; ++i) {
-      uint s = NDK * lane + i;
-      st[j][i] = st[j][i] + sk[s] * delta;
-      out += st[j][i] * sq[s];
-    }
+    out += s4.x * qv.x;
+    out += s4.y * qv.y;
+    out += s4.z * qv.z;
+    out += s4.w * qv.w;
     out = simd_sum(out);
-    if (thread_index_in_simdgroup == 0u)
+    if (lane == 0u)
       sy[dv] = float(static_cast<T>(out));
-    for (int i = 0; i < NDK; ++i)
-      so[(size_t)dv * DK + NDK * lane + i] = st[j][i];
+    so4[(size_t)dv * STRIDE4] = s4;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
-  if (simdgroup_index_in_threadgroup == 0u) {
+  if (sg == 0u) {
     float po = 0.0f;
     uint base = 4u * lane;
-    for (int i = 0; i < 4; ++i) po += sy[base + i] * sy[base + i];
+    float xs[4];
+    for (int i = 0; i < 4; ++i) {
+      xs[i] = sy[base + i];
+      po += xs[i] * xs[i];
+    }
     po = simd_sum(po);
-    if (lane == 0u)
-      shr[0] = metal::precise::rsqrt(po / (float)DV + norm_eps);
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint d = tid; d < (uint)DV; d += NT) {
-    T normalized = static_cast<T>(sy[d] * shr[0]);
-    normalized = norm_weight[d] * normalized;
-    // Exhaustive bf16 sweep: the precise float32 sigmoid matches mx.sigmoid
-    // on every finite bf16-valued gate; the fast form differs on ~1%.
-    if constexpr (Q35) {
-      // Match _precise_swiglu's operation order: form the float32 SiLU
-      // gate first, then multiply it by the normalized value.
-      float zg = float(z[hv * DV + d]);
-      float gate = zg * mlx_sigmoid_precise<float>(zg);
-      float x = gate * float(normalized);
-      output[hv * DV + d] = static_cast<T>(x);
-    } else {
-      float x = float(normalized) * mlx_sigmoid_precise<float>(float(z[hv * DV + d]));
-      output[hv * DV + d] = static_cast<T>(x);
+    float inv = metal::precise::rsqrt(po / (float)DV + norm_eps);
+    for (int i = 0; i < 4; ++i) {
+      uint d = base + i;
+      T normalized = static_cast<T>(xs[i] * inv);
+      normalized = norm_weight[d] * normalized;
+      // Exhaustive bf16 sweep: the precise float32 sigmoid matches mx.sigmoid
+      // on every finite bf16-valued gate; the fast form differs on ~1%.
+      if constexpr (Q35) {
+        // Match _precise_swiglu's operation order: form the float32 SiLU
+        // gate first, then multiply it by the normalized value.
+        float zg = float(z[hv * DV + d]);
+        float gate = zg * mlx_sigmoid_precise<float>(zg);
+        float x = gate * float(normalized);
+        output[hv * DV + d] = static_cast<T>(x);
+      } else {
+        float x = float(normalized) * mlx_sigmoid_precise<float>(float(z[hv * DV + d]));
+        output[hv * DV + d] = static_cast<T>(x);
+      }
     }
   }
 """
+    if packed:
+        for old, new in (
+            ("qkv[c]", "proj[c]"),
+            ("z[hv * DV + d]", "proj[CD + hv * DV + d]"),
+            ("beta[hv]", "proj[CD + VD + hv]"),
+            ("alpha[hv]", "proj[CD + VD + HV + hv]"),
+        ):
+            source = source.replace(old, new)
+    return source
+
+
+_SOURCE = _source(packed=False)
 
 
 @cache
-def _kernel():
+def _kernel(packed: bool = False):
+    inputs = ["proj"] if packed else ["qkv", "z", "beta", "alpha"]
+    inputs += [
+        "conv_state",
+        "conv_weight",
+        "A_log",
+        "dt_bias",
+        "recurrent_state",
+        "norm_weight",
+        "norm_eps",
+    ]
     return mx.fast.metal_kernel(
-        name="rapid_qwen4_fused_gdn_decode",
-        input_names=[
-            "qkv",
-            "z",
-            "beta",
-            "alpha",
-            "conv_state",
-            "conv_weight",
-            "A_log",
-            "dt_bias",
-            "recurrent_state",
-            "norm_weight",
-            "norm_eps",
-        ],
+        name="rapid_qwen4_fused_gdn_decode_packed"
+        if packed
+        else "rapid_qwen4_fused_gdn_decode",
+        input_names=inputs,
         output_names=["output", "conv_state_out", "recurrent_state_out"],
         header=_HEADER,
-        source=_SOURCE,
+        source=_source(packed=packed),
         ensure_row_contiguous=True,
     )
+
+
+@cache
+def _eps_array(norm_eps: float) -> mx.array:
+    return mx.array(norm_eps, mx.float32)
 
 
 def fused_gdn_decode(
@@ -430,50 +421,72 @@ def fused_gdn_decode(
         )
     if num_value_heads % num_key_heads != 0:
         raise ValueError("num_value_heads must be divisible by num_key_heads")
-    key_dim = num_key_heads * key_head_dim
-    value_dim = num_value_heads * value_head_dim
-    conv_dim = 2 * key_dim + value_dim
-    outputs = _kernel()(
-        inputs=[
-            qkv,
-            z,
-            beta,
-            alpha,
+    if key_head_dim != 128 or value_head_dim != 128:
+        raise ValueError("fused GDN requires key_head_dim=value_head_dim=128")
+    packed = z is None
+    if packed and (beta is not None or alpha is not None):
+        raise ValueError("packed GDN requires z, beta and alpha to be None")
+    precise = (
+        (qwen35_semantics and _qwen35_conv_silu_precise())
+        if conv_precise is None
+        else bool(conv_precise)
+    )
+    kernel, template, grid, tg, shapes, dtypes = _launch_spec(
+        qkv.dtype,
+        num_key_heads,
+        num_value_heads,
+        key_head_dim,
+        value_head_dim,
+        conv_kernel,
+        threadgroup_y,
+        qwen35_semantics,
+        precise,
+        packed,
+        _kernel,
+    )
+    head_inputs = [qkv] if packed else [qkv, z, beta, alpha]
+    outputs = kernel(
+        inputs=head_inputs
+        + [
             conv_state,
             conv_weight,
             a_log,
             dt_bias,
             recurrent_state,
             norm_weight,
-            float(norm_eps),
+            _eps_array(float(norm_eps)),
         ],
-        template=[
-            ("T", qkv.dtype),
-            ("HK", num_key_heads),
-            ("HV", num_value_heads),
-            ("DK", key_head_dim),
-            ("DV", value_head_dim),
-            ("K", conv_kernel),
-            ("TY", threadgroup_y),
-            ("RATIO", num_value_heads // num_key_heads),
-            ("Q35", qwen35_semantics),
-            (
-                "CONV_PRECISE",
-                (qwen35_semantics and _qwen35_conv_silu_precise())
-                if conv_precise is None
-                else bool(conv_precise),
-            ),
-        ],
-        grid=(32, threadgroup_y, num_value_heads),
-        threadgroup=(32, threadgroup_y, 1),
-        output_shapes=[
-            (1, 1, value_dim),
-            (1, conv_kernel - 1, conv_dim),
-            (1, num_value_heads, value_head_dim, key_head_dim),
-        ],
-        output_dtypes=[qkv.dtype, qkv.dtype, mx.float32],
+        template=template,
+        grid=grid,
+        threadgroup=tg,
+        output_shapes=shapes,
+        output_dtypes=dtypes,
     )
     return tuple(outputs)
+
+
+@cache
+def _launch_spec(dtype, hk, hv, dk, dv, ck, ty, q35, precise, packed, factory):
+    cd, vd = 2 * hk * dk + hv * dv, hv * dv
+    return (
+        factory(packed),
+        [
+            ("T", dtype),
+            ("HK", hk),
+            ("HV", hv),
+            ("DK", dk),
+            ("DV", dv),
+            ("K", ck),
+            ("TY", ty),
+            ("RATIO", hv // hk),
+            ("Q35", q35),
+            ("CONV_PRECISE", precise),
+        ],
+        (32, ty, hv),
+        (32, ty, 1),
+        [(1, 1, vd), (1, ck - 1, cd), (1, hv, dv, dk)],
+        [dtype, dtype, mx.float32],
+    )
 
 
 def qwen4_fused_gdn_decode(
