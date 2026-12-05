@@ -66,6 +66,7 @@ from ..kernels.qwen4_fused_gdn_decode import (  # noqa: E402
     qwen4_fused_gdn_decode,
 )
 from ..kernels.qwen4_fused_hc import fused_hc_forward  # noqa: E402
+from ..kernels.qwen4_fused_qsa_decode import fused_qsa_decode_forward  # noqa: E402
 from .qwen4_exp_cache import QSAIndexCache, Qwen4ExpStateCache  # noqa: E402
 
 _FUSED_GDN_MODES = ("stock", "fused")
@@ -1328,9 +1329,12 @@ def apply_rotary_positions(
 
 @cache
 def _qwen4_inverse_frequency(rotary_dim: int, base: float):
-    return 1.0 / (
+    result = 1.0 / (
         base ** (mx.arange(0, rotary_dim, 2, dtype=mx.float32) / float(rotary_dim))
     )
+
+    mx.eval(result)
+    return result
 
 
 @cache
@@ -1752,6 +1756,9 @@ class QSAAttention(nn.Module):
             max_position_embeddings=args.max_position_embeddings,
         )
         self.indexer = QSAIndexer(args)
+        self.fused_qsa_decode_calls = 0
+        self.fused_qsa_decode_fallbacks = 0
+        self.fused_qsa_decode_fallback_reasons: dict[str, int] = {}
         self.block_sparse_route_constructions = 0
         self.block_sparse_declines = 0
         self.block_sparse_decline_reasons: dict[str, int] = {}
@@ -1779,6 +1786,33 @@ class QSAAttention(nn.Module):
         *,
         record_rollback: bool = False,
     ) -> mx.array:
+        if (
+            not self.training
+            and not env_falsey("RAPID_MLX_QWEN4_FUSED_QSA_DECODE")
+            and cache is not None
+            and x.shape[:2] == (1, 1)
+        ):
+            kv_cache, index_cache = cache[0], cache[1]
+            inv_freq = _qwen4_inverse_frequency(
+                self.rotary_dim, self.indexer.rope_theta
+            )
+            fused_out, reason = fused_qsa_decode_forward(
+                self,
+                x,
+                kv_cache,
+                index_cache,
+                mask=mask,
+                record_rollback=record_rollback,
+                inv_freq=inv_freq,
+            )
+            if fused_out is not None:
+                self.fused_qsa_decode_calls += 1
+                return fused_out
+            if reason is not None:
+                self.fused_qsa_decode_fallbacks += 1
+                self.fused_qsa_decode_fallback_reasons[reason] = (
+                    self.fused_qsa_decode_fallback_reasons.get(reason, 0) + 1
+                )
         batch, length, _ = x.shape
         kv_cache = None if cache is None else cache[0]
         index_cache = None if cache is None else cache[1]
