@@ -140,6 +140,7 @@ def test_loop_adapter_loads_after_base_weights(monkeypatch, loop_module):
         "gdn_in_proj_fusion": "fuse_gdn_in_proj",
         "qwen35_fused_gdn_decode": "install_qwen35_fused_gdn_decode",
         "dense_decode_fusion": "install_dense_decode_fusion",
+        "models.qwen4_exp": "install_qwen4_ple_column_tables",
     }
     for name, exports in stubs.items():
         module = SimpleNamespace(**{attr: Mock() for attr in exports.split()})
