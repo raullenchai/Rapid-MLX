@@ -141,6 +141,8 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         "RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH",  # native layer command submission
         # Singleton expert buffer binding; same model, kernels and arithmetic.
         "RAPID_MLX_QWEN35_AFFINE4_BANK_VIEWS",
+        # Router GEMV kernel kill switch; same router math for the same model.
+        "RAPID_MLX_QWEN35_AFFINE4_ROUTER_GEMV",
         "RAPID_MLX_QWEN35_RESIDUAL_NORM",  # exact singleton residual/norm fusion
         "RAPID_MLX_BENCHMARK_KNOBS",  # temporary registered knob values, no routing
         "RAPID_MLX_MTP_MAX_DEPTH",  # depth cap in the already-selected MTP lane
