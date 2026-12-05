@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Per-head PLE tables give bit-identical lookups without a host sync."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.requires_mlx
+
+mx = pytest.importorskip("mlx.core")
+nn = pytest.importorskip("mlx.nn")
+
+from rapid_mlx.models import qwen4_exp  # noqa: E402
+from rapid_mlx.models.qwen4_exp import (  # noqa: E402
+    Model,
+    ModelArgs,
+    ShardedEmbedding,
+)
+
+# Columns cross shard boundaries (4 rows per shard) and skip padding rows.
+RANGES = [(0, 5), (5, 11), (11, 14)]
+
+
+def _ids(rng, rows=6):
+    return mx.array(
+        np.stack([rng.integers(lo, hi, size=rows) for lo, hi in RANGES], axis=-1)[None]
+    )
+
+
+@pytest.mark.parametrize("quantized", [False, True])
+def test_packed_columns_match_sharded_lookup(quantized):
+    rng = np.random.default_rng(0)
+    dims = 64
+    table = ShardedEmbedding(num_embeddings=16, dims=dims, parts=4)
+    for shard in table.shards:
+        shard.weight = mx.array(rng.standard_normal((4, dims)).astype(np.float32))
+    if quantized:
+        nn.quantize(table, group_size=32, bits=4)
+    ids = _ids(rng)
+    expected = table(ids)
+    assert table.pack_columns(RANGES) is True
+    assert table.shards == []
+    actual = table(ids)
+    assert actual.shape == expected.shape
+    np.testing.assert_array_equal(np.array(actual), np.array(expected))
+    assert table.pack_columns(RANGES) is False  # idempotent
+
+
+@pytest.mark.parametrize("ranges", [[(0, 5), (4, 8)], [(0, 17)], [(3, 3)]], ids=str)
+def test_invalid_ranges_keep_shards(ranges):
+    table = ShardedEmbedding(num_embeddings=16, dims=4, parts=4)
+    assert table.pack_columns(ranges) is False
+    assert len(table.shards) == 4
+
+
+def _ple_model():
+    from tests.test_qwen4_exp_vendored import _ple_args
+
+    return Model(ModelArgs(model_type="qwen4_moe", text_config=asdict(_ple_args())))
+
+
+def test_installer_keeps_model_logits_identical(monkeypatch):
+    monkeypatch.delenv("RAPID_MLX_QWEN4_PLE_COLUMNS", raising=False)
+    mx.random.seed(0)
+    model = _ple_model()
+    mx.eval(model.parameters())
+    tokens = mx.array([[1, 2, 3, 31, 4, 5]])
+    expected = model(tokens)
+    assert qwen4_exp.install_qwen4_ple_column_tables(model) == 1
+    actual = model(tokens)
+    np.testing.assert_array_equal(np.array(actual), np.array(expected))
+
+
+def test_installer_opt_out(monkeypatch):
+    monkeypatch.setenv("RAPID_MLX_QWEN4_PLE_COLUMNS", "0")
+    model = _ple_model()
+    assert qwen4_exp.install_qwen4_ple_column_tables(model) == 0
+    assert len(model.layers[0].ple.ple_embedding.ngram_embedding.shards) == 4
