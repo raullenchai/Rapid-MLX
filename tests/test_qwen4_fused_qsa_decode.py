@@ -151,6 +151,12 @@ def test_sparse_budget_transition(monkeypatch):
         ("valid_until", "index_cache"),
         ("geometry", "geometry"),
         ("training", "device_or_training"),
+        ("kv_offset", "offset"),
+        ("raw_ring", "raw_ring"),
+        ("inv_freq", "inv_freq"),
+        ("index_offset", "offset"),
+        ("compressed_cache", "compressed_cache"),
+        ("projection", "projection"),
     ],
 )
 def test_declines_without_cache_mutation(monkeypatch, case, reason):
@@ -181,20 +187,31 @@ def test_declines_without_cache_mutation(monkeypatch, case, reason):
         attn.rotary_dim = 32
     elif case == "training":
         attn.train()
+    elif case == "kv_offset":
+        cache[0].offset = mx.array(cache[0].offset)
+    elif case == "raw_ring":
+        cache[1].raw_ring = cache[1].raw_ring.astype(mx.float16)
+    elif case == "inv_freq":
+        kwargs["inv_freq"] = mx.zeros((1,), mx.float32)
+    elif case == "index_offset":
+        cache[1]._offsets = [-1]
+    elif case == "compressed_cache":
+        cache[1].compressed_keys = cache[1].compressed_keys.astype(mx.float16)
+    elif case == "projection":
+        monkeypatch.setattr(fused, "_qkvi_plan", lambda *a: None)
     offset = cache[0].offset
     ring = cache[1].raw_ring
     counts = list(cache[1]._compressed_counts)
-    out, actual_reason = fused.fused_qsa_decode_forward(
-        attn,
-        x,
-        *cache,
-        inv_freq=q4._qwen4_inverse_frequency(attn.rotary_dim, attn.indexer.rope_theta),
-        **kwargs,
+    kwargs.setdefault(
+        "inv_freq",
+        q4._qwen4_inverse_frequency(attn.rotary_dim, attn.indexer.rope_theta),
     )
+    offsets = list(cache[1]._offsets)
+    out, actual_reason = fused.fused_qsa_decode_forward(attn, x, *cache, **kwargs)
     assert out is None and actual_reason == reason
-    assert cache[0].offset == offset
+    assert cache[0].offset is offset
     assert cache[1].raw_ring is ring
-    assert cache[1]._offsets == [8]
+    assert cache[1]._offsets == offsets
     assert cache[1]._compressed_counts == counts
 
 
@@ -328,3 +345,20 @@ def test_ineligible_plan_is_cached(monkeypatch, change):
             (attn.q_proj, attn.k_proj, attn.v_proj, attn.indexer.index_qk_proj), weights
         )
     )
+
+
+def test_first_compression_allocates_bank(monkeypatch):
+    """A short prompt reaches its first compressed row during fused decode."""
+    attn = attention()
+    stock, fast = caches(), caches()
+    for step in range(4):
+        x = inputs(2 if step == 0 else 1) + mx.array(step * 0.01, mx.bfloat16)
+        monkeypatch.setenv(SWITCH, "0")
+        expected = attn(x, cache=stock)
+        mx.eval(expected)
+        monkeypatch.setenv(SWITCH, "1")
+        close(attn(x, cache=fast), expected)
+        if step == 0:
+            assert fast[1].compressed_keys is None
+    assert attn.fused_qsa_decode_calls == 3
+    compare_caches(stock, fast)

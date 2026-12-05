@@ -191,13 +191,6 @@ def _qkvi_plan(attn, dtype):
         )
         for p in parts
     )
-    if (
-        prior is not None
-        and prior[1] == dtype
-        and prior[2] == metadata
-        and all(a is b for a, b in zip(refs, prior[0]))
-    ):
-        return prior[3]
     plan = None
     quantized = all(
         type(p) is nn.QuantizedLinear
