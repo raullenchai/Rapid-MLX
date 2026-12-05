@@ -16,6 +16,7 @@ from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
+import numpy as np
 
 from .._env import env_falsey
 from ..lattice import QWEN35_AFFINE4, ModelProfile, enabled, resolve, runtime_context
@@ -52,6 +53,10 @@ def _bank_views_policy(_override):
     )
 
 
+def _folded_bank_views_enabled():
+    return not env_falsey("RAPID_MLX_QWEN35_AFFINE4_BANK_VIEWS")
+
+
 def _bank_bindings(projection):
     """Bind a zero-offset prefix while retaining the complete allocation.
 
@@ -68,7 +73,18 @@ def _bank_bindings(projection):
         return cached[1]
     if not all(isinstance(a, mx.array) and a.ndim == 3 for a in full):
         return full
-    views = tuple(mx.contiguous(a)[:1] for a in full)
+
+    def prefix(a):
+        a = mx.contiguous(a)
+        view = a[:1]
+        mx.eval(a, view)
+        try:
+            address = lambda v: np.frombuffer(memoryview(v), dtype=np.uint8).ctypes.data
+            return view if address(view) == address(a) else a
+        except (BufferError, TypeError, ValueError):
+            return a
+
+    views = tuple(prefix(a) for a in full)
     # Keep runtime-only bindings out of the parameter tree. A weight rebind
     # invalidates this entry; pending graphs retain their own old allocations.
     object.__setattr__(projection, "_rapid_affine4_bank_bindings", (full, views))
@@ -226,6 +242,7 @@ def _initialize_kernels():
 
 
 _FOLDED_GATE = None
+_FOLDED_GATE_FAST = None
 _FOLDED_DOWN = None
 _ROUTE_HEADER = r"""
 template<int NE, typename T>
@@ -245,23 +262,33 @@ inline void rapid_route_keys(const device T* logits, uint lane, thread uint* key
   }
 }
 template<int NE>
-inline uint rapid_step(thread uint* keys) {
-  uint best = 0;
-  for (int j = 0; j < NE / 32; ++j) best = max(best, keys[j]);
-  best = simd_max(best);
-  for (int j = 0; j < NE / 32; ++j) if (keys[j] == best) keys[j] = 0;
+inline void rapid_top3(thread uint* keys, thread uint* head) {
+  head[0] = head[1] = head[2] = 0;
+  for (int j = 0; j < NE / 32; ++j) {
+    uint v = keys[j];
+    for (int h = 0; h < 3; ++h) { uint old = head[h]; head[h] = max(old, v); v = min(old, v); }
+  }
+  for (int j = 0; j < NE / 32; ++j) if (keys[j] >= head[2]) keys[j] = 0;
+}
+template<int NE>
+inline uint rapid_top3_step(thread uint* keys, thread uint* head) {
+  uint best = simd_max(head[0]);
+  if (best && head[0] == best) {
+    head[0] = head[1]; head[1] = head[2]; head[2] = 0;
+    if (!head[0]) rapid_top3<NE>(keys, head);
+  }
   return best;
 }
 template<int NE, int TOPK, typename T>
 inline uint rapid_nth(const device T* logits, uint lane, int slot) {
-  uint keys[NE / 32], best = 0; rapid_route_keys<NE>(logits, lane, keys);
-  for (int j = 0; j < TOPK - slot; ++j) best = rapid_step<NE>(keys);
+  uint keys[NE / 32], head[3], best = 0; rapid_route_keys<NE>(logits, lane, keys); rapid_top3<NE>(keys, head);
+  for (int j = 0; j < TOPK - slot; ++j) best = rapid_top3_step<NE>(keys, head);
   return best ? best & 65535u : NE - 1;
 }
 template<int NE, int TOPK, typename T>
 inline void rapid_write_route(const device T* logits, uint lane, device uint* inds, device T* scores) {
-  uint keys[NE / 32], chosen[TOPK]; rapid_route_keys<NE>(logits, lane, keys);
-  for (int j = TOPK - 1; j >= 0; --j) chosen[j] = rapid_step<NE>(keys);
+  uint keys[NE / 32], head[3], chosen[TOPK]; rapid_route_keys<NE>(logits, lane, keys); rapid_top3<NE>(keys, head);
+  for (int j = TOPK - 1; j >= 0; --j) chosen[j] = rapid_top3_step<NE>(keys, head);
   if (lane == 0) {
     T norm = T(0), vals[TOPK];
     for (int j = 0; j < TOPK; ++j) {
@@ -276,20 +303,29 @@ inline void rapid_write_route(const device T* logits, uint lane, device uint* in
 
 
 def folded_kernels():
-    global _FOLDED_GATE, _FOLDED_DOWN
+    global _FOLDED_GATE, _FOLDED_GATE_FAST, _FOLDED_DOWN
     with _LOCK:
         _, _, sigtab = kernels()
         if _FOLDED_GATE is None:
             root = Path(__file__).parent
             header = (root / "qwen35_affine4_dot.metal").read_text()
+            gate_src = (root / "qwen35_affine4_folded_gateup.metal").read_text()
+            base_inputs = (  # noqa: SIM905
+                "x logits shared_w w_gu s_gu b_gu sg_w sg_s sg_b su_w su_s su_b"
+            ).split()
             _FOLDED_GATE = mx.fast.metal_kernel(
                 name="rapid_affine4_folded_gateup",
-                input_names=(  # noqa: SIM905
-                    "x logits shared_w w_gu s_gu b_gu sg_w sg_s sg_b su_w su_s su_b sigtab"
-                ).split(),
+                input_names=[*base_inputs, "sigtab"],
                 output_names=["y", "inds", "scores", "glog"],
                 header=header + _ROUTE_HEADER,
-                source=(root / "qwen35_affine4_folded_gateup.metal").read_text(),
+                source=gate_src,
+            )
+            _FOLDED_GATE_FAST = mx.fast.metal_kernel(
+                name="rapid_affine4_folded_gateup_nosig",
+                input_names=base_inputs,
+                output_names=["y", "inds", "scores", "glog"],
+                header=header + _ROUTE_HEADER,
+                source=gate_src,
             )
             _FOLDED_DOWN = mx.fast.metal_kernel(
                 name="rapid_affine4_folded_down",
@@ -303,48 +339,225 @@ def folded_kernels():
         return _FOLDED_GATE, _FOLDED_DOWN, sigtab
 
 
-def forward_folded(block, x, *, gate_rows=None, down_rows=2, bank_views=None):
-    gate, down, sigtab = folded_kernels()
-    gu, dp = block.switch_mlp.gate_up_proj, block.switch_mlp.down_proj
-    k, n, h = x.shape[2], gu.weight.shape[1] // 2, dp.weight.shape[1]
-    num_experts, top_k = block.num_experts, block.top_k
-    rows = _GATE_ROWS if gate_rows is None else gate_rows
+_ROUTER_GEMV = None
+_ROUTER_GEMV_NSG = 4
 
-    def arrays(p):
-        return p.weight, p.scales, p.biases
 
-    bind = (
-        _bank_bindings
-        if (bank_views if bank_views is not None else _singleton_bank_views_enabled())
-        else arrays
+def _router_gemv_eligible(gate, x):
+    if type(gate) is not nn.Linear or "bias" in gate or gate.weight.ndim != 2:
+        return False
+    n, k = gate.weight.shape
+    return (
+        x.size == k == x.shape[-1]
+        and gate.weight.dtype == x.dtype
+        and x.dtype in (mx.bfloat16, mx.float16)
+        and 64 < k < 16 * n
+        and k % 128 == 0
+        and n % 4 == 0
     )
-    shared = block.shared_expert
-    logits = block.gate(x)
-    act, inds, scores, glog = gate(
-        inputs=[x, logits, block._rapid_affine4_shared_weight]
-        + list(bind(gu) + arrays(shared.gate_proj) + arrays(shared.up_proj))
-        + [sigtab],
-        template=list(
-            dict(
-                T=x.dtype, ROWS=rows, NSG=2, K=k, N=n, GS=64, NE=num_experts, TOPK=top_k
-            ).items()
-        ),
-        grid=(32, (1 + (top_k + 1) * (n // (2 * rows))) * 2, 1),
+
+
+def _router_gemv(gate, x):
+    if env_falsey("RAPID_MLX_QWEN35_AFFINE4_ROUTER_GEMV") or not _router_gemv_eligible(
+        gate, x
+    ):
+        return gate(x)
+    return _router_gemv_plan(x.dtype, x.shape, gate.weight.shape)(
+        inputs=[x, gate.weight]
+    )[0]
+
+
+@functools.lru_cache(maxsize=16)
+def _router_gemv_plan(dtype, shape, weight_shape):
+    global _ROUTER_GEMV
+    with _LOCK:
+        if _ROUTER_GEMV is None:
+            _ROUTER_GEMV = mx.fast.metal_kernel(
+                name="rapid_affine4_router_gemv",
+                input_names=["x", "w"],
+                output_names=["y"],
+                source=r"""
+                const uint lane = thread_index_in_simdgroup;
+                const uint row = threadgroup_position_in_grid.y * NSG + simdgroup_index_in_threadgroup;
+                const device ushort4* xp = (const device ushort4*)x;
+                const device ushort4* wp = (const device ushort4*)(w + size_t(row) * K);
+                float acc = 0.0f;
+                for (int i = 0; i < K / 128; ++i) {
+                  const int idx = int(lane) + i * 32;
+                  ushort4 xv = xp[idx];
+                  ushort4 wv = wp[idx];
+                  acc += float(as_type<T>(wv.x)) * float(as_type<T>(xv.x));
+                  acc += float(as_type<T>(wv.y)) * float(as_type<T>(xv.y));
+                  acc += float(as_type<T>(wv.z)) * float(as_type<T>(xv.z));
+                  acc += float(as_type<T>(wv.w)) * float(as_type<T>(xv.w));
+                }
+                for (ushort d = 16; d >= 1; d >>= 1) acc += simd_shuffle_down(acc, d);
+                if (lane == 0) y[row] = T(acc);
+                """,
+            )
+    n, k = weight_shape
+    return functools.partial(
+        _ROUTER_GEMV,
+        template=[("T", dtype), ("K", k), ("NSG", _ROUTER_GEMV_NSG)],
+        grid=(32, n, 1),
+        threadgroup=(32, _ROUTER_GEMV_NSG, 1),
+        output_shapes=[(*shape[:-1], n)],
+        output_dtypes=[dtype],
+    )
+
+
+def _build_folded_plan(block, x, gate_rows, down_rows, bank_views, bv_env, rg_env):
+    _, down, _ = folded_kernels()
+    sm, sh, router = block.switch_mlp, block.shared_expert, block.gate
+    gu, dp = sm.gate_up_proj, sm.down_proj
+    sg, su, sd = sh.gate_proj, sh.up_proj, sh.down_proj
+    sw = block._rapid_affine4_shared_weight
+    k, n, h = x.shape[2], gu.weight.shape[1] // 2, dp.weight.shape[1]
+    ne, tk = block.num_experts, block.top_k
+    rows = (2 if n % 4 == 0 else _GATE_ROWS) if gate_rows is None else gate_rows
+    use_bv = _folded_bank_views_enabled() if bank_views is None else bank_views
+    use_rg = not env_falsey("RAPID_MLX_QWEN35_AFFINE4_ROUTER_GEMV")
+    bind = _bank_bindings if use_bv else (lambda p: (p.weight, p.scales, p.biases))
+    ga = (
+        sw,
+        *bind(gu),
+        sg.weight,
+        sg.scales,
+        sg.biases,
+        su.weight,
+        su.scales,
+        su.biases,
+    )
+    da = (*bind(dp), sd.weight, sd.scales, sd.biases)
+    gate_tpl = [
+        ("T", x.dtype),
+        ("ROWS", rows),
+        ("NSG", 2),
+        ("K", k),
+        ("N", n),
+        ("GS", 64),
+        ("NE", ne),
+        ("TOPK", tk),
+    ]
+    down_tpl = [
+        ("T", x.dtype),
+        ("ROWS", down_rows),
+        ("I", n),
+        ("H", h),
+        ("GS", 64),
+        ("TOPK", tk),
+    ]
+    gate_fn = functools.partial(
+        _FOLDED_GATE_FAST,
+        template=gate_tpl,
+        grid=(32, (1 + (tk + 1) * (n // (2 * rows))) * 2, 1),
         threadgroup=(32, 2, 1),
-        output_shapes=[(top_k + 1, n), (top_k,), (top_k,), (1,)],
+        output_shapes=[(tk + 1, n), (tk,), (tk,), (1,)],
         output_dtypes=[x.dtype, mx.uint32, x.dtype, x.dtype],
     )
-    record("router", True)
-    return down(
-        inputs=[act, *bind(dp), *arrays(shared.down_proj), inds, scores, glog],
-        template=list(
-            dict(T=x.dtype, ROWS=down_rows, I=n, H=h, GS=64, TOPK=top_k).items()
-        ),
-        grid=(32, (h // down_rows) * (top_k + 1), 1),
-        threadgroup=(32, top_k + 1, 1),
+    down_fn = functools.partial(
+        down,
+        template=down_tpl,
+        grid=(32, (h // down_rows) * (tk + 1), 1),
+        threadgroup=(32, tk + 1, 1),
         output_shapes=[(1, 1, h)],
         output_dtypes=[x.dtype],
-    )[0]
+    )
+    rg = (
+        _router_gemv_plan(x.dtype, x.shape, router.weight.shape)
+        if use_rg and _router_gemv_eligible(router, x)
+        else None
+    )
+    r_w = router.weight
+    r_s, r_bi, r_b = (getattr(router, a, None) for a in ("scales", "biases", "bias"))
+    mods = (sm, sh, gu, dp, sg, su, sd, router, sw)
+    can_dict = isinstance(block, dict) and all(isinstance(m, dict) for m in mods[:-1])
+    q_refs = tuple((m, m.weight, m.scales, m.biases) for m in (gu, dp, sg, su, sd))
+    hdr = (x.dtype, x.shape, gate_rows, down_rows, bank_views, bv_env, rg_env, ne, tk)
+    return (
+        can_dict,
+        hdr,
+        mods,
+        q_refs,
+        (r_w, r_s, r_bi, r_b),
+        gate_fn,
+        down_fn,
+        ga,
+        da,
+        rg,
+    )
+
+
+def forward_folded(block, x, *, gate_rows=None, down_rows=2, bank_views=None):
+    env = os.environ
+    bv_env = env.get("RAPID_MLX_QWEN35_AFFINE4_BANK_VIEWS")
+    rg_env = env.get("RAPID_MLX_QWEN35_AFFINE4_ROUTER_GEMV")
+    plan = block.__dict__.get("_rapid_affine4_folded_plan")
+    if plan is not None and plan[0]:
+        (
+            _,
+            hdr,
+            (sm, sh, gu, dp, sg, su, sd, router, sw),
+            q_refs,
+            (r_w, r_s, r_bi, r_b),
+            gate,
+            down,
+            ga,
+            da,
+            rg,
+        ) = plan
+        if (
+            (
+                x.dtype,
+                x.shape,
+                gate_rows,
+                down_rows,
+                bank_views,
+                bv_env,
+                rg_env,
+                block.num_experts,
+                block.top_k,
+            )
+            == hdr
+            and block["switch_mlp"] is sm
+            and block["shared_expert"] is sh
+            and block["gate"] is router
+            and block.__dict__.get("_rapid_affine4_shared_weight") is sw
+            and sm["gate_up_proj"] is gu
+            and sm["down_proj"] is dp
+            and sh["gate_proj"] is sg
+            and sh["up_proj"] is su
+            and sh["down_proj"] is sd
+            and router["weight"] is r_w
+            and router.get("scales") is r_s
+            and router.get("biases") is r_bi
+            and router.get("bias") is r_b
+            and all(
+                m["weight"] is w and m["scales"] is s and m["biases"] is b
+                for m, w, s, b in q_refs
+            )
+        ):
+            logits = rg(inputs=[x, r_w])[0] if rg is not None else router(x)
+            act, inds, scores, glog = gate(inputs=[x, logits, *ga])
+            record("router", True)
+            return down(inputs=[act, *da, inds, scores, glog])[0]
+    plan = _build_folded_plan(
+        block, x, gate_rows, down_rows, bank_views, bv_env, rg_env
+    )
+    object.__setattr__(block, "_rapid_affine4_folded_plan", plan)
+    router, r_w, gate, down, ga, da, rg = (
+        plan[2][7],
+        plan[4][0],
+        plan[5],
+        plan[6],
+        plan[7],
+        plan[8],
+        plan[9],
+    )
+    logits = rg(inputs=[x, r_w])[0] if rg is not None else router(x)
+    act, inds, scores, glog = gate(inputs=[x, logits, *ga])
+    record("router", True)
+    return down(inputs=[act, *da, inds, scores, glog])[0]
 
 
 def _shared_mlp_classes():
@@ -548,7 +761,10 @@ def _patch_class(cls):
     def call(self, x, **kwargs):
         if (
             getattr(self, "_rapid_affine4", False)
-            and not env_falsey("RAPID_MLX_QWEN35_AFFINE4")
+            and (
+                os.environ.get("RAPID_MLX_QWEN35_AFFINE4") is None
+                or not env_falsey("RAPID_MLX_QWEN35_AFFINE4")
+            )
             and (not kwargs or (qwen4 and kwargs == {"target_verify": False}))
             and not getattr(self, "training", False)
             and x.ndim == 3
@@ -559,6 +775,8 @@ def _patch_class(cls):
         ):
             if qwen4:
                 record("affine4", True)
+            if x.shape[1] == 1 and getattr(self, "_rapid_affine4_shared_folded", False):
+                return forward_folded(self, x)
             return forward(self, x)
         if qwen4:
             record(
