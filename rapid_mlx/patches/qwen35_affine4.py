@@ -759,15 +759,14 @@ def _patch_class(cls):
     qwen4 = cls.__module__ == "rapid_mlx.models.qwen4_exp"
 
     def call(self, x, **kwargs):
-        d = self.__dict__
         if (
-            d.get("_rapid_affine4", False)
+            getattr(self, "_rapid_affine4", False)
             and (
                 os.environ.get("RAPID_MLX_QWEN35_AFFINE4") is None
                 or not env_falsey("RAPID_MLX_QWEN35_AFFINE4")
             )
             and (not kwargs or (qwen4 and kwargs == {"target_verify": False}))
-            and not d.get("_training", False)
+            and not getattr(self, "training", False)
             and x.ndim == 3
             and x.shape[0] == 1
             and 1 <= x.shape[1] <= 9
@@ -776,7 +775,7 @@ def _patch_class(cls):
         ):
             if qwen4:
                 record("affine4", True)
-            if x.shape[1] == 1 and d.get("_rapid_affine4_shared_folded", False):
+            if x.shape[1] == 1 and getattr(self, "_rapid_affine4_shared_folded", False):
                 return forward_folded(self, x)
             return forward(self, x)
         if qwen4:
