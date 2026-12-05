@@ -1420,3 +1420,96 @@ async def test_init_mcp_syncs_config_into_cfg(monkeypatch):
     cfg = get_config()
     assert cfg.mcp_manager is mock_manager
     assert cfg.mcp_executor is mock_executor
+
+
+def _stub_dynamic_text_load(monkeypatch, server):
+    """Neutralize everything ``_load_dynamic_resident_model`` does around the
+    text-lane engine so only the engine configuration is under test."""
+    from rapid_mlx.model_profile import ModelProfile
+
+    _stub_routing_globals(monkeypatch, server)
+    monkeypatch.setattr(
+        server,
+        "_resolve_serving_checkpoint",
+        lambda name, **_kwargs: server._ServingCheckpoint(
+            model_path=name,
+            load_path=name,
+            auto_text_fallback=False,
+            lane_reason="text_lane_forced",
+            is_mllm=False,
+        ),
+    )
+    monkeypatch.setattr(server, "_reject_text_lane_only_mllm_pack", lambda *_a: None)
+    monkeypatch.setattr("rapid_mlx.model_aliases.resolve_profile", lambda _name: None)
+    monkeypatch.setattr(
+        "rapid_mlx.model_auto_config.detect_model_config",
+        lambda _name: ModelProfile(is_hybrid=False),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parser", ["qwen3_coder_xml", "hermes"])
+async def test_dynamic_resident_text_engine_preserves_native_tool_format(
+    monkeypatch, scheduler_config_stub, parser
+):
+    """A text engine loaded at runtime (``POST /v1/models/load``) must get the
+    same ``preserve_native_tool_format`` as the primary does at startup.
+
+    Pre-fix only ``load_model`` set it, so a resident model kept the
+    ``BaseEngine`` default (False): ``role="tool"`` / ``tool_calls`` history was
+    flattened to ``[Calling tool: name({json})]`` text and the model imitated
+    that prose instead of emitting its native tool-call wire format (the same
+    symptom as #225, via the residency loader).
+    """
+    from rapid_mlx import server
+
+    _stub_dynamic_text_load(monkeypatch, server)
+    cfg = server.get_config()
+    cfg.enable_auto_tool_choice = True
+    cfg.tool_call_parser = parser
+
+    entry = await server._load_dynamic_resident_model("publisher/model", None)
+
+    assert entry.engine.preserve_native_tool_format is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auto_tool_choice", "parser"),
+    [(False, "qwen3_coder_xml"), (True, None), (True, "lfm")],
+)
+async def test_dynamic_resident_text_engine_keeps_text_tool_history_when_unsupported(
+    monkeypatch, scheduler_config_stub, auto_tool_choice, parser
+):
+    """No auto tool choice, no parser, or a parser whose template drops native
+    tool messages (``SUPPORTS_NATIVE_TOOL_FORMAT = False``) must stay on the
+    text fallback, exactly like the primary."""
+    from rapid_mlx import server
+
+    _stub_dynamic_text_load(monkeypatch, server)
+    cfg = server.get_config()
+    cfg.enable_auto_tool_choice = auto_tool_choice
+    cfg.tool_call_parser = parser
+
+    entry = await server._load_dynamic_resident_model("publisher/model", None)
+
+    assert entry.engine.preserve_native_tool_format is False
+
+
+@pytest.mark.asyncio
+async def test_startup_and_runtime_engines_agree_on_native_tool_format(
+    monkeypatch, scheduler_config_stub
+):
+    """Primary startup and residency loads share one detection helper, so the
+    two engines can never disagree for the same server configuration."""
+    from rapid_mlx import server
+
+    _stub_dynamic_text_load(monkeypatch, server)
+    monkeypatch.setattr(server, "_enable_auto_tool_choice", True, raising=False)
+    monkeypatch.setattr(server, "_tool_call_parser", "qwen3_coder_xml", raising=False)
+
+    server.load_model("publisher/model")
+    runtime = await server._load_dynamic_resident_model("publisher/other", None)
+
+    assert server._engine.preserve_native_tool_format is True
+    assert runtime.engine.preserve_native_tool_format is True
