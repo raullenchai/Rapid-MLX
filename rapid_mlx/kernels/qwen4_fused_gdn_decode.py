@@ -420,6 +420,7 @@ def fused_gdn_decode(
     value_head_dim: int = VALUE_HEAD_DIM,
     conv_kernel: int = CONV_KERNEL,
     qwen35_semantics: bool = False,
+    conv_precise: bool | None = None,
 ):
     """Run one qualified fused-GDN geometry and numerical specialization."""
     if threadgroup_y not in _THREADGROUP_Y_CANDIDATES:
@@ -456,7 +457,12 @@ def fused_gdn_decode(
             ("TY", threadgroup_y),
             ("RATIO", num_value_heads // num_key_heads),
             ("Q35", qwen35_semantics),
-            ("CONV_PRECISE", qwen35_semantics and _qwen35_conv_silu_precise()),
+            (
+                "CONV_PRECISE",
+                (qwen35_semantics and _qwen35_conv_silu_precise())
+                if conv_precise is None
+                else bool(conv_precise),
+            ),
         ],
         grid=(32, threadgroup_y, num_value_heads),
         threadgroup=(32, threadgroup_y, 1),
@@ -546,6 +552,18 @@ def _conv_silu_matches_stock(*, precise: bool) -> bool:
     )
     expected = nn.silu(values)
     return bool(mx.array_equal(actual.view(mx.uint16), expected.view(mx.uint16)).item())
+
+
+@cache
+def qualify_conv_silu_precise() -> bool | None:
+    """Select a bit-exact convolution law, or decline this runtime."""
+    try:
+        for precise in (True, False):
+            if _conv_silu_matches_stock(precise=precise):
+                return precise
+    except Exception:
+        pass
+    return None
 
 
 def _qwen4_conv_silu_matches_stock() -> bool:

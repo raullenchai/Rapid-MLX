@@ -412,6 +412,143 @@ def _structurally_eligible(layer: Any, *, allow_dense: bool = False) -> bool:
         return False
 
 
+# fmt: off
+_QWEN4_THREADGROUP_Y_CANDIDATES = (8, 16, 4, 32)
+_QWEN4_PROBES = {}
+_QWEN4_LOCK = Lock()
+
+
+def _qwen4_stock_step(layer, qkv, z, beta, alpha, conv_state, state):
+    from .models.qwen4_exp import (
+        _normalize_gdn_qk,
+        _packed_gdn_decode,
+        gated_delta_update,
+        nn,
+    )
+
+    history = mx.concatenate([conv_state, qkv], axis=1)
+    parts = mx.split(nn.silu(layer.conv1d(history)), [layer.key_dim, 2 * layer.key_dim], -1)
+    q, k, v = [p.reshape(1, 1, h, d) for p, h, d in zip(parts,
+        (layer.num_k_heads, layer.num_k_heads, layer.num_v_heads),
+        (layer.head_k_dim, layer.head_k_dim, layer.head_v_dim))]
+    q, k = _normalize_gdn_qk(q, k, layer.head_k_dim**-0.5)
+    args = (q, k, v, alpha, beta, layer.A_log, layer.dt_bias, state)
+    result = _packed_gdn_decode(*args)
+    out, state = result if result is not None else gated_delta_update(*args, None, use_kernel=True)
+    return (layer.norm(out, z.reshape(out.shape)).reshape(z.shape),
+            mx.contiguous(history[:, -(layer.conv_kernel_size - 1):]), state)
+
+
+def _probe_qwen4_candidate(hk, hv, dk, dv, conv_kernel, threadgroup_y, conv_precise) -> bool:
+    from types import SimpleNamespace
+
+    from .models.qwen4_exp import GatedDeltaNet
+
+    layer = GatedDeltaNet(SimpleNamespace(hidden_size=1, linear_num_key_heads=hk,
+        linear_num_value_heads=hv, linear_key_head_dim=dk, linear_value_head_dim=dv,
+        linear_conv_kernel_dim=conv_kernel, rms_norm_eps=1e-6,
+        output_gate_type="sigmoid", hidden_act="silu"))
+    layer.set_dtype(mx.bfloat16)
+    layer.eval()
+    for i, (owner, name, dt) in enumerate(((layer.conv1d, "weight", mx.bfloat16), (layer, "A_log", mx.float32),
+            (layer, "dt_bias", mx.bfloat16), (layer.norm, "weight", mx.bfloat16))):
+        value = getattr(owner, name)
+        setattr(owner, name, (mx.random.normal(value.shape, key=mx.random.key(4000 + i)) * 0.1).astype(dt))
+    layer.conv1d.weight[2 * hk * dk, :, 0] = mx.array([0, 0, 0, 1], dtype=mx.bfloat16)
+    conv = mx.zeros((1, conv_kernel - 1, layer.conv_dim), mx.bfloat16)
+    state = mx.zeros((1, hv, dv, dk), mx.float32)
+    fc, fs = conv, state
+    for step in range(8):
+        qkv, z, beta, alpha = [(mx.random.normal((1, 1, n), key=mx.random.key(4100 + step * 4 + i)) * 0.3).astype(mx.bfloat16)
+                              for i, n in enumerate((layer.conv_dim, hv * dv, hv, hv))]
+        qkv[0, 0, 2 * hk * dk] = z[0, 0, 0] = -6.84375
+        out, conv, state = _qwen4_stock_step(layer, qkv, z, beta, alpha, conv, state)
+        fo, fc, fs = fused_gdn_decode(qkv, z, beta, alpha, fc, layer.conv1d.weight,
+            layer.A_log, layer.dt_bias, fs, layer.norm.weight, layer.norm.eps,
+            threadgroup_y=threadgroup_y, num_key_heads=hk, num_value_heads=hv,
+            key_head_dim=dk, value_head_dim=dv, conv_kernel=conv_kernel,
+            qwen35_semantics=False, conv_precise=conv_precise)
+        mx.eval(out, fo, conv, fc, state, fs)
+        if not all(_bytes_equal(a.view(t), b.view(t)) for a, b, t in
+                   ((out, fo, mx.uint16), (conv, fc, mx.uint16), (state, fs, mx.uint32))):
+            return False
+    return True
+
+
+def probe_qwen4_gdn_decode_geometry(hk, hv, dk, dv, conv_kernel) -> tuple[int, bool] | None:
+    from .kernels.qwen4_fused_gdn_decode import qualify_conv_silu_precise
+
+    geometry = (hk, hv, dk, dv, conv_kernel)
+    with _QWEN4_LOCK:
+        if geometry not in _QWEN4_PROBES:
+            _QWEN4_PROBES[geometry] = None
+            try:
+                precise = qualify_conv_silu_precise()
+            except Exception:
+                precise = None
+            if precise is not None:
+                for ty in _QWEN4_THREADGROUP_Y_CANDIDATES:
+                    try:
+                        if _probe_qwen4_candidate(*geometry, ty, precise):
+                            _QWEN4_PROBES[geometry] = (ty, precise)
+                            break
+                    except Exception:
+                        continue
+        return _QWEN4_PROBES[geometry]
+
+
+def install_qwen4_fused_gdn_decode(model: Any) -> int:
+    from .kernels.one_row_qmv import one_row_qmv, probe_one_row_qmv
+
+    cls = getattr(sys.modules.get("rapid_mlx.models.qwen4_exp"), "GatedDeltaNet", None)
+    if cls is None or env_falsey("RAPID_MLX_QWEN4_FUSED_GDN_DECODE"):
+        return 0
+    count, verdicts = 0, {}
+    try:
+        layers = [m for _, m in model.named_modules() if type(m) is cls]
+    except Exception:
+        return 0
+    for layer in layers:
+        try:
+            hk, hv = layer.num_k_heads, layer.num_v_heads
+            if not (hk > 0 and hv > 0 and hv % hk == 0
+                    and layer.head_k_dim == layer.head_v_dim == 128
+                    and layer.conv_kernel_size == 4 and layer.norm.activation == "sigmoid"
+                    and layer.sharding_group is None and getattr(layer.conv1d, "bias", None) is None
+                    and _shape(layer.conv1d.weight) == (2 * hk * 128 + hv * 128, 4, 1)
+                    and _shape(layer.A_log) == _shape(layer.dt_bias) == (hv,)
+                    and _shape(layer.norm.weight) == (128,)):
+                continue
+            plan = probe_qwen4_gdn_decode_geometry(hk, hv, 128, 128, 4)
+            if plan is None:
+                continue
+            qmvs = []
+            for linear, rps in ((getattr(layer, "in_proj_fused", None), 2), (layer.out_proj, 1)):
+                qmv = one_row_qmv(linear, mx.bfloat16, rps)
+                if rps == 2 and mx.bfloat16 not in getattr(layer, "_rapid_gdn_dtypes", ()):
+                    qmv = None
+                if qmv is not None:
+                    key = (linear.weight.shape, linear.bits, linear.group_size, rps)
+                    if key not in verdicts:
+                        verdicts[key] = probe_one_row_qmv(qmv, linear, mx.bfloat16)
+                    if not verdicts[key]:
+                        qmv = None
+                qmvs.append(qmv)
+            layer._rapid_qwen4_decode_plan = (*plan, *qmvs)
+            layer.fused_gdn_decode_mode = "fused"
+            count += 1
+        except Exception:
+            continue
+    if count:
+        enrolled = [m._rapid_qwen4_decode_plan for m in layers if m._rapid_qwen4_decode_plan is not None]
+        logger.info("[qwen4_gdn] fused decode enrolled: %d GDN layers (ty=%d, qmv_in=%d, qmv_out=%d)",
+                    count, enrolled[0][0], sum(p[2] is not None for p in enrolled), sum(p[3] is not None for p in enrolled))
+    return count
+
+
+# fmt: on
+
+
 def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) -> int:
     """Enroll exact Qwen3.5-family GDN layers and return their count.
 
@@ -420,6 +557,7 @@ def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) ->
     """
     if env_falsey("RAPID_MLX_QWEN35_FUSED_GDN_DECODE"):
         return 0
+    qwen4_count = install_qwen4_fused_gdn_decode(model)
     families: list[type] = []
     try:
         from mlx_lm.models.qwen3_5 import GatedDeltaNet
@@ -437,7 +575,7 @@ def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) ->
     try:
         modules = [module for _, module in model.named_modules()]
     except Exception:
-        return 0
+        return qwen4_count
     layers = [
         module
         for module in modules
@@ -445,7 +583,7 @@ def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) ->
         and _structurally_eligible(module, allow_dense=allow_dense)
     ]
     if not layers:
-        return 0
+        return qwen4_count
     try:
         threadgroup_y = probe_qwen35_fused_gdn_decode()
     except Exception:
@@ -453,10 +591,10 @@ def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) ->
             "Qwen3.5 fused GDN probe raised; using stock decode",
             exc_info=True,
         )
-        return 0
+        return qwen4_count
     if threadgroup_y is None:
         logger.warning("Qwen3.5 fused GDN parity probe failed; using stock decode")
-        return 0
+        return qwen4_count
     for family in families:
         if any(type(layer) is family for layer in layers):
             _patch_class(family)
@@ -464,10 +602,12 @@ def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) ->
         setattr(layer, _TAG, True)
         layer._rapid_qwen35_fused_gdn_threadgroup_y = threadgroup_y
     logger.info("[qwen35_gdn] fused decode enrolled: %d GDN layers", len(layers))
-    return len(layers)
+    return len(layers) + qwen4_count
 
 
 __all__ = [
+    "install_qwen4_fused_gdn_decode",
+    "probe_qwen4_gdn_decode_geometry",
     "install_qwen35_fused_gdn_decode",
     "probe_qwen35_fused_gdn_decode",
 ]
