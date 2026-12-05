@@ -480,7 +480,7 @@ def test_install_failure_closes_tables(tmp_path, monkeypatch):
     assert closed == [model]
 
 
-def test_overlay_ignores_uncached_hub_repo(monkeypatch):
+def test_overlay_refuses_uncached_hub_repo(monkeypatch):
     from rapid_mlx import model_downloads
     from rapid_mlx.utils import tokenizer
 
@@ -490,7 +490,8 @@ def test_overlay_ignores_uncached_hub_repo(monkeypatch):
         raise OSError("not cached")
 
     monkeypatch.setattr(model_downloads, "snapshot_download", missing)
-    assert tokenizer._ple_offload_overlay("org/qwen4-repo") == ({}, 0)
+    with pytest.raises(RuntimeError, match="rapid-mlx pull org/qwen4-repo"):
+        tokenizer._ple_offload_overlay("org/qwen4-repo")
 
 
 def test_ssd_mode_without_tables_warns_at_load(monkeypatch, caplog):

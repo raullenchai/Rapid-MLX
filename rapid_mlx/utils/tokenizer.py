@@ -2646,8 +2646,13 @@ def _ple_offload_overlay(model_path, config=None):
             from rapid_mlx.model_downloads import snapshot_download
 
             model_path = snapshot_download(str(model_path), local_files_only=True)
-        except Exception:
-            return {}, 0
+        except Exception as exc:
+            # Admission already counted the smaller SSD-mode footprint, so a
+            # silent full in-memory load here could exhaust memory.
+            raise RuntimeError(
+                f"SSD mode (--ssd-offload) needs {model_path} on disk before "
+                f"it loads; run `rapid-mlx pull {model_path}` first."
+            ) from exc
     model_path = Path(model_path).expanduser()
     import mlx.core as mx
 
