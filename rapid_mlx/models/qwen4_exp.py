@@ -16,7 +16,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from functools import cache, partial
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -25,6 +25,9 @@ from .. import _mlx_compat as _mlx_compat
 from .._env import env_falsey, env_truthy
 from ..qwen4_fastpath_stats import record as record_fastpath
 from ..qwen4_fastpath_stats import trace_forward
+
+if TYPE_CHECKING:
+    from .qwen4_loop import Qwen4Loop
 
 _mlx_compat.install()
 
@@ -2328,6 +2331,7 @@ class Qwen4ExpTextModel(nn.Module):
     def __init__(self, args: TextModelArgs):
         super().__init__()
         self.args = args
+        self.loop: Qwen4Loop | None = None
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
         self.layers = [
             DecoderLayer(args, layer_index)
@@ -2359,7 +2363,20 @@ class Qwen4ExpTextModel(nn.Module):
             else self.embed_tokens(inputs)
         )
         hidden_states = mx.tile(hidden_states, (1, 1, self.args.hc_count))
-        if cache is None:
+        loop = getattr(self, "loop", None)
+        if loop is not None:
+            count = len(self.layers) + loop.extra_passes * len(loop.core)
+            if record_rollback or record_qsa_rollback:
+                raise ValueError(
+                    "Qwen4 loop inference does not support speculative rollback"
+                )
+            if cache is None:
+                cache = [None] * count
+            elif len(cache) != count:
+                raise ValueError(
+                    "Qwen4 loop inference requires a cache from make_cache()"
+                )
+        elif cache is None:
             cache = [None] * len(self.layers)
         linear_index = self._linear_index
         linear_mask = (
@@ -2374,6 +2391,47 @@ class Qwen4ExpTextModel(nn.Module):
             else cache[attention_index][0]
         )
         attention_mask = create_attention_mask(hidden_states, attention_cache)
+        if loop is not None:
+            # Same per-layer async dispatch as the stock decode path, so Python
+            # graph building for the extra passes overlaps GPU work.
+            eager = (
+                not env_falsey("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH")
+                and not self.training
+                and hidden_states.shape[0] == 1
+                and 1 <= hidden_states.shape[1] <= 8
+            )
+
+            def run_layer(i, states, cache_index):
+                layer = self.layers[i]
+                states = layer(
+                    states,
+                    input_ids=inputs,
+                    mask=linear_mask if layer.is_linear else attention_mask,
+                    cache=cache[cache_index],
+                    target_verify=return_hidden,
+                )
+                if eager:
+                    mx.async_eval(states)
+                return states
+
+            for i in range(loop.core.start):
+                hidden_states = run_layer(i, hidden_states, i)
+            anchor = hidden_states
+            for i in loop.core:
+                hidden_states = run_layer(i, hidden_states, i)
+            cache_index = len(self.layers)
+            for p in range(loop.extra_passes):
+                previous = hidden_states
+                hidden_states = loop.workspace_entry(anchor, previous, p)
+                for i in loop.core:
+                    hidden_states = loop.mix(hidden_states, previous, p, i)
+                    hidden_states = run_layer(i, hidden_states, cache_index)
+                    cache_index += 1
+            for i in range(loop.core.stop, len(self.layers)):
+                hidden_states = run_layer(i, hidden_states, i)
+            output = self.hyper_connection_mixer(hidden_states)
+            return (output, hidden_states) if return_hidden else output
+
         eager_dispatch = (
             not env_falsey("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH")
             and not self.training
@@ -2492,7 +2550,12 @@ class TextModel(nn.Module):
 
     def make_cache(self):
         caches = []
-        for layer in self.layers:
+        layers = self.layers
+        if (loop := self.model.loop) is not None:
+            layers = (
+                layers + layers[loop.core.start : loop.core.stop] * loop.extra_passes
+            )
+        for layer in layers:
             if layer.is_linear:
                 caches.append(
                     Qwen4ExpStateCache(size=4 if layer.ple is not None else 2)
