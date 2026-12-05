@@ -197,7 +197,7 @@ def test_qmv_layout_declines(args):
     assert not qmv_module.qmv_fast_layout(*args)
 
 
-@pytest.mark.parametrize("slot", [0, 1, 2, "exception"])
+@pytest.mark.parametrize("slot", [0, 1, 2, "exception", "packed"])
 def test_install_rejects_corrupted_step(monkeypatch, slot):
     layer = make_layer()
     monkeypatch.setattr(decode, "_QWEN4_PROBES", {})
@@ -206,6 +206,11 @@ def test_install_rejects_corrupted_step(monkeypatch, slot):
     def corrupt(*args, **kwargs):
         if slot == "exception":
             raise RuntimeError("dispatch failed")
+        if slot == "packed":
+            result = list(real(*args, **kwargs))
+            if args[1] is None:  # Only the packed-input variant diverges.
+                result[0] = result[0] + 1
+            return tuple(result)
         result = list(real(*args, **kwargs))
         result[slot] = result[slot] + 1
         return tuple(result)
@@ -313,3 +318,101 @@ def test_dispatch_exception_preserves_cache():
         )
     assert all(a is b for a, b in zip(before, cache.cache))
     assert layer.fused_gdn_decode_calls == 0
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_packed_decode_matches_split_and_stock():
+    layer = make_layer()
+    plan = decode.probe_qwen4_gdn_decode_geometry(2, 4, 128, 128, 4)
+    assert plan is not None and plan[0] == 16
+    ty, precise = plan
+    caches = [make_cache(layer) for _ in range(3)]
+    for step in range(4):
+        parts = [
+            mx.random.normal((1, 1, n), key=mx.random.key(700 + step * 4 + i)).astype(
+                mx.bfloat16
+            )
+            for i, n in enumerate(
+                (layer.conv_dim, layer.num_v_heads * layer.head_v_dim, 4, 4)
+            )
+        ]
+        expected, caches[0][0], caches[0][1] = decode._qwen4_stock_step(
+            layer, *parts, caches[0][0], caches[0][1]
+        )
+        for cache, inputs in zip(
+            caches[1:], (parts, (mx.concatenate(parts, axis=-1), None, None, None))
+        ):
+            actual, cache[0], cache[1] = kernel.fused_gdn_decode(
+                *inputs,
+                cache[0],
+                layer.conv1d.weight,
+                layer.A_log,
+                layer.dt_bias,
+                cache[1],
+                layer.norm.weight,
+                layer.norm.eps,
+                threadgroup_y=ty,
+                num_key_heads=2,
+                num_value_heads=4,
+                conv_precise=precise,
+            )
+            equal(actual, expected)
+            for slot in (0, 1):
+                equal(cache[slot], caches[0][slot])
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_cached_launch_exception_preserves_cache():
+    layer = make_layer()
+    enroll(layer)
+    layer.set_fused_gdn_decode_mode("fused")
+    cache = make_cache(layer)
+    x = mx.random.normal((1, 1, 512), key=mx.random.key(5)).astype(mx.bfloat16)
+    out = layer._try_installed_fused_decode(x, None, cache, record_rollback=False)
+    assert out is not None and layer._rapid_qwen4_decode_fast is not None
+    mx.eval(out, cache[0], cache[1])
+    fast = list(layer._rapid_qwen4_decode_fast)
+
+    def boom(**kwargs):
+        raise RuntimeError("launch failed")
+
+    fast[10] = boom
+    layer._rapid_qwen4_decode_fast = tuple(fast)
+    before, calls = list(cache.cache), layer.fused_gdn_decode_calls
+    assert (
+        layer._try_installed_fused_decode(x, None, cache, record_rollback=False) is None
+    )
+    assert all(a is b for a, b in zip(before, cache.cache))
+    assert layer.fused_gdn_decode_calls == calls
+
+
+@pytest.mark.parametrize(
+    "kwargs,message",
+    [
+        ({"key_head_dim": 64}, "key_head_dim"),
+        ({"beta": "set"}, "packed GDN"),
+    ],
+)
+def test_kernel_rejects_invalid_arguments(kwargs, message):
+    layer = make_layer()
+    cache = make_cache(layer)
+    packed = mx.zeros((1, 1, layer.conv_dim + layer.num_v_heads * 128 + 8), mx.bfloat16)
+    beta = mx.zeros((1, 1, 4), mx.bfloat16) if kwargs.pop("beta", None) else None
+    with pytest.raises(ValueError, match=message):
+        kernel.fused_gdn_decode(
+            packed,
+            None,
+            beta,
+            None,
+            cache[0],
+            layer.conv1d.weight,
+            layer.A_log,
+            layer.dt_bias,
+            cache[1],
+            layer.norm.weight,
+            layer.norm.eps,
+            threadgroup_y=16,
+            num_key_heads=2,
+            num_value_heads=4,
+            **kwargs,
+        )
