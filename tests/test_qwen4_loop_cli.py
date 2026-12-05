@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen4 loop preflight and cache accounting without loading weights."""
 
+import asyncio
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,13 +13,20 @@ LOOP_COUNT_ERROR = "--loop requires N >= 1 and --loop-adapter requires N > 1"
 SPEC_ERROR = "requires text-only serving without speculative decoding"
 
 
-class PreflightCompleteError(Exception):
-    """Stop serving at the first step after loop preflight."""
+class StartupSentinelError(Exception):
+    """Stop startup before it reaches unstubbed work."""
 
 
 @pytest.fixture(scope="module")
 def mlx_runtime():
     pytest.importorskip("mlx.core", exc_type=ImportError)
+
+
+@pytest.fixture
+def loop_module(monkeypatch):
+    module = SimpleNamespace(LOOP_MODEL_TYPES={"qwen4_moe"}, load_loop_adapter=Mock())
+    monkeypatch.setitem(sys.modules, "rapid_mlx.models.qwen4_loop", module)
+    return module
 
 
 @pytest.fixture
@@ -35,7 +45,7 @@ def serve_preflight(monkeypatch):
     monkeypatch.setattr(utils, "_prefetch_config_for_degrade_probe", prefetch)
     monkeypatch.setattr(model_metadata, "read_model_metadata", read_metadata)
     monkeypatch.setattr(cli, "_serve_usage_exit", Mock(side_effect=SystemExit(2)))
-    monkeypatch.setattr(lanes, "serve_lanes", Mock(side_effect=PreflightCompleteError))
+    monkeypatch.setattr(lanes, "serve_lanes", Mock(side_effect=StartupSentinelError))
 
     def run(*flags):
         args = build_parser().parse_args(["serve", "test-model", *flags])
@@ -74,7 +84,7 @@ def test_invalid_loop_count_or_adapter(serve_preflight, capsys, flags):
     ],
 )
 def test_loop_rejects_incompatible_model_or_flags(
-    mlx_runtime, serve_preflight, capsys, model_type, flags, error
+    loop_module, serve_preflight, capsys, model_type, flags, error
 ):
     serve_preflight.config["model_type"] = model_type
     args, serve = serve_preflight.run("--loop", "3", *flags)
@@ -84,11 +94,21 @@ def test_loop_rejects_incompatible_model_or_flags(
     assert error in capsys.readouterr().err
 
 
-def test_qwen4_moe_loop_sets_serve_flags(mlx_runtime, serve_preflight):
+def test_qwen4_moe_loop_sets_serve_flags(monkeypatch, serve_preflight, loop_module):
+    from rapid_mlx import disk_caches, log_file, server_exposure
+    from rapid_mlx.models.deepseek_v41_native import lanes
+
+    monkeypatch.setattr(lanes, "serve_lanes", Mock(return_value=1))
+    monkeypatch.setattr(log_file, "resolve_validated", Mock(return_value=(None, None)))
+    monkeypatch.setattr(disk_caches, "configure", Mock())
+    monkeypatch.setattr(
+        server_exposure, "normalize_bind_host", Mock(side_effect=StartupSentinelError)
+    )
     args, serve = serve_preflight.run(
         "--loop", "3", "--use-paged-cache", "--pflash", "always"
     )
-    with pytest.raises(PreflightCompleteError):
+    assert args.disable_disk_caches is False
+    with pytest.raises(StartupSentinelError):
         serve(args)
 
     serve_preflight.resolve.assert_called_once_with("test-model")
@@ -99,6 +119,68 @@ def test_qwen4_moe_loop_sets_serve_flags(mlx_runtime, serve_preflight):
     assert args.disable_prefix_cache is True
     assert args.use_paged_cache is False
     assert args.pflash == "off"
+    disk_caches.configure.assert_called_once_with(True)
+
+
+def test_loop_adapter_loads_after_base_weights(monkeypatch, loop_module):
+    from rapid_mlx.engine.batched import BatchedEngine
+    from rapid_mlx.engine_startup_errors import startup_boundary_for
+    from rapid_mlx.utils import tokenizer
+
+    # Stub the MLX-dependent imports in the real eager startup path.
+    stubs = {
+        "engine_core": "AsyncEngineCore EngineConfig _init_mlx_step_thread",
+        "scheduler": "SchedulerConfig",
+        "moe_fusion": "fuse_gate_up",
+        "qwen35_moe_router": "install_qwen35_moe_router",
+        "patches.qwen35_affine4": "install_qwen35_affine4",
+        "patches.gemma4_affine4": "install_gemma4_affine4",
+        "patches.moe_decode_fusion": "install_moe_decode_fusion",
+        "kernels.lane_matmul": "install_lane_matmul",
+        "gdn_in_proj_fusion": "fuse_gdn_in_proj",
+        "qwen35_fused_gdn_decode": "install_qwen35_fused_gdn_decode",
+        "dense_decode_fusion": "install_dense_decode_fusion",
+    }
+    for name, exports in stubs.items():
+        module = SimpleNamespace(**{attr: Mock() for attr in exports.split()})
+        monkeypatch.setitem(sys.modules, f"rapid_mlx.{name}", module)
+
+    model = object()
+    loader = Mock(return_value=(model, object(), "/fake/snapshot"))
+    monkeypatch.setattr(tokenizer, "load_model_with_fallback", loader)
+    loop_module.load_loop_adapter.side_effect = StartupSentinelError
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        submit = Mock(wraps=executor.submit)
+        monkeypatch.setattr(executor, "submit", submit)
+        engine = SimpleNamespace(
+            _model_name="test-model",
+            _trust_remote_code=False,
+            _scheduler_config=None,
+            _model_load_executor=executor,
+            _loop=(3, "adapter"),
+        )
+        with pytest.raises(StartupSentinelError) as exc:
+            asyncio.run(BatchedEngine._start_llm(engine))
+    submit.assert_any_call(loop_module.load_loop_adapter, model, 3, "adapter")
+    loop_module.load_loop_adapter.assert_called_once_with(model, 3, "adapter")
+    assert startup_boundary_for(exc.value) == "weights_load"
+
+
+@pytest.mark.usefixtures("isolated_server_model_state")
+def test_load_model_requires_forced_text_lane_for_loop(monkeypatch, tmp_path):
+    from rapid_mlx import local_model_path, server
+
+    (tmp_path / "config.json").write_text('{"model_type": "qwen4_exp"}')
+    monkeypatch.setattr(local_model_path, "validate_local_model_for_serve", Mock())
+    path = str(tmp_path)
+    checkpoint = server._ServingCheckpoint(path, path, False, "test")
+    monkeypatch.setattr(
+        server, "_resolve_serving_checkpoint", Mock(return_value=checkpoint)
+    )
+    monkeypatch.setattr(server, "BatchedEngine", Mock())
+    with pytest.raises(ValueError, match="^--loop requires the qwen4_exp text lane$"):
+        server.load_model(path, loop=(3, None))
+    server.BatchedEngine.assert_not_called()
 
 
 def test_loop_engine_rejects_speculative_decoding(mlx_runtime):
