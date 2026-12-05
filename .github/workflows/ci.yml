@@ -585,6 +585,7 @@ jobs:
             tests/test_singleton_cache_fastpath.py \
             tests/test_qwen4_singleton_cache_fastpath.py \
             tests/test_qwen4_ple_offload.py \
+            tests/test_qwen4_ple_column_tables.py \
             tests/test_mllm_media_prefix_cache.py \
             tests/test_mllm_chunked_media_prefill.py \
             tests/test_mllm_oom_surfacing.py \

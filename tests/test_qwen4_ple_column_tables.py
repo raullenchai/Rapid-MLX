@@ -110,3 +110,42 @@ def test_installer_opt_out(monkeypatch):
     model = _ple_model()
     assert qwen4_exp.install_qwen4_ple_column_tables(model) == 0
     assert len(model.layers[0].ple.ple_embedding.ngram_embedding.shards) == 4
+
+
+def _mixed_quantization(table):
+    nn.quantize(table, group_size=32, bits=4)
+    table.shards[1] = nn.QuantizedEmbedding(4, 64, group_size=32, bits=8)
+
+
+def _mixed_types(table):
+    table.shards[1] = nn.QuantizedEmbedding(4, 64, group_size=32, bits=4)
+
+
+def _unsupported_type(table):
+    table.shards[0] = nn.Linear(64, 4)
+
+
+@pytest.mark.parametrize(
+    "mutate", [_mixed_quantization, _mixed_types, _unsupported_type]
+)
+def test_unsupported_shard_layouts_keep_shards(mutate):
+    table = ShardedEmbedding(num_embeddings=16, dims=64, parts=4)
+    mutate(table)
+    assert table.pack_columns(RANGES) is False
+    assert len(table.shards) == 4
+
+
+def test_column_count_mismatch_is_rejected():
+    table = ShardedEmbedding(num_embeddings=16, dims=4, parts=4)
+    assert table.pack_columns(RANGES) is True
+    with pytest.raises(ValueError, match="do not match"):
+        table(mx.zeros((1, 2, 2), dtype=mx.int32))
+
+
+def test_non_sharded_table_is_left_alone(monkeypatch):
+    monkeypatch.delenv("RAPID_MLX_QWEN4_PLE_COLUMNS", raising=False)
+    model = _ple_model()
+    ple_embedding = model.layers[0].ple.ple_embedding
+    ple_embedding.ngram_embedding = nn.Embedding(4, 4)
+    assert ple_embedding.pack_column_tables() is False
+    assert qwen4_exp.install_qwen4_ple_column_tables(model) == 0
