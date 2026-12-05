@@ -2175,7 +2175,8 @@ class ShardedEmbedding(nn.Module):
                 template = [("T", dtype), ("TOTAL_COLS", ncols)]
                 template.append(("COL_OFFSET", col0))
                 width = weight.shape[-1]
-                shapes, dtypes = [(rows, cols, width)], [dtype]
+                shapes: list[tuple[int, ...]] = [(rows, cols, width)]
+                dtypes = [dtype]
                 if quant:
                     groups = tables[0]["scales"].shape[-1]
                     kernel = _ple_quant_column_gather_kernel(cols)
