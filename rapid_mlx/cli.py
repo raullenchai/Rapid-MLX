@@ -2211,6 +2211,9 @@ def _check_alias_min_memory(user_typed: str, *, stream=None) -> None:
         return
     if profile is None:
         return
+    from .byom.preflight import effective_memory_profile, ssd_offload_hint
+
+    raw_profile, profile = profile, effective_memory_profile(profile)
     floor_gb = getattr(profile, "min_memory_gb", None)
     if floor_gb is None or floor_gb <= 0:
         return
@@ -2241,6 +2244,8 @@ def _check_alias_min_memory(user_typed: str, *, stream=None) -> None:
             "become unresponsive.\n",
             file=sys.stderr,
         )
+        if hint := ssd_offload_hint(raw_profile, user_typed, total_ram_bytes):
+            print(hint, file=sys.stderr)
         print("  Pick a smaller model: rapid-mlx models", file=sys.stderr)
         from .memory_budget import MetalPreflightError
         from .telemetry.server_start import set_exit_reason
@@ -2328,6 +2333,15 @@ def _check_memory_capacity(model_name: str, *, alias: str | None = None) -> None
         # The preflight is best-effort. Unknown aliases retain the conservative
         # disk-derived fallback below.
         catalog_profile = None
+    if catalog_profile is not None:
+        from rapid_mlx.byom.preflight import effective_memory_profile
+
+        ssd_profile = effective_memory_profile(catalog_profile)
+        if ssd_profile is not catalog_profile:
+            # ``serve --ssd-offload``: embedding tables stay on SSD, so the
+            # working set is the measured SSD-mode resident footprint.
+            catalog_profile = ssd_profile
+            catalog_working_gb = ssd_profile.resident_memory_gb
 
     # Resolve model size in bytes — local path, then HF cache, then HF API.
     model_size_bytes = 0
@@ -17239,7 +17253,21 @@ def _parse_args_with_share_passthrough(
     args = parser.parse_args(raw_argv)
     args._passthrough = []
     args._prefill_step_size_explicit = _argv_sets_prefill_step_size(raw_argv)
+    _apply_ssd_offload_flag(args)
     return args
+
+
+def _apply_ssd_offload_flag(args) -> None:
+    """Turn ``serve --ssd-offload`` into the loader switch before any check.
+
+    The environment carries the choice into memory admission, the model
+    loader, and spawned runner processes alike. Absent the flag, nothing
+    changes: SSD mode is never chosen automatically.
+    """
+    if getattr(args, "ssd_offload", False):
+        from .byom.preflight import SSD_OFFLOAD_ENV
+
+        os.environ[SSD_OFFLOAD_ENV] = "1"
 
 
 def _argv_sets_prefill_step_size(raw_argv: list[str]) -> bool:

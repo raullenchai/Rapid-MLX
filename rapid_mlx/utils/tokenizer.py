@@ -2654,3 +2654,11 @@ def _log_ple_offload(model, ple_offload_cfg, active_before):
         from ..models.qwen4_ple_offload import log_ple_offload_memory
 
         log_ple_offload_memory(model, active_before)
+        return
+    from .._env import env_truthy
+
+    if env_truthy("RAPID_MLX_QWEN4_PLE_OFFLOAD"):
+        logger.warning(
+            "SSD mode (--ssd-offload) was requested, but this model has no "
+            "embedding tables it can keep on SSD; loading fully into memory."
+        )

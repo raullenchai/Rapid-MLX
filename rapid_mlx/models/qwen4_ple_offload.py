@@ -228,6 +228,11 @@ def log_ple_offload_memory(model, active_before: int) -> None:
     saved = getattr(model, "_ple_offload_bytes", 0)
     if saved:
         active_after = mx.get_active_memory()
+        logger.info(
+            "SSD mode: %.1f GB of embedding tables stay on SSD (%d layers)",
+            saved / 1024**3,
+            model._ple_offload_layers,
+        )
         logger.debug(
             f"PLE resident memory saved: {saved / 1024**2:.2f} MiB ({saved} bytes), "
             f"{model._ple_offload_layers} layers; active before/after: "

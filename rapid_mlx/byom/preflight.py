@@ -1046,7 +1046,45 @@ class CatalogMemoryFit:
     floor_gib: float | None
 
 
+# ``serve --ssd-offload`` sets this switch before any admission check runs.
+SSD_OFFLOAD_ENV = "RAPID_MLX_QWEN4_PLE_OFFLOAD"
+
+
+def ssd_offload_requested() -> bool:
+    from rapid_mlx._env import env_truthy
+
+    return env_truthy(SSD_OFFLOAD_ENV)
+
+
+def effective_memory_profile(profile: Any) -> Any:
+    """Return ``profile`` with its SSD-offload floors when the user opted in."""
+    ssd_floor = getattr(profile, "ssd_offload_min_memory_gb", None)
+    if profile is None or ssd_floor is None or not ssd_offload_requested():
+        return profile
+    resident = getattr(profile, "ssd_offload_resident_memory_gb", None)
+    return replace(
+        profile,
+        min_memory_gb=ssd_floor,
+        resident_memory_gb=resident or profile.resident_memory_gb,
+    )
+
+
+def ssd_offload_hint(profile: Any, alias: str, ram_bytes: int | None) -> str | None:
+    """Tell a user on a mid-size Mac that ``--ssd-offload`` makes this fit."""
+    ssd_floor = getattr(profile, "ssd_offload_min_memory_gb", None)
+    if ssd_floor is None or ram_bytes is None or ssd_offload_requested():
+        return None
+    if ram_bytes < ssd_floor * _GIB:
+        return None
+    return (
+        f"  This Mac can run it in SSD mode (keeps large embedding tables on "
+        f"SSD, needs {ssd_floor:g} GB):\n"
+        f"    rapid-mlx serve {alias} --ssd-offload"
+    )
+
+
 def _enforced_memory_floor(profile: Any, ram_bytes: int | None) -> bool:
+    profile = effective_memory_profile(profile)
     floor = profile.min_memory_gb
     return bool(
         getattr(profile, "enforce_min_memory", False)
@@ -1080,7 +1118,7 @@ def catalog_memory_fit(
         from rapid_mlx.recommendations import recommendation_footprint_gb
         from rapid_mlx.runtime.resident_models import measured_image_estimate_bytes
 
-        profile = resolve_profile(alias)
+        profile = effective_memory_profile(resolve_profile(alias))
         if profile is None:
             return unknown
         budget = _working_set_budget(ram_bytes, recommended_working_set_bytes)
@@ -1162,7 +1200,7 @@ def catalog_memory_refusal(
         from rapid_mlx.model_aliases import resolve_profile
         from rapid_mlx.model_sizes import size_bytes
 
-        profile = resolve_profile(alias)
+        profile = effective_memory_profile(resolve_profile(alias))
         if profile is None:
             return None
         if _enforced_memory_floor(profile, ram_bytes):
@@ -1469,6 +1507,8 @@ def _check_catalog_memory_fit(args: Any) -> None:
             f"of unified memory; this Mac has {_gb(ram)}.",
             file=sys.stderr,
         )
+        if hint := ssd_offload_hint(profile, alias, ram):
+            print(hint, file=sys.stderr)
     elif footprint is not None and budget is not None:
         print(
             f"\n  ✗ {alias} needs ~{_gb(footprint)} of GPU memory; "
