@@ -491,3 +491,89 @@ def test_install_bit_identity_probe(monkeypatch, failure):
         assert block._rapid_affine4 is True
         assert block._rapid_affine4_shared_folded is (failure is None)
         assert len(calls) == (2 if failure in (None, "ulp_second") else 1)
+
+
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16])
+def test_register_sigmoid_all_bits(dtype):
+    header = (
+        fused.Path(fused.__file__).parent / "qwen35_affine4_dot.metal"
+    ).read_text()
+    kernel = mx.fast.metal_kernel(
+        name="test_affine4_sigmoid",
+        input_names=["x"],
+        output_names=["y"],
+        header=header,
+        source="uint i = thread_position_in_grid.x; y[i] = rapid_affine4_sigmoid(x[i]);",
+    )
+    x = mx.arange(65536, dtype=mx.uint16).view(dtype)
+    actual = kernel(
+        inputs=[x],
+        grid=(65536, 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[x.shape],
+        output_dtypes=[dtype],
+    )[0]
+    expected = mx.sigmoid(x)
+    assert mx.array_equal(mx.isnan(actual), mx.isnan(expected)).item()
+    assert_bits(
+        mx.where(mx.isnan(expected), 0, actual),
+        mx.where(mx.isnan(expected), 0, expected),
+    )
+
+
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16])
+@pytest.mark.parametrize("k,n", [(128, 32), (2048, 256), (512, 64)])
+def test_router_gemv_exact_and_opt_out(monkeypatch, dtype, k, n):
+    gate = nn.Linear(k, n, bias=False)
+    gate.set_dtype(dtype)
+    x = mx.random.normal((1, 1, k), key=mx.random.key(87)).astype(dtype)
+    assert_bits(fused._router_gemv(gate, x), gate(x))
+    monkeypatch.setenv("RAPID_MLX_QWEN35_AFFINE4_ROUTER_GEMV", "0")
+    monkeypatch.setattr(
+        fused, "_router_gemv_plan", lambda *a: pytest.fail("opt-out ignored")
+    )
+    assert_bits(fused._router_gemv(gate, x), gate(x))
+
+
+def test_folded_aliases_and_plan_invalidation(monkeypatch):
+    flag = "RAPID_MLX_QWEN35_AFFINE4_BANK_VIEWS"
+    monkeypatch.delenv(flag, raising=False)
+    assert fused._folded_bank_views_enabled()
+    block = make_block(monkeypatch, quant_gate=False)
+    pack(block)
+    gu = block.switch_mlp.gate_up_proj
+    for a, view in zip((gu.weight, gu.scales, gu.biases), fused._bank_bindings(gu)):
+        assert view.shape[0] == 1
+        assert (
+            np.frombuffer(memoryview(a), dtype=np.uint8).ctypes.data
+            == np.frombuffer(memoryview(view), dtype=np.uint8).ctypes.data
+        )
+    x = mx.ones((1, 1, 128), mx.bfloat16)
+    for change in ("weight", "gate", "shared", "bank_flag", "router_flag"):
+        mx.eval(fused.forward_folded(block, x))
+        plan = block._rapid_affine4_folded_plan
+        mx.eval(fused.forward_folded(block, x))
+        assert block._rapid_affine4_folded_plan is plan
+        if change == "weight":
+            gu.weight = mx.zeros_like(gu.weight)
+        elif change == "gate":
+            block.gate = nn.Linear(128, 32, bias=False)
+            block.gate.set_dtype(mx.bfloat16)
+        elif change == "shared":
+            object.__setattr__(
+                block,
+                "_rapid_affine4_shared_weight",
+                mx.zeros_like(block._rapid_affine4_shared_weight),
+            )
+        else:
+            monkeypatch.setenv(
+                flag
+                if change == "bank_flag"
+                else "RAPID_MLX_QWEN35_AFFINE4_ROUTER_GEMV",
+                "0",
+            )
+        actual = fused.forward_folded(block, x)
+        assert block._rapid_affine4_folded_plan is not plan
+        object.__delattr__(block, "_rapid_affine4_folded_plan")
+        assert_bits(actual, fused.forward_folded(block, x))
+    assert not fused._folded_bank_views_enabled()
