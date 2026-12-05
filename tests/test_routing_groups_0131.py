@@ -428,3 +428,108 @@ def test_fix3_standalone_server_forwards_parsed_mtp_to_lane_contract(monkeypatch
 
     assert seen
     assert seen[0]["requested_spec_decode"] == "auto"
+
+
+@pytest.mark.parametrize(
+    ("vision", "method", "reason", "fallback"),
+    [
+        (True, "mtp", "text_lane_speculative_decode", True),
+        (True, "none", "text_lane_forced", False),
+        (True, None, "text_lane_forced", False),
+        (False, "mtp", "text_lane_forced", False),
+    ],
+)
+def test_force_text_speculative_reason(monkeypatch, vision, method, reason, fallback):
+    monkeypatch.setattr(utils_mod, "is_mllm_model", lambda _name: vision)
+    decision = resolve_serving_lane_decision(
+        "checkpoint", force_text=True, requested_spec_decode=method
+    )
+    assert (decision.is_mllm, decision.reason, decision.auto_text_fallback) == (
+        False,
+        reason,
+        fallback,
+    )
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.usefixtures("isolated_server_model_state")
+@pytest.mark.parametrize("pinned", [False, True], ids=["vision", "catalog-text-only"])
+@pytest.mark.parametrize("method", ["mtp", "suffix", None])
+def test_desktop_text_only_launch_preserves_speculative_reason(
+    monkeypatch, tmp_path, pinned, method
+):
+    """Desktop arguments retain decoder settings and reason through engine creation."""
+    from rapid_mlx import cli, model_aliases, model_metadata, server
+    from rapid_mlx.cli_parser import build_parser
+    from rapid_mlx.pflash import PFlashConfig
+    from rapid_mlx.scheduler import SchedulerConfig
+
+    model = "desktop-test-alias"
+    repo = "publisher/desktop-test-checkpoint"
+    profile = ModelProfile(hf_path=repo, is_text_only=pinned)
+    monkeypatch.setattr(
+        model_aliases, "resolve_model", lambda name: repo if name == model else name
+    )
+
+    # Snapshot paths carry vision evidence but do not inherit the alias pin.
+    def _resolve_profile(name: str):
+        return profile if name in (model, repo) else None
+
+    monkeypatch.setattr(model_aliases, "resolve_profile", _resolve_profile)
+    monkeypatch.setattr(utils_mod, "resolve_profile", _resolve_profile)
+    metadata = _metadata(_flash_next_config(), tmp_path)
+    monkeypatch.setattr(model_metadata, "read_model_metadata", lambda name: metadata)
+    monkeypatch.setattr(utils_mod, "read_model_metadata", lambda name: metadata)
+    monkeypatch.setattr(
+        utils_mod, "checkpoint_has_multimodal_weights", lambda *_a: True
+    )
+    monkeypatch.setattr(
+        "rapid_mlx.utils.tokenizer._resolve_subfolder_checkpoint", lambda name: name
+    )
+    monkeypatch.setattr(server, "_prefetch_routing_metadata", lambda name: name)
+    monkeypatch.setattr(server, "_ensure_routing_config", lambda name: None)
+    monkeypatch.setattr(server, "_model_alias", None)
+
+    argv = ["serve", model, "--text-only"]
+    if method is not None:
+        config = (
+            '{"method":"mtp","num_speculative_tokens":2,"disable_auto_k":true}'
+            if method == "mtp"
+            else '{"method":"suffix"}'
+        )
+        argv += ["--speculative-config", config]
+    args = build_parser().parse_args(argv)
+    cli._normalize_speculative_config_or_exit(args)
+    scheduler = SchedulerConfig(
+        **cli.serve_acceleration_scheduler_kwargs(
+            args,
+            prefill_step_size=512,
+            kv_cache_dtype="bf16",
+            kv_quant_explicit=False,
+            pflash_config=PFlashConfig(),
+            mtp_model_type=None,
+        )
+    )
+    seen = {}
+
+    class EngineConstructionReachedError(Exception):
+        pass
+
+    def capture_engine(*args, **kwargs):
+        seen.update(kwargs)
+        raise EngineConstructionReachedError
+
+    monkeypatch.setattr(server, "BatchedEngine", capture_engine)
+    with pytest.raises(EngineConstructionReachedError):
+        server.load_model(model, scheduler_config=scheduler, force_text=args.no_mllm)
+
+    assert seen["force_text"] is True
+    assert seen["serving_lane_reason"] == (
+        "text_lane_speculative_decode" if method and not pinned else "text_lane_forced"
+    )
+    assert seen["scheduler_config"] is scheduler
+    assert scheduler.spec_decode == ("mtp" if method == "mtp" else "none")
+    assert scheduler.enable_suffix_decoding is (method == "suffix")
+    if method == "mtp":
+        assert scheduler.mtp_max_k == 2
+        assert scheduler.mtp_disable_auto_k is True

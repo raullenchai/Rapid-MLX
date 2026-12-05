@@ -2604,7 +2604,11 @@ def _resolve_serving_checkpoint(
         vision_min_memory_gb=(
             profile.vision_min_memory_gb if profile is not None else None
         ),
-        requested_spec_decode=requested_spec_decode,
+        requested_spec_decode=(
+            "none"
+            if profile is not None and profile.is_text_only
+            else requested_spec_decode
+        ),
     )
     return _ServingCheckpoint(
         model_path=model_path,
@@ -2817,6 +2821,10 @@ def load_model(
         if scheduler_config is not None
         else "none"
     )
+    if requested_spec_decode in (None, "none") and getattr(
+        scheduler_config, "enable_suffix_decoding", False
+    ):
+        requested_spec_decode = "suffix"
     if force_mllm and requested_spec_decode not in (None, "none"):
         raise ValueError(
             "force_mllm is mutually exclusive with speculative decoding "

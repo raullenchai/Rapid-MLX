@@ -1680,7 +1680,10 @@ def resolve_serving_lane_decision(
     while ``_start_mllm`` never reads it — so on a vision-capable checkpoint a
     requested spec_decode would silently be dropped and throughput would regress
     vs the text lane. Route such a model back onto the text lane (where the
-    requested decoder is honoured) with reason ``text_lane_speculative_decode``.
+    requested decoder is honoured) with reason ``text_lane_speculative_decode``,
+    including when ``force_text`` is also set (as Desktop does alongside
+    ``--speculative-config``). Plain ``force_text`` without a speculative
+    decoder, or on a text checkpoint, still reports ``text_lane_forced``.
 
     Precedence is explicit text, incompatible requested speculative decoding,
     hard resource admission, explicit MLLM, then automatic capability
@@ -1689,6 +1692,10 @@ def resolve_serving_lane_decision(
     measured physical-memory floor.
     """
     if force_text:
+        if requested_spec_decode not in (None, "none") and is_mllm_model(model_name):
+            return ServingLaneDecision(
+                False, "text_lane_speculative_decode", auto_text_fallback=True
+            )
         return ServingLaneDecision(False, "text_lane_forced")
     # A requested speculative decoder is only honoured by the text lane
     # (``_start_llm`` consumes ``scheduler_config.spec_decode``; ``_start_mllm``
