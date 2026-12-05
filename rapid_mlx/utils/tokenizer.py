@@ -1758,6 +1758,12 @@ def load_model_with_fallback(
             "lazy": True,
             "return_config": return_config,
         }
+        ple_offload_cfg, active_before = _ple_offload_overlay(model_name)
+        if ple_offload_cfg:
+            rapid_owned_model_config = {
+                **(rapid_owned_model_config or {}),
+                **ple_offload_cfg,
+            }
         if rapid_owned_model_config is not None:
             # Keep the historical call shape for ordinary models and pass the
             # security overlay only for reviewed runtimes. Rapid's supported
@@ -1784,6 +1790,7 @@ def load_model_with_fallback(
         else:
             result = _mlx_lm_load(model_name, **lazy_load_kwargs)
         model, tokenizer = result[0], result[1]
+        _log_ple_offload(model, ple_offload_cfg, active_before)
 
         # The four fixups below are pure post-load tokenizer/generation-
         # config/model-attribute adjustments: each one reads the already-
@@ -2276,12 +2283,15 @@ def _load_strict_false(
             f"Model has extra/missing parameters (likely VLM / MTP weights), "
             f"retrying with strict=False: {load_error}"
         )
+    ple_offload_cfg, active_before = _ple_offload_overlay(model_path)
     model, config = load_model_checked(
         load_model,
         model_path,
         strict=False,
+        **({"model_config": ple_offload_cfg} if ple_offload_cfg else {}),
         trust_remote_code=(tokenizer_config or {}).get("trust_remote_code"),
     )
+    _log_ple_offload(model, ple_offload_cfg, active_before)
     tokenizer = load_tokenizer_checked(
         load_tokenizer,
         model_path,
@@ -2369,9 +2379,15 @@ def _load_with_tokenizer_fallback(
         model_path, enable_dspark=enable_dspark
     )
     model_config = {**(detected_model_config or {}), **(model_config or {})}
-    qwen4_override = _qwen4_quantization_override(
-        {**(_read_model_config_json(str(model_path)) or {}), **model_config}
+    qwen4_effective_cfg = {
+        **(_read_model_config_json(str(model_path)) or {}),
+        **model_config,
+    }
+    qwen4_override = _qwen4_quantization_override(qwen4_effective_cfg)
+    ple_offload_cfg, active_before = _ple_offload_overlay(
+        model_path, qwen4_effective_cfg
     )
+    model_config.update(ple_offload_cfg)
     model_config.update(qwen4_override or {})
     if _uses_rapid_owned_runtime(str(model_path)):
         # A vendored architecture is an explicit trust boundary: weights and
@@ -2420,6 +2436,7 @@ def _load_with_tokenizer_fallback(
             trust_remote_code=trust_remote_code,
         )
 
+    _log_ple_offload(model, ple_offload_cfg, active_before)
     # Try to load tokenizer from tokenizer.json directly
     tokenizer_json = model_path / "tokenizer.json"
     if tokenizer_json.exists():
@@ -2616,3 +2633,46 @@ def _deepseek_v4_quantization_override(
             }
         )
     return overlay
+
+
+def _ple_offload_overlay(model_path, config=None):
+    from .._env import env_truthy
+
+    if not env_truthy("RAPID_MLX_QWEN4_PLE_OFFLOAD"):
+        return {}, 0
+    if not Path(model_path).expanduser().is_dir():
+        # Hub repo id (lazy load path): use the already-downloaded snapshot.
+        try:
+            from rapid_mlx.model_downloads import snapshot_download
+
+            model_path = snapshot_download(str(model_path), local_files_only=True)
+        except Exception as exc:
+            # Admission already counted the smaller SSD-mode footprint, so a
+            # silent full in-memory load here could exhaust memory.
+            raise RuntimeError(
+                f"SSD mode (--ssd-offload) needs {model_path} on disk before "
+                f"it loads; run `rapid-mlx pull {model_path}` first."
+            ) from exc
+    model_path = Path(model_path).expanduser()
+    import mlx.core as mx
+
+    from ..models.qwen4_ple_offload import ple_offload_model_config
+
+    config = config if config is not None else _read_model_config_json(str(model_path))
+    overlay = ple_offload_model_config(model_path, config)
+    return overlay, mx.get_active_memory() if overlay else 0
+
+
+def _log_ple_offload(model, ple_offload_cfg, active_before):
+    if ple_offload_cfg:
+        from ..models.qwen4_ple_offload import log_ple_offload_memory
+
+        log_ple_offload_memory(model, active_before)
+        return
+    from .._env import env_truthy
+
+    if env_truthy("RAPID_MLX_QWEN4_PLE_OFFLOAD"):
+        logger.warning(
+            "SSD mode (--ssd-offload) was requested, but this model has no "
+            "embedding tables it can keep on SSD; loading fully into memory."
+        )

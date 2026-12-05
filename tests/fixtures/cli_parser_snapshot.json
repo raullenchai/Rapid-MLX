@@ -6958,6 +6958,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "ssd_offload",
+       "help": "SSD mode: keep large embedding tables on SSD and read only the rows each token needs. Cuts memory (Qwen4-35B-A3B: ~32 GB -> ~20 GB, runs on 32 GB Macs) at a small decode-speed cost",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--ssd-offload"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "allow_unauthenticated_public",
        "help": "Explicitly allow network serving without an API key (e.g. an authenticated proxy)",
        "metavar": null,
@@ -8054,6 +8069,7 @@
         "vision_min_pixels",
         "vision_max_pixels",
         "mcp_config",
+        "ssd_offload",
         "allow_unauthenticated_public",
         "api_key",
         "cors_origins",

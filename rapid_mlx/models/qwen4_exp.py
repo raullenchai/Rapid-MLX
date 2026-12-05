@@ -473,6 +473,7 @@ class ModelArgs(BaseModelArgs):
     text_config: dict[str, Any]
     # Per-load options: supplied through mlx-lm model_config, never inferred
     # from a process-global env flag or persisted into the source artifact.
+    ple_offload_model_path: str | None = None
     ple_nvme_sidecar: str | None = None
     ple_nvme_model_path: str | None = None
     ple_nvme_cache_bytes: int = 0
@@ -480,9 +481,10 @@ class ModelArgs(BaseModelArgs):
     def __post_init__(self):
         if bool(self.ple_nvme_sidecar) != bool(self.ple_nvme_model_path):
             raise ValueError("PLE offload requires both sidecar and source model path")
+        path = self.ple_offload_model_path
         if any(
             value is not None and (not isinstance(value, str) or not value)
-            for value in (self.ple_nvme_sidecar, self.ple_nvme_model_path)
+            for value in (self.ple_nvme_sidecar, self.ple_nvme_model_path, path)
         ):
             raise ValueError("PLE offload paths must be nonempty strings")
         if (
@@ -501,6 +503,7 @@ class ModelArgs(BaseModelArgs):
                 **{
                     key: params[key]
                     for key in (
+                        "ple_offload_model_path",
                         "ple_nvme_sidecar",
                         "ple_nvme_model_path",
                         "ple_nvme_cache_bytes",
@@ -2711,6 +2714,10 @@ class Model(nn.Module):
             elif not key.startswith("language_model."):
                 key = f"language_model.{key}"
             mapped[key] = value
+        if self.args.ple_offload_model_path and not self.args.ple_nvme_sidecar:
+            from .qwen4_ple_offload import install_memmap_ple
+
+            mapped = install_memmap_ple(self, mapped, self.args.ple_offload_model_path)
         sanitized = self.language_model.sanitize(mapped)
         if self.args.ple_nvme_sidecar:
             from .qwen4_ple_nvme import install_file_backed_ple

@@ -1468,6 +1468,16 @@ def _add_serve_parser(
     # any local user). Inline value still works for backwards-compat
     # with existing scripts; if both are set, the inline value wins.
     serve_parser.add_argument(
+        "--ssd-offload",
+        action="store_true",
+        default=False,
+        help=(
+            "SSD mode: keep large embedding tables on SSD and read only the "
+            "rows each token needs. Cuts memory (Qwen4-35B-A3B: ~32 GB -> "
+            "~20 GB, runs on 32 GB Macs) at a small decode-speed cost"
+        ),
+    )
+    serve_parser.add_argument(
         "--allow-unauthenticated-public",
         action="store_true",
         help="Explicitly allow network serving without an API key (e.g. an authenticated proxy)",

@@ -113,6 +113,24 @@ caches are isolated per engine; persisted KV/prefix caches (including explicit
 import/export) and response caches are disabled. No hot swapping, multi-LoRA,
 or per-request adapter selection is provided. See [the server guide](../guides/server.md#serving-a-lora-adapter).
 
+### `serve --ssd-offload`
+
+SSD mode keeps a model's large embedding tables on SSD and reads only the rows
+each token needs, so the model fits on a smaller Mac:
+
+```bash
+rapid-mlx serve qwen4-35b --ssd-offload
+```
+
+| Model | Without SSD mode | With `--ssd-offload` |
+| --- | --- | --- |
+| `qwen4-35b`, `qwen4-35b-a3b-4bit` | 48 GB Mac (~32 GB resident) | 32 GB Mac (~20 GB resident) |
+
+SSD mode is never turned on automatically. On a Mac between the two floors,
+`serve` refuses the load without the flag and prints the command to rerun with
+it. Models without offloadable tables ignore the flag with a warning. Decode is
+slightly slower because embedding rows are read from disk each step.
+
 ### TensorFold request lanes
 
 `--tensorfold-lanes {1,2,4,8}` controls concurrent decoding on the qualified
