@@ -134,7 +134,7 @@ CONFIG["text_config"]["loop_config"] = {
 # decode kernels. See NOTICE for provenance. Review edits before updating pins;
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
-    "layers.py": "88811c9c540897e8c40d62412cdb3f65bbedfb7c3d27d64b85912d6ade388e27",
+    "layers.py": "6a5f662fcbb400cc5a38290004f8ea2a28dc1060b2b742410029c6b815472f75",
     "kernels.py": "2e29ea8e8f65199595df960a452bc2233d8f9ee50af9bb4521428afe44f9840f",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
@@ -5054,6 +5054,33 @@ def test_loop_bf16_and_stages_cpu(decode_cpu, projection_cpu, monkeypatch):
         fn_p = ly._prepare_loop_bf16
         res = fn_p(np.float16)
         assert bool(res) == bool(ok and exact) and fn_p(np.float16) is res
+        if ok and exact:
+            for owner, name in (
+                (ly, "q_message_gate"),
+                (ly, "q_input_layernorm" if dyn else "input_layernorm"),
+                (ly, "post_attention_layernorm"),
+                (None, "down_proj"),
+            ):
+                owner = ly.q_message_gate if owner is None else owner
+                setattr(owner, name, copy.copy(getattr(owner, name)))
+                rebuilt = fn_p(np.float16)
+                assert len(rebuilt) == 6 and rebuilt is not res
+                assert fn_p(np.float16) is rebuilt
+                res = rebuilt
+            ly.q_message_gate = None
+            assert fn_p(np.float16) == () and ly._loop_bf16 is None
+    owner = c.nn.Module()
+    projs = [c.nn.QuantizedLinear() for _ in range(2)]
+    pack = c.layers._packed_quantized_projections
+    pack(owner, "replacement", projs, h)
+    cached = owner._decode_pack_replacement
+    replacement = c.nn.QuantizedLinear()
+    for name in ("weight", "scales", "biases"):
+        setattr(replacement, name, getattr(projs[0], name))
+    projs[0] = replacement
+    pack(owner, "replacement", projs, h)
+    assert owner._decode_pack_replacement is not cached
+    assert owner._decode_pack_replacement[4][0] is replacement
     for fail in (None, "build", "call"):
         ly = c.layers.DecoderLayer.__new__(c.layers.DecoderLayer)
         sa = SimpleNamespace(q_proj=c.nn.QuantizedLinear(), o_proj={"weight": h})
@@ -5079,14 +5106,15 @@ def test_loop_bf16_and_stages_cpu(decode_cpu, projection_cpu, monkeypatch):
         assert len(ly._decode_compiled) == 3
 
 
-def _make_metal_loop_layer(mx, inkling):
+def _make_metal_loop_layer(mx, inkling, sliding=True):
     from mlx import nn
 
     from rapid_mlx.models.inkling2 import layers
 
     args = inkling.ModelArgs.from_dict(copy.deepcopy(CONFIG)).text
     args.hidden_size, args.loop_config["gate_rank"] = 128, 64
-    ly = layers.SlidingDecoderLayer(args, 3)
+    cls = layers.SlidingDecoderLayer if sliding else layers.FullDecoderLayer
+    ly = cls(args, 3)
     for n in ("q", "k", "v", "mlp"):
         g = getattr(ly, f"{n}_message_gate")
         g.down_proj.weight = g.down_proj.weight.astype(mx.bfloat16)
@@ -5127,6 +5155,67 @@ def test_loop_bf16_metal_parity(metal_runtime, monkeypatch):
     assert len(seen) >= 4 and set(seen) == {(0, True), (3, True)}
     assert bool(ly._decode_compiled)
     assert bool(mx.allclose(out, ref, atol=2e-2, rtol=2e-2))
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("sliding", [True, False])
+def test_loop_bf16_module_replacement_metal(metal_runtime, monkeypatch, sliding):
+    mx, inkling = metal_runtime
+    from mlx import nn
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from rapid_mlx.models.inkling2 import layers
+
+    mx.random.seed(42)
+    ly, x, msgs, blks = _make_metal_loop_layer(mx, inkling, sliding=sliding)
+    cs = [[KVCache(), ArraysCache(4)] for _ in range(7)]
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    for c in cs:
+        mx.eval(ly(x, blks, cache=c, messages=msgs))
+
+    def decode(index, compiled):
+        monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", str(int(compiled)))
+        out = ly(x, blks, cache=cs[index], messages=msgs)[0]
+        mx.eval(out)
+        return out
+
+    stale = decode(0, True)
+    assert ly._loop_bf16 is not None and len(ly._loop_bf16[2]) == 6
+    pack0 = ly._loop_bf16[2]
+    assert len(ly._decode_compiled) == 1
+
+    gate = layers.MessageGate(128, 64)
+    gate.down_proj.weight = (gate.down_proj.weight * 2.0).astype(mx.bfloat16)
+    for p in (gate.forget_gate_proj, gate.message_gate_proj):
+        p.weight = (p.weight * 2.0).astype(mx.bfloat16).astype(mx.float32)
+    ly.q_message_gate = gate
+    after_gate, ref_gate = decode(1, True), decode(2, False)
+    assert ly._loop_bf16[2] is not pack0 and len(ly._loop_bf16[2]) == 6
+    assert not bool(mx.allclose(after_gate, stale, atol=1e-2, rtol=1e-2))
+    assert bool(mx.allclose(after_gate, ref_gate, atol=2e-2, rtol=2e-2))
+    assert len(ly._decode_compiled) == 2
+    pack1 = ly._loop_bf16[2]
+
+    norm_name = "input_layernorm" if sliding else "q_input_layernorm"
+    for name, scale in ((norm_name, 3.0), ("post_attention_layernorm", 2.5)):
+        norm = nn.RMSNorm(128, eps=getattr(ly, name).eps)
+        norm.weight = mx.full((128,), scale)
+        setattr(ly, name, norm)
+    after_norm, ref_norm = decode(3, True), decode(4, False)
+    assert ly._loop_bf16[2] is not pack1 and len(ly._loop_bf16[2]) == 6
+    assert not bool(mx.allclose(after_norm, after_gate, atol=1e-2, rtol=1e-2))
+    assert not bool(mx.allclose(after_norm, stale, atol=1e-2, rtol=1e-2))
+    assert bool(mx.allclose(after_norm, ref_norm, atol=2e-2, rtol=2e-2))
+    assert len(ly._decode_compiled) == 3
+
+    projection = nn.Linear(128, ly.self_attn.v_proj.weight.shape[0], bias=False)
+    projection.weight = (mx.random.normal(projection.weight.shape) * 0.25).astype(
+        mx.bfloat16
+    )
+    ly.self_attn.v_proj = projection.to_quantized(group_size=32)
+    after_proj, ref_proj = decode(5, True), decode(6, False)
+    assert bool(mx.allclose(after_proj, ref_proj, atol=2e-2, rtol=2e-2))
+    assert not bool(mx.allclose(after_proj, after_norm, atol=1e-2, rtol=1e-2))
 
 
 @pytest.mark.requires_mlx

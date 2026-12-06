@@ -5,7 +5,7 @@ import math
 import os
 import threading
 from functools import partial, wraps
-from operator import eq, getitem, is_
+from operator import attrgetter, eq, getitem, is_
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -528,6 +528,30 @@ def _decode_attention_bias(position_bias, distance, visible, extent):
     return mx.where(visible, bias, -mx.inf)
 
 
+def _loop_owner_getter(sliding: bool):
+    gate_attrs = (
+        "q_message_gate",
+        "k_message_gate",
+        "v_message_gate",
+        "mlp_message_gate",
+    )
+    proj_attrs = tuple(
+        f"{g}.{f}"
+        for g in gate_attrs
+        for f in ("down_proj", "forget_gate_proj", "message_gate_proj")
+    )
+    norm_attrs = (
+        ("input_layernorm",)
+        if sliding
+        else ("q_input_layernorm", "k_input_layernorm", "v_input_layernorm")
+    )
+    return attrgetter(*gate_attrs, *proj_attrs, *norm_attrs, "post_attention_layernorm")
+
+
+_LOOP_OWNERS = (_loop_owner_getter(False), _loop_owner_getter(True))
+_LOOP_WEIGHT = attrgetter("weight")
+
+
 def _packed_quantized_projections(owner, name, projections, x):
     """Pack once after loading; parameter slices share the packed allocation.
 
@@ -537,6 +561,8 @@ def _packed_quantized_projections(owner, name, projections, x):
     stock quantized matmul on concatenated weights and return lazy outputs;
     invocation and later evaluation failures propagate without runtime fallback.
     """
+    projs = tuple(projections)
+    projections = projs
     if any(type(p) is not nn.QuantizedLinear or "bias" in p for p in projections):
         return None
     first = projections[0]
@@ -562,7 +588,10 @@ def _packed_quantized_projections(owner, name, projections, x):
     if (
         cached is None
         or cached[0] != config
-        or any(a is not b for a, b in zip(sources, cached[1]))
+        or len(projs) != len(cached[4])
+        or not all(map(is_, projs, cached[4]))
+        or len(sources) != len(cached[1])
+        or not all(map(is_, sources, cached[1]))
     ):
         with _DECODE_PACK_LOCK:
             if getattr(owner, attr, None) is not cached:
@@ -601,7 +630,7 @@ def _packed_quantized_projections(owner, name, projections, x):
             for p, offset in zip(projections, range(0, len(sources), len(fields))):
                 for i, f in enumerate(fields):
                     p[f] = sources[offset + i]
-            cached = (config, sources, packed, ends[:-1])
+            cached = (config, sources, packed, ends[:-1], projs)
             object.__setattr__(owner, attr, cached)
     output = mx.quantized_matmul(
         x,
@@ -1168,19 +1197,40 @@ class DecoderLayer(nn.Module):
 
     def _prepare_loop_bf16(self, dtype):
         old = getattr(self, "_loop_bf16", None)
-        if old and old[0] == dtype and all(m.weight is w for m, w in old[1]):
-            return old[2]
+        if old is not None and old[0] == dtype:
+            get_owners, cached_owners, cached_weights = old[1]
+            try:
+                cur = get_owners(self)
+                if (
+                    all(map(is_, cur, cached_owners))
+                    and all(map(is_, map(_LOOP_WEIGHT, cur[4:]), cached_weights))
+                    and all("bias" not in p for p in cur[4:16])
+                ):
+                    return old[2]
+            except AttributeError:
+                pass
         gates = [getattr(self, f"{n}_message_gate", None) for n in "qkv"]
         gates.append(getattr(self, "mlp_message_gate", None))
-        ks = ("",) if isinstance(self, SlidingDecoderLayer) else ("q_", "k_", "v_")
-        ns_a = [getattr(self, f"{k}input_layernorm") for k in ks]
+        sliding = isinstance(self, SlidingDecoderLayer)
+        ks = ("",) if sliding else ("q_", "k_", "v_")
+        ns_a = [getattr(self, f"{k}input_layernorm", None) for k in ks]
+        p_norm = getattr(self, "post_attention_layernorm", None)
         flds = ("down_proj", "forget_gate_proj", "message_gate_proj")
         ps = [getattr(g, f, None) for g in gates for f in flds]
         lin = getattr(nn, "Linear", None)
-        if not all(gates) or any(type(p) is not lin or "bias" in p for p in ps):
+        if (
+            not all(gates)
+            or p_norm is None
+            or not all(ns_a)
+            or any(type(p) is not lin or "bias" in p for p in ps)
+            or any(getattr(n, "weight", None) is None for n in (*ns_a, p_norm))
+        ):
+            if old is not None:
+                object.__setattr__(self, "_loop_bf16", None)
             return ()
-        p_norm = self.post_attention_layernorm
-        checks = tuple((p, p.weight) for p in (*ps, *ns_a, p_norm))
+        owners = (*gates, *ps, *ns_a, p_norm)
+        weights = tuple(m.weight for m in (*ps, *ns_a, p_norm))
+        checks = (_LOOP_OWNERS[sliding], owners, weights)
         res: tuple[mx.array, ...] = ()
         try:
             r, h2 = gates[0].down_proj.weight.shape
@@ -1278,7 +1328,7 @@ class DecoderLayer(nn.Module):
             object.__setattr__(self, "_decode_watch", (gen, _build_decode_watch(self)))
         loop = self._prepare_loop_bf16(h.dtype) if m is not None else ()
         has_m, has_b = m is not None, b is not None
-        key = (has_m, has_b, id(loop), gen, sw._NVFP4_DECODE_ENABLED)
+        key = (has_m, has_b, len(loop), gen, sw._NVFP4_DECODE_ENABLED)
         compiled = getattr(self, "_decode_compiled", {})
         if key not in compiled:
             pre = partial(self._decode_pre, has_b, has_m)
