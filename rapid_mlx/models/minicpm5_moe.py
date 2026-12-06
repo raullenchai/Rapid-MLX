@@ -225,7 +225,7 @@ class Model(nn.Module):
         for layer_idx in range(self.args.num_hidden_layers):
             prefix = f"model.layers.{layer_idx}.mlp"
             for proj in ("gate_proj", "up_proj", "down_proj"):
-                for kind in ("weight", "scales", "biases"):
+                for kind in ("weight", "scales", "biases", "bias"):
                     if f"{prefix}.experts.0.{proj}.{kind}" in weights:
                         keys = [f"{prefix}.experts.{e}.{proj}.{kind}" for e in experts]
                         weights[f"{prefix}.switch_mlp.{proj}.{kind}"] = mx.stack(

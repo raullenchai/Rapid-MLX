@@ -100,12 +100,13 @@ def test_sanitize_and_cast():
         f"{prefix}.experts.{e}.{proj}.{kind}": mx.full((2, 3), e)
         for e in range(4)
         for proj in ("gate_proj", "up_proj", "down_proj")
-        for kind in ("weight", "scales", "biases")
+        for kind in ("weight", "scales", "biases", "bias")
     }
     weights["lm_head.weight"] = mx.zeros((16, 8))
     weights["model.rotary_emb.inv_freq"] = mx.zeros((2,))
     clean = model.sanitize(weights)
-    assert len(clean) == 9
+    assert len(clean) == 12
+    assert f"{prefix}.switch_mlp.down_proj.bias" in clean
     for value in clean.values():
         expected = np.broadcast_to(np.arange(4)[:, None, None], (4, 2, 3))
         np.testing.assert_array_equal(value, expected)
