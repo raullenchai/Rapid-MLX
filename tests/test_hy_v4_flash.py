@@ -64,7 +64,7 @@ def cpu_model(monkeypatch):
     monkeypatch.setattr(compat, "install", lambda: None)
     rng = np.random.default_rng(17)
 
-    class Module:
+    class Module(dict):
         def __init__(self):
             pass
 
@@ -178,6 +178,7 @@ def cpu_model(monkeypatch):
     mx.bfloat16 = np.float32
     mx.sigmoid = lambda x: ops.sigmoid(x, np)
     mx.async_eval = lambda *args: None
+    mx.compile = lambda fn: fn
     nn = ModuleType("mlx.nn")
     nn.QuantizedLinear = QuantizedLinear
     nn.Module, nn.Linear, nn.Embedding, nn.RMSNorm = Module, Linear, Embedding, RMSNorm
@@ -367,7 +368,7 @@ def test_greedy_logits_match_legacy_auxiliary_writes(cpu_model, monkeypatch):
             legacy_keys[id(cache[1])] = x[:, None, :, :1]
         return attention(self, x, cache)
 
-    def legacy_decoder(self, hidden, inputs, cache):
+    def legacy_decoder(self, hidden, inputs, cache, **kwargs):
         legacy_keys[id(cache[2])] = inputs[:, None, :, None]
         return decoder(self, hidden, inputs, cache)
 
@@ -1634,6 +1635,7 @@ def test_absorbed_decode_parity(
     import copy
 
     hy = cpu_model
+    monkeypatch.setenv(hy._COMPILED_DECODE_ENV, "0")
     monkeypatch.delenv(hy._ABSORBED_MLA_ENV, raising=False)
     a = tiny(compressed_indexer_group_topk=budget)
     layer = hy.Attention(a, layer_idx)
@@ -1684,3 +1686,37 @@ def test_sparse_decode_selection_matches_mask(budget, offsets):
         np.testing.assert_array_equal(
             cols[row, valid[row, 0]], np.flatnonzero(expected[row, 0])
         )
+
+
+@pytest.mark.parametrize("batch", [1, 4, 32])
+def test_compiled_decode_parity(cpu_model, monkeypatch, batch):
+    import copy
+
+    hy = cpu_model
+    model = hy.Model(tiny())
+    engram = model.layers[1].engram_layer
+    if batch > 1:
+        engram.multi_head_embedding.embedding.prefetch = lambda ids: None
+    if batch == 4:
+        for layer in model.layers:
+            attn = layer.self_attn
+            attn.kv_b_proj = hy.nn.QuantizedLinear(attn.kv_b_proj, True)
+    cache = model.make_cache()
+    for slot in (slot for c in cache for slot in c):
+        slot.offset = np.arange(batch) * -1
+    for step in range(9):
+        tokens = np.full((batch, 2 if step == 0 else 1), step, np.int32)
+        reference = copy.deepcopy(cache)
+        monkeypatch.setenv(hy._COMPILED_DECODE_ENV, "1")
+        actual = model(tokens, cache)
+        monkeypatch.setenv(hy._COMPILED_DECODE_ENV, "0")
+        expected = model(tokens, reference)
+        np.testing.assert_allclose(actual, expected, atol=3e-6, rtol=3e-5)
+        if step == 6:
+            proj = model.layers[0].mlp.down_proj
+            proj.weight = proj.weight * 1.3
+            engram.lookup_table = engram.lookup_table[::-1].copy()
+    monkeypatch.setenv(hy._COMPILED_DECODE_ENV, "1")
+    assert not hy._use_compiled_decode(1, SimpleNamespace(training=True))
+    monkeypatch.setattr(hy.mx, "compile", None)
+    assert not hy._use_compiled_decode(1)

@@ -125,6 +125,9 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # Opt-out kill switch for single-token absorbed MLA math on an already
         # selected Hy4 Flash model; never selects model, parser, tier or serving route.
         "RAPID_MLX_HY4_ABSORBED_MLA",
+        # Compile pure single-token math for the already selected Hy4 model.
+        # Does not select a model, parser, tier or serving route.
+        "RAPID_MLX_HY4_COMPILED_DECODE",
         "RAPID_MLX_CONTROL_PPID",
         "RAPID_MLX_CONTROL_RUNNER",
         "RAPID_MLX_CONTROL_SOCKET",
