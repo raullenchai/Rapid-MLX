@@ -94,3 +94,142 @@ def test_native_cache_merge_preserves_independent_request_histories():
     assert mx.allclose(
         batched, mx.concatenate((first, second), axis=0), atol=3e-5
     ).item()
+
+
+@pytest.mark.parametrize("length", [1, 64])
+@pytest.mark.parametrize("total", [513, 1023, 1024, 1025, 2047, 2048, 2049, 4097])
+@pytest.mark.parametrize("quantized", [False, True])
+@pytest.mark.parametrize("window", [512, 1025])
+def test_swa_aligned_attention_is_bit_exact(length, total, quantized, window):
+    if not mx.metal.is_available():
+        pytest.skip("Metal is unavailable")
+    import mlx.nn as nn
+
+    from rapid_mlx.models import hy_v4_flash_ops as ops
+    from rapid_mlx.models.hy_v4_flash import _SWA_REDUCTION_ALIGNMENT
+
+    mx.random.seed(93)
+    project = nn.Linear(64, 192, bias=False)
+    project.weight = project.weight.astype(mx.bfloat16)
+    if quantized:
+        project = nn.QuantizedLinear.from_linear(project, group_size=64, bits=8)
+    latent = mx.random.normal((2, total, 64)).astype(mx.bfloat16)
+    pe = mx.random.normal((2, total, 32)).astype(mx.bfloat16)
+    q = mx.random.normal((2, 2, length, 64)).astype(mx.bfloat16)
+    sink = mx.array([0.2, -0.3], dtype=mx.float32)
+    offsets = mx.array([total - length, -2])[:, None]
+    positions = offsets + mx.arange(length)
+    kp = offsets + length - total + mx.arange(total)
+    allowed = (
+        (kp[:, None] <= positions[..., None])
+        & (kp[:, None] > positions[..., None] - window)
+        & (kp[:, None] >= 0)
+    )
+    span = window + length - 1
+    start = max(0, total - span)
+    align = _SWA_REDUCTION_ALIGNMENT
+    aligned = max(0, ((total - max(align, span)) // align) * align)
+
+    def attend(start, padding):
+        expanded = project(latent[:, start:]).reshape(2, total - start, 2, 96)
+        k = mx.concatenate(
+            (
+                expanded[..., :32],
+                mx.broadcast_to(pe[:, start:, None], (2, total - start, 2, 32)),
+            ),
+            axis=-1,
+        )
+        return ops.attention(
+            q,
+            k.transpose(0, 2, 1, 3),
+            expanded[..., 32:].transpose(0, 2, 1, 3),
+            allowed[..., start:],
+            sink,
+            mx,
+            leading_padding=padding,
+        )
+
+    expected, actual = attend(0, 0), attend(start, start - aligned)
+    mx.eval(expected, actual)
+    assert mx.array_equal(actual, expected).item()
+
+
+def test_swa_production_attention_is_bit_exact_across_context_lengths():
+    if not mx.metal.is_available():
+        pytest.skip("Metal is unavailable")
+    import mlx.nn as nn
+    from mlx_lm.models.cache import CacheList, KVCache
+
+    from rapid_mlx.models import hy_v4_flash as hy
+    from rapid_mlx.models import hy_v4_flash_ops as ops
+
+    mx.random.seed(19)
+    args = tiny(
+        hidden_size=64,
+        vocab_size=128,
+        intermediate_size=64,
+        q_lora_rank=64,
+        kv_lora_rank=64,
+        swa_num_attention_heads=2,
+        swa_qk_nope_head_dim=32,
+        swa_qk_rope_head_dim=32,
+        swa_v_head_dim=64,
+        sliding_window=512,
+        layer_types=["sliding_attention"],
+        num_hidden_layers=1,
+        engram_layer_ids=[],
+    )
+    attn = hy.Attention(args, 0)
+    attn.kv_b_proj.weight = attn.kv_b_proj.weight.astype(mx.bfloat16)
+    attn.kv_b_proj = nn.QuantizedLinear.from_linear(
+        attn.kv_b_proj, group_size=64, bits=8
+    )
+    x = mx.random.normal((1, 1, 64)).astype(mx.bfloat16)
+    total = 2049
+    cache = CacheList(KVCache(), KVCache(), KVCache())
+    cache[0].keys = mx.random.normal((1, 1, total - 1, 64)).astype(mx.bfloat16)
+    cache[0].values = mx.random.normal((1, 1, total - 1, 32)).astype(mx.bfloat16)
+    cache[0].offset = total - 1
+    cache[1].offset = total - 1
+
+    cache_ref = CacheList(KVCache(), KVCache(), KVCache())
+    cache_ref[0].keys = mx.array(cache[0].keys)
+    cache_ref[0].values = mx.array(cache[0].values)
+    cache_ref[0].offset = total - 1
+    cache_ref[1].offset = total - 1
+    orig_window = attn._args.sliding_window
+    actual = attn(x, cache)
+    # Reference: run with full history (window >= total is NOT equivalent mask,
+    # so call ops.attention directly with full history + original window mask).
+    positions = mx.array([[total - 1]])
+    qc = attn.q_a_layernorm(attn.q_a_proj(x))
+    q = ops.rope(attn.q_b_proj(qc).reshape(1, 1, 2, 64), positions, 32, attn._theta, mx)
+    kv = attn.kv_a_proj_with_mqa(x)
+    lat, pe = cache_ref[0].update_and_fetch(
+        attn.kv_a_layernorm(kv[..., :64])[:, None],
+        ops.rope(kv[..., 64:], positions, 32, attn._theta, mx)[:, None],
+    )
+    exp = attn.kv_b_proj(lat[:, 0]).reshape(1, total, 2, 96)
+    k = mx.concatenate(
+        (exp[..., :32], mx.broadcast_to(pe[:, 0, :, None, :], (1, total, 2, 32))),
+        axis=-1,
+    )
+    kp = mx.arange(total)[None, :]
+    allowed = (kp[:, None] <= positions[..., None]) & (
+        kp[:, None] > positions[..., None] - orig_window
+    )
+    ref = ops.attention(
+        q.transpose(0, 2, 1, 3),
+        k.transpose(0, 2, 1, 3),
+        exp[..., 32:].transpose(0, 2, 1, 3),
+        allowed,
+        attn.learnable_sink_param,
+        mx,
+    )
+    ref = attn.o_proj(
+        ref.transpose(0, 2, 1, 3).reshape(1, 1, -1) * mx.sigmoid(attn.linear_gate(x))
+    )
+    if attn.post_proj_norm is not None:
+        ref = attn.post_proj_norm(ref)
+    mx.eval(actual, ref)
+    assert mx.array_equal(actual, ref).item()

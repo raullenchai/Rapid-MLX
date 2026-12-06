@@ -1544,3 +1544,62 @@ def test_fp8_conversion_rejects_duplicate_expert_aliases(fp8_conversion, tmp_pat
     with pytest.raises(ValueError, match="Duplicate Hy4 Flash weight: .*0.down_proj"):
         converter.convert_fp8(tmp_path, tmp_path / "out", 4, 32)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("length", [1, 7])
+@pytest.mark.parametrize("total", [7, 31, 1025, 4097])
+def test_swa_projects_only_window(cpu_model, monkeypatch, length, total):
+    args = tiny(sliding_window=16)
+    layer = cpu_model.Attention(args, 1)
+    rng = np.random.default_rng(93)
+    cache = [cpu_model.KVCache(), cpu_model.KVCache()]
+    cache[0].keys = rng.normal(size=(2, 1, total - length, 4)).astype(np.float32)
+    cache[0].values = rng.normal(size=(2, 1, total - length, 2)).astype(np.float32)
+    for c in cache:
+        c.offset = np.array([total - length, -2])
+    positions = cache[0].offset[:, None] + np.arange(length)
+    x = rng.normal(size=(2, length, args.hidden_size)).astype(np.float32)
+    project, attention = layer.kv_b_proj, ops.attention
+    projected, reference = [], []
+
+    def bounded_project(latent):
+        projected.append(latent.shape[1])
+        assert latent.shape[1] <= args.sliding_window + length - 1
+        return project(latent)
+
+    def full_reference(q, k, v, allowed, sink, xp, **kwargs):
+        expanded = project(cache[0].keys[:, 0]).reshape(2, total, 2, 6)
+        keys = np.concatenate(
+            (
+                expanded[..., :2],
+                np.broadcast_to(cache[0].values[:, 0, :, None], (2, total, 2, 2)),
+            ),
+            axis=-1,
+        )
+        kp = cache[0].offset[:, None] - total + np.arange(total)
+        mask = (
+            (kp[:, None] <= positions[..., None])
+            & (kp[:, None] > positions[..., None] - args.sliding_window)
+            & (kp[:, None] >= 0)
+        )
+        expected = attention(
+            q,
+            keys.transpose(0, 2, 1, 3),
+            expanded[..., 2:].transpose(0, 2, 1, 3),
+            mask,
+            sink,
+            xp,
+        )
+        reference.append(expected)
+        return attention(q, k, v, allowed, sink, xp, **kwargs)
+
+    monkeypatch.setattr(layer, "kv_b_proj", bounded_project)
+    monkeypatch.setattr(ops, "attention", full_reference)
+    actual = layer(x, cache)
+    expected = reference[0].transpose(0, 2, 1, 3).reshape(2, length, -1)
+    expected = layer.o_proj(expected * ops.sigmoid(layer.linear_gate(x), np))
+    if layer.post_proj_norm is not None:
+        expected = layer.post_proj_norm(expected)
+    np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-7)
+    assert projected == [min(total, args.sliding_window + length - 1)]
+    np.testing.assert_array_equal(cache[1].offset, cache[0].offset)
