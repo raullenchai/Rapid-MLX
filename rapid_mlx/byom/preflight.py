@@ -71,6 +71,7 @@ RAPID_MODEL_TYPES: frozenset[str] = frozenset(
         "k2_horizon",
         "lfm3",
         "lfm3_vl",
+        "minicpm5_moe",
         "minicpmv4_7",
         "muse_glimmer",
         "nemotron_h_puzzle",

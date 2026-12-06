@@ -732,6 +732,16 @@ def _register_vendored_archs() -> None:
         else:
             _VENDORED_MODEL_TYPES.add("cohere2_moe")
 
+    if "mlx_lm.models.minicpm5_moe" not in sys.modules:
+        try:
+            from ..models import minicpm5_moe
+
+            sys.modules.setdefault("mlx_lm.models.minicpm5_moe", minicpm5_moe)
+        except Exception as e:
+            logger.warning("minicpm5_moe vendored module failed to register: %s", e)
+        else:
+            _VENDORED_MODEL_TYPES.add("minicpm5_moe")
+
     if "mlx_lm.models.hy_v3" not in sys.modules:
         # If mlx-lm ever ships native ``hy_v3`` support (upstream PR #1211
         # merges into 0.32+), defer to their copy so we don't shadow real
