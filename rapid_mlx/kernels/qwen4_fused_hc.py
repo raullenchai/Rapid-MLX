@@ -224,7 +224,10 @@ def fused_hc_forward(m, x, write=None) -> tuple[object | None, str | None]:
             return None, "write"
     rows = x.size // (4 * h)
     small = small_ok and rows <= MAX_SMALL_ROWS
-    sig = (*bsig, rows, write is not None)
+    # The large-row kernels' template does not depend on ``rows`` (rps=1,
+    # tg=1), so validate them once per configuration rather than once per
+    # prefill length; each validation is a blocking mx.eval.
+    sig = (*bsig, rows if small else -1, write is not None)
     if sig in _FAILED:
         return None, "runtime_error"
     try:

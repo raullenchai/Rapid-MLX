@@ -357,3 +357,32 @@ def test_stats_aggregate_fallback_reasons():
     receipt = q4.qwen4_fused_hc_stats(module)
     assert receipt["fallbacks"] == 2
     assert receipt["fallback_reasons"] == {"training": 2}
+
+
+def test_large_rows_validate_once_per_configuration(monkeypatch):
+    kernels._VALIDATED.clear()
+    evals = []
+    real_eval = mx.eval
+
+    def counting_eval(*args):
+        evals.append(1)
+        return real_eval(*args)
+
+    for rows in (64, 96, 2048):
+        module, x, write = hc(rows, mx.bfloat16)
+        q4.set_qwen4_fused_hc_mode(module, "stock")
+        expected = module(x, write=write)
+        real_eval(expected)
+        q4.set_qwen4_fused_hc_mode(module, "fused")
+        monkeypatch.setattr(kernels.mx, "eval", counting_eval)
+        actual = module(x, write=write)
+        monkeypatch.setattr(kernels.mx, "eval", real_eval)
+        parity(expected, actual, f"rows={rows}")
+    # Only the first large-row length pays the blocking validation.
+    assert len(evals) == 1
+    small_module, x, write = hc(4, mx.bfloat16)
+    q4.set_qwen4_fused_hc_mode(small_module, "fused")
+    monkeypatch.setattr(kernels.mx, "eval", counting_eval)
+    small_module(x, write=write)
+    monkeypatch.setattr(kernels.mx, "eval", real_eval)
+    assert len(evals) == 2
