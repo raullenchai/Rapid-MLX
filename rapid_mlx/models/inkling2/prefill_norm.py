@@ -13,8 +13,9 @@ from .compat import row_threads, scalar
 from .visit_norm import _NORM
 from .visit_norm import _SOURCE as _VISIT_SOURCE
 
-# Share the stock four-wide RMS reduction, replacing only addressing and epsilon.
-_INPUT = _NORM.split("    for (uint d = tid;")[0].replace("1e-6f", "eps")
+# Share the stock four-wide RMS reduction, replacing only addressing. The input
+# unit norm keeps its fixed 1e-6 epsilon; `eps` applies to the output norm only.
+_INPUT = _NORM.split("    for (uint d = tid;")[0]
 _INPUT = _INPUT.replace("partial[d]", "partial[size_t(row) * D + d]")
 _INPUT += """
     if (SAVE_RESIDUAL || SAVE_NORMED) for (uint d = tid; d < D; d += TG) {

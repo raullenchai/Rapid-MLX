@@ -134,7 +134,7 @@ CONFIG["text_config"]["loop_config"] = {
 # decode kernels. See NOTICE for provenance. Review edits before updating pins;
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
-    "prefill_norm.py": "a421799ea89b497b587761a174ee74b3f08716fca0df49d35bad1e1b55cc1f4b",
+    "prefill_norm.py": "24e79ebf2c260a5d94caa879fd1e962f0cc273cef06ebb68bd096aec22c4f50f",
     "layers.py": "fca283786910a412533f72a20c769bb3697247fd3c5be8b60e29fd6dc3aa4545",
     "kernels.py": "2e29ea8e8f65199595df960a452bc2233d8f9ee50af9bb4521428afe44f9840f",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
@@ -5389,6 +5389,32 @@ def test_prefill_norm_metal(metal_runtime, dtype, q, weighted, save):
         if save:
             assert mx.array_equal(got[1], norm).item()
             assert mx.array_equal(got[2], x.astype(mx.float32)).item()
+
+
+@pytest.mark.requires_mlx
+def test_prefill_norm_input_epsilon_is_fixed(metal_runtime):
+    # A layer norm epsilon other than 1e-6 must only affect the output norm.
+    mx, _ = metal_runtime
+    from rapid_mlx.models.inkling2 import prefill_norm as p
+
+    mx.random.seed(33)
+    d = 257
+    x = mx.random.normal((1, 3, d)) * 1e-3
+    blocks, queries = mx.random.normal((2, 1, 3, d)), mx.random.normal((1, d))
+    weight = mx.ones((1, d))
+    got = p.depth_attention_prefill(
+        blocks,
+        x,
+        queries,
+        norm_weight=weight,
+        eps=1e-2,
+        out_dtype=mx.float32,
+        save_normed=True,
+    )
+    if got is None:
+        pytest.skip("fused depth-attention prefill kernel unsupported here")
+    expected = mx.fast.rms_norm(x, None, 1e-6)
+    assert mx.allclose(got[1], expected, atol=1e-5).item()
 
 
 @pytest.mark.requires_mlx
