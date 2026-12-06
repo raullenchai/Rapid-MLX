@@ -243,6 +243,7 @@
     "mlx-community/whisper-tiny-mlx": 74418802,
     "nightmedia/Qwen3.5-122B-A10B-Text-mxfp4-mlx": 64915343903,
     "notapalindrome/ltx23-mlx-av-q4": 22815502995,
+    "openbmb/MiniCPM5-15B-A2.5B-MLX": 9230748500,
     "openbmb/MiniCPM5-1B-MLX": 617961816,
     "openbmb/MiniCPM5-2B-MLX": 1425999742,
     "ornith-ai/Ornith-1.5-122B-MLX-4bit": 69642922462,
