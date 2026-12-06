@@ -427,7 +427,7 @@ def fused_gdn_decode(
     if packed and (beta is not None or alpha is not None):
         raise ValueError("packed GDN requires z, beta and alpha to be None")
     precise = (
-        (qwen35_semantics and _qwen35_conv_silu_precise())
+        (qwen35_semantics and _qwen35_conv_silu_precise_for_dtype(qkv.dtype))
         if conv_precise is None
         else bool(conv_precise)
     )
@@ -567,6 +567,55 @@ def _conv_silu_matches_stock(*, precise: bool) -> bool:
     return bool(mx.array_equal(actual.view(mx.uint16), expected.view(mx.uint16)).item())
 
 
+def _conv_silu_matches_stock_float32(*, precise: bool) -> bool:
+    """Compare float32 convolution SiLU with native SiLU bit-for-bit."""
+    import mlx.nn as nn
+
+    values = mx.concatenate(
+        [
+            mx.linspace(-80.0, 80.0, 200000, dtype=mx.float32),
+            mx.array(
+                [
+                    -6.84375,
+                    -0.0,
+                    0.0,
+                    1e-6,
+                    -1e-6,
+                    1e-20,
+                    -1e-20,
+                    10.0,
+                    -10.0,
+                    20.0,
+                    -20.0,
+                ],
+                dtype=mx.float32,
+            ),
+        ]
+    )
+    kernel = mx.fast.metal_kernel(
+        name=f"rapid_gdn_conv_silu_qualification_float32_{'precise' if precise else 'fast'}",
+        input_names=["x"],
+        output_names=["out"],
+        header=_HEADER,
+        source="""
+            uint i = thread_position_in_grid.x;
+            T xb = x[i];
+            T sig = PRECISE ? mlx_sigmoid_precise(xb) : mlx_sigmoid_fast(xb);
+            out[i] = xb * sig;
+        """,
+    )
+    (actual,) = kernel(
+        inputs=[values],
+        template=[("T", mx.float32), ("PRECISE", precise)],
+        grid=(values.size, 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[values.shape],
+        output_dtypes=[mx.float32],
+    )
+    expected = nn.silu(values)
+    return bool(mx.array_equal(actual.view(mx.uint32), expected.view(mx.uint32)).item())
+
+
 @cache
 def qualify_conv_silu_precise() -> bool | None:
     """Select a bit-exact convolution law, or decline this runtime."""
@@ -596,6 +645,24 @@ def _qwen35_conv_silu_precise() -> bool:
         if _conv_silu_matches_stock(precise=precise):
             return precise
     raise RuntimeError("no bit-exact Qwen3.5 convolution SiLU on this runtime")
+
+
+@cache
+def _qwen35_conv_silu_precise_float32() -> bool:
+    """Select only a native-bit-exact float32 convolution SiLU law."""
+    for precise in (True, False):
+        if _conv_silu_matches_stock_float32(precise=precise):
+            return precise
+    raise RuntimeError("no bit-exact Qwen3.5 float32 convolution SiLU on this runtime")
+
+
+def _qwen35_conv_silu_precise_for_dtype(dtype) -> bool:
+    """Qualify the convolution law independently for each activation dtype."""
+    if dtype == mx.bfloat16:
+        return _qwen35_conv_silu_precise()
+    if dtype == mx.float32:
+        return _qwen35_conv_silu_precise_float32()
+    raise RuntimeError(f"unsupported Qwen3.5 convolution SiLU dtype: {dtype}")
 
 
 _PROBED_THREADGROUP_Y: int | None = None
