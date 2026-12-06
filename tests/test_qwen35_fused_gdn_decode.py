@@ -940,3 +940,20 @@ def test_install_isolates_failed_geometry_and_leaves_its_family_unpatched(
     assert getattr(legacy, fused._TAG)
     assert legacy._rapid_qwen35_fused_gdn_threadgroup_y == 8
     assert not getattr(dense, fused._TAG, False)
+
+
+def test_split_projection_gate_rejects_unreadable_geometry():
+    assert not fused._has_split_projections(SimpleNamespace())
+
+
+def test_patched_call_falls_back_when_geometry_disappears(monkeypatch):
+    class _Gdn:
+        def __call__(self, inputs, mask=None, cache=None):
+            return "stock"
+
+    fused._patch_class(_Gdn)
+    monkeypatch.setattr(fused, "_eligible", lambda *args: True)
+    monkeypatch.setattr(fused, "_project_inputs", lambda *args: (1, 2, 3, 4))
+    monkeypatch.setattr(fused, "_projected_eligible", lambda *args: True)
+    monkeypatch.setattr(fused, "_layer_geometry", lambda layer: None)
+    assert _Gdn()(mx.zeros((1, 1, 8))) == "stock"
