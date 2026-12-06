@@ -2647,14 +2647,16 @@ class PLELayer(nn.Module):
         mask: mx.array | None = None,
         *,
         record_rollback: bool = False,
+        embeddings: mx.array | None = None,
     ) -> mx.array:
-        if mask is not None:
-            input_ids = mx.where(mask, input_ids, self.ple_embedding.eos_token_id)
-        embeddings = self.ple_embedding(
-            input_ids,
-            cache,
-            record_rollback=record_rollback,
-        )
+        if embeddings is None:
+            if mask is not None:
+                input_ids = mx.where(mask, input_ids, self.ple_embedding.eos_token_id)
+            embeddings = self.ple_embedding(
+                input_ids,
+                cache,
+                record_rollback=record_rollback,
+            )
         keys = self.norm_key(self.key_proj(embeddings)).reshape(
             *hidden_states.shape[:-1], self.hc_count, self.hidden_size
         )
@@ -2715,6 +2717,7 @@ class DecoderLayer(nn.Module):
         input_ids: mx.array,
         mask: mx.array | None,
         cache: Any | None,
+        ple_embeddings: mx.array | None = None,
         record_rollback: bool = False,
         record_qsa_rollback: bool = False,
         target_verify: bool = False,
@@ -2733,6 +2736,7 @@ class DecoderLayer(nn.Module):
                 cache,
                 mask,
                 record_rollback=record_rollback,
+                embeddings=ple_embeddings,
             )
         mixed, residual, injection = self.attn_hyper_connection(
             hidden_states, write=write
@@ -2877,7 +2881,32 @@ class Qwen4ExpTextModel(nn.Module):
             not self.training and callable(fused_enabled) and bool(fused_enabled())
         )
         write: tuple[mx.array, mx.array] | None = None
+        ple_prefetches: dict[int, tuple[Any, Any]] = {}
+        if not self.training and inputs.shape[1] > 1:
+            for i in range(1, len(self.layers)):
+                ple = self.layers[i].ple
+                if ple is None:
+                    continue
+                table = ple.ple_embedding.ngram_embedding
+                if hasattr(table, "prefetch"):
+                    ple_in = (
+                        mx.where(linear_mask, inputs, ple.ple_embedding.eos_token_id)
+                        if linear_mask is not None
+                        else inputs
+                    )
+                    ple_ids = ple.ple_embedding.compute_ids(
+                        ple_in,
+                        cache[i],
+                        record_rollback=record_rollback,
+                    )
+                    ple_prefetches[i] = (table, table.prefetch(ple_ids))
         for index, (layer, layer_cache) in enumerate(zip(self.layers, cache)):
+            prefetched = ple_prefetches.pop(index, None)
+            ple_embeddings = (
+                None
+                if prefetched is None
+                else prefetched[0].finish_prefetch(prefetched[1]).flatten(-2)
+            )
             hidden_states = layer(
                 hidden_states,
                 write=write,
@@ -2885,6 +2914,7 @@ class Qwen4ExpTextModel(nn.Module):
                 input_ids=inputs,
                 mask=linear_mask if layer.is_linear else attention_mask,
                 cache=layer_cache,
+                ple_embeddings=ple_embeddings,
                 record_rollback=record_rollback,
                 record_qsa_rollback=record_qsa_rollback,
                 # MTP's singleton/park target must use the same expert math
@@ -2896,7 +2926,9 @@ class Qwen4ExpTextModel(nn.Module):
             if defer_write:
                 hidden_states, pending_output, pending_injection = hidden_states
                 write = (pending_output, pending_injection)
-            if eager_dispatch and (index < 2 or index % 10 == 0):
+            if index + 1 in ple_prefetches or (
+                eager_dispatch and (index < 2 or index % 10 == 0)
+            ):
                 mx.async_eval(
                     (hidden_states, *write) if write is not None else hidden_states
                 )
