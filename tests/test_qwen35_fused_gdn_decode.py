@@ -115,6 +115,10 @@ def test_structural_gate_fails_closed_on_unknown_object():
     assert not fused._structurally_eligible(object())
 
 
+def test_layer_dtype_fails_closed_on_unreadable_layer():
+    assert fused._layer_dtype(object()) is None
+
+
 def test_structural_gate_and_admission_accept_split_vlm_projections():
     layer = _layer()
     delattr(layer, "in_proj_fused")
