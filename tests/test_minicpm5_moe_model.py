@@ -147,3 +147,14 @@ def test_registration(monkeypatch, caplog):
     )
     result = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_group_limit_excludes_best_expert_outside_kept_group():
+    # Group 0 holds the single best expert (0.9) but its top-two sum is 0.9;
+    # group 1 sums to 1.2, so only group 1 may route.
+    bias = mx.array([0.4, -0.5, -0.5, -0.5, 0.1, 0.1, -0.5, -0.5])
+    logits = mx.zeros((1, 1, 8))
+    inds, _ = m._group_expert_select(logits, bias, 2, 2, 1, 1.0, False)
+    assert sorted(np.array(inds).reshape(-1).tolist()) == [4, 5]
+    inds, _ = m._group_expert_select(logits, bias, 2, 1, 1, 1.0, False)
+    assert 0 in np.array(inds).reshape(-1).tolist()
