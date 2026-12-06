@@ -13,19 +13,25 @@ extended operational guide, `docs/development/releasing.md`, defers to it.
 
 ## TL;DR — cut a release
 
-1. Run the non-publishing auto-release dry run on the intended bump parent and
+1. Before opening or merging the bump PR, dogfood the candidate source commit
+   installed from source on real Macs: chat, the release's headline features,
+   and loop/offload flags as applicable. Write evidence JSON with `source_sha`,
+   `version`, `checks`, and `recorded_at`; each check needs `machine`, `scenario`,
+   and `result: "pass"`, and `recorded_at` must be an ISO8601 UTC timestamp.
+   Pass the file with `--dogfood` to `scripts/release_control.py prepare`.
+2. Run the non-publishing auto-release dry run on the intended bump parent and
    record its exact green run URL (procedure below).
-2. Bump `version` in `pyproject.toml` to `X.Y.Z`.
-3. In the same PR, `git mv docs/release-notes/unreleased.md
+3. Bump `version` in `pyproject.toml` to `X.Y.Z`.
+4. In the same PR, `git mv docs/release-notes/unreleased.md
    docs/release-notes/vX.Y.Z.md` (required — see "Release notes" below).
-4. Open a PR whose commit subject is exactly `chore: bump version to X.Y.Z`
+5. Open a PR whose commit subject is exactly `chore: bump version to X.Y.Z`
    (GitHub's `(#N)` squash suffix is fine).
-5. Run the secret/environment pre-flight on that exact bump-PR head (see
+6. Run the secret/environment pre-flight on that exact bump-PR head (see
    "Release pre-flight" below), wait for the roll-up to be green, and paste the
    successful run's `Release-Preflight:` URL into the PR body. The required
    `version-check.yml` gate verifies that evidence against the live PR head;
    without it the PR cannot merge.
-6. Merging starts the pipeline. After the Desktop candidate validates the
+7. Merging starts the pipeline. After the Desktop candidate validates the
    exact commit, the live main head and release-blocker evidence are gathered,
    and the protected `rapid-mac-tag` deployment requests approval, a **reviewer
    inspects the exact SHA / main-head / blocker evidence** shown there and
@@ -42,9 +48,15 @@ action; they must not be described as already fully automated.
 
 ## Bump PR order (do these in sequence)
 
-1. Run the auto-release dry run on the intended bump parent using the procedure
+1. Before opening or merging the bump PR, dogfood the candidate source commit
+   installed from source on real Macs: chat, the release's headline features,
+   and loop/offload flags as applicable. Write evidence JSON with `source_sha`,
+   `version`, `checks`, and `recorded_at`; each check needs `machine`, `scenario`,
+   and `result: "pass"`, and `recorded_at` must be an ISO8601 UTC timestamp.
+   Pass the file with `--dogfood` to `scripts/release_control.py prepare`.
+2. Run the auto-release dry run on the intended bump parent using the procedure
    below; wait for green.
-2. The bump PR must contain exactly **ONE commit**, with subject
+3. The bump PR must contain exactly **ONE commit**, with subject
    `chore: bump version to X.Y.Z`. Include the `pyproject.toml` version,
    an `apps/rapid-mac/CHANGELOG.md` `## [X.Y.Z]` section with updated
    `[Unreleased]` / `[X.Y.Z]` compare links, and a **non-empty**
@@ -56,18 +68,18 @@ action; they must not be described as already fully automated.
    python3 scripts/check_release_notes.py --version X.Y.Z --changelog apps/rapid-mac/CHANGELOG.md --notes-dir docs/release-notes
    ```
 
-3. Dispatch release-preflight on the **exact bump-PR head** (procedure below);
+4. Dispatch release-preflight on the **exact bump-PR head** (procedure below);
    wait for green.
-4. Paste `Release-Preflight: <run url>` into the PR body. Editing the body fires
+5. Paste `Release-Preflight: <run url>` into the PR body. Editing the body fires
    a `pull_request: edited` event that re-runs `version-bump-guard`. A manual
    **Re-run job** also works because the guard reads the PR body live through
    the API. The guard is expected to be red before this step.
-5. Any rebase or new head invalidates the evidence: re-dispatch preflight and
+6. Any rebase or new head invalidates the evidence: re-dispatch preflight and
    replace the evidence line.
-6. Merge (squash). `l1-smoke` runs only on the `main` push, never on the PR;
+7. Merge (squash). `l1-smoke` runs only on the `main` push, never on the PR;
    its first result for the bump arrives after merge. `release-final-ci` waits
    up to **180 minutes** for exact-SHA main CI.
-7. Review release-prep evidence and approve the protected `rapid-mac-tag`
+8. Review release-prep evidence and approve the protected `rapid-mac-tag`
    deployment in the UI or with the API. The API returns HTTP 422 unless a
    `comment` is supplied:
 
@@ -493,12 +505,17 @@ below to assemble the metadata and advance those existing workflows:
 ```bash
 python scripts/release_control.py prepare \
   --version X.Y.Z --source <full-live-main-sha> \
+  --dogfood /path/to/dogfood-evidence.json \
   --notes /path/to/curated-release-notes.md \
   --highlights /path/to/desktop-highlights.md \
   --worktree /private/tmp/harbor-desk-release-X.Y.Z
 python scripts/release_control.py run --version X.Y.Z
 python scripts/release_control.py status --version X.Y.Z
 ```
+
+`prepare` validates the dogfood JSON before any GitHub calls and records
+`dogfood_sha256` in the plan. Plans created before this field remain resumable
+but cannot be re-prepared.
 
 `prepare` makes one **local** metadata-only commit on `release/prepare-X.Y.Z`.
 It does not push or run Actions. It checks existing tag reservations, allocates

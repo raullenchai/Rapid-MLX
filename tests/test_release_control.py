@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import hashlib
 import json
 import plistlib
 import subprocess
@@ -469,8 +470,19 @@ def git_case(tmp_path):
         source=source,
         version="0.16.1",
         worktree=tmp_path / "bump",
+        dogfood=tmp_path / "dogfood.json",
         notes=tmp_path / "notes.md",
         highlights=tmp_path / "highlights.md",
+    )
+    args.dogfood.write_text(
+        json.dumps(
+            dict(
+                source_sha=source,
+                version="0.16.1",
+                recorded_at="2026-12-05T00:00:00Z",
+                checks=[dict(machine="Mac", scenario="chat", result="pass")],
+            )
+        )
     )
     args.notes.write_text("# Release 0.16.1\nCurated notes.\n")
     args.highlights.write_text("### Highlights\n- A user-visible change.\n")
@@ -491,9 +503,16 @@ def git_case(tmp_path):
     return args, tmp_path / "plan.json", gh, root, files
 
 
-def test_prepare_real_git_single_commit_product_unchanged_and_resume(git_case):
+@pytest.mark.parametrize("utc_suffix", ["Z", "+00:00"])
+def test_prepare_real_git_single_commit_product_unchanged_and_resume(
+    git_case, utc_suffix
+):
     args, path, gh, root, source_files = git_case
+    args.dogfood.write_text(args.dogfood.read_text().replace("00Z", "00" + utc_suffix))
     plan = target.prepare(args, path, gh, root)
+    assert (
+        plan["dogfood_sha256"] == hashlib.sha256(args.dogfood.read_bytes()).hexdigest()
+    )
     assert target.run("git", "rev-parse", "HEAD^", cwd=args.worktree) == args.source
     assert (
         target.run("git", "show", "-s", "--format=%s", cwd=args.worktree)
@@ -514,6 +533,75 @@ def test_prepare_real_git_single_commit_product_unchanged_and_resume(git_case):
     args.notes.write_text("Different release intent")
     with pytest.raises(target.OperatorError, match="differs"):
         target.prepare(args, path, gh, root)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("file", None),
+        ("file", b"{"),
+        ("file", b"\xff"),
+        ("file", b"[]"),
+        ("file", b"{}"),
+        ("source_sha", BUMP),
+        ("version", "0.16.2"),
+        ("checks", []),
+        ("checks", {}),
+        ("checks", ["pass"]),
+        ("result", "fail"),
+        ("machine", ""),
+        ("machine", 1),
+        ("scenario", " "),
+        ("scenario", None),
+        ("recorded_at", "bad"),
+        ("recorded_at", "2026-12-05T00:00:00+01:00"),
+        ("recorded_at", "2026-12-05T00:00:00"),
+        ("recorded_at", None),
+    ],
+)
+def test_invalid_dogfood_precedes_github_and_existing_plan(git_case, field, value):
+    args, path, gh, root, _ = git_case
+    data = json.loads(args.dogfood.read_bytes())
+    if field == "file":
+        args.dogfood.unlink() if value is None else args.dogfood.write_bytes(value)
+    else:
+        (data["checks"][0] if field in ("machine", "scenario", "result") else data)[
+            field
+        ] = value
+        args.dogfood.write_text(json.dumps(data))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("GitHub called before dogfood validation")
+
+    gh.ref = gh.get = forbidden
+    for existing in (False, True):
+        if existing:
+            path.write_text("{}")
+        with pytest.raises(target.OperatorError, match="dogfood the candidate first"):
+            target.prepare(args, path, gh, root)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_reprepare_rejects_changed_or_missing_dogfood_digest(git_case, legacy):
+    args, path, gh, root, _ = git_case
+    plan = target.prepare(args, path, gh, root)
+    if legacy:
+        del plan["dogfood_sha256"]
+        target.save(path, plan)
+    else:
+        args.dogfood.write_bytes(args.dogfood.read_bytes() + b" ")
+    with pytest.raises(target.OperatorError, match="existing plan differs"):
+        target.prepare(args, path, gh, root)
+
+
+@pytest.mark.parametrize("digest", ["a" * 64, "A" * 64, "a" * 63, "g" * 64, None, 64])
+def test_validate_plan_dogfood_digest(plan, digest):
+    plan["dogfood_sha256"] = digest
+    if digest == "a" * 64:
+        target.validate_plan(plan, "0.16.1")
+    else:
+        with pytest.raises(target.OperatorError, match="invalid dogfood_sha256"):
+            target.validate_plan(plan, "0.16.1")
 
 
 @pytest.mark.parametrize(
@@ -730,6 +818,8 @@ def test_cli_routes_use_shared_git_state_and_lock(
         args += [
             "--source",
             SOURCE,
+            "--dogfood",
+            "dogfood.json",
             "--notes",
             "notes",
             "--highlights",
