@@ -119,6 +119,9 @@ ROUTING_WRITE_ALLOWED_LOCATIONS: dict[str, frozenset[str]] = {
 # (debug verbosity, version-check disable, etc.).
 ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
     {
+        # Inkling 2 fused prefill norm opt-out kill switch (default on): 0 restores
+        # unfused math for the selected model; never selects model/parser/engine/lane.
+        "RAPID_MLX_INKLING2_FUSED_PREFILL_NORM",
         # Process supervision only: parent liveness, runner recursion guard,
         # local control socket and its authentication secret. These preserve
         # the selected model, parser, tier and inference engine.

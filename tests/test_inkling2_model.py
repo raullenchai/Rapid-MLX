@@ -134,7 +134,8 @@ CONFIG["text_config"]["loop_config"] = {
 # decode kernels. See NOTICE for provenance. Review edits before updating pins;
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
-    "layers.py": "4ae74fc427d6c628ed25c467cbe37754a4074123aa1f0a8a71006e038e19aab4",
+    "prefill_norm.py": "dd26b470898d0449b9eb4fda6058c797dd9fe909c46992b1f21969d6c619d282",
+    "layers.py": "d8934c1a1be36a8039c87becba582d4b6f0fc5d335db2b26e334ebc2bcd90617",
     "kernels.py": "2e29ea8e8f65199595df960a452bc2233d8f9ee50af9bb4521428afe44f9840f",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
@@ -159,6 +160,7 @@ def test_numerical_core_source_contract():
     assert omitted == _NUMERICAL_CORE_SHA256.keys() - {
         "nvfp4_decode.py",
         "visit_norm.py",
+        "prefill_norm.py",
     }
     assert _NUMERICAL_CORE_SHA256.keys() == {
         path.name for path in (root / prefix).glob("*.py")
@@ -220,6 +222,7 @@ def glue_loader(monkeypatch):
     module("mlx", core=mx, nn=SimpleNamespace(Module=object))
     shim = module("rapid_mlx._mlx_compat", install=Mock())
     monkeypatch.setattr(rapid_mlx, "_mlx_compat", shim, raising=False)
+    module("rapid_mlx.models.inkling2", __path__=[])
     module("mlx_lm", __path__=[])
     module("mlx_lm.models", __path__=[])
     module("mlx_lm.kernels", __path__=[])
@@ -269,6 +272,7 @@ def decode_cpu(glue_loader, monkeypatch):
     g.module("mlx.nn.layers.distributed", sum_gradients=Mock())
     kernels = g.load("kernels")
     g.load("visit_norm")
+    g.load("prefill_norm")
     layers = g.load("layers")
     monkeypatch.setattr(layers, "_use_kernels", lambda: True)
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
@@ -1204,6 +1208,7 @@ def message_cpu(glue_loader, compat_loader, monkeypatch):
         "mlx_lm.models.cache", BatchRotatingKVCache=object, RotatingKVCache=object
     )
     glue_loader.module("rapid_mlx.models.inkling2.config", TextArgs=object)
+    glue_loader.load("prefill_norm")
     layers = glue_loader.load("layers")
     monkeypatch.setattr(layers, "_use_kernels", lambda: True)
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
@@ -4190,6 +4195,7 @@ def projection_cpu(glue_loader, monkeypatch):
         "rapid_mlx.models.inkling2.visit_norm",
         visit_norm_decode=Mock(return_value=None),
     )
+    glue_loader.module("rapid_mlx.models.inkling2.prefill_norm")
     layers = glue_loader.load("layers")
     monkeypatch.setattr(layers, "_use_kernels", lambda: True)
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
@@ -5294,3 +5300,134 @@ def test_compiled_decode_non_qo_param_swap_metal(metal_runtime, monkeypatch):
     assert len(ly._decode_compiled) == 1
     assert ly._decode_watch[0] == 3
     assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+
+
+@pytest.mark.parametrize("failure", [None, "construction", "probe", "eval", "invoke"])
+def test_prefill_norm_lifecycle(decode_cpu, monkeypatch, failure):
+    p = sys.modules["rapid_mlx.models.inkling2.prefill_norm"]
+    mx = decode_cpu.mx
+    args = [np.ones(s, np.float32) for s in ((2, 2, 7, 64), (2, 7, 64), (3, 64))]
+    outputs = (object(), object(), object())
+    kernel = Mock(side_effect=[outputs, outputs, outputs, RuntimeError()])
+    mx.fast.metal_kernel.reset_mock()
+    mx.fast.metal_kernel.return_value = kernel
+    if failure == "construction":
+        mx.fast.metal_kernel.side_effect = RuntimeError()
+    elif failure == "probe":
+        kernel.side_effect = RuntimeError()
+    elif failure == "eval":
+        mx.eval.side_effect = RuntimeError()
+    elif failure == "invoke":
+        kernel.side_effect = [outputs, RuntimeError()]
+    fn = functools.partial(
+        p.depth_attention_prefill, *args, save_normed=True, save_residual=True
+    )
+    if failure is None:
+        assert fn() == outputs and fn() == outputs
+        probe = kernel.call_args_list[0].kwargs
+        assert [x.shape for x in probe["inputs"][:2]] == [(2, 1, 2, 64), (1, 2, 64)]
+        assert probe["grid"] == (64, 1, 1)
+    assert fn() is None and fn() is None
+    assert mx.fast.metal_kernel.call_count == 1
+    # A failed variant cannot poison a distinct specialization.
+    mx.fast.metal_kernel.side_effect = mx.eval.side_effect = None
+    mx.fast.metal_kernel.return_value = Mock(return_value=outputs)
+    weight = np.ones((3, 64), np.float32)
+    assert p.depth_attention_prefill(
+        *args, norm_weight=weight, out_dtype=np.float16
+    ) == (outputs[0], None, None)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FUSED_PREFILL_NORM", "0")
+    assert not p.fused_prefill_norm_enabled()
+    monkeypatch.delenv("RAPID_MLX_INKLING2_FUSED_PREFILL_NORM")
+    assert p.fused_prefill_norm_enabled()
+
+
+def test_prefill_norm_guards(decode_cpu):
+    p = sys.modules["rapid_mlx.models.inkling2.prefill_norm"]
+    args = [np.ones(s, np.float32) for s in ((2, 1, 2, 64), (1, 2, 64), (3, 64))]
+    for invalid in (None, np.ones((1, 1, 64))):
+        assert p.depth_attention_prefill(args[0], invalid, args[2]) is None
+    fn = p.depth_attention_prefill
+    assert fn(*args, norm_weight=np.ones((1, 64)), out_dtype=np.float32) is None
+    assert fn(*args, out_dtype=np.float16) is None
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize(
+    "q,weighted,save",
+    [(1, False, False), (3, False, True), (1, True, True), (3, True, False)],
+)
+def test_prefill_norm_metal(metal_runtime, dtype, q, weighted, save):
+    mx, _ = metal_runtime
+    from rapid_mlx.models.inkling2 import kernels
+    from rapid_mlx.models.inkling2 import prefill_norm as p
+
+    mx.random.seed(32)
+    dtype, rms = getattr(mx, dtype), mx.fast.rms_norm
+    for d in (63, 257, 4096):
+        x = mx.random.normal((2, 5, d)).astype(dtype)
+        blocks, queries = mx.random.normal((3, 2, 5, d)), mx.random.normal((q, d))
+        weight = mx.random.uniform(shape=(q, d)).astype(dtype) if weighted else None
+        norm = rms(x.astype(mx.float32), None, 1e-6)
+        ref = kernels.depth_attention(blocks, norm, queries, scale=d**-0.5)
+        if weighted:
+            ref = mx.stack(
+                [rms(ref[..., j, :], weight[j], 1e-6).astype(dtype) for j in range(q)],
+                axis=-2,
+            )
+        options = dict(norm_weight=weight, out_dtype=dtype if weighted else None)
+        got = p.depth_attention_prefill(
+            blocks, x, queries, save_normed=save, save_residual=save, **options
+        )
+        assert got is not None
+        assert mx.array_equal(got[0], ref).item()
+        if save:
+            assert mx.array_equal(got[1], norm).item()
+            assert mx.array_equal(got[2], x.astype(mx.float32)).item()
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("loop", [False, True])
+def test_prefill_norm_model(metal_runtime, monkeypatch, dtype, loop):
+    import copy
+
+    mx, _ = metal_runtime
+    model = create_model(metal_runtime, dtype=getattr(mx, dtype), loop=loop)
+    tokens = mx.array([[2, 5, 8, 9, 4]])
+    outputs = []
+    for enabled in ("0", "1"):
+        monkeypatch.setenv("RAPID_MLX_INKLING2_FUSED_PREFILL_NORM", enabled)
+        c = model.make_cache()
+        outputs.append(model(tokens, cache=c))
+        mx.eval(outputs[-1])
+    tolerance = 1e-4 if dtype == "float32" else REDUCED_PRECISION_MODEL_TOLERANCE
+    assert mx.allclose(outputs[0], outputs[1], atol=tolerance, rtol=tolerance).item()
+    # Identical starting caches isolate the switch's effect on single-token decode.
+    results = []
+    for enabled in ("0", "1"):
+        monkeypatch.setenv("RAPID_MLX_INKLING2_FUSED_PREFILL_NORM", enabled)
+        results.append(model(tokens[:, :1], cache=copy.deepcopy(c)))
+    assert mx.array_equal(results[0].view(mx.uint8), results[1].view(mx.uint8)).item()
+
+
+def test_prefill_norm_cpu_helpers(message_cpu, monkeypatch):
+    mx, _, layers = message_cpu
+    p = sys.modules["rapid_mlx.models.inkling2.prefill_norm"]
+    for name in ("stack", "sqrt", "minimum", "tanh"):
+        monkeypatch.setattr(mx, name, getattr(np, name), raising=False)
+    x = mx.array(np.random.default_rng(4).normal(size=(1, 3, 8)).astype(np.float32))
+    check = np.testing.assert_allclose
+    norm = lambda a, w=None: mx.fast.rms_norm(a, w, 1e-6)
+    check(p.prefill_unit_rms_cast(x, mx.float32), norm(x))
+    check(p.prefill_message_input(x, x, mx.float32), np.tile(norm(x), (1, 1, 2)))
+    for tau in (None, 1.7):
+        out = p.prefill_attend_norm(x, x, x, x, 1.0, 1.0, 1.2, 1.2, 1.2, 1e-6, tau)
+        clipped = layers._l2_clip(x, 1.0, 1.2)
+        scaled = clipped if tau is None else layers._scale_states(clipped, tau)
+        for actual, expected in zip(out, (scaled, clipped, norm(x), scaled)):
+            check(actual, expected)
+    mixed = layers._message_mix(x, x, x, x)
+    actual = p.prefill_message_mix_norm(x, x, x, x, np.ones(8), 1e-6, mx.float32)
+    check(actual, norm(mixed, np.ones(8)))

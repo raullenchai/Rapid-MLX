@@ -19,6 +19,7 @@ _mlx_compat.install()
 
 from mlx_lm.models.cache import BatchRotatingKVCache, RotatingKVCache
 
+from rapid_mlx.models.inkling2 import prefill_norm as pn
 from rapid_mlx.models.inkling2.compat import (
     SwitchLinear,
     _gather_sort,
@@ -763,6 +764,18 @@ class Attention(nn.Module):
                 tau,
                 row_contiguous=row_contiguous,
             )
+        prefill = L > 1 and not prepare_only and pn.fused_prefill_norm_enabled()
+        clips = self.q_l2_clip, self.k_l2_clip, self.rel_l2_clip
+        expected = ScaledL2Clip, L2Clip, ScaledL2Clip
+        prefill = prefill and tuple(map(type, clips)) == expected
+        if prefill:
+            q, k, v, r = query_states, key_states, value_states, relative_states
+            qc, kc, rc = clips
+            params = (qc.scale, rc.scale, qc.threshold, kc.threshold, rc.threshold)
+            query_states, key_states, value_states, relative_states = (
+                pn.prefill_attend_norm(q, k, v, r, *params, self.eps, tau)
+            )
+            clipped = query_states, key_states, relative_states
         if clipped is None:
             query_states = self.q_l2_clip(query_states)
             key_states = self.k_l2_clip(key_states)
@@ -773,7 +786,8 @@ class Attention(nn.Module):
         else:
             query_states, key_states, relative_states = clipped
         vn = _value_norm.__wrapped__ if prepare_only else _value_norm
-        value_states = vn(value_states, self.eps)
+        if not prefill:
+            value_states = vn(value_states, self.eps)
         position_bias = self.rel_logits_proj(relative_states)
 
         query_states = query_states.transpose(0, 2, 1, 3)
@@ -1094,10 +1108,17 @@ class BlockAttentionResidual(nn.Module):
         shape = (dims,) if num_queries == 1 else (num_queries, dims)
         self.query = mx.zeros(shape, dtype=mx.float32)
 
-    def __call__(
-        self, block_states: mx.array, partial_block_states: mx.array
-    ) -> mx.array:
+    def __call__(self, block_states, partial_block_states, *, norm_in=False, **norm):
         dims = partial_block_states.shape[-1]
+        if norm_in:
+            if _use_kernels() and pn.fused_prefill_norm_enabled():
+                args = (
+                    block_states,
+                    partial_block_states,
+                    self.query.reshape(-1, dims),
+                )
+                return pn.depth_attention_prefill(*args, **norm)
+            return None
         return _depth_attention(
             block_states, partial_block_states, self.query.reshape(-1, dims)
         )
@@ -1128,9 +1149,19 @@ class MessageGate(nn.Module):
         self.forget_gate_proj = nn.Linear(rank, dims, bias=False)
         self.message_gate_proj = nn.Linear(rank, dims, bias=False)
 
-    def __call__(
-        self, hidden_states: mx.array, message: mx.array, decode=False
-    ) -> mx.array:
+    def __call__(self, hidden_states, message, decode=False, *, norm=None, normed=None):
+        if hidden_states.shape[1] > 1 and pn.fused_prefill_norm_enabled():
+            h, m = hidden_states, message
+            states = (
+                mx.concatenate(normed, axis=-1)
+                if normed is not None
+                else pn.prefill_message_input(h, m, self.down_proj.weight.dtype)
+            )
+            states = self.down_proj(states).astype(mx.float32)
+            forget, gain = self.forget_gate_proj(states), self.message_gate_proj(states)
+            if norm is not None:
+                return pn.prefill_message_mix_norm(h, m, forget, gain, *norm)
+            return _message_mix(h, m, forget, gain)
         states = _message_input(
             hidden_states, message, self.down_proj.weight.dtype, decode
         )
@@ -1359,13 +1390,23 @@ class DecoderLayer(nn.Module):
         cv.advance(1)
         return h_out, nxt_b
 
-    def _mix_messages(
-        self,
-        states: tuple[mx.array, mx.array, mx.array],
-        messages: mx.array,
-        decode=False,
-    ) -> tuple[mx.array, mx.array, mx.array]:
+    def _mix_messages(self, states, messages, decode=False, *, out_dtype=None):
         q_states, k_states, v_states = states
+        if q_states.shape[1] > 1 and pn.fused_prefill_norm_enabled():
+            gates = (self.q_message_gate, self.k_message_gate, self.v_message_gate)
+            dtype = gates[0].down_proj.weight.dtype
+            pairs = [None] * 3
+            if all(g.down_proj.weight.dtype == dtype for g in gates):
+                mn = pn.prefill_unit_rms_cast(messages[..., :3, :], dtype)
+                sn = pn.prefill_unit_rms_cast(mx.stack(states, axis=-2), dtype)
+                pairs = [(sn[..., i, :], mn[..., i, :]) for i in range(3)]
+            weights, eps = self._attention_norm_spec()
+            norms = [(w, eps, out_dtype) for w in weights]
+            norms = norms * 3 if len(norms) == 1 else norms
+            return tuple(
+                g(s, messages[..., i, :], normed=pairs[i], norm=norms[i])
+                for i, (g, s) in enumerate(zip(gates, states))
+            )
         return (
             self.q_message_gate(q_states, messages[..., 0, :], decode),
             self.k_message_gate(k_states, messages[..., 1, :], decode),
@@ -1376,6 +1417,27 @@ class DecoderLayer(nn.Module):
     def _mlp_states(
         self, hidden_states, block_states, messages, dtype_source, decode=False
     ):
+        if hidden_states.shape[1] > 1 and pn.fused_prefill_norm_enabled():
+            ln, dtype = self.post_attention_layernorm, dtype_source.dtype
+            fused = self.mlp_input(
+                block_states,
+                hidden_states,
+                norm_in=True,
+                norm_weight=ln.weight[None] if messages is None else None,
+                eps=ln.eps,
+                out_dtype=dtype if messages is None else None,
+            )
+            if fused is not None and messages is None:
+                return fused[0][..., 0, :]
+            states = (
+                fused[0]
+                if fused is not None
+                else self.mlp_input(block_states, unweighted_rms_norm(hidden_states))
+            )[..., 0, :]
+            if messages is not None:
+                norm = (ln.weight, ln.eps, dtype)
+                return self.mlp_message_gate(states, messages[..., 3, :], norm=norm)
+            return _norm_cast(states, ln.weight, ln.eps, dtype)
         normed_states = unweighted_rms_norm(hidden_states)
         hidden_states = self.mlp_input(block_states, normed_states)[..., 0, :]
         if messages is not None:
@@ -1432,8 +1494,27 @@ class DecoderLayer(nn.Module):
                 self.attention_input.query.reshape(-1, block_residual.shape[-1]),
                 append_block=self.is_block_boundary,
             )
+        prefill = None
+        if (
+            hidden_states.shape[1] > 1
+            and self.attention_input is not None
+            and pn.fused_prefill_norm_enabled()
+        ):
+            w, eps = self._attention_norm_spec()
+            prefill = self.attention_input(
+                block_states,
+                block_residual,
+                norm_in=True,
+                norm_weight=w if messages is None else None,
+                eps=eps,
+                out_dtype=block_residual.dtype if messages is None else None,
+                save_normed=self.is_block_boundary,
+                save_residual=not self.is_block_boundary,
+            )
         if visit is not None:
             attention_inputs, normed_residual, residual_fp32 = visit
+        elif prefill is not None:
+            attention_inputs, normed_residual, residual_fp32 = prefill
         else:
             residual_fp32 = block_residual.astype(mx.float32)
             normed_residual = unweighted_rms_norm(residual_fp32)
@@ -1441,8 +1522,15 @@ class DecoderLayer(nn.Module):
             if self.attention_input is not None:
                 assert block_states is not None
                 attention_inputs = self.attention_input(block_states, normed_residual)
+        kwargs = {"attention_normed": messages is None} if prefill is not None else {}
         hidden_states = self._self_attention(
-            hidden_states, attention_inputs, cache, conv_states, conv_mask, messages
+            hidden_states,
+            attention_inputs,
+            cache,
+            conv_states,
+            conv_mask,
+            messages,
+            **kwargs,
         )
         hidden_states, conv_states[2] = self.post_attention_convolution(
             hidden_states,
@@ -1537,6 +1625,9 @@ class SlidingDecoderLayer(DecoderLayer):
         self.self_attn = SlidingAttention(args)
         self.input_layernorm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
 
+    def _attention_norm_spec(self):
+        return self.input_layernorm.weight[None], self.input_layernorm.eps
+
     def _self_attention(
         self,
         hidden_states: mx.array,
@@ -1545,7 +1636,14 @@ class SlidingDecoderLayer(DecoderLayer):
         conv_states: list[mx.array | None],
         conv_mask: mx.array | None,
         messages: mx.array | None,
+        *,
+        attention_normed=False,
     ) -> mx.array:
+        if attention_normed:
+            states = (attention_inputs[..., 0, :],) * 3
+            return self.self_attn(
+                *states, cache=cache, conv_states=conv_states, conv_mask=conv_mask
+            )
         return self.self_attn(
             *self._attention_states(
                 hidden_states, attention_inputs, messages, cache is not None
@@ -1562,6 +1660,9 @@ class SlidingDecoderLayer(DecoderLayer):
         dtype = hidden_states.dtype
         if attention_inputs is not None:
             hidden_states = attention_inputs[..., 0, :]
+        prefill = hidden_states.shape[1] > 1 and pn.fused_prefill_norm_enabled()
+        if messages is not None and prefill:
+            return self._mix_messages((hidden_states,) * 3, messages, out_dtype=dtype)
         if messages is None:
             states: tuple[mx.array, ...] | list[mx.array] = (
                 _norm_cast(
@@ -1595,6 +1696,10 @@ class FullDecoderLayer(DecoderLayer):
         self.k_input_layernorm = nn.RMSNorm(args.hidden_size, eps=eps)
         self.v_input_layernorm = nn.RMSNorm(args.hidden_size, eps=eps)
 
+    def _attention_norm_spec(self):
+        norms = (self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm)
+        return mx.stack([n.weight for n in norms]), norms[0].eps
+
     def _self_attention(
         self,
         hidden_states: mx.array,
@@ -1603,7 +1708,14 @@ class FullDecoderLayer(DecoderLayer):
         conv_states: list[mx.array | None],
         conv_mask: mx.array | None,
         messages: mx.array | None,
+        *,
+        attention_normed=False,
     ) -> mx.array:
+        if attention_normed:
+            states = tuple(attention_inputs[..., i, :] for i in range(3))
+            return self.self_attn(
+                *states, cache=cache, conv_states=conv_states, conv_mask=conv_mask
+            )
         return self.self_attn(
             *self._attention_states(
                 hidden_states, attention_inputs, messages, cache is not None
@@ -1623,6 +1735,11 @@ class FullDecoderLayer(DecoderLayer):
         else:
             query_states, key_states, value_states = (
                 attention_inputs[..., i, :] for i in range(3)
+            )
+        prefill = hidden_states.shape[1] > 1 and pn.fused_prefill_norm_enabled()
+        if messages is not None and prefill:
+            return self._mix_messages(
+                (query_states, key_states, value_states), messages, out_dtype=dtype
             )
         if messages is not None:
             query_states, key_states, value_states = self._mix_messages(
