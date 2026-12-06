@@ -19,6 +19,13 @@ from rapid_mlx import qwen35_fused_gdn_decode as fused
 from rapid_mlx.kernels import qwen4_fused_gdn_decode as shared_kernel
 
 
+@pytest.fixture(autouse=True)
+def isolated_float32_silu_qualification():
+    shared_kernel._qwen35_conv_silu_precise_float32.cache_clear()
+    yield
+    shared_kernel._qwen35_conv_silu_precise_float32.cache_clear()
+
+
 class _Cache:
     def __init__(self):
         self.cache = [
@@ -957,3 +964,233 @@ def test_patched_call_falls_back_when_geometry_disappears(monkeypatch):
     monkeypatch.setattr(fused, "_projected_eligible", lambda *args: True)
     monkeypatch.setattr(fused, "_layer_geometry", lambda layer: None)
     assert _Gdn()(mx.zeros((1, 1, 8))) == "stock"
+
+
+def _float32_dense_layer():
+    layer = _dense_layer()
+    layer._rapid_qwen35_fused_gdn_dtype = mx.float32
+    layer.conv1d.weight = layer.conv1d.weight.astype(mx.float32)
+    layer.dt_bias = layer.dt_bias.astype(mx.float32)
+    layer.A_log = layer.A_log.astype(mx.float32)
+    layer.norm.weight = layer.norm.weight.astype(mx.float32)
+    return layer
+
+
+def _float32_dense_cache():
+    cache = _dense_cache()
+    cache[0] = cache[0].astype(mx.float32)
+    return cache
+
+
+def _float32_dense_projections():
+    return [value.astype(mx.float32) for value in _dense_projections()]
+
+
+def test_float32_dense_admission():
+    layer = _float32_dense_layer()
+    cache = _float32_dense_cache()
+    inputs = mx.zeros((1, 1, 5120), dtype=mx.float32)
+    assert fused._eligible(layer, inputs, None, cache)
+    assert fused._projected_eligible(layer, *_float32_dense_projections(), cache)
+    for dtype in (mx.bfloat16, mx.float16):
+        assert not fused._eligible(layer, inputs.astype(dtype), None, cache)
+        for index in range(4):
+            projections = _float32_dense_projections()
+            projections[index] = projections[index].astype(dtype)
+            assert not fused._projected_eligible(layer, *projections, cache)
+        for index in range(2):
+            bad_cache = _float32_dense_cache()
+            bad_cache[index] = bad_cache[index].astype(dtype)
+            assert not fused._eligible(layer, inputs, None, bad_cache)
+            assert not fused._projected_eligible(
+                layer, *_float32_dense_projections(), bad_cache
+            )
+        layer._rapid_qwen35_fused_gdn_dtype = dtype
+        assert not fused._eligible(layer, inputs, None, cache)
+        assert not fused._projected_eligible(
+            layer, *_float32_dense_projections(), cache
+        )
+        layer._rapid_qwen35_fused_gdn_dtype = mx.float32
+
+
+@pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
+@pytest.mark.parametrize("field", ["conv1d", "dt_bias", "norm", "A_log"])
+def test_float32_dense_rejects_mixed_weights(dtype, field):
+    layer = _float32_dense_layer()
+    if field in ("conv1d", "norm"):
+        owner = getattr(layer, field)
+        owner.weight = owner.weight.astype(dtype)
+    else:
+        setattr(layer, field, getattr(layer, field).astype(dtype))
+    assert not fused._projected_eligible(
+        layer, *_float32_dense_projections(), _float32_dense_cache()
+    )
+
+
+@pytest.mark.parametrize("bad_field", [None, "conv1d", "dt_bias", "norm", "A_log"])
+def test_float32_split_install_and_dispatch(monkeypatch, bad_field):
+    class Qwen3_5GatedDeltaNet:
+        def __call__(self, inputs, mask=None, cache=None):
+            return "stock"
+
+    class Projection:
+        def __init__(self, value, packed):
+            self.value = value
+            self.weight = mx.zeros(
+                (value.shape[-1], 5120 // 16 if packed else 5120),
+                dtype=mx.uint32 if packed else mx.float32,
+            )
+
+        def __call__(self, inputs):
+            assert inputs.dtype == mx.float32
+            return self.value
+
+    language = ModuleType("mlx_vlm.models.qwen3_5.language")
+    language.Qwen3_5GatedDeltaNet = Qwen3_5GatedDeltaNet
+    monkeypatch.setitem(sys.modules, language.__name__, language)
+    layers = [Qwen3_5GatedDeltaNet(), Qwen3_5GatedDeltaNet()]
+    projections = _float32_dense_projections()
+    for layer in layers:
+        for name, value in vars(_float32_dense_layer()).items():
+            if name not in {
+                fused._TAG,
+                "in_proj_fused",
+                "_rapid_qwen35_fused_gdn_dtype",
+            }:
+                setattr(layer, name, value)
+        for index, name in enumerate(
+            ("in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a")
+        ):
+            setattr(layer, name, Projection(projections[index], index < 2))
+        layer.out_proj = lambda value: value
+        if bad_field in ("conv1d", "norm"):
+            owner = getattr(layer, bad_field)
+            owner.weight = owner.weight.astype(mx.float16)
+        elif bad_field:
+            setattr(layer, bad_field, getattr(layer, bad_field).astype(mx.bfloat16))
+    probes = []
+    monkeypatch.setattr(
+        fused,
+        "probe_qwen35_fused_gdn_decode_geometry_dtype",
+        lambda geometry, dtype: probes.append((geometry, dtype)) or 16,
+    )
+    model = SimpleNamespace(named_modules=lambda: iter(enumerate(layers)))
+    assert fused.install_qwen35_fused_gdn_decode(model, allow_dense=True) == (
+        0 if bad_field else 2
+    )
+    if bad_field:
+        assert probes == []
+        assert all(not hasattr(layer, fused._TAG) for layer in layers)
+        assert all(not hasattr(layer, fused._DTYPE_ATTR) for layer in layers)
+        return
+    assert probes == [(_DENSE_GEOMETRY, mx.float32)]
+    assert all(getattr(layer, fused._DTYPE_ATTR) == mx.float32 for layer in layers)
+    calls = []
+    next_cache = _float32_dense_cache()
+
+    def decode(*args, **kwargs):
+        calls.append(kwargs)
+        assert all(value.dtype == mx.float32 for value in args[:10])
+        return projections[1], next_cache[0], next_cache[1]
+
+    monkeypatch.setattr(fused, "fused_gdn_decode", decode)
+    cache = _float32_dense_cache()
+    assert layers[0](mx.zeros((1, 1, 5120)), cache=cache) is projections[1]
+    assert len(calls) == 1
+    assert calls[0]["num_value_heads"] == 48
+    assert calls[0]["qwen35_semantics"]
+    assert cache[0] is next_cache[0] and cache[1] is next_cache[1]
+    assert cache.advanced == 1
+
+
+@pytest.mark.parametrize(
+    "outcome", ["success", "mismatch", "exception", "unsupported", "runtime_exception"]
+)
+def test_float32_geometry_probe_caches_verdict(monkeypatch, outcome):
+    monkeypatch.setattr(fused, "_FLOAT32_GEOMETRY_PROBES", {})
+    monkeypatch.setattr(fused, "_GEOMETRY_PROBES", {})
+    calls = []
+
+    def runtime():
+        if outcome == "runtime_exception":
+            raise RuntimeError("unavailable")
+        return outcome != "unsupported"
+
+    def candidate(ty, geometry, *, dtype):
+        calls.append((ty, geometry, dtype))
+        if outcome == "exception" or (outcome == "success" and ty == 32):
+            raise RuntimeError("compile failed")
+        return outcome == "success" and ty == 16
+
+    monkeypatch.setattr(fused, "fused_gdn_runtime_supported", runtime)
+    monkeypatch.setattr(fused, "_probe_candidate", candidate)
+    expected = 16 if outcome == "success" else None
+    for _ in range(2):
+        assert (
+            fused.probe_qwen35_fused_gdn_decode_geometry_dtype(
+                _DENSE_GEOMETRY, mx.float32
+            )
+            == expected
+        )
+    attempted = (
+        [32, 16] if outcome == "success" else list(fused._THREADGROUP_Y_CANDIDATES)
+    )
+    if outcome in ("unsupported", "runtime_exception"):
+        attempted = []
+    assert calls == [(ty, _DENSE_GEOMETRY, mx.float32) for ty in attempted]
+    assert {_DENSE_GEOMETRY: expected} == fused._FLOAT32_GEOMETRY_PROBES
+    assert fused._GEOMETRY_PROBES == {}
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_real_metal_float32_dense_probe(monkeypatch):
+    monkeypatch.setattr(fused, "_FLOAT32_GEOMETRY_PROBES", {})
+    assert (
+        fused.probe_qwen35_fused_gdn_decode_geometry_dtype(_DENSE_GEOMETRY, mx.float32)
+        in fused._THREADGROUP_Y_CANDIDATES
+    )
+
+
+@pytest.mark.parametrize("selected", [True, False, None])
+def test_float32_silu_qualification_selects_exact_law(monkeypatch, selected):
+    calls = []
+
+    def matches(*, precise):
+        calls.append(precise)
+        return precise is selected
+
+    monkeypatch.setattr(shared_kernel, "_conv_silu_matches_stock_float32", matches)
+    select = shared_kernel._qwen35_conv_silu_precise_for_dtype
+    if selected is None:
+        with pytest.raises(RuntimeError, match="no bit-exact Qwen3.5 float32"):
+            select(mx.float32)
+    else:
+        assert select(mx.float32) is selected
+        assert select(mx.float32) is selected
+    assert calls == ([True] if selected is True else [True, False])
+
+
+def test_dtype_qualification_preserves_bf16_seam_and_rejects_fp16(monkeypatch):
+    monkeypatch.setattr(shared_kernel, "_qwen35_conv_silu_precise", lambda: False)
+    assert shared_kernel._qwen35_conv_silu_precise_for_dtype(mx.bfloat16) is False
+    with pytest.raises(
+        RuntimeError, match="unsupported Qwen3.5 convolution SiLU dtype"
+    ):
+        shared_kernel._qwen35_conv_silu_precise_for_dtype(mx.float16)
+
+
+def test_dtype_geometry_probe_preserves_bf16_seams(monkeypatch):
+    calls = []
+    monkeypatch.setattr(fused, "_FLOAT32_GEOMETRY_PROBES", {})
+    monkeypatch.setattr(fused, "probe_qwen35_fused_gdn_decode", lambda: 8)
+    monkeypatch.setattr(
+        fused,
+        "probe_qwen35_fused_gdn_decode_geometry",
+        lambda geometry: calls.append(geometry) or 16,
+    )
+    probe = fused.probe_qwen35_fused_gdn_decode_geometry_dtype
+    assert probe(fused._DEFAULT_GEOMETRY, mx.bfloat16) == 8
+    assert probe(_DENSE_GEOMETRY, mx.bfloat16) == 16
+    assert probe(_DENSE_GEOMETRY, mx.float16) is None
+    assert calls == [_DENSE_GEOMETRY]
+    assert fused._FLOAT32_GEOMETRY_PROBES == {}
