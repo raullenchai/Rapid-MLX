@@ -138,7 +138,17 @@ def test_routing_fallback(case, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "case", ["key_dim", "value_dim", "heads", "state", "state_shape", "shape", "dtype"]
+    "case",
+    [
+        "key_dim",
+        "value_dim",
+        "heads",
+        "state",
+        "state_shape",
+        "shape",
+        "dtype",
+        "decay",
+    ],
 )
 def test_helper_ineligible(case, monkeypatch):
     args = inputs(9, heads=(8, 8) if case == "heads" else (16, 48))
@@ -154,6 +164,10 @@ def test_helper_ineligible(case, monkeypatch):
         args[0] = args[0][:, :8]
     if case == "dtype":
         args[0] = args[0].astype(mx.float32)
+    if case == "decay":
+        monkeypatch.setattr(
+            model, "compute_g", lambda *a: mx.zeros((1, 9, 48), mx.bfloat16)
+        )
     native = Mock(side_effect=AssertionError("ineligible native call"))
     monkeypatch.setattr(mx.fast, "gated_delta_update", native)
     assert model._native_gdn_prefill(*args) is None
