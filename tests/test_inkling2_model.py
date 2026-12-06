@@ -134,7 +134,7 @@ CONFIG["text_config"]["loop_config"] = {
 # decode kernels. See NOTICE for provenance. Review edits before updating pins;
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
-    "layers.py": "701fcd868c2139d1ed589bd2c652530b2006cea6502089f9ad1d06e0f69ce1bd",
+    "layers.py": "88811c9c540897e8c40d62412cdb3f65bbedfb7c3d27d64b85912d6ade388e27",
     "kernels.py": "2e29ea8e8f65199595df960a452bc2233d8f9ee50af9bb4521428afe44f9840f",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
@@ -5073,13 +5073,14 @@ def test_loop_bf16_and_stages_cpu(decode_cpu, projection_cpu, monkeypatch):
         ly(h, None, cache=[kv, conv])
         assert kv.update_and_fetch.call_count == conv.advance.call_count == 3
         assert len(ly._decode_compiled) == 2
+        sa.q_proj["scales"] = sa.q_proj["scales"].copy()
+        ly(h, None, cache=[kv, conv])
+        assert kv.update_and_fetch.call_count == conv.advance.call_count == 4
+        assert len(ly._decode_compiled) == 3
 
 
-@pytest.mark.requires_mlx
-def test_loop_bf16_metal_parity_and_fallback(metal_runtime, monkeypatch):
-    mx, inkling = metal_runtime
+def _make_metal_loop_layer(mx, inkling):
     from mlx import nn
-    from mlx_lm.models.cache import ArraysCache, KVCache
 
     from rapid_mlx.models.inkling2 import layers
 
@@ -5095,13 +5096,90 @@ def test_loop_bf16_metal_parity_and_fallback(metal_runtime, monkeypatch):
     msgs, blks = mx.random.normal((1, 1, 4, 128)), mx.stack([x.astype(mx.float32)])
     pred = lambda _, m: isinstance(m, nn.Linear)  # noqa: E731
     nn.quantize(ly.self_attn, group_size=32, class_predicate=pred)
-    cs = [[KVCache(), ArraysCache(4)] for _ in range(3)]
-    [ly(x, blks, cache=c, messages=msgs) for c in cs]
+    return ly, x, msgs, blks
+
+
+@pytest.mark.requires_mlx
+def test_loop_bf16_metal_parity(metal_runtime, monkeypatch):
+    mx, inkling = metal_runtime
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from rapid_mlx.models.inkling2 import layers
+
+    ly, x, msgs, blks = _make_metal_loop_layer(mx, inkling)
+    cs = [[KVCache(), ArraysCache(4)] for _ in range(2)]
+    for c in cs:
+        ly(x, blks, cache=c, messages=msgs)
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
     ref = ly(x, blks, cache=cs[0], messages=msgs)[0]
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
-    for cache in cs[1:]:
-        out = ly(x, blks, cache=cache, messages=msgs)[0]
-        assert bool(mx.allclose(out, ref, atol=2e-2, rtol=2e-2)) and ly._decode_compiled
-        monkeypatch.setattr(layers, "loop_message_bf16_decode", lambda *a: None)
-        object.__setattr__(ly, "_decode_compiled", {})
+    real = layers.loop_message_bf16_decode
+    seen = []
+
+    def spy(*args):
+        out = real(*args)
+        seen.append((args[5], out is not None))
+        return out
+
+    monkeypatch.setattr(layers, "loop_message_bf16_decode", spy)
+    out = ly(x, blks, cache=cs[1], messages=msgs)[0]
+    assert ly._loop_bf16 is not None and len(ly._loop_bf16[2]) == 6
+    assert len(seen) >= 4 and set(seen) == {(0, True), (3, True)}
+    assert bool(ly._decode_compiled)
+    assert bool(mx.allclose(out, ref, atol=2e-2, rtol=2e-2))
+
+
+@pytest.mark.requires_mlx
+def test_loop_bf16_metal_forced_fallback(metal_runtime, monkeypatch):
+    mx, inkling = metal_runtime
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from rapid_mlx.models.inkling2 import layers
+
+    ly, x, msgs, blks = _make_metal_loop_layer(mx, inkling)
+    cs = [[KVCache(), ArraysCache(4)] for _ in range(2)]
+    for c in cs:
+        ly(x, blks, cache=c, messages=msgs)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    ref = ly(x, blks, cache=cs[0], messages=msgs)[0]
+    spy = Mock(return_value=None)
+    monkeypatch.setattr(layers, "loop_message_bf16_decode", spy)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
+    out = ly(x, blks, cache=cs[1], messages=msgs)[0]
+    assert spy.called
+    assert ly._loop_bf16[2] == ()
+    assert bool(ly._decode_compiled)
+    assert bool(mx.allclose(out, ref, atol=2e-2, rtol=2e-2))
+
+
+@pytest.mark.requires_mlx
+def test_compiled_decode_non_qo_param_swap_metal(metal_runtime, monkeypatch):
+    mx, inkling = metal_runtime
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    ly, x, _, blks = _make_metal_loop_layer(mx, inkling)
+    cs = [[KVCache(), ArraysCache(4)] for _ in range(5)]
+    for c in cs:
+        ly(x, blks, cache=c)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
+    before = ly(x, blks, cache=cs[0])[0]
+    assert len(ly._decode_compiled) == 1
+    assert isinstance(ly.self_attn._decode_pack_kv, tuple)
+
+    ly.self_attn.v_proj.scales = ly.self_attn.v_proj.scales * 4.0
+    after_scales = ly(x, blks, cache=cs[1])[0]
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    ref_scales = ly(x, blks, cache=cs[2])[0]
+    assert not bool(mx.allclose(after_scales, before, atol=1e-2, rtol=1e-2))
+    assert bool(mx.allclose(after_scales, ref_scales, atol=2e-2, rtol=2e-2))
+    assert isinstance(ly.self_attn._decode_pack_kv, tuple)
+    assert len(ly._decode_compiled) == 2
+
+    ly.post_attention_layernorm.weight = ly.post_attention_layernorm.weight * 3.0
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
+    after_norm = ly(x, blks, cache=cs[3])[0]
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    ref_norm = ly(x, blks, cache=cs[4])[0]
+    assert not bool(mx.allclose(after_norm, after_scales, atol=1e-2, rtol=1e-2))
+    assert bool(mx.allclose(after_norm, ref_norm, atol=2e-2, rtol=2e-2))
+    assert len(ly._decode_compiled) == 3

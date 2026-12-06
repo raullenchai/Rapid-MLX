@@ -5,6 +5,8 @@ import math
 import os
 import threading
 from functools import partial, wraps
+from operator import eq, getitem, is_
+from types import SimpleNamespace
 from typing import Any, cast
 
 import mlx.core as mx
@@ -62,6 +64,62 @@ __all__ = [
     "TopKRouter",
     "unweighted_rms_norm",
 ]
+
+
+_PACK_ATTRS = (
+    "_decode_pack_query",
+    "_decode_pack_kv",
+    "_decode_pack_k",
+    "_decode_pack_v",
+)
+
+
+def _build_decode_watch(layer):
+    owners, keys, vals, containers, lens = [], [], [], [], []
+    seen = set()
+
+    def walk(obj):
+        if isinstance(obj, SimpleNamespace):
+            obj = vars(obj)
+        if not isinstance(obj, (dict, list, tuple)) or id(obj) in seen:
+            return
+        seen.add(id(obj))
+        containers.append(obj)
+        lens.append(len(obj))
+        items = obj.items() if isinstance(obj, dict) else enumerate(obj)
+        for key, value in items:
+            if isinstance(key, str) and key.startswith("_"):
+                continue
+            owners.append(obj)
+            keys.append(key)
+            vals.append(value)
+            walk(value)
+
+    walk(layer)
+    packs = tuple(getattr(layer.self_attn, a, None) for a in _PACK_ATTRS)
+    for pack in packs:
+        if isinstance(pack, tuple) and len(pack) >= 3 and isinstance(pack[2], dict):
+            walk(pack[2])
+    return (
+        tuple(owners),
+        tuple(keys),
+        tuple(vals),
+        tuple(containers),
+        tuple(lens),
+        packs,
+    )
+
+
+def _watch_unchanged(watch, attn) -> bool:
+    owners, keys, vals, containers, lens, packs = watch
+    try:
+        return (
+            all(map(is_, vals, map(getitem, owners, keys)))
+            and all(map(eq, lens, map(len, containers)))
+            and all(getattr(attn, a, None) is p for a, p in zip(_PACK_ATTRS, packs))
+        )
+    except (KeyError, IndexError, TypeError):
+        return False
 
 
 _DECODE_PACK_LOCK = threading.RLock()
@@ -1208,17 +1266,19 @@ class DecoderLayer(nn.Module):
     def _run_compiled_decode(self, h, b, ca, cv, cs, m) -> tuple[Any, Any]:
         from rapid_mlx.models.inkling2 import switch_layers as sw
 
-        a, sl = self.self_attn, isinstance(self.self_attn, SlidingAttention)
-        need_kv = m is None and sl and not hasattr(a, "_decode_pack_kv")
-        if not hasattr(a, "_decode_pack_query") or need_kv:
-            z = mx.zeros((1, 1, h.shape[-1]), h.dtype)
-            k0 = z if m is None else z * 0
-            a._project_inputs(z, k0, k0, ca)
+        a = self.self_attn
+        state = getattr(self, "_decode_watch", None)
+        if state is not None and _watch_unchanged(state[1], a):
+            gen = state[0]
+        else:
+            if hasattr(a, "_project_inputs"):
+                z = mx.zeros((1, 1, h.shape[-1]), h.dtype)
+                a._project_inputs(z, z, z, ca)
+            gen = 1 if state is None else state[0] + 1
+            object.__setattr__(self, "_decode_watch", (gen, _build_decode_watch(self)))
         loop = self._prepare_loop_bf16(h.dtype) if m is not None else ()
         has_m, has_b = m is not None, b is not None
-        ew = id(self.mlp.experts.gate_up_proj.get("weight"))
-        q_id, o_id = id(a.q_proj.get("weight")), id(a.o_proj.get("weight"))
-        key = (has_m, has_b, id(loop), q_id, o_id, ew, sw._NVFP4_DECODE_ENABLED)
+        key = (has_m, has_b, id(loop), gen, sw._NVFP4_DECODE_ENABLED)
         compiled = getattr(self, "_decode_compiled", {})
         if key not in compiled:
             pre = partial(self._decode_pre, has_b, has_m)
