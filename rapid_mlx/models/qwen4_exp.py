@@ -370,6 +370,43 @@ def _qwen4_packed_gdn_kernel():
     )
 
 
+_NATIVE_GDN_PREFILL_MIN_TOKENS = 9
+_NATIVE_GDN_PREFILL_HEADS = frozenset(
+    {(16, 16), (16, 32), (16, 48), (16, 64), (24, 24), (32, 32)}
+)
+
+
+def _native_gdn_prefill(query, key, value, alpha, beta, a_log, dt_bias, state):
+    native_fn = getattr(mx.fast, "gated_delta_update", None)
+    if (
+        native_fn is None
+        or env_falsey("RAPID_MLX_QWEN4_NATIVE_GDN_PREFILL")
+        or mx.default_device() != mx.gpu
+        or not mx.metal.is_available()
+    ):
+        return None
+    batch, length, key_heads, key_dim = key.shape
+    value_heads, value_dim = value.shape[2:]
+    if (
+        length < _NATIVE_GDN_PREFILL_MIN_TOKENS
+        or key_dim != 128
+        or value_dim != 128
+        or (key_heads, value_heads) not in _NATIVE_GDN_PREFILL_HEADS
+        or query.shape != key.shape
+        or not query.dtype == key.dtype == value.dtype
+    ):
+        return None
+    if state is not None and (
+        state.dtype != mx.float32
+        or state.shape != (batch, value_heads, value_dim, key_dim)
+    ):
+        return None
+    decay = compute_g(a_log, alpha, dt_bias)
+    if decay.dtype != mx.float32:
+        return None
+    return tuple(native_fn(query, key, value, decay, mx.sigmoid(beta), state))
+
+
 def _packed_gdn_decode(query, key, value, alpha, beta, a_log, dt_bias, state):
     if (
         state.dtype != mx.float32
@@ -1231,6 +1268,15 @@ class GatedDeltaNet(nn.Module):
                 and not record_rollback
             ):
                 packed = _packed_gdn_decode(
+                    query, key, value, alpha, beta, self.A_log, self.dt_bias, state
+                )
+            elif (
+                length >= _NATIVE_GDN_PREFILL_MIN_TOKENS
+                and mask is None
+                and not self.training
+                and not record_rollback
+            ):
+                packed = _native_gdn_prefill(
                     query, key, value, alpha, beta, self.A_log, self.dt_bias, state
                 )
             if packed is not None:
