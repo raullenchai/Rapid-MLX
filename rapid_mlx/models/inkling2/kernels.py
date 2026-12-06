@@ -1199,3 +1199,59 @@ def relative_attention(
         output_shapes=[(B, L, Hq, D)],
         output_dtypes=[q.dtype],
     )[0]
+
+
+_LOOP_BF16_HDR = "#pragma clang fp contract(off)\ninline float4 unpack_bf16(uint2 v) { return as_type<float4>(uint4(v.x << 16, v.x & 0xffff0000u, v.y << 16, v.y & 0xffff0000u)); }\n"
+_LOOP_SRCS = (
+    "uint t = thread_position_in_threadgroup.x, lane = t % 32, sg = t / 32, i = threadgroup_position_in_grid.y, r = threadgroup_position_in_grid.x; constexpr uint C = (H + 511) / 512; float4 xv[C], mv[C]; float xx = 0, mm = 0; threadgroup float sx[4], sm[4], sa[4]; for (uint c = 0; c < C; ++c) { uint d = 4 * (t + 128 * c); xv[c] = d < H ? ((const device float4*)x)[(XQ ? i * H : 0) / 4 + d / 4] : float4(0); mv[c] = d < H ? ((const device float4*)m)[(M0 + i) * H / 4 + d / 4] : float4(0); for (uint j = 0; j < 4; ++j) { xx = metal::fma(xv[c][j], xv[c][j], xx); mm = metal::fma(mv[c][j], mv[c][j], mm); } } xx = simd_sum(xx); mm = simd_sum(mm); if (lane == 0) { sx[sg] = xx; sm[sg] = mm; } threadgroup_barrier(mem_flags::mem_threadgroup); float ix = metal::rsqrt((sx[0] + sx[1] + sx[2] + sx[3]) / H + 1e-6f), im = metal::rsqrt((sm[0] + sm[1] + sm[2] + sm[3]) / H + 1e-6f), acc = 0; const device uint2* dxp = (const device uint2*)down_t + ((i * 2) * R + r) * H / 4; const device uint2* dmp = dxp + R * H / 4; for (uint c = 0; c < C; ++c) { uint idx = t + 128 * c; if (idx * 4 < H) { float4 wx = unpack_bf16(dxp[idx]), wm = unpack_bf16(dmp[idx]), vx = xv[c] * ix, vm = mv[c] * im; for (uint j = 0; j < 4; ++j) { acc = metal::fma(float(bfloat16_t(vx[j])), wx[j], acc); acc = metal::fma(float(bfloat16_t(vm[j])), wm[j], acc); } } } acc = simd_sum(acc); if (lane == 0) sa[sg] = acc; threadgroup_barrier(mem_flags::mem_threadgroup); if (t == 0) low[i * R + r] = float(bfloat16_t(sa[0] + sa[1] + sa[2] + sa[3]));",
+    "uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup, i = threadgroup_position_in_grid.y, base = threadgroup_position_in_grid.x * 16 + sg * 4; for (uint c = 0; c < 4; ++c) { float forget = 0, gain = 0; const device uint* w = (const device uint*)gf_t + (i * H + base + c) * R; for (uint rs = 0; rs < R / 64; ++rs) { uint r0 = rs * 64 + lane, f = w[rs * 32 + lane], g = w[R / 2 + rs * 32 + lane]; float lo = low[i * R + r0], hi = low[i * R + r0 + 32]; forget = metal::fma(lo, as_type<float>(f << 16), forget); forget = metal::fma(hi, as_type<float>(f & 0xffff0000u), forget); gain = metal::fma(lo, as_type<float>(g << 16), gain); gain = metal::fma(hi, as_type<float>(g & 0xffff0000u), gain); } forget = simd_sum(forget); gain = simd_sum(gain); if (lane == 0) { gates[i * 2 * H + base + c] = forget; gates[i * 2 * H + H + base + c] = gain; } }",
+    "uint t = thread_position_in_threadgroup.x, lane = t % 32, sg = t / 32, i = threadgroup_position_in_grid.y; float4 v = float4(0); float sum = 0; threadgroup float buf[32]; threadgroup float inv_s; if (sg == 0) buf[lane] = 0; if (t * 4 < H) for (uint j = 0; j < 4; ++j) { uint d = t * 4 + j; v[j] = (1.f - metal::tanh(gates[i * 2 * H + d])) * x[(XQ ? i * H : 0) + d] + metal::tanh(gates[i * 2 * H + H + d]) * m[(M0 + i) * H + d]; sum = metal::fma(v[j], v[j], sum); } sum = simd_sum(sum); threadgroup_barrier(mem_flags::mem_threadgroup); if (lane == 0) buf[sg] = sum; threadgroup_barrier(mem_flags::mem_threadgroup); if (sg == 0) { float s = simd_sum(buf[lane]); if (lane == 0) inv_s = metal::precise::rsqrt(s / H + eps); } threadgroup_barrier(mem_flags::mem_threadgroup); if (t * 4 < H) for (uint j = 0; j < 4; ++j) out[i * H + t * 4 + j] = O(v[j] * inv_s * norm_w[(NW ? i * H : 0) + t * 4 + j]);",
+)
+
+
+@cache
+def _loop_bf16_ready(kind, tmpl, shapes, dtypes, grid, tg, out_shape, out_dtype):
+    try:
+        ins = ("x m down_t", "low gf_t", "gates x m norm_w eps")[kind].split()
+        nm, out = (("down_bf16", "low"), ("gates_bf16", "gates"), ("out", "out"))[kind]
+        kw = dict(input_names=ins, output_names=[out], source=_LOOP_SRCS[kind])
+        kw.update(header=_LOOP_BF16_HDR, ensure_row_contiguous=True)
+        k = mx.fast.metal_kernel(name=f"inkling2_loop_{nm}_decode", **kw)
+        run = dict(template=list(tmpl), grid=grid, threadgroup=tg)
+        run.update(output_shapes=[out_shape], output_dtypes=[out_dtype])
+        zs = [mx.zeros(s, d) for s, d in zip(shapes, dtypes)]
+        return _probe_metal(k, inputs=zs, **run)
+    except Exception:
+        return None
+
+
+def loop_message_bf16_decode(x, m, down_t, gf_t, nw, m0, eps, dt) -> mx.array | None:
+    try:
+        n, two, r, h = down_t.shape
+        ok = 0 < h <= 4096 and h % 128 == 0 and r > 0 and r % 64 == 0 and two == 2
+        ok = ok and 0 <= m0 < m0 + n <= 4 and x.shape in ((1, 1, 1, h), (1, 1, n, h))
+        ok = ok and m.shape == (1, 1, 4, h) and gf_t.shape == (n, h, 2, r)
+        ok = ok and nw.shape in ((1, h), (n, h)) and x.dtype == m.dtype == mx.float32
+        ok = ok and nw.dtype == mx.float32 and down_t.dtype == gf_t.dtype == mx.bfloat16
+        if not ok or dt not in (mx.bfloat16, mx.float16, mx.float32):
+            return None
+        b = (("H", h), ("M0", m0), ("XQ", x.shape[2] > 1))
+        tgr = (((h + 3) // 4 + 31) // 32) * 32
+        t2 = b + (("NW", nw.shape[0] > 1), ("TGR", tgr), ("O", dt))
+        tmpls = (b + (("R", r),), (("H", h), ("R", r)), t2)
+        grids = ((r * 128, n, 1), ((h // 16) * 128, n, 1), (tgr, n, 1))
+        tgs = ((128, 1, 1), (128, 1, 1), (tgr, 1, 1))
+        shs = ((n, 1, r), (n, 1, 2 * h), (n, 1, 1, h))
+        out = None
+        for i in range(3):
+            ins = ([x, m, down_t], [out, gf_t], [out, x, m, nw, scalar(eps)])[i]
+            od = dt if i == 2 else mx.float32
+            sh, tp = tuple(a.shape for a in ins), tuple(a.dtype for a in ins)
+            k = _loop_bf16_ready(i, tmpls[i], sh, tp, grids[i], tgs[i], shs[i], od)
+            if k is None:
+                return None
+            kw = dict(template=list(tmpls[i]), grid=grids[i], threadgroup=tgs[i])
+            out = k(inputs=ins, output_shapes=[shs[i]], output_dtypes=[od], **kw)[0]
+        return out
+    except Exception:
+        return None

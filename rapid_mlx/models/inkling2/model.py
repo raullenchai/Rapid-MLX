@@ -85,6 +85,7 @@ class TextModel(PipelineMixin, nn.Module):
         core = self.args.loop_core
         caches = iter(cache)
         dispatch_early = hidden_states.shape[1] == 1
+        visit = 0
 
         def run(
             layers: list[DecoderLayer | None],
@@ -92,6 +93,7 @@ class TextModel(PipelineMixin, nn.Module):
             block_states: mx.array | None,
             bank: tuple[mx.array, mx.array] | None = None,
         ) -> tuple[mx.array, mx.array | None]:
+            nonlocal visit
             for i, layer in enumerate(layers):
                 assert layer is not None
                 messages = None if bank is None else self.message_input(bank, i)
@@ -102,10 +104,10 @@ class TextModel(PipelineMixin, nn.Module):
                     conv_mask=conv_mask,
                     messages=messages,
                 )
-                if dispatch_early:
-                    # Hand each finished visit to the GPU while Python builds
-                    # the next one; a decode step is otherwise one long graph
-                    # that starts executing only after all 48 visits are built.
+                visit += 1
+                if dispatch_early and visit % 4 == 0:
+                    # Batch 4 visits per GPU dispatch so execution overlaps
+                    # graph building without paying a commit on every visit.
                     mx.async_eval(hidden_states)
             return hidden_states, block_states
 
