@@ -893,17 +893,20 @@ class SlidingAttention(Attention):
             conv_mask,
             lengths=cache[1].lengths if cache is not None else None,
         )
-        return self._attend(
-            hidden_states,
-            q,
-            key_states,
-            value_states,
-            r,
-            kv_cache,
-            gate_sinks=gate_sinks,
-            # Single-token projections (including packed last-axis slices)
-            # and convolution outputs are row-contiguous, as are loaded scales.
-            row_contiguous=True,
+        return cast(
+            mx.array,
+            self._attend(
+                hidden_states,
+                q,
+                key_states,
+                value_states,
+                r,
+                kv_cache,
+                gate_sinks=gate_sinks,
+                # Single-token projections (including packed last-axis slices)
+                # and convolution outputs are row-contiguous, as are loaded scales.
+                row_contiguous=True,
+            ),
         )
 
 
@@ -962,17 +965,20 @@ class FullAttention(Attention):
             tau = 1.0 + self.log_scaling_alpha * mx.log(
                 mx.maximum((position_ids + 1) / self.log_scaling_n_floor, 1.0)
             )
-        return self._attend(
-            hidden_states,
-            q,
-            key_states,
-            value_states,
-            r,
-            kv_cache,
-            tau=tau[..., None, None],
-            gate_sinks=gate_sinks,
-            # Same projection/convolution layout guarantee as SlidingAttention.
-            row_contiguous=True,
+        return cast(
+            mx.array,
+            self._attend(
+                hidden_states,
+                q,
+                key_states,
+                value_states,
+                r,
+                kv_cache,
+                tau=tau[..., None, None],
+                gate_sinks=gate_sinks,
+                # Same projection/convolution layout guarantee as SlidingAttention.
+                row_contiguous=True,
+            ),
         )
 
 
@@ -1091,7 +1097,7 @@ class SparseMoeBlock(nn.Module):
             final_hidden_states = mx.distributed.all_sum(
                 final_hidden_states, group=group
             )
-        return final_hidden_states.astype(hidden_states.dtype)
+        return cast(mx.array, final_hidden_states.astype(hidden_states.dtype))
 
     @_block_decode_only
     def _forward(self, hidden_states, cached_decode=False, combine=True):
@@ -1131,7 +1137,10 @@ def _depth_attention(
     scale = partial_block_states.shape[-1] ** -0.5
     if _use_kernels():
         return depth_attention(block_states, partial_block_states, query, scale=scale)
-    return _depth_attention_reference(partial_block_states, block_states, query, scale)
+    return cast(
+        mx.array,
+        _depth_attention_reference(partial_block_states, block_states, query, scale),
+    )
 
 
 @_decode_only
@@ -1640,7 +1649,7 @@ class SlidingDecoderLayer(DecoderLayer):
         attention_normed=False,
     ) -> mx.array:
         if attention_normed:
-            states = (attention_inputs[..., 0, :],) * 3
+            states = (cast(mx.array, attention_inputs)[..., 0, :],) * 3
             return self.self_attn(
                 *states, cache=cache, conv_states=conv_states, conv_mask=conv_mask
             )
@@ -1712,7 +1721,9 @@ class FullDecoderLayer(DecoderLayer):
         attention_normed=False,
     ) -> mx.array:
         if attention_normed:
-            states = tuple(attention_inputs[..., i, :] for i in range(3))
+            states = tuple(
+                cast(mx.array, attention_inputs)[..., i, :] for i in range(3)
+            )
             return self.self_attn(
                 *states, cache=cache, conv_states=conv_states, conv_mask=conv_mask
             )

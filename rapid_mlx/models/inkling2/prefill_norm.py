@@ -68,7 +68,7 @@ _SOURCE = _SOURCE.replace(" = o;", " = OutT(o);")
 _at = _SOURCE.rindex("    for (int d = tid;")
 _SOURCE = _SOURCE[:_at] + "    if (!NORM_OUT) {\n" + _SOURCE[_at:] + "    }\n" + _OUTPUT
 _LOCK = threading.Lock()
-_KERNELS = {}
+_KERNELS: dict = {}
 
 
 def fused_prefill_norm_enabled():

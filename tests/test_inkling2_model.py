@@ -134,8 +134,8 @@ CONFIG["text_config"]["loop_config"] = {
 # decode kernels. See NOTICE for provenance. Review edits before updating pins;
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
-    "prefill_norm.py": "dd26b470898d0449b9eb4fda6058c797dd9fe909c46992b1f21969d6c619d282",
-    "layers.py": "d8934c1a1be36a8039c87becba582d4b6f0fc5d335db2b26e334ebc2bcd90617",
+    "prefill_norm.py": "bc3a92424ca8958286a35ce593ab9862e2c9b19b612f8aea29af36d7c1ed8611",
+    "layers.py": "fca283786910a412533f72a20c769bb3697247fd3c5be8b60e29fd6dc3aa4545",
     "kernels.py": "2e29ea8e8f65199595df960a452bc2233d8f9ee50af9bb4521428afe44f9840f",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
