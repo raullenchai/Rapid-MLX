@@ -10,6 +10,7 @@ import mlx.nn as nn
 import numpy as np
 
 from .. import _mlx_compat
+from .._env import env_falsey
 
 _mlx_compat.install()
 
@@ -30,6 +31,17 @@ logger = logging.getLogger(__name__)
 # Drop multiples of 1024 all-masked leading keys, retaining at least 1024 slots.
 # This preserves Metal's 1024-wide float32 reduction lane alignment for exact bits.
 _SWA_REDUCTION_ALIGNMENT = 1024
+_ABSORBED_MLA_ENV = "RAPID_MLX_HY4_ABSORBED_MLA"
+
+
+def _use_absorbed_mla(length, proj) -> bool:
+    if (
+        length != 1
+        or env_falsey(_ABSORBED_MLA_ENV)
+        or getattr(proj, "bias", None) is not None
+    ):
+        return False
+    return isinstance(proj, (nn.Linear, getattr(nn, "QuantizedLinear", ())))
 
 
 def _update_aux_cache(cache, keys):
@@ -199,7 +211,7 @@ class Indexer(nn.Module):
         self.key_norm = nn.RMSNorm(d, eps=args.rms_norm_eps)
         self.intra_group_ape = mx.zeros((args.compressed_indexer_compress_ratio, d))
 
-    def __call__(self, x, qc, query_positions, key_positions, cache):
+    def scores(self, x, qc, query_positions, key_positions, cache):
         a = self._args
         b, length, _ = x.shape
         d = a.compressed_indexer_head_dim
@@ -249,11 +261,16 @@ class Indexer(nn.Module):
             self.head_weight_projection(x).astype(mx.float32) * (heads * d) ** -0.5
         )
         scores = (dot * weights[..., None]).sum(axis=-2)
+        return scores
+
+    def __call__(self, x, qc, query_positions, key_positions, cache):
+        a = self._args
+        scores = self.scores(x, qc, query_positions, key_positions, cache)
         return ops.sparse_mask(
             query_positions,
             key_positions,
             scores,
-            ratio,
+            a.compressed_indexer_compress_ratio,
             a.compressed_indexer_group_topk,
             mx,
         )
@@ -303,6 +320,46 @@ class Attention(nn.Module):
         )
         self.indexer = None if self.is_window_layer else Indexer(args, self._theta)
 
+    def _project_kv_heads(self, x, begin, end, transpose):
+        proj = self.kv_b_proj
+        shape = (self.num_heads, self.nope + self.value_dim, -1)
+        w = proj.weight.reshape(shape)
+        quantized_cls = getattr(nn, "QuantizedLinear", None)
+        if quantized_cls is not None and isinstance(proj, quantized_cls):
+            sc = proj.scales.reshape(shape)
+            bi = proj.biases.reshape(shape) if proj.biases is not None else None
+            return mx.quantized_matmul(
+                x,
+                w[:, begin:end],
+                sc[:, begin:end],
+                bi[:, begin:end] if bi is not None else None,
+                transpose=transpose,
+                group_size=proj.group_size,
+                bits=proj.bits,
+                mode=proj.mode,
+            )
+        weight = w[:, begin:end].astype(mx.float32)
+        return x @ (mx.swapaxes(weight, -2, -1) if transpose else weight)
+
+    def _absorbed_attention(self, q, latent_active, pe_active, allowed):
+        q_t = q.transpose(0, 2, 1, 3)
+        q_latent = self._project_kv_heads(
+            q_t[..., : self.nope].astype(mx.float32), 0, self.nope, False
+        )
+        context = ops.absorbed_attention(
+            q_latent,
+            q_t[..., self.nope :],
+            latent_active,
+            pe_active,
+            allowed,
+            self.learnable_sink_param,
+            (self.nope + self.rotary) ** -0.5,
+            mx,
+        )
+        return self._project_kv_heads(
+            context, self.nope, self.nope + self.value_dim, True
+        ).astype(q.dtype)
+
     def __call__(self, x, cache):
         a = self._args
         b, length, _ = x.shape
@@ -321,11 +378,31 @@ class Attention(nn.Module):
         latent, pe = cache[0].update_and_fetch(latent[:, None], pe[:, None])
         total = latent.shape[2]
         latent_active, pe_active, leading_padding = latent[:, 0], pe[:, 0], 0
+        absorbed = _use_absorbed_mla(length, self.kv_b_proj)
         if self.indexer is not None:
             key_positions = mx.broadcast_to(
                 offset + length - total + mx.arange(total), (b, total)
             )
-            allowed = self.indexer(x, qc, positions, key_positions, cache[1])
+            if (
+                absorbed
+                and total
+                > a.compressed_indexer_group_topk * a.compressed_indexer_compress_ratio
+            ):
+                scores = self.indexer.scores(x, qc, positions, key_positions, cache[1])
+                cols, allowed = ops.sparse_decode_select(
+                    positions,
+                    key_positions,
+                    scores,
+                    a.compressed_indexer_compress_ratio,
+                    a.compressed_indexer_group_topk,
+                    mx,
+                )
+                latent_active = mx.take_along_axis(
+                    latent[:, 0], cols[..., None], axis=1
+                )
+                pe_active = mx.take_along_axis(pe[:, 0], cols[..., None], axis=1)
+            else:
+                allowed = self.indexer(x, qc, positions, key_positions, cache[1])
         else:
             span = a.sliding_window + length - 1
             win_start = max(0, total - span)
@@ -343,28 +420,32 @@ class Attention(nn.Module):
                 & (key_positions[:, None, :] >= 0)
             )
             _update_aux_cache(cache[1], mx.zeros((b, 1, length, 0), dtype=x.dtype))
-        active = latent_active.shape[1]
-        expanded = self.kv_b_proj(latent_active).reshape(
-            b, active, self.num_heads, self.nope + self.value_dim
-        )
-        k = mx.concatenate(
-            (
-                expanded[..., : self.nope],
-                mx.broadcast_to(
-                    pe_active[:, :, None, :], (b, active, self.num_heads, self.rotary)
+        if absorbed:
+            out = self._absorbed_attention(q, latent_active, pe_active, allowed)
+        else:
+            active = latent_active.shape[1]
+            expanded = self.kv_b_proj(latent_active).reshape(
+                b, active, self.num_heads, self.nope + self.value_dim
+            )
+            k = mx.concatenate(
+                (
+                    expanded[..., : self.nope],
+                    mx.broadcast_to(
+                        pe_active[:, :, None, :],
+                        (b, active, self.num_heads, self.rotary),
+                    ),
                 ),
-            ),
-            axis=-1,
-        )
-        out = ops.attention(
-            q.transpose(0, 2, 1, 3),
-            k.transpose(0, 2, 1, 3),
-            expanded[..., self.nope :].transpose(0, 2, 1, 3),
-            allowed,
-            self.learnable_sink_param,
-            mx,
-            leading_padding=leading_padding,
-        )
+                axis=-1,
+            )
+            out = ops.attention(
+                q.transpose(0, 2, 1, 3),
+                k.transpose(0, 2, 1, 3),
+                expanded[..., self.nope :].transpose(0, 2, 1, 3),
+                allowed,
+                self.learnable_sink_param,
+                mx,
+                leading_padding=leading_padding,
+            )
         out = out.transpose(0, 2, 1, 3).reshape(b, length, -1) * mx.sigmoid(
             self.linear_gate(x)
         )

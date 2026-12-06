@@ -79,6 +79,22 @@ def cpu_model(monkeypatch):
             y = x @ self.weight.T
             return y if self.bias is None else y + self.bias
 
+    def quantized_matmul(x, w, scales, biases, *, transpose, **kwargs):
+        weight = w * scales + (0 if biases is None else biases)
+        return x @ (np.swapaxes(weight, -2, -1) if transpose else weight)
+
+    class QuantizedLinear(Module):
+        def __init__(self, linear, affine):
+            self.weight = np.round(linear.weight * 64)
+            self.scales = np.full((self.weight.shape[0], 1), 1 / 64, np.float32)
+            self.biases = np.full_like(self.scales, 0.01) if affine else None
+            self.group_size, self.bits, self.mode = self.weight.shape[-1], 8, "affine"
+
+        def __call__(self, x):
+            return quantized_matmul(
+                x, self.weight, self.scales, self.biases, transpose=True
+            )
+
     class Embedding(Module):
         def __init__(self, rows, width):
             self.weight = rng.normal(0, 0.1, (rows, width)).astype(np.float32)
@@ -158,10 +174,12 @@ def cpu_model(monkeypatch):
     mx.__dict__.update(
         {name: getattr(np, name) for name in dir(np) if not name.startswith("__")}
     )
+    mx.quantized_matmul = quantized_matmul
     mx.bfloat16 = np.float32
     mx.sigmoid = lambda x: ops.sigmoid(x, np)
     mx.async_eval = lambda *args: None
     nn = ModuleType("mlx.nn")
+    nn.QuantizedLinear = QuantizedLinear
     nn.Module, nn.Linear, nn.Embedding, nn.RMSNorm = Module, Linear, Embedding, RMSNorm
     modules = {
         "mlx": ModuleType("mlx"),
@@ -1603,3 +1621,66 @@ def test_swa_projects_only_window(cpu_model, monkeypatch, length, total):
     np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-7)
     assert projected == [min(total, args.sliding_window + length - 1)]
     np.testing.assert_array_equal(cache[1].offset, cache[0].offset)
+
+
+@pytest.mark.parametrize("layer_idx", [0, 1])
+@pytest.mark.parametrize("projection", ["linear", "affine", "symmetric", "biased"])
+@pytest.mark.parametrize(
+    "budget,total,length", [(2, 3, 1), (2, 11, 1), (1, 11, 1), (2, 11, 4)]
+)
+def test_absorbed_decode_parity(
+    cpu_model, monkeypatch, layer_idx, projection, budget, total, length
+):
+    import copy
+
+    hy = cpu_model
+    monkeypatch.delenv(hy._ABSORBED_MLA_ENV, raising=False)
+    a = tiny(compressed_indexer_group_topk=budget)
+    layer = hy.Attention(a, layer_idx)
+    if projection in ("affine", "symmetric"):
+        layer.kv_b_proj = hy.nn.QuantizedLinear(layer.kv_b_proj, projection == "affine")
+    elif projection == "biased":
+        layer.kv_b_proj.bias = np.full(layer.kv_b_proj.weight.shape[0], 0.1, np.float32)
+    rng = np.random.default_rng(29)
+    cache = [hy.KVCache(), hy.KVCache()]
+    for c, width, value_width in [
+        (cache[0], 4, 2),
+        (cache[1], 4 if layer_idx == 0 else 0, 0),
+    ]:
+        c.keys = rng.normal(size=(2, 1, total - length, width)).astype(np.float32)
+        c.values = np.zeros((2, 1, total - length, value_width), np.float32)
+        c.offset = np.array([total - length, total - length - 2])
+    reference = copy.deepcopy(cache)
+    x = rng.normal(size=(2, length, 8)).astype(np.float32)
+    calls = []
+    absorbed = layer._absorbed_attention
+    monkeypatch.setattr(
+        layer,
+        "_absorbed_attention",
+        lambda *args: (calls.append(args[1].shape[1]), absorbed(*args))[1],
+    )
+    actual = layer(x, cache)
+    assert bool(calls) == (length == 1 and projection != "biased")
+    if calls and layer_idx == 0 and total > budget * 2:
+        assert calls == [budget * 2]
+    monkeypatch.setenv(hy._ABSORBED_MLA_ENV, "0")
+    calls.clear()
+    expected = layer(x, reference)
+    assert not calls
+    np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-6)
+    if length > 1 or projection == "biased":
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("budget", [1, 2, 8])
+@pytest.mark.parametrize("offsets", [(10, 3), (0, -2), (10, 8)])
+def test_sparse_decode_selection_matches_mask(budget, offsets):
+    query = np.array(offsets)[:, None]
+    key = query - 10 + np.arange(11)
+    scores = np.random.default_rng(42).normal(size=(2, 1, 6)).astype(np.float32)
+    cols, valid = ops.sparse_decode_select(query, key, scores, 2, budget, np)
+    expected = ops.sparse_mask(query, key, scores, 2, budget, np)
+    for row in range(2):
+        np.testing.assert_array_equal(
+            cols[row, valid[row, 0]], np.flatnonzero(expected[row, 0])
+        )

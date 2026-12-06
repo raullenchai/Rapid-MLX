@@ -154,7 +154,8 @@ def test_swa_aligned_attention_is_bit_exact(length, total, quantized, window):
     assert mx.array_equal(actual, expected).item()
 
 
-def test_swa_production_attention_is_bit_exact_across_context_lengths():
+def test_swa_production_attention_is_bit_exact_across_context_lengths(monkeypatch):
+    monkeypatch.setenv("RAPID_MLX_HY4_ABSORBED_MLA", "0")
     if not mx.metal.is_available():
         pytest.skip("Metal is unavailable")
     import mlx.nn as nn
@@ -233,3 +234,48 @@ def test_swa_production_attention_is_bit_exact_across_context_lengths():
         ref = attn.post_proj_norm(ref)
     mx.eval(actual, ref)
     assert mx.array_equal(actual, ref).item()
+
+
+@pytest.mark.parametrize("layer_idx", [0, 1])
+@pytest.mark.parametrize("quantized", [False, True])
+@pytest.mark.parametrize("length", [1, 4])
+def test_absorbed_native_parity(monkeypatch, layer_idx, quantized, length):
+    if not mx.metal.is_available():
+        pytest.skip("Metal is unavailable")
+    import mlx.nn as nn
+    from mlx_lm.models.cache import BatchKVCache
+
+    from rapid_mlx.models.hy_v4_flash import Attention
+
+    mx.random.seed(29)
+    args = tiny(
+        kv_lora_rank=64,
+        qk_nope_head_dim=64,
+        v_head_dim=64,
+        swa_qk_nope_head_dim=64,
+        swa_v_head_dim=64,
+    )
+    layer = Attention(args, layer_idx)
+    if quantized:
+        layer.kv_b_proj = nn.QuantizedLinear.from_linear(
+            layer.kv_b_proj, group_size=64, bits=8
+        )
+    x = mx.random.normal((2, length, args.hidden_size))
+    latent = mx.random.normal((2, 1, 10, 64))
+    pe = mx.random.normal((2, 1, 10, 2))
+    raw = mx.random.normal((2, 1, 10, 4 if layer_idx == 0 else 0))
+
+    def run(enabled):
+        monkeypatch.setenv("RAPID_MLX_HY4_ABSORBED_MLA", enabled)
+        cache = [BatchKVCache(left_padding=[0, 3]) for _ in range(2)]
+        cache[0].update_and_fetch(latent, pe)
+        cache[1].update_and_fetch(raw, mx.zeros((2, 1, 10, 0)))
+        out = layer(x, cache)
+        mx.eval(out)
+        return out
+
+    actual, expected = run("1"), run("0")
+    if length == 4:
+        assert mx.array_equal(actual, expected).item()
+    else:
+        assert mx.allclose(actual, expected, atol=3e-5, rtol=3e-5).item()

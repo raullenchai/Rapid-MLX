@@ -122,6 +122,9 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # Process supervision only: parent liveness, runner recursion guard,
         # local control socket and its authentication secret. These preserve
         # the selected model, parser, tier and inference engine.
+        # Opt-out kill switch for single-token absorbed MLA math on an already
+        # selected Hy4 Flash model; never selects model, parser, tier or serving route.
+        "RAPID_MLX_HY4_ABSORBED_MLA",
         "RAPID_MLX_CONTROL_PPID",
         "RAPID_MLX_CONTROL_RUNNER",
         "RAPID_MLX_CONTROL_SOCKET",
