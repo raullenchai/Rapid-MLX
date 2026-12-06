@@ -11,15 +11,24 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
+from rapid_mlx import lattice
+from rapid_mlx.lattice import scheduling
 from rapid_mlx.runtime import perf_workgroup as perf
 
 
 @pytest.fixture
 def native(monkeypatch):
+    monkeypatch.delenv("RAPID_MLX_BENCHMARK_KNOBS", raising=False)
+    monkeypatch.setattr(lattice, "overlay_profile", lambda: lattice.defaults.Profile())
+    monkeypatch.setattr(
+        scheduling,
+        "_runtime_device_info",
+        lambda: {"device_name": "Apple M3 Ultra", "architecture": "applegpu_g15d"},
+    )
     monkeypatch.setattr(perf.sys, "platform", "darwin")
     monkeypatch.delenv("RAPID_MLX_STEP_WORKGROUP", raising=False)
     audio = SimpleNamespace(AudioWorkIntervalCreate=Mock(return_value=123))
@@ -34,6 +43,23 @@ def native(monkeypatch):
             )
         },
         mach_absolute_time=Mock(return_value=100),
+        pthread_self=Mock(return_value=456),
+        pthread_set_qos_class_self_np=Mock(return_value=0),
+    )
+
+    def get_qos(thread, qos_cls, rel_prio):
+        qos_cls._obj.value = 0x15
+        rel_prio._obj.value = 0
+        return 0
+
+    system.pthread_get_qos_class_np = Mock(side_effect=get_qos)
+    monkeypatch.setattr(perf.time, "CLOCK_THREAD_CPUTIME_ID", 16, raising=False)
+    monkeypatch.setattr(perf.time, "perf_counter_ns", Mock(return_value=0))
+    monkeypatch.setattr(
+        perf.time,
+        "clock_gettime_ns",
+        Mock(return_value=0),
+        raising=False,
     )
 
     def timebase(ptr):
@@ -280,14 +306,16 @@ try:
     getattr(audio, "AudioWorkIntervalCreate")
     for name in ("os_workgroup_join", "os_workgroup_leave",
                  "os_workgroup_interval_start", "os_workgroup_interval_finish",
-                 "mach_absolute_time", "mach_timebase_info"):
+                 "mach_absolute_time", "mach_timebase_info", "pthread_self",
+                 "pthread_get_qos_class_np", "pthread_set_qos_class_self_np"):
         getattr(system, name)
 except (OSError, AttributeError):
     raise SystemExit(77)
 wg = StepWorkgroup()
 completed = []
 def worker():
-    for _ in range(3):
+    for use_workgroup in (True, False, True, False):
+        wg._use_workgroup = use_workgroup
         with wg.interval():
             assert not wg._disabled
             completed.append(True)
@@ -295,7 +323,7 @@ thread = threading.Thread(target=worker)
 thread.start()
 thread.join(timeout=10)
 assert not thread.is_alive()
-assert len(completed) == 3
+assert len(completed) == 4
 assert wg._wg and not wg._disabled
 """
     result = subprocess.run(
@@ -337,3 +365,327 @@ def test_generate_batch_sync_brackets_each_step(native, engine):
     outputs = engine.generate_batch_sync([[1], [2]], SamplingParams(max_tokens=1))
     assert [o.finished for o in outputs] == [True, True]
     assert events == ["join", "step", "leave"] * 2
+
+
+def sampled_step(wg, monkeypatch, wall_ns, cpu_ns):
+    monkeypatch.setattr(perf.time, "perf_counter_ns", Mock(side_effect=[0, wall_ns]))
+    monkeypatch.setattr(perf.time, "clock_gettime_ns", Mock(side_effect=[0, cpu_ns]))
+    with wg.interval():
+        pass
+    perf.time.clock_gettime_ns.assert_has_calls(
+        [call(wg._thread_clock), call(wg._thread_clock)]
+    )
+
+
+def test_duty_transitions_and_hysteresis(native, monkeypatch):
+    wg = perf.StepWorkgroup()
+    for _ in range(20):
+        sampled_step(wg, monkeypatch, 20_000_000, 14_000_000)
+        assert wg._use_workgroup
+    for _ in range(20):
+        sampled_step(wg, monkeypatch, 20_000_000, 20_000_000)
+    assert not wg._use_workgroup
+    assert native.system.pthread_set_qos_class_self_np.called
+    joins = native.system.os_workgroup_join.call_count
+    for _ in range(20):
+        sampled_step(wg, monkeypatch, 20_000_000, 14_000_000)
+        assert not wg._use_workgroup
+    assert native.system.os_workgroup_join.call_count == joins
+    for _ in range(20):
+        sampled_step(wg, monkeypatch, 20_000_000, 2_000_000)
+    assert wg._use_workgroup
+    assert native.system.os_workgroup_join.call_count > joins
+
+
+@pytest.mark.parametrize(
+    ("use_workgroup", "cpu_ns"), [(True, 16_000_000), (False, 12_000_000)]
+)
+def test_duty_threshold_is_inclusive(use_workgroup, cpu_ns):
+    wg = perf.StepWorkgroup()
+    wg._use_workgroup = use_workgroup
+    wg._ema_cpu_ns = float(cpu_ns)
+    wg._update_duty(20_000_000, cpu_ns)
+    assert wg._use_workgroup is not use_workgroup
+
+
+def test_mtp_tiny_cpu_drain_steps_do_not_dominate(native, monkeypatch):
+    wg = perf.StepWorkgroup()
+    for _ in range(30):
+        sampled_step(wg, monkeypatch, 20_000_000, 2_000_000)
+        for _ in range(3):
+            sampled_step(wg, monkeypatch, 240_000, 240_000)
+            assert wg._use_workgroup
+    native.system.pthread_set_qos_class_self_np.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("wall_ns", "cpu_ns", "sample_wall", "sample_cpu"),
+    [
+        (200_000_000, 40_000_000, 50_000_000, 10_000_000),
+        (20_000_000, -1, 20_000_000, 0),
+        (20_000_000, 30_000_000, 20_000_000, 20_000_000),
+        (200_000_000, 300_000_000, 50_000_000, 50_000_000),
+    ],
+)
+def test_duty_sample_cap_and_cpu_clamp(wall_ns, cpu_ns, sample_wall, sample_cpu):
+    wg = perf.StepWorkgroup()
+    wg._update_duty(wall_ns, cpu_ns)
+    assert wg._ema_wall_ns == 0.75 * 20_000_000 + 0.25 * sample_wall
+    assert wg._ema_cpu_ns == 0.75 * 10_000_000 + 0.25 * sample_cpu
+
+
+@pytest.mark.parametrize("wall_ns", [0, -1])
+def test_nonpositive_wall_is_noop(wall_ns):
+    wg = perf.StepWorkgroup()
+    wg._update_duty(wall_ns, 100)
+    assert (wg._ema_wall_ns, wg._ema_cpu_ns, wg._use_workgroup) == (
+        20_000_000.0,
+        10_000_000.0,
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("qos", "priority", "restored"),
+    [
+        (0x15, -3, (0x15, -3)),
+        (0x00, -2, (0x15, 0)),
+        (0x21, 0, None),
+        (0x21, -1, (0x21, -1)),
+    ],
+)
+@pytest.mark.parametrize("error", [None, ValueError, SystemExit, KeyboardInterrupt])
+def test_qos_saved_and_restored(native, qos, priority, restored, error):
+    def get_qos(thread, qos_cls, rel_prio):
+        assert thread == 456
+        qos_cls._obj.value = qos
+        rel_prio._obj.value = priority
+        return 0
+
+    native.system.pthread_get_qos_class_np.side_effect = get_qos
+    wg = perf.StepWorkgroup()
+    wg._use_workgroup = False
+
+    def step():
+        with wg.interval():
+            if error:
+                raise error("step failed")
+
+    if error:
+        with pytest.raises(error, match="step failed"):
+            step()
+    else:
+        step()
+    expected = [] if restored is None else [call(0x21, 0), call(*restored)]
+    assert native.system.pthread_set_qos_class_self_np.call_args_list == expected
+    native.system.os_workgroup_join.assert_not_called()
+    assert not wg._disabled
+    assert not wg._lock.locked()
+    assert wg._ema_wall_ns == 20_000_000.0
+
+
+@pytest.mark.parametrize("failure", ["get", "set", "restore"])
+@pytest.mark.parametrize("raises", [False, True])
+def test_qos_failure_disables(native, failure, raises):
+    wg = perf.StepWorkgroup()
+    wg._use_workgroup = False
+    result = RuntimeError("qos failure") if raises else 1
+    target = (
+        native.system.pthread_get_qos_class_np
+        if failure == "get"
+        else native.system.pthread_set_qos_class_self_np
+    )
+    target.side_effect = [0, result] if failure == "restore" else [result]
+    for _ in range(2):
+        with wg.interval():
+            pass
+    assert wg._disabled
+    assert not wg._lock.locked()
+    assert target.call_count == (2 if failure == "restore" else 1)
+
+
+@pytest.mark.parametrize("use_workgroup", [True, False])
+@pytest.mark.parametrize("clock", ["perf_counter_ns", "clock_gettime_ns"])
+@pytest.mark.parametrize("at_end", [False, True])
+def test_sampling_failure_still_cleans_up(
+    native, monkeypatch, use_workgroup, clock, at_end
+):
+    wg = perf.StepWorkgroup()
+    wg._use_workgroup = use_workgroup
+    failure = RuntimeError("clock failed")
+    monkeypatch.setattr(
+        perf.time, clock, Mock(side_effect=[0, failure] if at_end else [failure])
+    )
+    with wg.interval():
+        pass
+    assert wg._disabled
+    assert not wg._lock.locked()
+    assert native.system.os_workgroup_interval_finish.call_count == int(use_workgroup)
+    assert native.system.os_workgroup_leave.call_count == int(use_workgroup)
+    if not use_workgroup:
+        assert native.system.pthread_set_qos_class_self_np.call_args_list == [
+            call(0x21, 0),
+            call(0x15, 0),
+        ]
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "pthread_self",
+        "pthread_get_qos_class_np",
+        "pthread_set_qos_class_self_np",
+        "CLOCK_THREAD_CPUTIME_ID",
+    ],
+)
+def test_missing_qos_or_thread_clock_disables(native, monkeypatch, missing):
+    if missing == "CLOCK_THREAD_CPUTIME_ID":
+        monkeypatch.delattr(perf.time, missing)
+    else:
+        delattr(native.system, missing)
+    wg = perf.StepWorkgroup()
+    with wg.interval():
+        pass
+    assert wg._disabled
+    native.audio.AudioWorkIntervalCreate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "chip,adaptive",
+    [
+        ("M3 Ultra", True),
+        ("M4 Pro", False),
+        ("M5 Max", False),
+        ("M3 Max", False),
+        ("unknown", False),
+    ],
+)
+def test_chip_placement_policy(native, monkeypatch, chip, adaptive):
+    monkeypatch.setattr(
+        scheduling, "_runtime_device_info", lambda: {"device_name": f"Apple {chip}"}
+    )
+    wg = perf.StepWorkgroup()
+    for _ in range(20):
+        monkeypatch.setattr(
+            perf.time, "perf_counter_ns", Mock(side_effect=[0, 20_000_000])
+        )
+        monkeypatch.setattr(
+            perf.time, "clock_gettime_ns", Mock(side_effect=[0, 20_000_000])
+        )
+        with wg.interval():
+            pass
+        if not adaptive:
+            perf.time.clock_gettime_ns.assert_not_called()
+    assert wg._duty_switch_enabled is adaptive
+    assert wg._use_workgroup is not adaptive
+    assert wg._mode_switches == int(adaptive)
+    if adaptive:
+        assert wg._qos_time_ns > 0
+        for _ in range(20):
+            sampled_step(wg, monkeypatch, 20_000_000, 0)
+        assert wg._use_workgroup
+        assert wg._mode_switches == 2
+    else:
+        native.system.pthread_set_qos_class_self_np.assert_not_called()
+        assert wg._workgroup_time_ns == 400_000_000
+        assert wg._qos_time_ns == 0
+
+
+@pytest.mark.parametrize("info", [{"device_name": "Apple M3 Ultra"}, {}, None, []])
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("raw", ["Apple M4 Pro", ""])
+def test_runtime_device_info(monkeypatch, info, fails, raw):
+    from rapid_mlx import chip_tier
+
+    device_info = (
+        Mock(side_effect=RuntimeError("MLX unavailable"))
+        if fails
+        else Mock(return_value=info)
+    )
+    core = SimpleNamespace(device_info=device_info)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    fallback = Mock(return_value=SimpleNamespace(raw=raw))
+    monkeypatch.setattr(chip_tier, "detect_chip_tier", fallback)
+    result = scheduling._runtime_device_info()
+    if not fails and isinstance(info, dict) and info:
+        assert result == info
+        assert result is not info
+        fallback.assert_not_called()
+    else:
+        assert result == ({"device_name": raw} if raw else {})
+        fallback.assert_called_once()
+
+
+def test_policy_resolution_failure_is_safe(monkeypatch, caplog):
+    monkeypatch.setattr(
+        scheduling, "resolve", Mock(side_effect=RuntimeError("bad profile"))
+    )
+    with caplog.at_level("DEBUG", logger=scheduling.__name__):
+        assert scheduling.step_workgroup_duty_switch_enabled({}) is False
+    assert "Step workgroup duty policy unavailable" in caplog.text
+    assert "bad profile" in caplog.text
+
+
+@pytest.mark.parametrize("chip,enabled", [("M4 Pro", True), ("M3 Ultra", False)])
+def test_benchmark_policy_override(native, monkeypatch, chip, enabled):
+    import json
+
+    monkeypatch.setattr(
+        scheduling, "_runtime_device_info", lambda: {"device_name": f"Apple {chip}"}
+    )
+    monkeypatch.setenv(
+        "RAPID_MLX_BENCHMARK_KNOBS", json.dumps({"step_workgroup_duty_switch": enabled})
+    )
+    wg = perf.StepWorkgroup()
+    with wg.interval():
+        pass
+    assert wg._duty_switch_enabled is enabled
+
+
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_stats_accounting_and_rate_limit(native, monkeypatch, adaptive):
+    monkeypatch.setattr(perf, "step_workgroup_duty_switch_enabled", lambda: adaptive)
+    debug = Mock()
+    monkeypatch.setattr(perf.logger, "debug", debug)
+    wg = perf.StepWorkgroup()
+    tick = perf._OBSERVABILITY_LOG_INTERVAL_NS
+
+    def step(start):
+        monkeypatch.setattr(
+            perf.time, "perf_counter_ns", Mock(side_effect=[start, start + 20_000_000])
+        )
+        monkeypatch.setattr(
+            perf.time, "clock_gettime_ns", Mock(side_effect=[0, 20_000_000])
+        )
+        with wg.interval():
+            pass
+
+    step(0)
+    debug.assert_not_called()
+    # Put the EMA at the threshold so this step switches only its successor.
+    wg._ema_cpu_ns = 16_000_000
+    step(tick)
+    assert debug.call_count == 1
+    assert wg._workgroup_time_ns == 40_000_000
+    assert wg._qos_time_ns == 0
+    assert wg._mode_switches == int(adaptive)
+    args = debug.call_args.args
+    assert args[1:6] == (
+        "adaptive" if adaptive else "workgroup",
+        "qos" if adaptive else "workgroup",
+        int(adaptive),
+        40.0,
+        0.0,
+    )
+    step(tick + 1)
+    assert debug.call_count == 1
+    step(2 * tick)
+    assert debug.call_count == 2
+    assert wg._workgroup_time_ns == (40_000_000 if adaptive else 80_000_000)
+    assert wg._qos_time_ns == (40_000_000 if adaptive else 0)
+    if adaptive:
+        for _ in range(20):
+            sampled_step(wg, monkeypatch, 20_000_000, 0)
+        assert wg._mode_switches == 2
+        assert wg._use_workgroup

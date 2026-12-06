@@ -290,7 +290,7 @@ def test_builtin_resource_and_package_declaration():
     resource = files("rapid_mlx.lattice").joinpath("profiles/builtin.json")
     data = json.loads(resource.read_text())
     assert data["schema_version"] == 1
-    assert len(defaults.builtin_profile().cells) == len(data["cells"]) == 36
+    assert len(defaults.builtin_profile().cells) == len(data["cells"]) == 37
     config = tomllib.loads(Path("pyproject.toml").read_text())
     assert (
         "lattice/profiles/*.json"
@@ -515,3 +515,27 @@ def test_overlay_overrides_builtin_but_not_local_or_env(monkeypatch):
     monkeypatch.setattr(lattice, "local_calibration", lambda c: {NAME: 2})
     assert lattice.resolve(NAME, ctx, environ={}).value == 2
     assert lattice.resolve(NAME, ctx, environ={lattice.KNOBS[NAME].env: "1"}).value == 1
+
+
+@pytest.mark.parametrize(
+    "generation,tier,expected",
+    [
+        (15, "Ultra", True),
+        (16, "Pro", False),
+        (17, "Max", False),
+        (15, "Max", False),
+        (14, "Ultra", False),
+        (13, "Ultra", False),
+        (None, "unknown", False),
+    ],
+)
+def test_step_workgroup_duty_switch(generation, tier, expected):
+    ctx = context(
+        hardware=lattice.HardwareProfile(gpu_generation=generation, tier=tier),
+        model=lattice.ModelProfile(family="step_workgroup_runtime"),
+    )
+    decision = lattice.resolve("step_workgroup_duty_switch", ctx, environ={})
+    assert decision.value is expected
+    assert decision.source == (
+        "builtin:step-workgroup-duty-switch-15-ultra" if expected else "default"
+    )

@@ -120,6 +120,10 @@ def _knob(
 
 
 KNOBS = {
+    "step_workgroup_duty_switch": _knob(
+        "step_workgroup_duty_switch",
+        lambda c: c.model.family == "step_workgroup_runtime",
+    ),
     "prefix_boundary_min_tokens": _knob(
         "prefix_boundary_min_tokens",
         lambda c: c.mode in {"plain", "mtp"},
