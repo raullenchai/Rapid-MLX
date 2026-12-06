@@ -70,6 +70,10 @@ from ..kernels.qwen4_fused_gdn_decode import (  # noqa: E402
 )
 from ..kernels.qwen4_fused_hc import fused_hc_forward  # noqa: E402
 from ..kernels.qwen4_fused_qsa_decode import fused_qsa_decode_forward  # noqa: E402
+from ..kernels.qwen4_moe_prefill import (  # noqa: E402
+    fused_moe_prefill_forward,
+    moe_prefill_decline_reason,
+)
 from .qwen4_exp_cache import QSAIndexCache, Qwen4ExpStateCache  # noqa: E402
 
 _FUSED_GDN_DECODE = fused_gdn_decode
@@ -836,6 +840,12 @@ class SparseMoeBlock(nn.Module):
         return self._routed_output(x, indices, scores, target_verify=target_verify)
 
     def _routed_output(self, x, indices, scores, *, target_verify=False):
+        reason = moe_prefill_decline_reason(
+            self, x, indices, scores, target_verify=target_verify
+        )
+        record_fastpath("moe_prefill", reason is None, reason)
+        if reason is None:
+            return fused_moe_prefill_forward(self, x, indices, scores)
         # Keep verification's unsorted gather geometry when using the exact
         # fused router too. Calling SwitchGLU directly can sort wider slabs.
         if target_verify and x.ndim == 3 and x.shape[1] > 1:

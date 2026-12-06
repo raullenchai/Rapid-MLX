@@ -266,6 +266,10 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # Opt-out of the bit-exact Qwen3.5-family GDN decode kernel. It changes
         # only the implementation of an already-selected model's recurrence.
         "RAPID_MLX_QWEN35_FUSED_GDN_DECODE",
+        # Opt-out of the fused permute/combine kernels for Qwen4 MoE
+        # multi-token prefill. Bit-exact implementation swap for an
+        # already-selected model; model, parser, tier, and lane stay the same.
+        "RAPID_MLX_QWEN4_MOE_PREFILL_FUSED",
         # Opt-out of eager decoder-layer submission for the qualified
         # Qwen3.5-family 35B-A3B shape. It changes only when an already-built
         # lazy graph is handed to Metal; model, parser, tier, and lane stay the
