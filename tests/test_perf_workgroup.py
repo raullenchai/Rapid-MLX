@@ -15,11 +15,20 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from rapid_mlx import lattice
+from rapid_mlx.lattice import scheduling
 from rapid_mlx.runtime import perf_workgroup as perf
 
 
 @pytest.fixture
 def native(monkeypatch):
+    monkeypatch.delenv("RAPID_MLX_BENCHMARK_KNOBS", raising=False)
+    monkeypatch.setattr(lattice, "overlay_profile", lambda: lattice.defaults.Profile())
+    monkeypatch.setattr(
+        scheduling,
+        "_runtime_device_info",
+        lambda: {"device_name": "Apple M3 Ultra", "architecture": "applegpu_g15d"},
+    )
     monkeypatch.setattr(perf.sys, "platform", "darwin")
     monkeypatch.delenv("RAPID_MLX_STEP_WORKGROUP", raising=False)
     audio = SimpleNamespace(AudioWorkIntervalCreate=Mock(return_value=123))
@@ -539,3 +548,144 @@ def test_missing_qos_or_thread_clock_disables(native, monkeypatch, missing):
         pass
     assert wg._disabled
     native.audio.AudioWorkIntervalCreate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "chip,adaptive",
+    [
+        ("M3 Ultra", True),
+        ("M4 Pro", False),
+        ("M5 Max", False),
+        ("M3 Max", False),
+        ("unknown", False),
+    ],
+)
+def test_chip_placement_policy(native, monkeypatch, chip, adaptive):
+    monkeypatch.setattr(
+        scheduling, "_runtime_device_info", lambda: {"device_name": f"Apple {chip}"}
+    )
+    wg = perf.StepWorkgroup()
+    for _ in range(20):
+        monkeypatch.setattr(
+            perf.time, "perf_counter_ns", Mock(side_effect=[0, 20_000_000])
+        )
+        monkeypatch.setattr(
+            perf.time, "clock_gettime_ns", Mock(side_effect=[0, 20_000_000])
+        )
+        with wg.interval():
+            pass
+        if not adaptive:
+            perf.time.clock_gettime_ns.assert_not_called()
+    assert wg._duty_switch_enabled is adaptive
+    assert wg._use_workgroup is not adaptive
+    assert wg._mode_switches == int(adaptive)
+    if adaptive:
+        assert wg._qos_time_ns > 0
+        for _ in range(20):
+            sampled_step(wg, monkeypatch, 20_000_000, 0)
+        assert wg._use_workgroup
+        assert wg._mode_switches == 2
+    else:
+        native.system.pthread_set_qos_class_self_np.assert_not_called()
+        assert wg._workgroup_time_ns == 400_000_000
+        assert wg._qos_time_ns == 0
+
+
+@pytest.mark.parametrize("info", [{"device_name": "Apple M3 Ultra"}, {}, None, []])
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("raw", ["Apple M4 Pro", ""])
+def test_runtime_device_info(monkeypatch, info, fails, raw):
+    from rapid_mlx import chip_tier
+
+    device_info = (
+        Mock(side_effect=RuntimeError("MLX unavailable"))
+        if fails
+        else Mock(return_value=info)
+    )
+    core = SimpleNamespace(device_info=device_info)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    fallback = Mock(return_value=SimpleNamespace(raw=raw))
+    monkeypatch.setattr(chip_tier, "detect_chip_tier", fallback)
+    result = scheduling._runtime_device_info()
+    if not fails and isinstance(info, dict) and info:
+        assert result == info
+        assert result is not info
+        fallback.assert_not_called()
+    else:
+        assert result == ({"device_name": raw} if raw else {})
+        fallback.assert_called_once()
+
+
+def test_policy_resolution_failure_is_safe(monkeypatch, caplog):
+    monkeypatch.setattr(
+        scheduling, "resolve", Mock(side_effect=RuntimeError("bad profile"))
+    )
+    with caplog.at_level("DEBUG", logger=scheduling.__name__):
+        assert scheduling.step_workgroup_duty_switch_enabled({}) is False
+    assert "Step workgroup duty policy unavailable" in caplog.text
+    assert "bad profile" in caplog.text
+
+
+@pytest.mark.parametrize("chip,enabled", [("M4 Pro", True), ("M3 Ultra", False)])
+def test_benchmark_policy_override(native, monkeypatch, chip, enabled):
+    import json
+
+    monkeypatch.setattr(
+        scheduling, "_runtime_device_info", lambda: {"device_name": f"Apple {chip}"}
+    )
+    monkeypatch.setenv(
+        "RAPID_MLX_BENCHMARK_KNOBS", json.dumps({"step_workgroup_duty_switch": enabled})
+    )
+    wg = perf.StepWorkgroup()
+    with wg.interval():
+        pass
+    assert wg._duty_switch_enabled is enabled
+
+
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_stats_accounting_and_rate_limit(native, monkeypatch, adaptive):
+    monkeypatch.setattr(perf, "step_workgroup_duty_switch_enabled", lambda: adaptive)
+    debug = Mock()
+    monkeypatch.setattr(perf.logger, "debug", debug)
+    wg = perf.StepWorkgroup()
+    tick = perf._OBSERVABILITY_LOG_INTERVAL_NS
+
+    def step(start):
+        monkeypatch.setattr(
+            perf.time, "perf_counter_ns", Mock(side_effect=[start, start + 20_000_000])
+        )
+        monkeypatch.setattr(
+            perf.time, "clock_gettime_ns", Mock(side_effect=[0, 20_000_000])
+        )
+        with wg.interval():
+            pass
+
+    step(0)
+    debug.assert_not_called()
+    # Put the EMA at the threshold so this step switches only its successor.
+    wg._ema_cpu_ns = 16_000_000
+    step(tick)
+    assert debug.call_count == 1
+    assert wg._workgroup_time_ns == 40_000_000
+    assert wg._qos_time_ns == 0
+    assert wg._mode_switches == int(adaptive)
+    args = debug.call_args.args
+    assert args[1:6] == (
+        "adaptive" if adaptive else "workgroup",
+        "qos" if adaptive else "workgroup",
+        int(adaptive),
+        40.0,
+        0.0,
+    )
+    step(tick + 1)
+    assert debug.call_count == 1
+    step(2 * tick)
+    assert debug.call_count == 2
+    assert wg._workgroup_time_ns == (40_000_000 if adaptive else 80_000_000)
+    assert wg._qos_time_ns == (40_000_000 if adaptive else 0)
+    if adaptive:
+        for _ in range(20):
+            sampled_step(wg, monkeypatch, 20_000_000, 0)
+        assert wg._mode_switches == 2
+        assert wg._use_workgroup

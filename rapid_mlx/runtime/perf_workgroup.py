@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Best-effort macOS performance-core scheduling for individual decode steps.
 
-A time-weighted CPU duty cycle selects AudioWorkInterval for GPU-waiting steps
+Where enabled by Lattice, a time-weighted CPU duty cycle selects AudioWorkInterval for GPU-waiting steps
 and elevated thread QoS for CPU-bound steps, with hysteresis. Membership and QoS
 changes are scoped to each step. Concurrent steps skip without waiting, and
 frameworks are loaded lazily.
@@ -18,6 +18,8 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from ..lattice.scheduling import step_workgroup_duty_switch_enabled
+
 logger = logging.getLogger(__name__)
 
 # Scheduling hint, not a timeout: roughly one decode round, including GPU wait.
@@ -32,6 +34,15 @@ _DUTY_INIT_WALL_NS = 20_000_000.0
 _DUTY_INIT_CPU_NS = 10_000_000.0
 _CPU_BOUND_ENTER_DUTY = 0.80
 _CPU_BOUND_EXIT_DUTY = 0.60
+_OBSERVABILITY_LOG_INTERVAL_NS = 60 * 1_000_000_000
+
+# Measured Qwen4-35B-A3B served decode tok/s (E2E random prompts, 2 reps):
+# - M3 Ultra: main 139/77.5 (512/4k) -> adaptive 156/100.8 (large win)
+# - M5 Max:   neutral (126/111 vs 127/110; MTP 49.5 vs 49.5)
+# - M4 Pro:   512 neutral (92.2 vs 91.8), 4k regresses 83.2/79.8 vs
+#             87.9/87.6 (-5..-9%)
+# Thus Lattice's step_workgroup_duty_switch enables adaptive placement by
+# default only on M3 Ultra-class hardware; other chips keep plain workgroup.
 
 
 class _Timebase(ctypes.Structure):
@@ -50,6 +61,11 @@ class StepWorkgroup:
         self._system: ctypes.CDLL | None = None
         self._thread_clock = 0
         self._use_workgroup = True
+        self._duty_switch_enabled = False
+        self._mode_switches = 0
+        self._workgroup_time_ns = 0
+        self._qos_time_ns = 0
+        self._last_stats_log_ns: int | None = None
         self._ema_wall_ns = _DUTY_INIT_WALL_NS
         self._ema_cpu_ns = _DUTY_INIT_CPU_NS
 
@@ -66,6 +82,7 @@ class StepWorkgroup:
         ):
             self._disabled = True
             return
+        self._duty_switch_enabled = step_workgroup_duty_switch_enabled()
         try:
             audio = ctypes.CDLL(
                 "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
@@ -177,8 +194,27 @@ class StepWorkgroup:
         duty = self._ema_cpu_ns / self._ema_wall_ns
         if self._use_workgroup and duty >= _CPU_BOUND_ENTER_DUTY:
             self._use_workgroup = False
+            self._mode_switches += 1
         elif not self._use_workgroup and duty <= _CPU_BOUND_EXIT_DUTY:
             self._use_workgroup = True
+            self._mode_switches += 1
+
+    def _maybe_log_stats(self, now_ns: int) -> None:
+        if self._last_stats_log_ns is None:
+            self._last_stats_log_ns = now_ns
+            return
+        if now_ns - self._last_stats_log_ns >= _OBSERVABILITY_LOG_INTERVAL_NS:
+            self._last_stats_log_ns = now_ns
+            logger.debug(
+                "Step workgroup policy=%s mode=%s switches=%d "
+                "workgroup_ms=%.3f qos_ms=%.3f duty=%.3f",
+                "adaptive" if self._duty_switch_enabled else "workgroup",
+                "workgroup" if self._use_workgroup else "qos",
+                self._mode_switches,
+                self._workgroup_time_ns / 1_000_000,
+                self._qos_time_ns / 1_000_000,
+                self._ema_cpu_ns / self._ema_wall_ns,
+            )
 
     @contextmanager
     def interval(self, *, has_work: bool = True) -> Iterator[None]:
@@ -197,7 +233,8 @@ class StepWorkgroup:
                 if not self._attempted:
                     self._initialize()
                 if not self._disabled and self._system is not None:
-                    if self._use_workgroup:
+                    step_used_workgroup = self._use_workgroup
+                    if step_used_workgroup:
                         if self._system.os_workgroup_join(self._wg, token) != 0:
                             raise RuntimeError("os_workgroup_join failed")
                         joined = True
@@ -213,7 +250,8 @@ class StepWorkgroup:
                     else:
                         prior_qos = self._elevate_qos(self._system)
                     wall_t0 = time.perf_counter_ns()
-                    cpu_t0 = time.clock_gettime_ns(self._thread_clock)
+                    if self._duty_switch_enabled:
+                        cpu_t0 = time.clock_gettime_ns(self._thread_clock)
             except Exception as exc:
                 self._disable(exc)
             yield
@@ -223,10 +261,19 @@ class StepWorkgroup:
             try:
                 if step_ok and wall_t0 is not None and not self._disabled:
                     try:
-                        self._update_duty(
-                            time.perf_counter_ns() - wall_t0,
-                            time.clock_gettime_ns(self._thread_clock) - cpu_t0,
-                        )
+                        wall_t1 = time.perf_counter_ns()
+                        wall_ns = wall_t1 - wall_t0
+                        if wall_ns > 0:
+                            if step_used_workgroup:
+                                self._workgroup_time_ns += wall_ns
+                            else:
+                                self._qos_time_ns += wall_ns
+                        if self._duty_switch_enabled:
+                            self._update_duty(
+                                wall_ns,
+                                time.clock_gettime_ns(self._thread_clock) - cpu_t0,
+                            )
+                        self._maybe_log_stats(wall_t1)
                     except Exception as exc:
                         self._disable(exc)
                 try:

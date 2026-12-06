@@ -203,6 +203,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "step_workgroup_duty_switch": {
+              "type": "boolean"
+            },
             "mtp_gdn_fusion": {
               "type": "boolean"
             },

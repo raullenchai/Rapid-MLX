@@ -58,6 +58,7 @@ def test_builtin_resolution_snapshot(monkeypatch):
     selected = set()
     count = 0
     migrated_knobs = {
+        "step_workgroup_duty_switch",
         "mtp_lookup_max_copy",
         "prefix_boundary_min_tokens",
         "admission_window_ms",
