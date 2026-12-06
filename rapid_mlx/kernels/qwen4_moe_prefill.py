@@ -12,6 +12,7 @@ from typing import Any
 import mlx.core as mx
 
 from .._env import env_falsey
+from . import moe_grouped_gemm as grouped
 
 
 @cache
@@ -38,7 +39,7 @@ def _scan_offsets_kernel() -> Any:
     return mx.fast.metal_kernel(
         name="qwen4_moe_scan_offsets",
         input_names=["block_counts"],
-        output_names=["block_offsets"],
+        output_names=["block_offsets", "expert_offsets"],
         source=r"""
         uint tid=thread_position_in_threadgroup.x, lane=tid%32, sg=tid/32;
         uint nb=uint(block_counts_shape[0]), total=0; threadgroup uint sums[8];
@@ -52,7 +53,9 @@ def _scan_offsets_kernel() -> Any:
             if (lane<8) sums[lane]=p;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        uint expert_base=prefix+sums[sg]; if (tid<E) for (uint b=0; b<nb; ++b) block_offsets[b*E+tid]+=expert_base;
+        uint expert_base=prefix+sums[sg];
+        if (tid<E) expert_offsets[tid]=expert_base; if (tid==E-1) expert_offsets[E]=expert_base+total;
+        if (tid<E) for (uint b=0; b<nb; ++b) block_offsets[b*E+tid]+=expert_base;
         """,
     )
 
@@ -121,25 +124,36 @@ def _combine_kernel() -> Any:
     )
 
 
-def counting_sort_permute(
-    x: mx.array, indices: mx.array, num_experts: int
-) -> tuple[mx.array, mx.array, mx.array]:
-    k, h, n = indices.shape[-1], x.shape[-1], indices.size
+def _counting_sort_perm(
+    indices: mx.array, num_experts: int
+) -> tuple[mx.array, mx.array, mx.array, mx.array]:
+    k, n = indices.shape[-1], indices.size
     flat = indices.flatten().astype(mx.uint32)
     nb = (n + 1023) // 1024
     spec: dict[str, Any] = dict(template=[("E", num_experts)], threadgroup=(256, 1, 1))
     spec.update(output_shapes=[(nb, num_experts)], output_dtypes=[mx.uint32])
     counts = _count_blocks_kernel()(inputs=[flat], grid=(256 * nb, 1, 1), **spec)
-    offsets = _scan_offsets_kernel()(inputs=counts, grid=(256, 1, 1), **spec)
+    spec.update(
+        output_shapes=[(nb, num_experts), (num_experts + 1,)],
+        output_dtypes=[mx.uint32] * 2,
+    )
+    offsets, expert_offsets = _scan_offsets_kernel()(
+        inputs=counts, grid=(256, 1, 1), **spec
+    )
     tok, idx, inv = _scatter_perm_kernel()(
-        inputs=[flat, *offsets],
+        inputs=[flat, offsets],
         template=[("E", num_experts), ("K", k)],
         grid=(256 * nb, 1, 1),
         threadgroup=(256, 1, 1),
         output_shapes=[(n,)] * 3,
         output_dtypes=[mx.uint32] * 3,
     )
-    xs = _gather_x_kernel()(
+    return tok, idx, inv, expert_offsets
+
+
+def _gather_x(x: mx.array, tok: mx.array) -> mx.array:
+    h, n = x.shape[-1], tok.size
+    out: mx.array = _gather_x_kernel()(
         inputs=[x, tok],
         template=[("T", x.dtype), ("H", h)],
         grid=(256, n, 1),
@@ -147,7 +161,14 @@ def counting_sort_permute(
         output_shapes=[(n, 1, h)],
         output_dtypes=[x.dtype],
     )[0]
-    return xs, idx, inv
+    return out
+
+
+def counting_sort_permute(
+    x: mx.array, indices: mx.array, num_experts: int
+) -> tuple[mx.array, mx.array, mx.array]:
+    tok, idx, inv, _ = _counting_sort_perm(indices, num_experts)
+    return _gather_x(x, tok), idx, inv
 
 
 def fused_combine(
@@ -213,15 +234,33 @@ def moe_prefill_decline_reason(
 def fused_moe_prefill_forward(
     block: Any, x: mx.array, indices: mx.array, scores: mx.array
 ) -> mx.array:
-    xs, idx, inv = counting_sort_permute(x, indices, block.num_experts)
-    mlp = block.switch_mlp
+    tok, idx, inv, offsets = _counting_sort_perm(indices, block.num_experts)
+    m, mlp = indices.size, block.switch_mlp
     gate_up = getattr(mlp, "gate_up_proj", None)
+    projections = [gate_up] if gate_up is not None else [mlp.up_proj, mlp.gate_proj]
+    admitted = all(
+        grouped.decline_reason(p, x.dtype, block.num_experts, m) is None
+        for p in projections
+    )
+    tiles = grouped.build_tiles(offsets, m) if admitted else None
+    xs: mx.array | None = None
+
+    def project(proj: Any, a: mx.array = x, rows: mx.array | None = tok) -> mx.array:
+        nonlocal xs
+        y = None
+        if tiles is not None:
+            y = grouped.moe_grouped_gemm(a, proj, offsets, m, tok_idx=rows, tiles=tiles)
+        if y is None:
+            if rows is not None and xs is None:
+                xs = _gather_x(x, tok)
+            y = proj(a if rows is None else xs, idx, sorted_indices=True)
+        return y.reshape(m, 1, -1)
+
     if gate_up is not None:
-        gate, up = mx.split(gate_up(xs, idx, sorted_indices=True), 2, axis=-1)
+        gate, up = mx.split(project(gate_up), 2, axis=-1)
     else:
-        up = mlp.up_proj(xs, idx, sorted_indices=True)
-        gate = mlp.gate_proj(xs, idx, sorted_indices=True)
-    ys = mlp.down_proj(mlp.activation(up, gate), idx, sorted_indices=True)
+        up, gate = project(mlp.up_proj), project(mlp.gate_proj)
+    ys = project(mlp.down_proj, mlp.activation(up, gate), None)
     return fused_combine(
         ys, inv, scores, block.shared_expert(x), block.shared_expert_gate(x)
     )

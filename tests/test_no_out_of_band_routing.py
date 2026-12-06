@@ -270,6 +270,9 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # multi-token prefill. Bit-exact implementation swap for an
         # already-selected model; model, parser, tier, and lane stay the same.
         "RAPID_MLX_QWEN4_MOE_PREFILL_FUSED",
+        # Opt-out of bit-exact M5 grouped GEMM in Qwen4 MoE prefill;
+        # no model/parser/tier/lane routing.
+        "RAPID_MLX_MOE_GROUPED_GEMM",
         # Opt-out of the native chunked GDN kernel for Qwen4 multi-token
         # prefill. It changes only the recurrence implementation of an
         # already-selected model; model, parser, tier, and lane stay the same.
