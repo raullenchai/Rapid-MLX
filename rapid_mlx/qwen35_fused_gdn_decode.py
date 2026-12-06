@@ -52,11 +52,13 @@ _DEFAULT_GEOMETRY = (
 _DENSE_GEOMETRIES = frozenset({_DEFAULT_GEOMETRY, (16, 48, 128, 128, 4)})
 _THREADGROUP_Y_CANDIDATES = (32, 16, 8, 4)
 _TAG = "_rapid_qwen35_fused_gdn_decode"
+_DTYPE_ATTR = "_rapid_qwen35_fused_gdn_dtype"
 
 _PROBE_LOCK = Lock()
 _PROBE_COMPLETE = False
 _PROBED_THREADGROUP_Y: int | None = None
 _GEOMETRY_PROBES: dict[tuple[int, int, int, int, int], int | None] = {}
+_FLOAT32_GEOMETRY_PROBES: dict[tuple[int, int, int, int, int], int | None] = {}
 
 
 def _layer_geometry(layer: Any) -> tuple[int, int, int, int, int] | None:
@@ -73,6 +75,21 @@ def _layer_geometry(layer: Any) -> tuple[int, int, int, int, int] | None:
             and geometry[1] % geometry[0] == 0
         ):
             return geometry
+    except Exception:
+        pass
+    return None
+
+
+def _layer_dtype(layer: Any) -> Any:
+    try:
+        dtype = layer.conv1d.weight.dtype
+        if (
+            dtype in (mx.bfloat16, mx.float32)
+            and layer.dt_bias.dtype == dtype
+            and layer.norm.weight.dtype == dtype
+            and layer.A_log.dtype in (dtype, mx.float32)
+        ):
+            return dtype
     except Exception:
         pass
     return None
@@ -147,13 +164,16 @@ def _stock_step(
 def _probe_candidate(
     threadgroup_y: int,
     geometry: tuple[int, int, int, int, int] = _DEFAULT_GEOMETRY,
+    *,
+    dtype: Any = None,
 ) -> bool:
     import mlx.nn as nn
     from mlx_lm.models.gated_delta import gated_delta_update
 
     hk, hv, dk, dv, ck = geometry
     key_dim, value_dim, conv_dim = _geometry_dims(geometry)
-    dtype = mx.bfloat16
+    if dtype is None:
+        dtype = mx.bfloat16
     conv = nn.Conv1d(
         conv_dim,
         conv_dim,
@@ -317,12 +337,48 @@ def probe_qwen35_fused_gdn_decode_geometry(
         return _GEOMETRY_PROBES[geometry]
 
 
+def probe_qwen35_fused_gdn_decode_geometry_dtype(
+    geometry: tuple[int, int, int, int, int],
+    dtype: Any,
+) -> int | None:
+    """Cache an independent bit-exact probe verdict for each geometry."""
+    if dtype == mx.bfloat16:
+        return (
+            probe_qwen35_fused_gdn_decode()
+            if geometry == _DEFAULT_GEOMETRY
+            else probe_qwen35_fused_gdn_decode_geometry(geometry)
+        )
+    if dtype != mx.float32:
+        return None
+    with _PROBE_LOCK:
+        if geometry not in _FLOAT32_GEOMETRY_PROBES:
+            _FLOAT32_GEOMETRY_PROBES[geometry] = None
+            try:
+                if fused_gdn_runtime_supported():
+                    for candidate in _THREADGROUP_Y_CANDIDATES:
+                        try:
+                            if _probe_candidate(candidate, geometry, dtype=mx.float32):
+                                _FLOAT32_GEOMETRY_PROBES[geometry] = candidate
+                                break
+                        except Exception:
+                            logger.debug(
+                                "Qwen3.5 float32 geometry probe candidate failed",
+                                exc_info=True,
+                            )
+            except Exception:
+                logger.debug(
+                    "Qwen3.5 float32 geometry probe unavailable", exc_info=True
+                )
+        return _FLOAT32_GEOMETRY_PROBES[geometry]
+
+
 def _shape(value: Any) -> tuple[int, ...]:
     return tuple(getattr(value, "shape", ()))
 
 
 def _eligible(self: Any, inputs: mx.array, mask: Any, cache: Any) -> bool:
     try:
+        dtype = getattr(self, _DTYPE_ATTR, mx.bfloat16)
         geometry = _layer_geometry(self)
         if geometry not in _DENSE_GEOMETRIES:
             return False
@@ -331,7 +387,8 @@ def _eligible(self: Any, inputs: mx.array, mask: Any, cache: Any) -> bool:
         return bool(
             getattr(self, _TAG, False)
             and inputs.shape == (1, 1, self.hidden_size)
-            and inputs.dtype == mx.bfloat16
+            and dtype in (mx.bfloat16, mx.float32)
+            and inputs.dtype == dtype
             and mask is None
             and cache is not None
             and cache[0] is not None
@@ -342,7 +399,7 @@ def _eligible(self: Any, inputs: mx.array, mask: Any, cache: Any) -> bool:
             and not self.training
             and (hasattr(self, "in_proj_fused") or _has_split_projections(self))
             and _shape(cache[0]) == (1, ck - 1, conv_dim)
-            and cache[0].dtype == mx.bfloat16
+            and cache[0].dtype == dtype
             and _shape(cache[1]) == (1, hv, dv, dk)
             and cache[1].dtype == mx.float32
         )
@@ -405,16 +462,18 @@ def _projected_eligible(
         (alpha, (1, 1, hv)),
     )
     try:
+        dtype = getattr(layer, _DTYPE_ATTR, mx.bfloat16)
         return bool(
-            all(_shape(value) == shape for value, shape in expected)
-            and all(value.dtype == mx.bfloat16 for value, _ in expected)
-            and layer.conv1d.weight.dtype == mx.bfloat16
-            and layer.dt_bias.dtype == mx.bfloat16
-            and layer.norm.weight.dtype == mx.bfloat16
-            and layer.A_log.dtype in (mx.bfloat16, mx.float32)
+            dtype in (mx.bfloat16, mx.float32)
+            and all(_shape(value) == shape for value, shape in expected)
+            and all(value.dtype == dtype for value, _ in expected)
+            and layer.conv1d.weight.dtype == dtype
+            and layer.dt_bias.dtype == dtype
+            and layer.norm.weight.dtype == dtype
+            and layer.A_log.dtype in (dtype, mx.float32)
             and _shape(cache[0]) == (1, ck - 1, conv_dim)
             and _shape(cache[1]) == (1, hv, dv, dk)
-            and cache[0].dtype == mx.bfloat16
+            and cache[0].dtype == dtype
             and cache[1].dtype == mx.float32
         )
     except Exception:
@@ -676,19 +735,25 @@ def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) ->
     ]
     if not layers:
         return qwen4_count
-    grouped: dict[tuple[int, int, int, int, int], list[Any]] = {}
+    grouped: dict[tuple[tuple[int, int, int, int, int], Any], list[Any]] = {}
     for layer in layers:
         geometry = _layer_geometry(layer)
-        if geometry is not None:
-            grouped.setdefault(geometry, []).append(layer)
+        dtype = _layer_dtype(layer)
+        if geometry is not None and dtype is not None:
+            grouped.setdefault((geometry, dtype), []).append(layer)
     enrolled = []
-    for geometry, group in grouped.items():
+    for (geometry, dtype), group in grouped.items():
         try:
-            threadgroup_y = (
-                probe_qwen35_fused_gdn_decode()
-                if geometry == _DEFAULT_GEOMETRY
-                else probe_qwen35_fused_gdn_decode_geometry(geometry)
-            )
+            if dtype == mx.bfloat16:
+                threadgroup_y = (
+                    probe_qwen35_fused_gdn_decode()
+                    if geometry == _DEFAULT_GEOMETRY
+                    else probe_qwen35_fused_gdn_decode_geometry(geometry)
+                )
+            else:
+                threadgroup_y = probe_qwen35_fused_gdn_decode_geometry_dtype(
+                    geometry, dtype
+                )
         except Exception:
             logger.warning(
                 "Qwen3.5 fused GDN probe raised; using stock decode", exc_info=True
@@ -699,6 +764,7 @@ def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) ->
             continue
         for layer in group:
             setattr(layer, _TAG, True)
+            setattr(layer, _DTYPE_ATTR, dtype)
             layer._rapid_qwen35_fused_gdn_threadgroup_y = threadgroup_y
             enrolled.append(layer)
     for family in families:
@@ -709,6 +775,7 @@ def install_qwen35_fused_gdn_decode(model: Any, *, allow_dense: bool = False) ->
 
 
 __all__ = [
+    "probe_qwen35_fused_gdn_decode_geometry_dtype",
     "probe_qwen35_fused_gdn_decode_geometry",
     "install_qwen4_fused_gdn_decode",
     "probe_qwen4_gdn_decode_geometry",
