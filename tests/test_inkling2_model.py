@@ -134,7 +134,7 @@ CONFIG["text_config"]["loop_config"] = {
 # decode kernels. See NOTICE for provenance. Review edits before updating pins;
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
-    "layers.py": "6a5f662fcbb400cc5a38290004f8ea2a28dc1060b2b742410029c6b815472f75",
+    "layers.py": "4ae74fc427d6c628ed25c467cbe37754a4074123aa1f0a8a71006e038e19aab4",
     "kernels.py": "2e29ea8e8f65199595df960a452bc2233d8f9ee50af9bb4521428afe44f9840f",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
@@ -5096,14 +5096,21 @@ def test_loop_bf16_and_stages_cpu(decode_cpu, projection_cpu, monkeypatch):
         fn = lambda f, b=bad, fl=fail, **kw: b if fl == "call" else f  # noqa: E731
         c.mx.compile = Mock(side_effect=bad if fail == "build" else fn)
         assert all(ly(h, None, cache=[kv, conv])[0] is h for _ in range(2))
+        assert len(ly._decode_compiled) == 1
+        assert ly._decode_watch[0] == 1
+        assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
         sa.o_proj["weight"] = h.copy()
         ly(h, None, cache=[kv, conv])
         assert kv.update_and_fetch.call_count == conv.advance.call_count == 3
-        assert len(ly._decode_compiled) == 2
+        assert len(ly._decode_compiled) == 1
+        assert ly._decode_watch[0] == 2
+        assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
         sa.q_proj["scales"] = sa.q_proj["scales"].copy()
         ly(h, None, cache=[kv, conv])
         assert kv.update_and_fetch.call_count == conv.advance.call_count == 4
-        assert len(ly._decode_compiled) == 3
+        assert len(ly._decode_compiled) == 1
+        assert ly._decode_watch[0] == 3
+        assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
 
 
 def _make_metal_loop_layer(mx, inkling, sliding=True):
@@ -5183,6 +5190,8 @@ def test_loop_bf16_module_replacement_metal(metal_runtime, monkeypatch, sliding)
     assert ly._loop_bf16 is not None and len(ly._loop_bf16[2]) == 6
     pack0 = ly._loop_bf16[2]
     assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 1
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
 
     gate = layers.MessageGate(128, 64)
     gate.down_proj.weight = (gate.down_proj.weight * 2.0).astype(mx.bfloat16)
@@ -5193,7 +5202,9 @@ def test_loop_bf16_module_replacement_metal(metal_runtime, monkeypatch, sliding)
     assert ly._loop_bf16[2] is not pack0 and len(ly._loop_bf16[2]) == 6
     assert not bool(mx.allclose(after_gate, stale, atol=1e-2, rtol=1e-2))
     assert bool(mx.allclose(after_gate, ref_gate, atol=2e-2, rtol=2e-2))
-    assert len(ly._decode_compiled) == 2
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 2
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
     pack1 = ly._loop_bf16[2]
 
     norm_name = "input_layernorm" if sliding else "q_input_layernorm"
@@ -5206,7 +5217,9 @@ def test_loop_bf16_module_replacement_metal(metal_runtime, monkeypatch, sliding)
     assert not bool(mx.allclose(after_norm, after_gate, atol=1e-2, rtol=1e-2))
     assert not bool(mx.allclose(after_norm, stale, atol=1e-2, rtol=1e-2))
     assert bool(mx.allclose(after_norm, ref_norm, atol=2e-2, rtol=2e-2))
-    assert len(ly._decode_compiled) == 3
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 3
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
 
     projection = nn.Linear(128, ly.self_attn.v_proj.weight.shape[0], bias=False)
     projection.weight = (mx.random.normal(projection.weight.shape) * 0.25).astype(
@@ -5216,6 +5229,9 @@ def test_loop_bf16_module_replacement_metal(metal_runtime, monkeypatch, sliding)
     after_proj, ref_proj = decode(5, True), decode(6, False)
     assert bool(mx.allclose(after_proj, ref_proj, atol=2e-2, rtol=2e-2))
     assert not bool(mx.allclose(after_proj, after_norm, atol=1e-2, rtol=1e-2))
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 4
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
 
 
 @pytest.mark.requires_mlx
@@ -5253,6 +5269,8 @@ def test_compiled_decode_non_qo_param_swap_metal(metal_runtime, monkeypatch):
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
     before = ly(x, blks, cache=cs[0])[0]
     assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 1
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
     assert isinstance(ly.self_attn._decode_pack_kv, tuple)
 
     ly.self_attn.v_proj.scales = ly.self_attn.v_proj.scales * 4.0
@@ -5262,7 +5280,9 @@ def test_compiled_decode_non_qo_param_swap_metal(metal_runtime, monkeypatch):
     assert not bool(mx.allclose(after_scales, before, atol=1e-2, rtol=1e-2))
     assert bool(mx.allclose(after_scales, ref_scales, atol=2e-2, rtol=2e-2))
     assert isinstance(ly.self_attn._decode_pack_kv, tuple)
-    assert len(ly._decode_compiled) == 2
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 2
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
 
     ly.post_attention_layernorm.weight = ly.post_attention_layernorm.weight * 3.0
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
@@ -5271,4 +5291,6 @@ def test_compiled_decode_non_qo_param_swap_metal(metal_runtime, monkeypatch):
     ref_norm = ly(x, blks, cache=cs[4])[0]
     assert not bool(mx.allclose(after_norm, after_scales, atol=1e-2, rtol=1e-2))
     assert bool(mx.allclose(after_norm, ref_norm, atol=2e-2, rtol=2e-2))
-    assert len(ly._decode_compiled) == 3
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 3
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}

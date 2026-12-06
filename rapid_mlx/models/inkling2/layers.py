@@ -1326,6 +1326,9 @@ class DecoderLayer(nn.Module):
                 a._project_inputs(z, z, z, ca)
             gen = 1 if state is None else state[0] + 1
             object.__setattr__(self, "_decode_watch", (gen, _build_decode_watch(self)))
+            # Drop graphs compiled for older parameters so repeated weight
+            # swaps do not retain stale graphs and the weights they captured.
+            object.__setattr__(self, "_decode_compiled", {})
         loop = self._prepare_loop_bf16(h.dtype) if m is not None else ()
         has_m, has_b = m is not None, b is not None
         key = (has_m, has_b, len(loop), gen, sw._NVFP4_DECODE_ENABLED)
