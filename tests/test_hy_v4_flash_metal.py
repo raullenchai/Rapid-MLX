@@ -279,3 +279,53 @@ def test_absorbed_native_parity(monkeypatch, layer_idx, quantized, length):
         assert mx.array_equal(actual, expected).item()
     else:
         assert mx.allclose(actual, expected, atol=3e-5, rtol=3e-5).item()
+
+
+def test_compiled_quantized_decode_graphs(monkeypatch, tmp_path):
+    import io
+    from dataclasses import asdict
+
+    from mlx_lm.utils import quantize_model
+
+    from rapid_mlx.models import hy_v4_flash as hy
+    from rapid_mlx.models.engram_offload import DiskQuantizedEngramEmbedding
+
+    widths = "hidden_size intermediate_size q_lora_rank kv_lora_rank routed_expert_hidden_size moe_intermediate_size"
+    args = tiny(**dict.fromkeys(widths.split(), 64), engram_n_embed_per_ngram=192)
+    model, _ = quantize_model(Model(args), asdict(args), 32, 4)
+    emb = model.layers[1].engram_layer.multi_head_embedding.embedding
+    path = tmp_path / "rows.safetensors"
+    fields = ("weight", "scales", "biases")
+    weights = {k: getattr(emb, k).astype(mx.bfloat16) for k in fields[1:]}
+    mx.save_safetensors(str(path), dict(weight=emb.weight, **weights))
+    keys = {k + "_key": k for k in fields}
+    reader = DiskQuantizedEngramEmbedding(
+        path, **keys, num_embeddings=36, dim=96, group_size=32, bits=4
+    )
+    model.layers[1].engram_layer.multi_head_embedding.embedding = reader
+    model.eval()
+    traces, compile_fn = [], mx.compile
+
+    def compile_record(fn):
+        return compile_fn(lambda *a: (traces.append(1), fn(*a))[1])
+
+    monkeypatch.setattr(mx, "compile", compile_record)
+    monkeypatch.setattr(mx, "async_eval", lambda *a, **k: None)
+    try:
+        caches = [model.make_cache(), model.make_cache()]
+        for step in range(9):
+            warm_traces = len(traces)
+            outputs, counts = [], []
+            for enabled, cache in zip(("1", "0"), caches):
+                monkeypatch.setenv(hy._COMPILED_DECODE_ENV, enabled)
+                tokens = mx.array([[step, step + 1]] if step == 0 else [[step]])
+                out = model(tokens, cache)
+                dot = io.StringIO()
+                mx.export_to_dot(dot, out)
+                counts.append(dot.getvalue().count("shape=rectangle"))
+                outputs.append(out)
+            tol = 0 if step == 0 else 3e-5
+            assert mx.allclose(*outputs, atol=tol, rtol=tol).item()
+            assert step < 6 or len(traces) == warm_traces and counts[0] < counts[1]
+    finally:
+        reader.close()
