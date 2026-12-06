@@ -2884,7 +2884,7 @@ class Qwen4ExpTextModel(nn.Module):
         ple_prefetches: dict[int, tuple[Any, Any]] = {}
         if not self.training and inputs.shape[1] > 1:
             for i in range(1, len(self.layers)):
-                ple = self.layers[i].ple
+                ple = getattr(self.layers[i], "ple", None)
                 if ple is None:
                     continue
                 table = ple.ple_embedding.ngram_embedding
