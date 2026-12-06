@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Prefill normalization; failed Metal variants permanently use the stock path."""
 
+import logging
 import os
 import threading
 from functools import cache
@@ -132,6 +133,8 @@ def depth_attention_prefill(blocks, partial, queries, *, norm_weight=None, eps=1
             return tuple(x if save else None for x, save in
                          zip(result, (True, save_normed, save_residual)))
         except Exception:
+            logging.getLogger(__name__).debug(
+                "fused depth-attention prefill kernel unavailable", exc_info=True)
             _KERNELS[key] = None
             return None
 # fmt: on
