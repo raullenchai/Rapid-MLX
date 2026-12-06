@@ -133,13 +133,42 @@ def test_sparse_budget_transition(monkeypatch):
         actual = attn(x, cache=fast)
         close(actual, expected)
         compare_caches(stock, fast)
-        assert attn.fused_qsa_decode_calls == min(step, 7)
-    assert attn.fused_qsa_decode_fallback_reasons == {"sparse_budget": 5}
+        assert attn.fused_qsa_decode_calls == step
+    assert attn.fused_qsa_decode_fallback_reasons == {}
+
+
+@pytest.mark.parametrize("large", [False, True])
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16])
+@pytest.mark.parametrize("quantized", [False, True])
+@pytest.mark.parametrize("norm_dtype", [mx.float32, mx.bfloat16])
+def test_sparse_decode_parity(monkeypatch, large, dtype, quantized, norm_dtype):
+    attn = attention(large, dtype, quantized, norm_dtype, budget=8)
+    stock, fast = caches(), caches()
+    for step in range(13):
+        x = inputs(12 if step == 0 else 1, dtype=dtype) + mx.array(step * 0.01, dtype)
+        monkeypatch.setenv(SWITCH, "0")
+        expected = attn(x, cache=stock)
+        mx.eval(expected, stock[0].state, stock[1].state)
+        monkeypatch.setenv(SWITCH, "1")
+        close(attn(x, cache=fast), expected)
+        compare_caches(stock, fast)
+    assert attn.fused_qsa_decode_calls == 12
+    assert attn.fused_qsa_decode_fallback_reasons == {}
 
 
 @pytest.mark.parametrize(
     "case,reason",
     [
+        ("sparse_stage1", "sparse_opt_in"),
+        ("sparse_splitk", "sparse_opt_in"),
+        ("sparse_block", "sparse_opt_in"),
+        ("sparse_padding", "index_cache"),
+        ("sparse_offset", "offset"),
+        ("sparse_physical_offset", "offset"),
+        ("sparse_norm", "norm"),
+        ("sparse_heads", "geometry"),
+        ("sparse_topk", "geometry"),
+        ("sparse_budget", "geometry"),
         ("disabled", "disabled"),
         ("batch", "input"),
         ("length", "input"),
@@ -161,11 +190,34 @@ def test_sparse_budget_transition(monkeypatch):
 )
 def test_declines_without_cache_mutation(monkeypatch, case, reason):
     monkeypatch.setenv(SWITCH, "1")
-    attn = attention()
+    attn = attention(budget=4 if case.startswith("sparse_") else 128)
     cache = caches()
     mx.eval(attn(inputs(8), cache=cache))
     x, kwargs = inputs(), {}
-    if case == "disabled":
+    if case in ("sparse_stage1", "sparse_splitk", "sparse_block"):
+        env = {
+            "sparse_stage1": "RAPID_MLX_QSA_STAGE1",
+            "sparse_splitk": "RAPID_MLX_QSA_INDEXED_SPLITK",
+            "sparse_block": "RAPID_MLX_QSA_BLOCK_SPARSE",
+        }[case]
+        monkeypatch.setenv(env, "1")
+    elif case == "sparse_padding":
+        cache[1].left_padding = mx.array([0], mx.int32)
+    elif case == "sparse_offset":
+        cache[1]._offsets[0] += 1
+    elif case == "sparse_physical_offset":
+        cache[0].offset += 1
+        cache[1]._offsets[0] += 1
+        cache[0]._idx = 8
+    elif case == "sparse_norm":
+        attn.indexer.q_layernorm.fast_rmsnorm_mode = "fast_fp32"
+    elif case == "sparse_heads":
+        attn.indexer.num_heads = 0
+    elif case == "sparse_topk":
+        attn.indexer.block_topk = 0
+    elif case == "sparse_budget":
+        attn.indexer.token_budget += 1
+    elif case == "disabled":
         monkeypatch.setenv(SWITCH, "0")
     elif case == "batch":
         x = inputs(batch=2)
@@ -199,6 +251,8 @@ def test_declines_without_cache_mutation(monkeypatch, case, reason):
         cache[1].compressed_keys = cache[1].compressed_keys.astype(mx.float16)
     elif case == "projection":
         monkeypatch.setattr(fused, "_qkvi_plan", lambda *a: None)
+    keys, values = cache[0].keys, cache[0].values
+    compressed = cache[1].compressed_keys
     offset = cache[0].offset
     ring = cache[1].raw_ring
     counts = list(cache[1]._compressed_counts)
@@ -209,6 +263,8 @@ def test_declines_without_cache_mutation(monkeypatch, case, reason):
     offsets = list(cache[1]._offsets)
     out, actual_reason = fused.fused_qsa_decode_forward(attn, x, *cache, **kwargs)
     assert out is None and actual_reason == reason
+    assert cache[0].keys is keys and cache[0].values is values
+    assert cache[1].compressed_keys is compressed
     assert cache[0].offset is offset
     assert cache[1].raw_ring is ring
     assert cache[1]._offsets == offsets
