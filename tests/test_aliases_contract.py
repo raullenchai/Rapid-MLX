@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from rapid_mlx import model_sizes
+from rapid_mlx.catalog import build_legacy_catalog_snapshot
 from rapid_mlx.model_aliases import (
     POPULAR_ALIASES,
     VALID_PFLASH_TIERS,
@@ -420,6 +421,39 @@ def test_minicpm5_aliases_pin_the_verified_native_xml_contract() -> None:
         assert detect_model_config(profile.hf_path) == profile
 
     assert profiles["minicpm5-2b-4bit"].is_text_only is True
+
+
+def test_minicpm5_15b_alias_pins_the_moe_text_chat_contract() -> None:
+    alias = "minicpm5-15b-a2.5b-4bit"
+    profile = _execution_profiles()[alias]
+    assert profile.hf_path == "openbmb/MiniCPM5-15B-A2.5B-MLX"
+    assert profile.revision == "cbc210b38e5af5c0992ac159dd4814ddc68c9239"
+    assert profile.model_type == "minicpm5_moe"
+    assert profile.is_text_only is True
+    assert profile.tool_call_parser == "minicpm"
+    assert profile.reasoning_parser == "qwen3"
+    assert profile.is_hybrid is False
+    assert profile.is_moe is True
+    assert profile.supports_spec_decode is False
+    assert profile.total_params_b == 15
+    assert profile.active_params_b == 2.5
+    assert detect_model_config(alias) == profile
+    assert detect_model_config(profile.hf_path) == profile
+    assert resolve_profile(alias) == profile
+    assert model_sizes.size_bytes(profile.hf_path) == 9_230_748_500
+
+    snapshot = build_legacy_catalog_snapshot()
+    record = next(item for item in snapshot["aliases"] if item["alias"] == alias)
+    assert record["availability"]["server"] is True
+    assert record["availability"]["desktop"] is True
+    assert record["capabilities"]["task_types"] == ["text_generation"]
+    assert record["capabilities"]["operation_modes"] == ["chat"]
+    assert record["capabilities"]["runtime_adapter"] == "mlx_lm"
+    assert record["capabilities"]["is_text_only"] is True
+    assert record["capabilities"]["tool_call_parser"] == "minicpm"
+    assert record["capabilities"]["reasoning_parser"] == "qwen3"
+    assert record["presentation"]["total_params_million"] == 15_000
+    assert record["presentation"]["active_params_million"] == 2_500
 
 
 # =============================================================================

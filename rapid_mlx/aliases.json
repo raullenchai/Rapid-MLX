@@ -2836,6 +2836,19 @@
     "is_moe": false,
     "supports_spec_decode": false
   },
+  "minicpm5-15b-a2.5b-4bit": {
+    "hf_path": "openbmb/MiniCPM5-15B-A2.5B-MLX",
+    "revision": "cbc210b38e5af5c0992ac159dd4814ddc68c9239",
+    "model_type": "minicpm5_moe",
+    "is_text_only": true,
+    "tool_call_parser": "minicpm",
+    "reasoning_parser": "qwen3",
+    "is_hybrid": false,
+    "is_moe": true,
+    "supports_spec_decode": false,
+    "total_params_b": 15,
+    "active_params_b": 2.5
+  },
   "ornith-1.5-122b-a10b-4bit": {
     "hf_path": "ornith-ai/Ornith-1.5-122B-MLX-4bit",
     "revision": "06a57aba4fbae218efc9716bcdf7d6b3035331c8",
