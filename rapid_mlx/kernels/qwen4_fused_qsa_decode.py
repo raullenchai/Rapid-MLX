@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fail-closed, below-budget single-token QSA preparation."""
+"""Fail-closed below-budget and sparse single-token QSA decode."""
 
 from dataclasses import dataclass
 from functools import cache
@@ -7,7 +7,7 @@ from functools import cache
 import mlx.core as mx
 import mlx.nn as nn
 
-from .._env import env_falsey
+from .._env import env_falsey, env_truthy
 
 _NORM_CLS = None
 
@@ -34,28 +34,26 @@ def _eps(value):
 
 
 @cache
-def _prep_kernel():
-    return mx.fast.metal_kernel(
-        name="rapid_qwen4_qsa_decode_prep",
-        input_names=[
-            "qkvi",
-            "q_w",
-            "k_w",
-            "idx_k_w",
-            "inv_freq",
-            "raw_ring_in",
-            "params",
-            "eps",
-        ],
-        output_names=[
-            "q_out",
-            "k_out",
-            "v_out",
-            "gate_out",
-            "raw_ring_out",
-            "comp_k_out",
-        ],
-        source=r"""
+def _prep_kernel(sparse: bool = False):
+    input_names = [
+        "qkvi",
+        "q_w",
+        "k_w",
+        "idx_k_w",
+        "inv_freq",
+        "raw_ring_in",
+        "params",
+        "eps",
+    ]
+    output_names = [
+        "q_out",
+        "k_out",
+        "v_out",
+        "gate_out",
+        "raw_ring_out",
+        "comp_k_out",
+    ]
+    source = r"""
 uint lane = thread_position_in_threadgroup.x;
 uint tg = threadgroup_position_in_grid.x;
 constexpr int QK_PER = D / 32, IDX_PER = IDX_D / 32;
@@ -124,6 +122,117 @@ if (tg < QH + KVH) {
         for (int i=0; i<IDX_PER; ++i) comp_k_out[lane+i*32] = T(pooled[i]);
     }
 }
+"""
+    if sparse:
+        input_names.insert(4, "idx_q_w")
+        output_names.append("idx_q_out")
+        source = source.replace("} else {", "} else if (tg == QH + KVH) {")
+        source = (
+            source.rstrip()[:-1]
+            + r"""
+} else {
+    int iqh = int(tg) - (QH + KVH + 1);
+    int base = IDX_Q_OFF + iqh * IDX_D;
+    float qv[IDX_PER], sumsq = 0.0f;
+    for (int i=0; i<IDX_PER; ++i) {
+        qv[i] = float(qkvi[base + lane + i*32]);
+        sumsq += qv[i]*qv[i];
+    }
+    sumsq = simd_sum(sumsq);
+    float inv_rms = metal::precise::rsqrt(sumsq / float(IDX_D) + eps[0]);
+    for (int i=0; i<IDX_PER; ++i) {
+        int d = lane + i*32;
+        qv[i] = float(T((qv[i]*inv_rms)*(1.0f+float(idx_q_w[d]))));
+    }
+    for (int r=0; r<ROT_CHUNKS; ++r) {
+        float angle = float(idx_pos) * inv_freq[r*32+lane];
+        float c = metal::cos(angle), s = metal::sin(angle);
+        float v0 = qv[r], v1 = qv[r+ROT_CHUNKS];
+        qv[r] = v0*c-v1*s;
+        qv[r+ROT_CHUNKS] = v1*c+v0*s;
+    }
+    for (int i=0; i<IDX_PER; ++i) idx_q_out[iqh*IDX_D + lane + i*32] = T(qv[i]);
+}
+"""
+        )
+    return mx.fast.metal_kernel(
+        name="rapid_qwen4_qsa_decode_prep_sparse"
+        if sparse
+        else "rapid_qwen4_qsa_decode_prep",
+        input_names=input_names,
+        output_names=output_names,
+        source=source,
+    )
+
+
+@cache
+def _idx_score_kernel():
+    return mx.fast.metal_kernel(
+        name="rapid_qwen4_qsa_idx_score",
+        input_names=["idx_q", "comp_keys", "n_blocks"],
+        output_names=["scores"],
+        ensure_row_contiguous=True,
+        source=r"""
+uint lane = thread_index_in_simdgroup;
+uint sg = simdgroup_index_in_threadgroup;
+uint blk = threadgroup_position_in_grid.x * 4 + sg;
+uint nb = uint(n_blocks[0]);
+if (blk >= nb) return;
+constexpr int PER = IDX_D / 32;
+float kv[PER];
+size_t kbase = size_t(blk) * IDX_D;
+for (int i = 0; i < PER; ++i) kv[i] = float(comp_keys[kbase + lane + i * 32]);
+float total = 0.0f;
+for (int h = 0; h < IDX_QH; ++h) {
+    float dot = 0.0f;
+    int qbase = h * IDX_D;
+    for (int i = 0; i < PER; ++i) dot += float(idx_q[qbase + lane + i * 32]) * kv[i];
+    dot = simd_sum(dot);
+    total += metal::max(float(T(dot)), 0.0f);
+}
+if (lane == 0) scores[blk] = total / metal::sqrt(float(IDX_D));
+""",
+    )
+
+
+@cache
+def _gather_kv_kernel():
+    return mx.fast.metal_kernel(
+        name="rapid_qwen4_qsa_gather_kv",
+        input_names=["keys", "values", "blocks", "params"],
+        output_names=["out_k", "out_v"],
+        ensure_row_contiguous=False,
+        source=r"""
+uint lane = thread_index_in_simdgroup;
+uint sg = simdgroup_index_in_threadgroup;
+uint out_t = threadgroup_position_in_grid.x * 4 + sg;
+uint kvh = threadgroup_position_in_grid.y;
+uint out_len = uint(params[0]);
+if (out_t >= out_len) return;
+uint block_tokens = uint(params[1]);
+uint tail_start = uint(params[2]);
+uint src_t = (out_t < block_tokens)
+    ? (blocks[out_t / RATIO] * RATIO + (out_t % RATIO))
+    : (tail_start + (out_t - block_tokens));
+size_t k_off = size_t(kvh) * keys_strides[1] + size_t(src_t) * keys_strides[2];
+size_t v_off = size_t(kvh) * values_strides[1] + size_t(src_t) * values_strides[2];
+size_t dst_off = (size_t(kvh) * out_len + out_t) * D;
+if (keys_strides[3] == 1 && values_strides[3] == 1 && ((k_off | v_off) & 7) == 0) {
+    constexpr uint VECS = D / 8;
+    const device uint4* k_src = reinterpret_cast<const device uint4*>(keys + k_off);
+    const device uint4* v_src = reinterpret_cast<const device uint4*>(values + v_off);
+    device uint4* k_dst = reinterpret_cast<device uint4*>(out_k + dst_off);
+    device uint4* v_dst = reinterpret_cast<device uint4*>(out_v + dst_off);
+    for (uint i = lane; i < VECS; i += 32) {
+        k_dst[i] = k_src[i];
+        v_dst[i] = v_src[i];
+    }
+} else {
+    for (uint d = lane; d < D; d += 32) {
+        out_k[dst_off + d] = keys[k_off + size_t(d) * keys_strides[3]];
+        out_v[dst_off + d] = values[v_off + size_t(d) * values_strides[3]];
+    }
+}
 """,
     )
 
@@ -138,6 +247,7 @@ class _Plan:
     bits: int = 0
     group_size: int = 0
     fast_meta: tuple | None = None
+    sparse_meta: tuple | None = None
 
     def __call__(self, x):
         if self.scales is None:
@@ -303,6 +413,9 @@ def fused_qsa_decode_forward(
         and qh > 0
         and kvh > 0
         and qh % kvh == 0
+        and idx.num_heads > 0
+        and idx.block_topk > 0
+        and idx.token_budget == idx.block_topk * ratio
         and idx.num_kv_heads == 1
         and ratio > 0
         and idx.rotary_dim == rot
@@ -311,8 +424,18 @@ def fused_qsa_decode_forward(
     if type(kv_cache.offset) is not int:
         return None, "offset"
     physical_length = int(getattr(kv_cache, "_idx", kv_cache.size())) + 1
-    if physical_length // ratio > idx.block_topk:
-        return None, "sparse_budget"
+    sparse = physical_length // ratio > idx.block_topk
+    if sparse and any(
+        env_truthy(k)
+        for k in (
+            "RAPID_MLX_QSA_STAGE1",
+            "RAPID_MLX_QSA_INDEXED_SPLITK",
+            "RAPID_MLX_QSA_BLOCK_SPARSE",
+        )
+    ):
+        return None, "sparse_opt_in"
+    if sparse and index_cache.left_padding is not None:
+        return None, "index_cache"
     ring = index_cache.raw_ring
     if (
         ring is None
@@ -324,6 +447,8 @@ def fused_qsa_decode_forward(
     norm_cls = _zero_centered_norm_cls()
 
     norms = (attn.q_norm, attn.k_norm, idx.k_layernorm)
+    if sparse:
+        norms += (idx.q_layernorm,)
     if not all(
         type(n) is norm_cls
         and n.group_size is None
@@ -331,7 +456,7 @@ def fused_qsa_decode_forward(
         and n.eps == norms[0].eps
         and n.weight.dtype == norms[0].weight.dtype
         and n.weight.shape == (width,)
-        for n, width in zip(norms, (d, d, idim))
+        for n, width in zip(norms, (d, d, idim, idim))
     ) or norms[0].weight.dtype not in (mx.float32, mx.bfloat16, mx.float16):
         return None, "norm"
     if inv_freq.shape != (rot // 2,) or inv_freq.dtype != mx.float32:
@@ -340,6 +465,8 @@ def fused_qsa_decode_forward(
     if not (
         type(pos) is int and 0 <= pos < 2**31 - 1 and 0 <= kv_cache.offset < 2**31 - 1
     ):
+        return None, "offset"
+    if sparse and (pos != kv_cache.offset or pos + 1 != physical_length):
         return None, "offset"
     compressed = index_cache.compressed_keys
     if (
@@ -373,12 +500,12 @@ def fused_qsa_decode_forward(
     ):
         return None, "projection"
     do_comp = (pos + 1) % ratio == 0
-    fast_meta = plan.fast_meta
+    fast_meta = plan.sparse_meta if sparse else plan.fast_meta
     nw_dtype = norms[0].weight.dtype
     eps_val = norms[0].eps
     meta_key = (x.dtype, nw_dtype, qh, kvh, d, rot, idim, idx.num_heads, ratio, eps_val)
     if fast_meta is None or fast_meta[0] != meta_key:
-        kernel = _prep_kernel()
+        kernel = _prep_kernel(sparse)
         eps_arr = _eps(eps_val)
         template = [
             ("T", x.dtype),
@@ -401,6 +528,18 @@ def fused_qsa_decode_forward(
             (1, 1, idim),
         ]
         output_dtypes = [x.dtype] * 6
+        sparse_kernels = ()
+        if sparse:
+            template.append(("IDX_Q_OFF", qh * d * 2 + 2 * kvh * d))
+            grid = ((qh + kvh + 1 + idx.num_heads) * 32, 1, 1)
+            output_shapes.append((idx.num_heads, idim))
+            output_dtypes.append(x.dtype)
+            sparse_kernels = (
+                _idx_score_kernel(),
+                _gather_kv_kernel(),
+                [("T", x.dtype), ("IDX_QH", idx.num_heads), ("IDX_D", idim)],
+                [("T", x.dtype), ("D", d), ("RATIO", ratio)],
+            )
         fast_meta = (
             meta_key,
             kernel,
@@ -409,16 +548,23 @@ def fused_qsa_decode_forward(
             grid,
             output_shapes,
             output_dtypes,
+            sparse_kernels,
         )
-        plan.fast_meta = fast_meta
-    _, kernel, eps_arr, template, grid, output_shapes, output_dtypes = fast_meta
+        if sparse:
+            plan.sparse_meta = fast_meta
+        else:
+            plan.fast_meta = fast_meta
+    _, kernel, eps_arr, template, grid, output_shapes, output_dtypes, sparse_kernels = (
+        fast_meta
+    )
     qkvi = plan(x)
-    q, k, v, gate, ring, comp = kernel(
+    prepared = kernel(
         inputs=[
             qkvi,
             norms[0].weight,
             norms[1].weight,
             norms[2].weight,
+            *([idx.q_layernorm.weight] if sparse else []),
             inv_freq,
             ring,
             mx.array([kv_cache.offset, pos, pos % ratio, int(do_comp)], mx.int32),
@@ -430,6 +576,7 @@ def fused_qsa_decode_forward(
         output_shapes=output_shapes,
         output_dtypes=output_dtypes,
     )
+    q, k, v, gate, ring, comp = prepared[:6]
     index_cache.raw_ring = ring
     index_cache._offsets[0] += 1
     if do_comp:
@@ -456,6 +603,41 @@ def fused_qsa_decode_forward(
         index_cache.compressed_keys = compressed
         index_cache._compressed_counts[0] = new_count
     keys, values = kv_cache.update_and_fetch(k, v)
+    if sparse:
+        idx_q = prepared[6]
+        score_kernel, gather_kernel, score_template, gather_template = sparse_kernels
+        avail_blocks = index_cache._compressed_counts[0]
+        (scores,) = score_kernel(
+            inputs=[
+                idx_q,
+                index_cache.compressed_keys,
+                mx.array([avail_blocks], mx.int32),
+            ],
+            template=score_template,
+            grid=(((avail_blocks + 3) // 4) * 128, 1, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(avail_blocks,)],
+            output_dtypes=[mx.float32],
+        )
+        selected_blocks = mx.argpartition(scores, kth=-idx.block_topk, axis=-1)[
+            -idx.block_topk :
+        ]
+        block_tokens = idx.block_topk * ratio
+        tail_start = avail_blocks * ratio
+        out_len = block_tokens + (pos + 1 - tail_start)
+        keys, values = gather_kernel(
+            inputs=[
+                keys,
+                values,
+                selected_blocks,
+                mx.array([out_len, block_tokens, tail_start], mx.int32),
+            ],
+            template=gather_template,
+            grid=(((out_len + 3) // 4) * 128, kvh, 1),
+            threadgroup=(128, 1, 1),
+            output_shapes=[(1, kvh, out_len, d), (1, kvh, out_len, d)],
+            output_dtypes=[x.dtype, x.dtype],
+        )
     output = mx.fast.scaled_dot_product_attention(
         q, keys, values, scale=attn.scale, mask=None
     )
