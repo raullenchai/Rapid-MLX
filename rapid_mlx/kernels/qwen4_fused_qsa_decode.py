@@ -446,7 +446,7 @@ def fused_qsa_decode_forward(
         return None, "raw_ring"
     norm_cls = _zero_centered_norm_cls()
 
-    norms = (attn.q_norm, attn.k_norm, idx.k_layernorm)
+    norms: tuple = (attn.q_norm, attn.k_norm, idx.k_layernorm)
     if sparse:
         norms += (idx.q_layernorm,)
     if not all(
@@ -528,7 +528,7 @@ def fused_qsa_decode_forward(
             (1, 1, idim),
         ]
         output_dtypes = [x.dtype] * 6
-        sparse_kernels = ()
+        sparse_kernels: tuple = ()
         if sparse:
             template.append(("IDX_Q_OFF", qh * d * 2 + 2 * kvh * d))
             grid = ((qh + kvh + 1 + idx.num_heads) * 32, 1, 1)
