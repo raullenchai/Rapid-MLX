@@ -1618,6 +1618,10 @@ class ChatCompletionRequest(BaseModel):
         default=True,
         description="Allow this request to populate on-disk prefix/KV caches.",
     )
+    ignore_eos: bool = Field(
+        default=False,
+        description="Ignore model EOS tokens; user stop strings and max_tokens still apply.",
+    )
 
     model: str = "default"
     # D-ANTHRO-VALIDATION F11 (Anthropic sibling fix on OpenAI surface):
@@ -2451,6 +2455,10 @@ class CompletionRequest(BaseModel):
     cache_persist: bool = Field(
         default=True,
         description="Allow this request to populate on-disk prefix/KV caches.",
+    )
+    ignore_eos: bool = Field(
+        default=False,
+        description="Ignore model EOS tokens; user stop strings and max_tokens still apply.",
     )
 
     model: str = "default"
