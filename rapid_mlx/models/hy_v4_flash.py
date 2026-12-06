@@ -27,6 +27,10 @@ from .hy_v4_flash_config import (  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
+# Drop multiples of 1024 all-masked leading keys, retaining at least 1024 slots.
+# This preserves Metal's 1024-wide float32 reduction lane alignment for exact bits.
+_SWA_REDUCTION_ALIGNMENT = 1024
+
 
 def _update_aux_cache(cache, keys):
     # Keep ordinary KVCache/BatchKVCache bookkeeping (including merge, filter,
@@ -316,30 +320,42 @@ class Attention(nn.Module):
         q = ops.rope(q, positions, self.rotary, self._theta, mx)
         latent, pe = cache[0].update_and_fetch(latent[:, None], pe[:, None])
         total = latent.shape[2]
-        key_positions = mx.broadcast_to(
-            offset + length - total + mx.arange(total), (b, total)
-        )
-        expanded = self.kv_b_proj(latent[:, 0]).reshape(
-            b, total, self.num_heads, self.nope + self.value_dim
-        )
-        k = mx.concatenate(
-            (
-                expanded[..., : self.nope],
-                mx.broadcast_to(
-                    pe[:, 0, :, None, :], (b, total, self.num_heads, self.rotary)
-                ),
-            ),
-            axis=-1,
-        )
+        latent_active, pe_active, leading_padding = latent[:, 0], pe[:, 0], 0
         if self.indexer is not None:
+            key_positions = mx.broadcast_to(
+                offset + length - total + mx.arange(total), (b, total)
+            )
             allowed = self.indexer(x, qc, positions, key_positions, cache[1])
         else:
+            span = a.sliding_window + length - 1
+            win_start = max(0, total - span)
+            align = _SWA_REDUCTION_ALIGNMENT
+            align_start = max(0, ((total - max(align, span)) // align) * align)
+            leading_padding = win_start - align_start
+            latent_active, pe_active = latent[:, 0, win_start:], pe[:, 0, win_start:]
+            key_positions = mx.broadcast_to(
+                offset + length - total + mx.arange(win_start, total),
+                (b, total - win_start),
+            )
             allowed = (
                 (key_positions[:, None, :] <= positions[..., None])
                 & (key_positions[:, None, :] > positions[..., None] - a.sliding_window)
                 & (key_positions[:, None, :] >= 0)
             )
             _update_aux_cache(cache[1], mx.zeros((b, 1, length, 0), dtype=x.dtype))
+        active = latent_active.shape[1]
+        expanded = self.kv_b_proj(latent_active).reshape(
+            b, active, self.num_heads, self.nope + self.value_dim
+        )
+        k = mx.concatenate(
+            (
+                expanded[..., : self.nope],
+                mx.broadcast_to(
+                    pe_active[:, :, None, :], (b, active, self.num_heads, self.rotary)
+                ),
+            ),
+            axis=-1,
+        )
         out = ops.attention(
             q.transpose(0, 2, 1, 3),
             k.transpose(0, 2, 1, 3),
@@ -347,6 +363,7 @@ class Attention(nn.Module):
             allowed,
             self.learnable_sink_param,
             mx,
+            leading_padding=leading_padding,
         )
         out = out.transpose(0, 2, 1, 3).reshape(b, length, -1) * mx.sigmoid(
             self.linear_gate(x)

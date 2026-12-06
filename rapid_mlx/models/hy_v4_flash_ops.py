@@ -102,14 +102,21 @@ def gated_pool(values, gates, ape, norm_weight, eps, xp):
     )
 
 
-def attention(q, k, v, allowed, sink, xp):
+def attention(q, k, v, allowed, sink, xp, *, leading_padding=0):
     """Sink contributes to the softmax denominator and has zero value."""
     logits = (
         q.astype(xp.float32) @ xp.swapaxes(k.astype(xp.float32), -2, -1)
     ) * q.shape[-1] ** -0.5
     logits = xp.where(allowed[:, None], logits, -float("inf"))
+    if leading_padding:
+        padding = xp.full(
+            (*logits.shape[:-1], leading_padding), -float("inf"), dtype=xp.float32
+        )
+        logits = xp.concatenate((padding, logits), axis=-1)
     sinks = xp.broadcast_to(sink[None, :, None, None], (*logits.shape[:-1], 1))
     probabilities = softmax(xp.concatenate((logits, sinks), axis=-1), -1, xp)[..., :-1]
+    if leading_padding:
+        v = xp.pad(v, [(0, 0), (0, 0), (leading_padding, 0), (0, 0)])
     return (probabilities @ v.astype(xp.float32)).astype(q.dtype)
 
 
