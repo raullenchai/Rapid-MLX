@@ -3,7 +3,7 @@
 import copy
 from concurrent.futures import Future
 from threading import Event, Thread
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
@@ -63,6 +63,79 @@ def equal(a, b):
             equal(x, y)
     else:
         assert a == b
+
+
+@pytest.mark.parametrize("quantized", [False, True])
+def test_singleton_gather_matches_general_path(tmp_path, quantized):
+    mx.random.seed(4)
+    resident = ShardedEmbedding(384, 64, 3)
+    if quantized:
+        nn.quantize(resident, group_size=32, bits=4)
+    table = disk_table(tmp_path, resident)
+    unique = np.unique
+    try:
+        for values in ([0, 128, 256], [127, 255, 383]):
+            ids = mx.array(values).reshape(1, 1, 3)
+            general = table.prefetch(ids.reshape(3))
+            with patch.object(np, "unique", side_effect=AssertionError("sorted")):
+                direct = table.prefetch(ids)
+            for actual, expected in zip(direct[1], general[1]):
+                if expected is None:
+                    assert actual is None
+                else:
+                    assert actual.dtype == expected.dtype
+                    assert actual.tobytes() == expected.tobytes()
+            actual = np.asarray(table.finish_prefetch(direct))
+            expected = np.asarray(table.finish_prefetch(general))
+            assert actual.shape == (1, 1, 3, 64)
+            assert actual.dtype == expected.dtype
+            assert actual.tobytes() == expected.tobytes()
+
+        with (
+            patch.object(np, "unique", wraps=unique) as sort,
+            patch.object(
+                type(table), "_advise_rows", side_effect=AssertionError("hinted")
+            ),
+        ):
+            for ids in (
+                mx.array([256, 0, 0]).reshape(1, 1, 3),  # Segment guard miss.
+                mx.array([0, 128, 256]).reshape(3, 1, 1),  # Batch > 1.
+                mx.array([0, 128, 256]).reshape(1, 3, 1),  # Prefill.
+                mx.array([[[0, 128]]]),  # Head count differs from shard count.
+            ):
+                equal(table(ids), resident(ids))
+            assert sort.call_count == 4
+    finally:
+        table.close()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_singleton_row_advice(tmp_path, monkeypatch, fail):
+    page = offload.mmap.PAGESIZE
+    row_bytes = 2 * page
+    dims = row_bytes // 4
+    offset = page - 4
+    path = tmp_path / "wide.bin"
+    rows = np.arange(2 * dims, dtype=np.float32).reshape(2, dims)
+    path.write_bytes(bytes(offset) + rows.tobytes())
+    tensors = {"a.weight": (str(path), offset, rows.shape, rows.dtype, rows.nbytes)}
+    monkeypatch.setattr(offload, "_WILLNEED", 1)
+    table = offload.MemmapPLEEmbedding(tensors, [("a", 0, 2)], dims)
+    try:
+        (((mapping, start, size),),) = table._row_advice
+        proxy = MagicMock()
+        proxy.__len__.return_value = len(mapping)
+        if fail:
+            proxy.madvise.side_effect = OSError("unsupported hint")
+        table._row_advice = [((proxy, start, size),)]
+        equal(table(mx.array([[[1]]])), mx.array(rows[1:]).reshape(1, 1, 1, dims))
+        proxy.madvise.assert_called_once_with(1, 2 * page, 3 * page - 4)
+        proxy.madvise.reset_mock()
+        monkeypatch.setattr(offload, "_WILLNEED", None)
+        equal(table(mx.array([[[0]]])), mx.array(rows[:1]).reshape(1, 1, 1, dims))
+        proxy.madvise.assert_not_called()
+    finally:
+        table.close()
 
 
 @pytest.mark.parametrize("quantized", [False, True])
