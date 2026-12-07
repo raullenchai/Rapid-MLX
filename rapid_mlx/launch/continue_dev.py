@@ -120,8 +120,14 @@ def load_legacy_config(path: Path) -> dict[str, Any]:
     return value
 
 
+def _models(data: dict[str, Any]) -> Any:
+    """``models`` with an absent or null value (every entry commented out) as []."""
+    models = data.get("models")
+    return [] if models is None else models
+
+
 def _validate_models(path: Path, data: dict[str, Any]) -> None:
-    if not isinstance(data.get("models") or [], list):
+    if not isinstance(_models(data), list):
         raise _common.ConfigMergeError(
             f"{path} models must contain a list. Fix the models field and rerun setup.",
             "config_incompatible",
@@ -137,7 +143,7 @@ def saved_model() -> str | None:
     if not path.exists():
         data = load_legacy_config(legacy_config_path(path))
         name_key = "title"
-    models = data.get("models") or []
+    models = _models(data)
     for entry in models:
         if isinstance(entry, dict) and entry.get(name_key) == _MODEL_ENTRY_NAME:
             model = entry.get("model")
@@ -495,7 +501,7 @@ def remove_config() -> bool:
     path = path.resolve()
     with _ownership.locked(path):
         data = load_yaml_config(path)
-        models = data.get("models") or []
+        models = _models(data)
         # Configuration updates the first named entry; never let a customized
         # version of it authorize deleting a different, matching user duplicate.
         for index, entry in enumerate(models):
