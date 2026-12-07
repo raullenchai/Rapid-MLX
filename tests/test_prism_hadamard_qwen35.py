@@ -191,6 +191,143 @@ def test_packed_install_and_strict_reload():
     assert model(mx.ones((1, 512), dtype=mx.float16)).shape == (1, 4)
 
 
+@pytest.mark.parametrize(
+    "parent_name,names,plain_gates",
+    [
+        ("mlp", ("gate_proj", "up_proj"), False),
+        ("self_attn", ("q_proj", "k_proj", "v_proj"), False),
+        ("linear_attn", ("in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"), True),
+        ("linear_attn", ("in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"), False),
+    ],
+)
+@pytest.mark.parametrize("mismatch", [None, "signs", "block", "dtype", "unrotated"])
+def test_packed_siblings_share_rotation(
+    monkeypatch, parent_name, names, plain_gates, mismatch
+):
+    import mlx.core as mx
+    from mlx import nn
+
+    from rapid_mlx.models import prism_hadamard_qwen35 as prism
+
+    class Siblings(nn.Module):
+        def __call__(self, x, *, other=None):
+            return tuple(
+                getattr(self, name)(other if i == 1 and other is not None else x)
+                for i, name in enumerate(names)
+            )
+
+    class DecoderLayer(nn.Module):
+        def __call__(self, x, *, other=None):
+            return getattr(self, parent_name)(x, other=other)
+
+    model = DecoderLayer()
+    parent = Siblings()
+    setattr(model, parent_name, parent)
+    records, weights = [], {}
+    for i, name in enumerate(names):
+        layer = nn.Linear(1024, 4 + i, bias=False)
+        setattr(parent, name, layer)
+        if plain_gates and i >= 2:
+            continue
+        path = f"{parent_name}.{name}"
+        prefix = f"language_model.{path}."
+        arrays = mx.quantize(layer.weight.astype(mx.float16), group_size=128, bits=2)
+        weights.update(
+            zip((prefix + s for s in ("weight", "scales", "biases")), arrays)
+        )
+        block = 1024 if i == 1 and mismatch == "block" else 512
+        if i == 1 and mismatch == "unrotated":
+            block = 0
+        if block:
+            weights[prefix + "signs"] = mx.full(
+                (1024,),
+                -1 if i == 1 and mismatch == "signs" else 1,
+                dtype=mx.float16 if i == 1 and mismatch == "dtype" else mx.float32,
+            )
+        records.append(
+            {"path": path, "block": block, "embedding": False, "dtype": "float16"}
+        )
+
+    prism._install_packed(model, {"modules": records}, weights)
+    model.load_weights(
+        [(key.removeprefix("language_model."), val) for key, val in weights.items()]
+        + [
+            (f"{parent_name}.{name}.weight", getattr(parent, name).weight)
+            for name in names[2:]
+            if plain_gates
+        ],
+        strict=True,
+    )
+    transform = Mock(wraps=prism._fwht)
+    monkeypatch.setattr(prism, "_fwht", transform)
+    assert type(parent) is Siblings
+    scope = Mock(wraps=model._rotation_scope) if mismatch is None else None
+    if scope is not None:
+        model._rotation_scope = scope
+    projections = [getattr(parent, name) for name in names]
+    standalone_calls = sum(bool(record["block"]) for record in records)
+    for length in (3, 1):
+        x = mx.random.normal((2, length, 1024)).astype(mx.float16)
+        for other in (None, None, -x):
+            if scope is not None:
+                scope.reset_mock()
+            transform.reset_mock()
+            actual = model(x=x, other=other) if other is not None else model(x)
+            expected_calls = (
+                standalone_calls if mismatch or length == 1 else 1 + (other is not None)
+            )
+            assert transform.call_count == expected_calls
+            if scope is not None:
+                assert scope.set.call_count == (length > 1)
+                assert scope.reset.call_count == (length > 1)
+            transform.reset_mock()
+            expected = [
+                p(other if i == 1 and other is not None else x)
+                for i, p in enumerate(projections)
+            ]
+            assert transform.call_count == standalone_calls
+            for a, b in zip(actual, expected):
+                assert a.dtype == b.dtype
+                assert mx.array_equal(a.view(mx.uint16), b.view(mx.uint16)).item()
+
+
+def test_decoder_layer_keeps_rotation_groups_separate(monkeypatch):
+    import mlx.core as mx
+    from mlx import nn
+
+    from rapid_mlx.models import prism_hadamard_qwen35 as prism
+
+    class DecoderLayer(nn.Module):
+        def __call__(self, x):
+            return (
+                self.mlp.gate_proj(x),
+                self.mlp.up_proj(x),
+                self.linear_attn.in_proj_qkv(x),
+                self.linear_attn.in_proj_z(x),
+            )
+
+    layer = DecoderLayer()
+    arrays = mx.quantize(nn.Linear(512, 4).weight, group_size=128, bits=2)
+    for kind, names in (
+        ("mlp", ("gate_proj", "up_proj")),
+        ("linear_attn", ("in_proj_qkv", "in_proj_z")),
+    ):
+        group = nn.Module()
+        signs = mx.full((512,), 1 if kind == "mlp" else -1, dtype=mx.float32)
+        for name in names:
+            setattr(group, name, prism.Packed(arrays, 512, signs, False))
+        setattr(layer, kind, group)
+    prism._share_sibling_rotations(dict(layer.named_modules()))
+    transform = Mock(wraps=prism._fwht)
+    monkeypatch.setattr(prism, "_fwht", transform)
+    x = mx.ones((1, 3, 512))
+    actual = layer(x)
+    assert transform.call_count == 2
+    expected = DecoderLayer.__call__(layer, x)
+    for a, b in zip(actual, expected):
+        assert mx.array_equal(a.view(mx.uint32), b.view(mx.uint32)).item()
+
+
 @pytest.mark.parametrize("schema_version", [1, 2])
 def test_loader_uses_only_data_and_validates_schema(
     monkeypatch, tmp_path, schema_version
