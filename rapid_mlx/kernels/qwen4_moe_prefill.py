@@ -392,8 +392,26 @@ def inkling2_fused_moe_prefill(
 ) -> mx.array:
     experts = block.experts
     indices = mx.stop_gradient(indices)
-    xs, sidx, inv = counting_sort_permute(x, indices, experts.gate_up_proj.num_experts)
-    gate_up = experts.gate_up_proj(xs, sidx, sorted_indices=True)
+    num_experts, m = experts.gate_up_proj.num_experts, indices.size
+    admitted = all(
+        grouped.decline_reason(p, x.dtype, num_experts, m) is None
+        for p in (experts.gate_up_proj, experts.down_proj)
+    )
+    xs, sidx, inv, tok, offsets = counting_sort_permute_with_offsets(
+        x, indices, num_experts, gather_x=not admitted
+    )
+    tiles = grouped.build_tiles(offsets, m) if admitted else None
+
+    def project(proj: Any, a: mx.array, rows: mx.array | None) -> mx.array:
+        if tiles is not None:
+            y = grouped.moe_grouped_gemm(a, proj, offsets, m, tok_idx=rows, tiles=tiles)
+            if y is not None:
+                return y.reshape(m, 1, -1)
+        if rows is not None:
+            a = xs if xs is not None else _gather_x(a, rows)
+        return proj(a, sidx, sorted_indices=True)
+
+    gate_up = project(experts.gate_up_proj, x, tok)
     act = experts.act_fn(gate_up[..., 0::2], gate_up[..., 1::2])
-    ys = experts.down_proj(act, sidx, sorted_indices=True)
+    ys = project(experts.down_proj, act, None)
     return fused_combine_fp32(ys, inv, weights)

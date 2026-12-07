@@ -60,6 +60,8 @@ def test_hardware(monkeypatch, gen):
         ("wdtype", "dtype"),
         ("sdtype", "dtype"),
         ("bdtype", "dtype"),
+        ("b_none", "weights"),
+        ("b_shape", "dims"),
         ("n63", "dims"),
         ("s_shape", "dims"),
         ("probe", "probe_failed"),
@@ -71,7 +73,9 @@ def test_admission(monkeypatch, case, expected):
     monkeypatch.setenv(g.ENV_VAR, "0" if case == "disabled" else "1")
     gen = {"gpu_none": None, "gpu16": 16}.get(case, 17)
     monkeypatch.setattr(g, "_gpu_generation", lambda: gen)
-    monkeypatch.setattr(g, "_ensure_probed", lambda: case not in ("probe", "bypass"))
+    monkeypatch.setattr(
+        g, "_ensure_probed", lambda mode: case not in ("probe", "bypass")
+    )
     muts = {
         "bits": ("bits", 8),
         "mode": ("mode", "mxfp4"),
@@ -82,6 +86,8 @@ def test_admission(monkeypatch, case, expected):
         "wdtype": ("weight", p.weight.astype(mx.float32)),
         "sdtype": ("scales", p.scales.astype(mx.float32)),
         "bdtype": ("biases", p.biases.astype(mx.float32)),
+        "b_none": ("biases", None),
+        "b_shape": ("biases", mx.zeros((2, 64, 2), mx.bfloat16)),
         "n63": ("weight", mx.zeros((2, 63, 8), mx.uint32)),
         "s_shape": ("scales", mx.zeros((2, 64, 2), mx.bfloat16)),
     }
@@ -92,34 +98,84 @@ def test_admission(monkeypatch, case, expected):
     assert g.decline_reason(p, dt, e, m, probe=case != "bypass") == expected
 
 
+@pytest.mark.parametrize(
+    "attr,value,reason",
+    [
+        ("global_scale", None, "global_scale"),
+        ("global_scale", Ns(shape=(1,), dtype=mx.float32), "global_scale"),
+        ("global_scale", Ns(shape=(2,), dtype=mx.bfloat16), "dtype"),
+        ("scales", Ns(shape=(2, 64, 4), ndim=3, dtype=mx.bfloat16), "dtype"),
+        ("scales", Ns(shape=(2, 64, 1), ndim=3, dtype=mx.uint8), "dims"),
+        ("biases", object(), "bias"),
+        ("_HAS_GLOBAL_SCALE", False, "global_scale"),
+        (None, None, None),
+    ],
+)
+def test_nvfp4_admission(monkeypatch, attr, value, reason):
+    proj = Ns(
+        mode="nvfp4",
+        bits=4,
+        group_size=16,
+        weight=Ns(shape=(2, 64, 8), ndim=3, dtype=mx.uint32),
+        scales=Ns(shape=(2, 64, 4), ndim=3, dtype=mx.uint8),
+        global_scale=Ns(shape=(2,), dtype=mx.float32),
+    )
+    monkeypatch.setenv(g.ENV_VAR, "1")
+    monkeypatch.setattr(g, "_gpu_generation", lambda: 17)
+    monkeypatch.setattr(g, "_HAS_GLOBAL_SCALE", True)
+    probe = Mock(return_value=True)
+    monkeypatch.setattr(g, "_ensure_probed", probe)
+    if attr == "_HAS_GLOBAL_SCALE":
+        monkeypatch.setattr(g, attr, value)
+    elif attr is not None:
+        setattr(proj, attr, value)
+    assert g.decline_reason(proj, mx.bfloat16, 2, 16) == reason
+    if reason is None:
+        probe.assert_called_once_with("nvfp4")
+    else:
+        probe.assert_not_called()
+
+
 @pytest.mark.parametrize("result", [True, False, RuntimeError()])
 def test_probe_cache(monkeypatch, caplog, result):
     run = Mock(side_effect=result if isinstance(result, Exception) else None)
     run.return_value = result
-    monkeypatch.setattr(g, "_PROBE_OK", None)
+    monkeypatch.setattr(g, "_PROBE_OK", {})
     monkeypatch.setattr(g, "_run_probe", run)
-    assert [g._ensure_probed(), g._ensure_probed()] == [result is True] * 2
+    assert [g._ensure_probed("nvfp4"), g._ensure_probed("nvfp4")] == [
+        result is True
+    ] * 2
     assert run.call_count == 1 and len(caplog.records) == (result is not True)
     lock = MagicMock()
-    lock.__enter__.side_effect = lambda: monkeypatch.setattr(g, "_PROBE_OK", True)
+    lock.__enter__.side_effect = lambda: g._PROBE_OK.update(affine=True)
     monkeypatch.setattr(g, "_PROBE_LOCK", lock)
-    monkeypatch.setattr(g, "_PROBE_OK", None)
-    assert g._ensure_probed() and run.call_count == 1
+    monkeypatch.setattr(g, "_PROBE_OK", {})
+    assert g._ensure_probed("affine") and run.call_count == 1
 
 
 @metal
 @pytest.mark.parametrize("mismatch", [False, True])
-def test_probe_body(monkeypatch, mismatch):
+@pytest.mark.parametrize("mode", ["affine", "nvfp4"])
+def test_probe_body(monkeypatch, mismatch, mode):
+    if mode == "nvfp4" and not g._HAS_GLOBAL_SCALE:
+        pytest.skip("MLX lacks gather_qmm global_scale")
     ids = mx.repeat(mx.arange(2, dtype=mx.uint32), 8)
 
     def launch(x, p, m, tok, _):
         a = (x if tok is None else x[tok])[:, None, :]
-        y = mx.gather_qmm(a, p.weight, p.scales, p.biases, rhs_indices=ids, **QMM)
+        opts = (
+            QMM
+            if mode == "affine"
+            else dict(QMM, mode=mode, group_size=16, global_scale=p.global_scale)
+        )
+        y = mx.gather_qmm(a, p.weight, p.scales, p.biases, rhs_indices=ids, **opts)
         return y.reshape(m, 64) + int(mismatch)
 
     run = Mock(side_effect=launch)
     monkeypatch.setattr(g, "_launch_gemm", run)
-    assert g._run_probe() is (not mismatch) and run.call_count == (1 if mismatch else 2)
+    assert g._run_probe(mode) is (not mismatch) and run.call_count == (
+        1 if mismatch else 2
+    )
 
 
 @metal
@@ -139,13 +195,13 @@ def test_dispatch(monkeypatch):
     monkeypatch.setattr(mx.fast, "metal_kernel", factory)
     g._gemm_kernel.cache_clear()
     try:
-        kernel = g._gemm_kernel()
+        kernel = g._gemm_kernel("affine")
         assert (
             "const int kn = more ? (k + 64) : k;" in factory.call_args.kwargs["source"]
         )
     finally:
         g._gemm_kernel.cache_clear()
-    monkeypatch.setattr(g, "_gemm_kernel", lambda: kernel)
+    monkeypatch.setattr(g, "_gemm_kernel", lambda mode: kernel)
     monkeypatch.setattr(g, "decline_reason", lambda *a: None)
     p, offs = proj(), mx.array([0, 8, 16], mx.uint32)
     tiles = (mx.zeros((2, 3), mx.uint32), mx.array([2], mx.uint32))
@@ -233,7 +289,7 @@ def test_exact(counts, row_map):
     # probe must pass so a broken kernel fails here instead of skipping.
     if reason := g.decline_reason(p, mx.bfloat16, 4, sum(counts), probe=False):
         pytest.skip(reason)
-    assert g._ensure_probed()
+    assert g._ensure_probed("affine")
     ids = mx.array([e for e, c in enumerate(counts) for _ in range(c)], mx.uint32)
     offs = mx.concatenate(
         [mx.zeros(1, mx.uint32), mx.cumsum(mx.array(counts, mx.uint32))]
@@ -277,7 +333,7 @@ def test_block(monkeypatch, fused):
     # probe must pass so a broken kernel fails here instead of skipping.
     if reason := g.decline_reason(p, mx.bfloat16, 8, 64, probe=False):
         pytest.skip(reason)
-    assert g._ensure_probed()
+    assert g._ensure_probed("affine")
     monkeypatch.setenv("RAPID_MLX_QWEN4_MOE_PREFILL_FUSED", "1")
     for length in (1, 32):
         x = mx.random.normal((1, length, 64)).astype(mx.bfloat16)
@@ -286,3 +342,57 @@ def test_block(monkeypatch, fused):
         mx.eval(ref)
         monkeypatch.setenv(g.ENV_VAR, "1")
         assert mx.array_equal(blk(x), ref).item()
+
+
+@pytest.mark.parametrize("k,row_map", [(2304, True), (1152, False)])
+def test_nvfp4_inkling_exact(monkeypatch, k, row_map):
+    from rapid_mlx.kernels.qwen4_moe_prefill import counting_sort_permute_with_offsets
+
+    monkeypatch.setenv(g.ENV_VAR, "1")
+    e, n, tokens, top_k = 128, 2304, 512, 8
+    quant = dict(mode="nvfp4", bits=4, group_size=16)
+    p = Ns(
+        **quant,
+        weight=Ns(shape=(e, n, k // 8), ndim=3, dtype=mx.uint32),
+        scales=Ns(shape=(e, n, k // 16), ndim=3, dtype=mx.uint8),
+        global_scale=Ns(shape=(e,), dtype=mx.float32),
+    )
+    reason = g.decline_reason(p, mx.bfloat16, e, tokens * top_k, probe=False)
+    if reason == "gpu_generation":
+        pytest.skip(reason)
+    assert reason is None
+    assert g._ensure_probed("nvfp4")
+
+    with mx.stream(mx.gpu):
+        words = mx.random.randint(
+            0, 65536, (2, *p.weight.shape), dtype=mx.uint32, key=mx.random.key(1)
+        )
+        p.weight = words[0] | (words[1] << 16)
+        p.scales = mx.random.randint(
+            0, 127, p.scales.shape, dtype=mx.uint8, key=mx.random.key(2)
+        )
+        p.global_scale = mx.linspace(0.31, 3.83, e)
+        x = mx.random.normal((1, tokens, k), dtype=mx.bfloat16, key=mx.random.key(3))
+        # Route every token to expert zero so the plan must split its rows.
+        tail = 1 + (
+            mx.arange(tokens, dtype=mx.uint32)[:, None]
+            + 13 * mx.arange(top_k - 1, dtype=mx.uint32)
+        ) % (e - 1)
+        ids = mx.concatenate([mx.zeros((tokens, 1), mx.uint32), tail], axis=-1)
+        ids = ids.reshape(1, tokens, top_k)
+        xs, sorted_ids, _, tok, offsets = counting_sort_permute_with_offsets(x, ids, e)
+        expected = mx.gather_qmm(
+            xs,
+            p.weight,
+            p.scales,
+            global_scale=p.global_scale,
+            rhs_indices=sorted_ids,
+            transpose=True,
+            sorted_indices=True,
+            **quant,
+        ).reshape(ids.size, n)
+        actual = g.moe_grouped_gemm(
+            x if row_map else xs, p, offsets, ids.size, tok_idx=tok if row_map else None
+        )
+        assert actual is not None
+        assert mx.array_equal(actual.view(mx.uint8), expected.view(mx.uint8)).item()
