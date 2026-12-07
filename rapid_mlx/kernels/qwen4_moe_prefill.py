@@ -6,6 +6,7 @@ sequential T, up to 0.0625 vs fp32 in bf16), and Sigmoid evaluates
 1/(1+precise::exp(abs(x))) in T. Combine mirrors both for bit-exact parity.
 """
 
+import threading
 from functools import cache
 from typing import Any
 
@@ -171,6 +172,84 @@ def counting_sort_permute(
     return _gather_x(x, tok), idx, inv
 
 
+def counting_sort_permute_with_offsets(
+    x: mx.array | None, indices: mx.array, num_experts: int, *, gather_x: bool = True
+) -> tuple[mx.array | None, mx.array, mx.array, mx.array, mx.array]:
+    tok, idx, inv, expert_offsets = _counting_sort_perm(indices, num_experts)
+    xs = None
+    if gather_x:
+        assert x is not None
+        xs = _gather_x(x, tok)
+    return xs, idx, inv, tok, expert_offsets
+
+
+@cache
+def _combine_fp32_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="moe_prefill_combine_fp32",
+        input_names=["y_sorted", "inv_order", "scores"],
+        output_names=["out"],
+        header="#pragma clang fp contract(off)\n",
+        compile_options={"math_mode": "safe"},
+        source=r"""
+        uint tid=thread_position_in_threadgroup.x; size_t tok=threadgroup_position_in_grid.y;
+        threadgroup uint tg_pos[K]; threadgroup float tg_w[K];
+        if (tid<K) { tg_pos[tid]=inv_order[tok*K+tid]; tg_w[tid]=float(scores[tok*K+tid]); }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        constexpr uint VECS=H/8; for (uint j=tid; j<VECS; j+=256) {
+            union Pack { uint4 v; T e[8]; } outval, val;
+            float acc[8]={0};
+            for (uint k=0; k<K; ++k) {
+                val.v=reinterpret_cast<device const uint4*>(y_sorted)[size_t(tg_pos[k])*VECS+j];
+                float w=tg_w[k];
+                for (uint i=0; i<8; ++i) acc[i]+=float(val.e[i])*w;
+            }
+            for (uint i=0; i<8; ++i) outval.e[i]=T(acc[i]);
+            reinterpret_cast<device uint4*>(out)[tok*VECS+j]=outval.v;
+        }
+        """,
+    )
+
+
+def fused_combine_fp32(
+    y_sorted: mx.array, inv_order: mx.array, scores: mx.array
+) -> mx.array:
+    k, h = scores.shape[-1], y_sorted.shape[-1]
+    out: mx.array = _combine_fp32_kernel()(
+        inputs=[y_sorted, inv_order, scores],
+        template=[("T", y_sorted.dtype), ("K", k), ("H", h)],
+        grid=(256, scores.size // k, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(*scores.shape[:-1], h)],
+        output_dtypes=[y_sorted.dtype],
+    )[0]
+    return out
+
+
+_FP32_PROBE_LOCK = threading.Lock()
+_FP32_PROBE_CACHE: dict[tuple[Any, ...], bool] = {}
+
+
+def _probe_fp32_moe_prefill(
+    dtype: mx.Dtype, weights_dtype: mx.Dtype, num_experts: int, k: int, h: int
+) -> bool:
+    key = (dtype, weights_dtype, num_experts, k, h)
+    with _FP32_PROBE_LOCK:
+        if key not in _FP32_PROBE_CACHE:
+            try:
+                indices = mx.zeros((1, 2, k), mx.uint32)
+                xs, _, inv = counting_sort_permute(
+                    mx.zeros((1, 2, h), dtype), indices, num_experts
+                )
+                mx.eval(
+                    fused_combine_fp32(xs, inv, mx.ones(indices.shape, weights_dtype))
+                )
+                _FP32_PROBE_CACHE[key] = True
+            except Exception:
+                _FP32_PROBE_CACHE[key] = False
+        return _FP32_PROBE_CACHE[key]
+
+
 def fused_combine(
     y_sorted: mx.array,
     inv_order: mx.array,
@@ -202,6 +281,18 @@ def moe_prefill_decline_reason(
         return "disabled"
     if target_verify:
         return "target_verify"
+    return _common_prefill_decline_reason(block, x, indices, scores, block.num_experts)
+
+
+def _common_prefill_decline_reason(
+    block: Any,
+    x: mx.array,
+    indices: mx.array,
+    scores: mx.array,
+    num_experts: int,
+    *,
+    inkling2: bool = False,
+) -> str | None:
     if block.training or block.sharding_group is not None:
         return "training_or_sharded"
     if not (mx.metal.is_available() and mx.default_device() == mx.gpu):
@@ -210,7 +301,19 @@ def moe_prefill_decline_reason(
         return "decode_or_rank"
     if (
         x.dtype not in (mx.bfloat16, mx.float16)
-        or scores.dtype != x.dtype
+        or (
+            scores.dtype not in (mx.bfloat16, mx.float16, mx.float32)
+            if inkling2
+            else scores.dtype != x.dtype
+        )
+        or (
+            inkling2
+            and getattr(block.experts.down_proj, "scales", None) is None
+            and getattr(
+                getattr(block.experts.down_proj, "weight", None), "dtype", x.dtype
+            )
+            != x.dtype
+        )
         or indices.dtype not in (mx.uint32, mx.int32)
     ):
         return "dtype"
@@ -223,7 +326,7 @@ def moe_prefill_decline_reason(
     total = x.shape[0] * x.shape[1] * indices.shape[-1]
     if (
         total < 64
-        or not 1 <= block.num_experts <= 256
+        or not 1 <= num_experts <= 256
         or not 1 <= indices.shape[-1] <= 16
         or x.shape[-1] % 8 != 0
     ):
@@ -264,3 +367,33 @@ def fused_moe_prefill_forward(
     return fused_combine(
         ys, inv, scores, block.shared_expert(x), block.shared_expert_gate(x)
     )
+
+
+def inkling2_moe_prefill_decline_reason(
+    block: Any, x: mx.array, indices: mx.array, weights: mx.array
+) -> str | None:
+    if env_falsey("RAPID_MLX_INKLING2_MOE_PREFILL_FUSED"):
+        return "disabled"
+    num_experts = block.experts.gate_up_proj.num_experts
+    reason = _common_prefill_decline_reason(
+        block, x, indices, weights, num_experts, inkling2=True
+    )
+    if reason is not None:
+        return reason
+    if not _probe_fp32_moe_prefill(
+        x.dtype, weights.dtype, num_experts, indices.shape[-1], x.shape[-1]
+    ):
+        return "kernel_probe_failed"
+    return None
+
+
+def inkling2_fused_moe_prefill(
+    block: Any, x: mx.array, indices: mx.array, weights: mx.array
+) -> mx.array:
+    experts = block.experts
+    indices = mx.stop_gradient(indices)
+    xs, sidx, inv = counting_sort_permute(x, indices, experts.gate_up_proj.num_experts)
+    gate_up = experts.gate_up_proj(xs, sidx, sorted_indices=True)
+    act = experts.act_fn(gate_up[..., 0::2], gate_up[..., 1::2])
+    ys = experts.down_proj(act, sidx, sorted_indices=True)
+    return fused_combine_fp32(ys, inv, weights)
