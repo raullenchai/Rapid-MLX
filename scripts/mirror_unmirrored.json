@@ -340,6 +340,11 @@
       "hf_path": "mlx-community/Qwen4-35B-A3B-4bit-text",
       "reason": "experimental alias; clients pull from Hugging Face until the model is promoted and mirrored",
       "since": "2026-12-04"
+    },
+    {
+      "hf_path": "openbmb/MiniCPM5-15B-A2.5B-MLX",
+      "reason": "new alias (#6068); clients pull from Hugging Face until the model is promoted and mirrored",
+      "since": "2026-12-06"
     }
   ]
 }
