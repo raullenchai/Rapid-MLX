@@ -141,7 +141,7 @@ _NUMERICAL_CORE_SHA256 = {
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
     "checkpoint.py": "7ba19519e069ce47319641f473a696dd3cfa82c246f2eec40949268a6bd2935f",
     "nvfp4_decode.py": "354f4bc5c0879c3883ee7b566dcb427564e31d713240c653e76bee5f666ac372",
-    "relative_attention_nax.py": "3ee2c0d9d6beac6e4d323602ded8dcbc0609273db8cd3acc0ae3b4c0ac8c01ad",
+    "relative_attention_nax.py": "d1cf044d3cc255323b44d6a3c6cce3ece8bd5288de27259ef5bfaf1600f61975",
     "visit_norm.py": "389750faffd0d7843e92ad1550a7f80790e3122ed26f40000be8ab200a75bc4d",
 }
 
