@@ -41,7 +41,10 @@ def test_mllm_dispatches_bonsai2_to_owned_loader(monkeypatch, trust_remote_code)
         "rapid_mlx.utils.tokenizer.repair_byte_level_decoder", lambda *a, **kw: None
     )
     instance = MLXMultimodalLM("org/bonsai2", trust_remote_code=trust_remote_code)
+    install = Mock()
+    monkeypatch.setattr("rapid_mlx.gdn_prefill.install", install)
     instance.load()
+    install.assert_called_once_with(include_mllm=True)
 
     ordinary_load.assert_not_called()
     custom_load.assert_called_once_with("org/bonsai2", config)
@@ -649,3 +652,91 @@ def test_small_bonsai2_catalog_contract(size):
     assert atomic["availability"]["desktop"] is True
     assert "image_understanding" in atomic["capabilities"]["operation_modes"]
     assert atomic["capabilities"]["tool_call_parser"] == "qwen3_coder_xml"
+
+
+@pytest.mark.parametrize("text", ["absent", "missing", "stock", "wrapped"])
+@pytest.mark.parametrize("vlm", ["absent", "missing", "stock", "wrapped"])
+@pytest.mark.parametrize("include", [False, True])
+@pytest.mark.parametrize("probe_ok", [False, True])
+def test_gdn_multimodal_install(monkeypatch, caplog, text, vlm, include, probe_ok):
+    import mlx_lm.models
+
+    from rapid_mlx import gdn_prefill as mod
+
+    caplog.set_level("DEBUG", logger=mod.__name__)
+    for prefix in ("", "_mllm"):
+        monkeypatch.setattr(mod, prefix + "_installed", False)
+        monkeypatch.setattr(mod, prefix + "_original_kernel", None)
+    monkeypatch.setenv("RAPID_MLX_GDN_PREFILL", "1")
+    monkeypatch.setattr(mod.mx.metal, "is_available", lambda: False)
+    assert not mod.install(include_mllm=include)
+    monkeypatch.setattr(mod.mx.metal, "is_available", lambda: True)
+    monkeypatch.setattr(mod.mx, "zeros", Mock())
+    monkeypatch.setattr(mod.mx, "eval", Mock())
+    probe = Mock(
+        return_value=(None, None), side_effect=None if probe_ok else RuntimeError
+    )
+    monkeypatch.setattr(mod, "gated_delta_blocked_seq", probe)
+    modules = []
+    for state in (text, vlm):
+        stock = Mock(_rapid_gdn_wrapper=False)
+        module = SimpleNamespace()
+        if state in {"stock", "wrapped"}:
+            module.gated_delta_kernel = (
+                mod._make_wrapper(stock) if state == "wrapped" else stock
+            )
+        modules.append(module)
+    monkeypatch.setattr(mlx_lm.models, "gated_delta", modules[0])
+    if text == "absent":
+        monkeypatch.delattr(mlx_lm.models, "gated_delta")
+        monkeypatch.setitem(sys.modules, "mlx_lm.models.gated_delta", None)
+    monkeypatch.delitem(sys.modules, mod._MLLM_GDN_MODULE, raising=False)
+    importer = Mock(side_effect=ImportError)
+    monkeypatch.setattr(mod.importlib, "import_module", importer)
+    if vlm != "absent":
+        monkeypatch.setitem(sys.modules, mod._MLLM_GDN_MODULE, modules[1])
+    expected = text == "wrapped" or (text == "stock" and probe_ok)
+    expected |= vlm == "wrapped" or (vlm == "stock" and probe_ok)
+    if "stock" in (text, vlm) and not probe_ok:
+        expected = False
+    before = getattr(modules[1], "gated_delta_kernel", None)
+    assert mod.install(include_mllm=include) is expected
+    if mod._mllm_installed:
+        wrapped = modules[1].gated_delta_kernel
+        assert wrapped._stock is mod._mllm_original_kernel
+        assert mod.install(include_mllm=include)
+        assert modules[1].gated_delta_kernel is wrapped
+    else:
+        assert getattr(modules[1], "gated_delta_kernel", None) is before
+    if not include:
+        importer.assert_not_called()
+    if importer.called or (vlm == "missing" and (text != "stock" or probe_ok)):
+        assert "unavailable" in caplog.text
+    assert probe.call_count <= 2
+    monkeypatch.setenv("RAPID_MLX_GDN_PREFILL", "0")
+    assert not mod.install(include_mllm=True)
+
+
+def test_gdn_wrapper_dispatch_and_lazy_mllm_import(monkeypatch):
+    from rapid_mlx import gdn_prefill as mod
+
+    stock = Mock(return_value="stock", _rapid_gdn_wrapper=False)
+    fast = Mock(side_effect=["fast", RuntimeError("jit")])
+    monkeypatch.setattr(mod, "gated_delta_blocked_seq", fast)
+    monkeypatch.setattr(mod, "_eligible", lambda *a: a[0])
+    wrapped = mod._make_wrapper(stock)
+    assert wrapped(True, 0, 0, 0, 0, None) == "fast"
+    assert wrapped(False, 0, 0, 0, 0, None) == "stock"
+    assert wrapped(True, 0, 0, 0, 0, None) == "stock"
+    assert wrapped(True, 0, 0, 0, 0, None) == "stock"
+    assert fast.call_count == 2 and stock.call_count == 3
+
+    for prefix in ("", "_mllm"):
+        monkeypatch.setattr(mod, prefix + "_installed", prefix == "")
+        monkeypatch.setattr(mod, prefix + "_original_kernel", None)
+    vlm_mod = SimpleNamespace(gated_delta_kernel=stock)
+    monkeypatch.delitem(sys.modules, mod._MLLM_GDN_MODULE, raising=False)
+    monkeypatch.setattr(mod.mx.metal, "is_available", lambda: True)
+    monkeypatch.setattr(mod.importlib, "import_module", lambda _n: vlm_mod)
+    assert mod.install(include_mllm=True) is True
+    assert vlm_mod.gated_delta_kernel._stock is stock

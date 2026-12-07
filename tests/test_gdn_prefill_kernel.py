@@ -12,6 +12,8 @@ the stock path.
 from __future__ import annotations
 
 import importlib
+import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -212,10 +214,34 @@ class TestInstall:
         fn_before = gd.gated_delta_kernel
         installed_before = gdn_prefill._installed
         original_before = gdn_prefill._original_kernel
+        mllm_before = gdn_prefill._mllm_installed, gdn_prefill._mllm_original_kernel
+        vlm = sys.modules.get(gdn_prefill._MLLM_GDN_MODULE)
+        vlm_fn = getattr(vlm, "gated_delta_kernel", None)
         yield
+        gdn_prefill._mllm_installed, gdn_prefill._mllm_original_kernel = mllm_before
+        if vlm_fn is not None:
+            vlm.gated_delta_kernel = vlm_fn
         gd.gated_delta_kernel = fn_before
         gdn_prefill._installed = installed_before
         gdn_prefill._original_kernel = original_before
+
+    def test_multimodal_prefill_and_decode(self, monkeypatch):
+        vlm = pytest.importorskip(gdn_prefill._MLLM_GDN_MODULE)
+        mod, _ = self._fresh()
+        stock = getattr(vlm.gated_delta_kernel, "_stock", vlm.gated_delta_kernel)
+        counted = Mock(wraps=stock)
+        monkeypatch.setattr(vlm, "gated_delta_kernel", counted)
+        assert mod.install(include_mllm=True)
+        fast = Mock(wraps=mod.gated_delta_blocked_seq)
+        monkeypatch.setattr(mod, "gated_delta_blocked_seq", fast)
+        for length in (64, 1):
+            args = _inputs(length)
+            actual = vlm.gated_delta_kernel(*args)
+            expected = stock(*args)
+            mx.eval(*actual, *expected)
+            for got, want in zip(actual, expected):
+                assert mx.allclose(got, want, atol=2e-3, rtol=2e-3).item()
+        assert fast.call_count == counted.call_count == 1
 
     def _fresh(self):
         stock = _stock_kernel()
