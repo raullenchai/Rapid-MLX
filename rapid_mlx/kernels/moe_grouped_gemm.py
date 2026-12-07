@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Bit-exact affine q4/g64 bf16 grouped GEMM for M5 MoE prefill."""
+"""Bit-exact affine q4/g64 and NVFP4/g16 bf16 grouped GEMM for M5 MoE prefill."""
 
 import logging
 import threading
@@ -13,7 +13,8 @@ from ..lattice.profiles import runtime_context
 
 ENV_VAR = "RAPID_MLX_MOE_GROUPED_GEMM"
 _PROBE_LOCK = threading.Lock()
-_PROBE_OK: bool | None = None
+_PROBE_OK: dict[str, bool] = {}
+_HAS_GLOBAL_SCALE = "global_scale" in (mx.gather_qmm.__doc__ or "")
 Tiles = tuple[mx.array, mx.array]
 
 MPP_HEADER = r"""
@@ -37,6 +38,10 @@ struct BaseNAXFrag {
         UNROLL for (int i = 0; i < 8; ++i) { c0[i] = c[i]; c1[i] = c[i + 8]; }
     }
 };
+"""
+
+# Both loaders use BM=BN=BK=64 and one uint4 (32 weights) per thread.
+AFFINE_LOADER = r"""
 // Fixed BM=BN=BK=64, WM=4, WN=1: each of 128 threads loads one uint4 (32 q4 weights).
 template<int K, int N> struct StagedWeightLoader {
     const device uint* w; const device bfloat *scales, *biases; int row, local_row, col; uint4 packed; float scale, bias;
@@ -52,13 +57,82 @@ template<int K, int N> struct StagedWeightLoader {
             UNROLL for (int j = 0; j < 8; ++j) v[j] = bfloat(fma(scale, float((word >> (4 * j)) & 15u), bias));
             *((threadgroup vec<bfloat, 8>*)(dst + local_row * 72 + col + wi * 8)) = v; } } };
 """
+
+NVFP4_LOADER = r"""
+inline float group_scale(uchar raw, float inv_scale_enc) {
+    // E4M3 uses half denormals for exponent zero. Restoring the exponent
+    // by multiplying by 256 is exact for all finite scale bytes.
+    const ushort bits = raw & 127u;
+    const half fp8 = as_type<half>(ushort((bits << 7) | ((bits + 1u) & 128u) << 7
+                                         | (uint(raw & 128u) << 8)));
+    const half decoded = fp8 * 256.0h;
+    return float(bfloat(decoded)) * inv_scale_enc;
+}
+
+inline vec<bfloat, 4> unpack_four(uint q, float scale) {
+    // Each four-bit magnitude is itself an E2M1 half subnormal/normal
+    // encoding when shifted into half's low exponent and mantissa bits.
+    const uint lo = (q & 0x000fu) | ((q & 0x00f0u) << 12);
+    const uint hi = ((q >> 8) & 0x000fu) | ((q & 0xf000u) << 4);
+    const half2 a = as_type<half2>(((lo & 0x00070007u) << 9) | ((lo & 0x00080008u) << 12));
+    const half2 b = as_type<half2>(((hi & 0x00070007u) << 9) | ((hi & 0x00080008u) << 12));
+    const float4 values = float4(float2(a), float2(b)) * 16384.0f;
+    return vec<bfloat, 4>(values * scale);
+}
+
+template<int K, int N> struct StagedWeightLoader {
+    const device uint* w;
+    const device ushort* scales;
+    const float inv_scale_enc;
+    const int local_row, col;
+    uint4 packed;
+    ushort scale_bytes;
+
+    // MLX can place small scale arrays in constant memory.
+    template<typename ScalePtr>
+    StagedWeightLoader(const device uint* wp, const device uchar* sp,
+                       ScalePtr global_scale, int expert, int n0, int tid)
+        : inv_scale_enc(global_scale[expert] / 2688.0f), local_row(tid / 2), col((tid & 1) * 32) {
+        const size_t row = size_t(expert) * N + n0 + local_row;
+        w = wp + row * (K / 8) + col / 8;
+        scales = (const device ushort*)(sp + row * (K / 16) + col / 16);
+    }
+
+    void fetch(int k) thread {
+        packed = *((const device uint4*)(w + k / 8));
+        scale_bytes = scales[k / 32];
+    }
+
+    void unpack(thread vec<bfloat, 8>* values) const thread {
+        UNROLL for (int group = 0; group < 2; ++group) {
+            const float scale = group_scale(uchar(scale_bytes >> (8 * group)), inv_scale_enc);
+            UNROLL for (int word = 0; word < 2; ++word) {
+                const uint q = packed[group * 2 + word];
+                const auto lo = unpack_four(q, scale);
+                const auto hi = unpack_four(q >> 16, scale);
+                values[group * 2 + word] = vec<bfloat, 8>(lo, hi);
+            }
+        }
+    }
+
+    void store(threadgroup bfloat* dst) const thread {
+        vec<bfloat, 8> values[4];
+        unpack(values);
+        UNROLL for (int word = 0; word < 4; ++word) {
+            *((threadgroup vec<bfloat, 8>*)(dst + local_row * 72 + col + word * 8))
+                = values[word];
+        }
+    }
+};
+"""
+
 B1_SOURCE = r"""
 const uint3 tid = threadgroup_position_in_grid; if (tid.y >= total_tiles[0]) return;
 const int expert = tile_meta[tid.y * 3], y_row = tile_meta[tid.y * 3 + 1], row_count = tile_meta[tid.y * 3 + 2], n0 = tid.x * 64;
 const int lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
 const int fm = ((lane >> 2) & 4) | ((lane >> 1) & 3), fn = (((lane >> 2) & 2) | (lane & 1)) * 4;
 const int sm = sg * 16, rows = min(16, row_count - sm); threadgroup bfloat Ws[2 * 64 * 72];
-StagedWeightLoader<K, N> loader_w(W, scales, biases, expert, n0, sg * 32 + lane); const device bfloat* xp[2];
+StagedWeightLoader<K, N> loader_w(W, scales, quant_params, expert, n0, sg * 32 + lane); const device bfloat* xp[2];
 UNROLL for (int h = 0; h < 2; ++h) {
     int src = y_row + min(sm + fm + h * 8, row_count - 1); if constexpr (USE_ROW_MAP) src = tok_idx[src];
     xp[h] = X + size_t(src) * K + fn; }
@@ -99,20 +173,20 @@ UNROLL for (int h = 0; h < 2; ++h) {
 
 
 @cache
-def _gemm_kernel() -> Any:
+def _gemm_kernel(mode: str) -> Any:
     return mx.fast.metal_kernel(
-        name="moe_grouped_gemm",
+        name=f"moe_grouped_gemm_{mode}",
         input_names=[
             "X",
             "W",
             "scales",
-            "biases",
+            "quant_params",
             "tok_idx",
             "tile_meta",
             "total_tiles",
         ],
         output_names=["Y"],
-        header=MPP_HEADER,
+        header=MPP_HEADER + (NVFP4_LOADER if mode == "nvfp4" else AFFINE_LOADER),
         source=B1_SOURCE,
         ensure_row_contiguous=True,
     )
@@ -174,38 +248,59 @@ def decline_reason(
         return "dtype"
     if m < 16 or not 1 <= num_experts <= 256:
         return "dims"
-    quant = tuple(getattr(proj, a, None) for a in ("mode", "bits", "group_size"))
-    if quant != ("affine", 4, 64):
+    mode: str = getattr(proj, "mode", "")
+    group_size = {"affine": 64, "nvfp4": 16}.get(mode)
+    if (
+        group_size is None
+        or getattr(proj, "bits", None) != 4
+        or getattr(proj, "group_size", None) != group_size
+    ):
         return "quant"
     if getattr(proj, "bias", None) is not None:
         return "bias"
     w, s, b = (getattr(proj, name, None) for name in ("weight", "scales", "biases"))
-    if w is None or s is None or b is None or any(a.ndim != 3 for a in (w, s, b)):
+    if w is None or s is None or w.ndim != 3 or s.ndim != 3:
         return "weights"
-    if (w.dtype, s.dtype, b.dtype) != (mx.uint32, mx.bfloat16, mx.bfloat16):
-        return "dtype"
     e, n, kp = w.shape
     k = kp * 8
     valid = e == num_experts and n > 0 and n % 64 == 0 and k > 0 and k % 64 == 0
-    if not valid or s.shape != (e, n, k // 64) or b.shape != s.shape:
+    if not valid or s.shape != (e, n, k // group_size):
         return "dims"
-    return "probe_failed" if probe and not _ensure_probed() else None
+    if w.dtype != mx.uint32:
+        return "dtype"
+    if mode == "nvfp4":
+        gs = getattr(proj, "global_scale", None)
+        # Inkling needs native per-expert scales to round weights before the MMA.
+        if not _HAS_GLOBAL_SCALE or gs is None or gs.shape != (e,):
+            return "global_scale"
+        if b is not None:
+            return "bias"
+        if s.dtype != mx.uint8 or gs.dtype != mx.float32:
+            return "dtype"
+    else:
+        if b is None or b.ndim != 3:
+            return "weights"
+        if (s.dtype, b.dtype) != (mx.bfloat16, mx.bfloat16):
+            return "dtype"
+        if b.shape != s.shape:
+            return "dims"
+    return "probe_failed" if probe and not _ensure_probed(mode) else None
 
 
-def _ensure_probed() -> bool:
-    global _PROBE_OK
-    if _PROBE_OK is None:
+def _ensure_probed(mode: str) -> bool:
+    if mode not in _PROBE_OK:
         with _PROBE_LOCK:
-            if _PROBE_OK is None:
+            if mode not in _PROBE_OK:
                 try:
-                    _PROBE_OK = bool(_run_probe())
+                    _PROBE_OK[mode] = bool(_run_probe(mode))
                 except Exception:
-                    _PROBE_OK = False
-                if not _PROBE_OK:
+                    _PROBE_OK[mode] = False
+                if not _PROBE_OK[mode]:
                     logging.getLogger(__name__).warning(
-                        "Grouped MoE GEMM probe failed; using stock projections"
+                        "Grouped MoE GEMM %s probe failed; using stock projections",
+                        mode,
                     )
-    return _PROBE_OK
+    return _PROBE_OK[mode]
 
 
 def _launch_gemm(
@@ -217,8 +312,9 @@ def _launch_gemm(
 ) -> mx.array:
     _, n, kp = proj.weight.shape
     rows = tiles[1] if tok_idx is None else tok_idx
-    out: mx.array = _gemm_kernel()(
-        inputs=[x, proj.weight, proj.scales, proj.biases, rows, *tiles],
+    params = proj.global_scale if proj.mode == "nvfp4" else proj.biases
+    out: mx.array = _gemm_kernel(proj.mode)(
+        inputs=[x, proj.weight, proj.scales, params, rows, *tiles],
         template=[("K", kp * 8), ("N", n), ("USE_ROW_MAP", tok_idx is not None)],
         grid=(n // 64 * 128, tiles[0].shape[0], 1),
         threadgroup=(128, 1, 1),
@@ -228,26 +324,37 @@ def _launch_gemm(
     return out
 
 
-def _run_probe() -> bool:
+def _run_probe(mode: str) -> bool:
     from types import SimpleNamespace
 
     x = (mx.arange(512).reshape(8, 64) % 19 - 9).astype(mx.bfloat16) / 16
-    w, s, b = mx.quantize(
-        mx.sin(mx.arange(8192).reshape(2, 64, 64)).astype(mx.bfloat16),
-        group_size=64,
-        bits=4,
+    opts: dict[str, Any] = dict(
+        transpose=True, group_size=64, bits=4, mode=mode, sorted_indices=True
     )
-    proj = SimpleNamespace(weight=w, scales=s, biases=b)
+    if mode == "nvfp4":
+        # Packed values cycle through all E2M1 codes. Use different per-expert
+        # scales and include E4M3 subnormals as well as normal values.
+        words = mx.arange(1024, dtype=mx.uint32).reshape(2, 64, 8)
+        w = (words % 16) * 0x11111111
+        s = (mx.arange(512).reshape(2, 64, 4) % 127).astype(mx.uint8)
+        gs = mx.array([7.15, 2.375], mx.float32)
+        b = None
+        opts.update(group_size=16, global_scale=gs)
+    else:
+        w, s, b = mx.quantize(
+            mx.sin(mx.arange(8192).reshape(2, 64, 64)).astype(mx.bfloat16), 64, 4
+        )
+        gs = None
+    proj = SimpleNamespace(weight=w, scales=s, biases=b, mode=mode, global_scale=gs)
     tok = mx.tile(mx.arange(8, dtype=mx.uint32), 2)
     idx = mx.repeat(mx.arange(2, dtype=mx.uint32), 8)
     tiles = build_tiles(mx.array([0, 8, 16], mx.uint32), 16)
-    opts: dict[str, Any] = dict(
-        transpose=True, group_size=64, bits=4, sorted_indices=True
-    )
     expected = mx.gather_qmm(x[tok, None, :], w, s, b, rhs_indices=idx, **opts)
-    expected = expected.reshape(16, 64)
+    expected = expected.reshape(16, 64).view(mx.uint8)
     return all(
-        mx.array_equal(_launch_gemm(a, proj, 16, rows, tiles), expected).item()
+        mx.array_equal(
+            _launch_gemm(a, proj, 16, rows, tiles).view(mx.uint8), expected
+        ).item()
         for a, rows in ((x, tok), (x[tok], None))
     )
 
