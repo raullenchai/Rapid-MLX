@@ -136,11 +136,12 @@ CONFIG["text_config"]["loop_config"] = {
 _NUMERICAL_CORE_SHA256 = {
     "prefill_norm.py": "24e79ebf2c260a5d94caa879fd1e962f0cc273cef06ebb68bd096aec22c4f50f",
     "layers.py": "55d86e523014e0504769ddb3d223dca80074298bbd88dc2dda2b3e8552ec8573",
-    "kernels.py": "62aa925d7a41b25eaf6b54bf2c4062bb26b8979eca906656ba02ac011e5c6e5b",
+    "kernels.py": "87e882d54586321ae705e5bb7dc0523247a04fe4e0ebe176521c01c3524f45c4",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
     "checkpoint.py": "7ba19519e069ce47319641f473a696dd3cfa82c246f2eec40949268a6bd2935f",
     "nvfp4_decode.py": "354f4bc5c0879c3883ee7b566dcb427564e31d713240c653e76bee5f666ac372",
+    "relative_attention_nax.py": "3ee2c0d9d6beac6e4d323602ded8dcbc0609273db8cd3acc0ae3b4c0ac8c01ad",
     "visit_norm.py": "389750faffd0d7843e92ad1550a7f80790e3122ed26f40000be8ab200a75bc4d",
 }
 
@@ -161,6 +162,7 @@ def test_numerical_core_source_contract():
         "nvfp4_decode.py",
         "visit_norm.py",
         "prefill_norm.py",
+        "relative_attention_nax.py",
     }
     assert _NUMERICAL_CORE_SHA256.keys() == {
         path.name for path in (root / prefix).glob("*.py")
