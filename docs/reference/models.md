@@ -28,16 +28,18 @@ records the serving evidence for that checkpoint.
 
 ## Text and vision
 
-LFM3 1.7B (`lfm3-1.7b-8bit`) handles text, and LFM3-VL 2B
-(`lfm3-vl-2b-8bit`) accepts images as well as text. Both use pinned 8-bit
-checkpoints and are available in Desktop. Start either from the CLI:
+LFM3 1.7B handles text, and LFM3-VL 2B accepts images as well as text.
+Both are available in Desktop with pinned 4-bit and 8-bit checkpoints.
+The 4-bit downloads are about 0.99 GB for text and 1.61 GB for vision.
+Both have an 8 GB system memory requirement.
 
 ```bash
-rapid-mlx serve lfm3-1.7b-8bit
+rapid-mlx serve lfm3-1.7b-4bit
 # Or, for image understanding:
-rapid-mlx serve lfm3-vl-2b-8bit
+rapid-mlx serve lfm3-vl-2b-4bit
 ```
 
+Use `lfm3-1.7b-8bit` or `lfm3-vl-2b-8bit` for the 8-bit checkpoints.
 Send images using the [multimodal request format](../guides/multimodal.md).
 
 Ternary Bonsai 2.5 27B (`bonsai2.5-27b-2bit`) is a 2-bit build that accepts

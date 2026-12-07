@@ -79,6 +79,7 @@ class ModelArgs(BaseModelArgs):
     projector_layer_norm_eps: float = 1e-6
     image_token_id: int = 125030
     video_token_id: int = 125029
+    quantization: dict | None = None
 
     def __post_init__(self):
         if isinstance(self.text_config, dict):
@@ -380,14 +381,19 @@ class Model(nn.Module):
             raise ValueError(
                 f"Invalid weights: missing={sorted(missing)}, unexpected={sorted(extra)}"
             )
+        quantization = self.config.quantization or {}
         for name, target in expected.items():
             value = result[name]
-            scales = name.removesuffix(".weight") + ".scales"
-            biases = name.removesuffix(".weight") + ".biases"
+            prefix = name.removesuffix(".weight")
+            scales = prefix + ".scales"
+            biases = prefix + ".biases"
             if name.endswith(".weight") and scales in result:
                 if biases not in result or target.ndim != 2 or value.dtype != mx.uint32:
                     raise ValueError(f"Invalid quantized weight: {name}")
                 out_dim, in_dim = target.shape
+                settings = quantization.get(prefix, quantization)
+                bits = settings.get("bits", 8)
+                group_size = settings.get("group_size", 64)
                 if result[scales].dtype not in (
                     mx.float16,
                     mx.bfloat16,
@@ -395,8 +401,8 @@ class Model(nn.Module):
                 ) or result[biases].dtype not in (mx.float16, mx.bfloat16, mx.float32):
                     raise ValueError(f"Invalid quantization metadata dtype: {name}")
                 if (
-                    value.shape != (out_dim, in_dim // 4)
-                    or result[scales].shape != (out_dim, in_dim // 64)
+                    value.shape != (out_dim, in_dim * bits // 32)
+                    or result[scales].shape != (out_dim, in_dim // group_size)
                     or result[biases].shape != result[scales].shape
                 ):
                     raise ValueError(f"Invalid quantized shape: {name}")
