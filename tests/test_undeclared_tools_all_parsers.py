@@ -60,6 +60,8 @@ def test_nemotron_buffered_chat_preserves_post_call_literal_closer(wrapped, clos
 )
 def test_chat_all_formats(stream, parser, text, expected, valid):
     cfg = reset_config()
+    # The fake engine replays strings; skip chat's post-stream full GC per request.
+    cfg.gc_control = False
     cfg.engine = _Engine(text, deltas=text.splitlines(keepends=True))
     cfg.model_name = "test-model"
     cfg.model_registry = None
@@ -615,6 +617,8 @@ def _route_reply(
     text, *, stream, deltas=None, tools=TOOLS, tool_choice=None, expected_status=200
 ):
     cfg = reset_config()
+    # The fake engine replays strings; skip chat's post-stream full GC per request.
+    cfg.gc_control = False
     cfg.engine = _Engine(text, deltas=deltas)
     cfg.model_name = "test-model"
     cfg.model_registry = None
