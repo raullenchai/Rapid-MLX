@@ -92,31 +92,40 @@ def load_yaml_config(path: Path) -> dict[str, Any]:
     """
     import yaml
 
-    if not path.exists():
-        return {}
-    raw = path.read_text(encoding="utf-8")
-    if not raw.strip():
-        return {}
+    raw = _common.read_config_text(path)
     try:
         value = yaml.safe_load(raw)
     except yaml.YAMLError as exc:
-        raise ValueError(f"{path} is not valid YAML: {exc}") from exc
+        mark = exc.problem_mark if isinstance(exc, yaml.MarkedYAMLError) else None
+        location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise _common.ConfigMergeError(
+            f"{path} is not valid YAML{location}. Fix the syntax and rerun setup."
+        ) from exc
+    if value is None and all(
+        not line.strip() or line.lstrip().startswith("#") for line in raw.splitlines()
+    ):
+        return {}
     if not isinstance(value, dict):
-        raise ValueError(f"{path} must contain a YAML mapping")
+        raise _common.ConfigMergeError(
+            f"{path} must contain a YAML mapping. Fix it and rerun setup."
+        )
+    _validate_models(path, value)
     return value
 
 
 def load_legacy_config(path: Path) -> dict[str, Any]:
     """Read the legacy ``config.json``; ``{}`` when missing or blank."""
-    import json
-
-    try:
-        value = _common.load_json_lenient(path)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"{path} must contain a JSON object")
+    value = _common.parse_jsonc_object(_common.read_config_text(path), path)
+    _validate_models(path, value)
     return value
+
+
+def _validate_models(path: Path, data: dict[str, Any]) -> None:
+    if not isinstance(data.get("models") or [], list):
+        raise _common.ConfigMergeError(
+            f"{path} models must contain a list. Fix the models field and rerun setup.",
+            "config_incompatible",
+        )
 
 
 def saved_model() -> str | None:
@@ -128,9 +137,7 @@ def saved_model() -> str | None:
     if not path.exists():
         data = load_legacy_config(legacy_config_path(path))
         name_key = "title"
-    models = data.get("models", [])
-    if not isinstance(models, list):
-        raise ValueError(f"{path} models must contain a list")
+    models = data.get("models") or []
     for entry in models:
         if isinstance(entry, dict) and entry.get(name_key) == _MODEL_ENTRY_NAME:
             model = entry.get("model")
@@ -382,7 +389,14 @@ def build_plan(
         return ContinuePlan(
             path, before, patched_config({}, server_url, model, api_key)
         )
-    base = convert_legacy_config(legacy)
+    try:
+        base = convert_legacy_config(legacy)
+    except (AttributeError, TypeError) as exc:
+        raise _common.ConfigMergeError(
+            f"{legacy_path} has settings that could not be migrated. "
+            "Convert it to config.yaml in Continue and rerun setup.",
+            "config_incompatible",
+        ) from exc
     notes = (
         f"Continue now reads {path.name} instead of {legacy_path}; your "
         f"{legacy_path.name} settings are copied into it with Continue's own "
@@ -481,9 +495,7 @@ def remove_config() -> bool:
     path = path.resolve()
     with _ownership.locked(path):
         data = load_yaml_config(path)
-        models = data.get("models", [])
-        if not isinstance(models, list):
-            raise ValueError(f"{path} models must contain a list")
+        models = data.get("models") or []
         # Configuration updates the first named entry; never let a customized
         # version of it authorize deleting a different, matching user duplicate.
         for index, entry in enumerate(models):

@@ -187,6 +187,14 @@ def _no_hub_sibling_listing(monkeypatch):
     monkeypatch.setattr("rapid_mlx.cli._nested_checkpoint_ignore", lambda *_a: None)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_agent_config_env(monkeypatch):
+    """Agent config paths honor these variables; a host that exports them
+    must not let tests that only redirect ``HOME`` write the real config."""
+    for name in ("OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def ample_pull_disk_space(monkeypatch):
     """Keep mocked pull journeys independent of the runner's free disk.
