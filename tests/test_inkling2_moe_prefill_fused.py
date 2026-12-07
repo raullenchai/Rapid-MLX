@@ -22,8 +22,9 @@ def equal(a, b):
 
 
 def admitted(dtype=mx.bfloat16, wdtype=mx.float32, e=8, k=4, h=64):
-    if not pf._probe_fp32_moe_prefill(dtype, wdtype, e, k, h):
-        pytest.skip("kernel_probe_failed")
+    # Metal is required by pytestmark; on any Metal GPU the probe must pass, so a
+    # broken kernel fails these parity tests instead of silently skipping them.
+    assert pf._probe_fp32_moe_prefill(dtype, wdtype, e, k, h)
 
 
 @pytest.mark.parametrize("gather", [False, True])
