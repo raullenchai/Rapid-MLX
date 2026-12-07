@@ -26,11 +26,15 @@ _PLE_META = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offset
 _GATHER_MIN_ROWS = 32
 _GATHER_CHUNK_ROWS = 256
 _GATHER_MAX_WORKERS = min(16, max(1, os.cpu_count() or 1))
+_RECENT_SINGLETON_ROWS = 64
 _WILLNEED = (
     getattr(mmap, "MADV_WILLNEED", None)
     if sys.platform.startswith(("darwin", "linux")) and hasattr(mmap.mmap, "madvise")
     else None
 )
+if _WILLNEED is not None:
+    from resource import RUSAGE_SELF, getrusage
+
 _Seg = namedtuple("_Seg", "row_start row_end weight scales biases")
 logger = logging.getLogger(__name__)
 
@@ -63,6 +67,8 @@ class MemmapPLEEmbedding(nn.Module):
         self.dims, self._mmaps, self._segments, self.offloaded_bytes = dims, {}, [], 0
         self._pool: ThreadPoolExecutor | None = None
         self._row_advice: list[tuple[tuple[mmap.mmap, int, int], ...]] = []
+        self._recent_singleton_rows: set[tuple[int, ...]] = set()
+        self._major_faults = -1
         sig = None
         try:
             expected = 0
@@ -103,7 +109,6 @@ class MemmapPLEEmbedding(nn.Module):
                 self._row_advice.append(tuple(advice))
             self._row_starts = np.array([seg.row_start for seg in self._segments])
             self._row_ends = np.array([seg.row_end for seg in self._segments])
-            self._row_order = np.arange(len(self._segments), dtype=np.intp)
             w, s, b = self._segments[0][2:]
             self.total_rows, self._quantized = ranges[-1][2], s is not None
             if self._quantized:
@@ -153,8 +158,21 @@ class MemmapPLEEmbedding(nn.Module):
         if not np.all((self._row_starts <= flat) & (flat < self._row_ends)):
             return None
         local = (flat - self._row_starts).tolist()
+        cold_rows = None
         if _WILLNEED is not None:
-            self._advise_rows(local, _WILLNEED)
+            # A major fault is a conservative process-wide signal to resume
+            # hinting. This also catches a warm guess that faulted on its copy.
+            faults = getrusage(RUSAGE_SELF).ru_majflt
+            recent = self._recent_singleton_rows
+            if faults != self._major_faults:
+                recent.clear()
+                self._major_faults = faults
+            key = tuple(local)
+            if key not in recent:
+                if len(recent) >= _RECENT_SINGLETON_ROWS:
+                    recent.clear()
+                self._advise_rows(local, _WILLNEED)
+                cold_rows = key
         bufs = [
             None if view is None else np.empty((flat.size, view.shape[1]), view.dtype)
             for view in self._segments[0][2:]
@@ -163,6 +181,8 @@ class MemmapPLEEmbedding(nn.Module):
             for buf, view in zip(bufs, seg[2:]):
                 if buf is not None:
                     buf[head] = view[row]
+        if cold_rows is not None:
+            self._recent_singleton_rows.add(cold_rows)
         return bufs
 
     def prefetch(self, indices: mx.array):
@@ -175,7 +195,7 @@ class MemmapPLEEmbedding(nn.Module):
         if indices.shape == (1, 1, len(self._segments)):
             bufs = self._gather_singleton(flat)
             if bufs is not None:
-                return (indices.shape, bufs, self._row_order, ())
+                return (indices.shape, bufs, None, ())
         uniq, inv = np.unique(flat, return_inverse=True)
         if uniq[0] < 0 or uniq[-1] >= self.total_rows:
             raise IndexError("PLE row index out of bounds")
@@ -227,7 +247,9 @@ class MemmapPLEEmbedding(nn.Module):
             rows = mx.dequantize(
                 w_mx, s_mx, b_mx, self.group_size, self.bits, mode=self.mode
             )
-        return rows[mx.array(inv.astype(np.uint32))].reshape(*shape, self.dims)
+        if inv is not None:
+            rows = rows[mx.array(inv.astype(np.uint32))]
+        return rows.reshape(*shape, self.dims)
 
     def __call__(self, indices: mx.array) -> mx.array:
         return self.finish_prefetch(self.prefetch(indices))
@@ -238,6 +260,7 @@ class MemmapPLEEmbedding(nn.Module):
             self._pool = None
         self._segments.clear()
         self._row_advice.clear()
+        self._recent_singleton_rows.clear()
         for mm in self._mmaps.values():
             if mm is not None:
                 mm._mmap.close()
