@@ -425,7 +425,7 @@ def _make_wrapper(stock_kernel) -> Callable:
     # Tag the wrapper and hang the unwrapped kernel off it so any caller —
     # including a reloaded copy of this module or a test comparing numerics
     # — can always recover the true stock implementation.
-    gated_delta_kernel_fast._rapid_gdn_wrapper = True
-    gated_delta_kernel_fast._stock = stock_kernel
+    setattr(gated_delta_kernel_fast, "_rapid_gdn_wrapper", True)  # noqa: B010
+    setattr(gated_delta_kernel_fast, "_stock", stock_kernel)  # noqa: B010
 
     return gated_delta_kernel_fast
