@@ -20,7 +20,8 @@ from .tensorfold_runtime import (
     INSTALL_HINT as INSTALL_HINT,
 )
 from .tensorfold_runtime import (
-    SUPPORTED_MLX_VERSION,
+    SUPPORTED_MLX_VERSIONS,
+    SUPPORTED_MLX_VERSIONS_TEXT,
     SUPPORTED_VERSION,
 )
 from .tensorfold_runtime import SUPPORTED_REVISION as SUPPORTED_RUNTIME_REVISION
@@ -130,11 +131,11 @@ def require_environment(
         found = mlx_version or importlib.metadata.version("mlx")
     except importlib.metadata.PackageNotFoundError as exc:
         raise TensorFoldUnavailable(
-            f"tensorfold-glm53 requires mlx=={SUPPORTED_MLX_VERSION}"
+            f"tensorfold-glm53 requires MLX {SUPPORTED_MLX_VERSIONS_TEXT}"
         ) from exc
-    if found != SUPPORTED_MLX_VERSION:
+    if found not in SUPPORTED_MLX_VERSIONS:
         raise TensorFoldUnavailable(
-            f"tensorfold-glm53 requires mlx=={SUPPORTED_MLX_VERSION}; found {found}"
+            f"tensorfold-glm53 requires MLX {SUPPORTED_MLX_VERSIONS_TEXT}; found {found}"
         )
     if memory_gb is None:
         memory_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024**3
