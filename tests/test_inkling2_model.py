@@ -2553,8 +2553,9 @@ def test_static_conv_prefill_bit_exact(
         expected_state = layers._conv_state(window, None, width - 1)
         monkeypatch.setenv("RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "1")
         actual, retained = conv(x, state, None)
-        if retained.shape == window.shape:
-            pytest.skip("Static prefill convolution was not admitted")
+        # metal_runtime already skips non-Metal runtimes, so a fallback here
+        # means the fused kernel failed and must not pass silently.
+        assert retained.shape != window.shape, "static prefill conv not admitted"
         assert actual.dtype == expected.dtype == dtype
         assert retained.shape == (1, width - 1, channels)
         assert retained.dtype == mx.float32
