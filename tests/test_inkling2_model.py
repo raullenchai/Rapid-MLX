@@ -135,7 +135,7 @@ CONFIG["text_config"]["loop_config"] = {
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
     "prefill_norm.py": "24e79ebf2c260a5d94caa879fd1e962f0cc273cef06ebb68bd096aec22c4f50f",
-    "layers.py": "fca283786910a412533f72a20c769bb3697247fd3c5be8b60e29fd6dc3aa4545",
+    "layers.py": "0611ceaf200375c3e0ecb95c1bf6643fa9ee41634927a6c9cf58f89ba79f9f74",
     "kernels.py": "2e29ea8e8f65199595df960a452bc2233d8f9ee50af9bb4521428afe44f9840f",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",

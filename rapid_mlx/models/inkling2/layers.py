@@ -1079,6 +1079,18 @@ class TopKRouter(nn.Module):
         )
 
 
+def _moe_prefill_decline_reason(block, x, indices, weights):
+    from rapid_mlx.kernels.qwen4_moe_prefill import inkling2_moe_prefill_decline_reason
+
+    return inkling2_moe_prefill_decline_reason(block, x, indices, weights)
+
+
+def _fused_moe_prefill(block, x, indices, weights):
+    from rapid_mlx.kernels.qwen4_moe_prefill import inkling2_fused_moe_prefill
+
+    return inkling2_fused_moe_prefill(block, x, indices, weights)
+
+
 class SparseMoeBlock(nn.Module):
     def __init__(self, args: TextArgs):
         super().__init__()
@@ -1102,6 +1114,18 @@ class SparseMoeBlock(nn.Module):
     @_block_decode_only
     def _forward(self, hidden_states, cached_decode=False, combine=True):
         selected_experts, routing_weights = self.gate(hidden_states, cached_decode)
+        if (
+            combine
+            and hidden_states.ndim == 3
+            and hidden_states.shape[1] > 1
+            and _moe_prefill_decline_reason(
+                self, hidden_states, selected_experts, routing_weights
+            )
+            is None
+        ):
+            return _fused_moe_prefill(
+                self, hidden_states, selected_experts, routing_weights
+            )
         expert_states = self.experts(hidden_states, selected_experts)
         if not combine:
             return expert_states, routing_weights

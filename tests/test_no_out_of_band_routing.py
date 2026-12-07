@@ -280,6 +280,8 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # prefill. It changes only the recurrence implementation of an
         # already-selected model; model, parser, tier, and lane stay the same.
         "RAPID_MLX_QWEN4_NATIVE_GDN_PREFILL",
+        # Kill switch for Inkling2 counting-sort prefill and fp32 combine.
+        "RAPID_MLX_INKLING2_MOE_PREFILL_FUSED",
         # Opt-out of eager decoder-layer submission for the qualified
         # Qwen3.5-family 35B-A3B shape. It changes only when an already-built
         # lazy graph is handed to Metal; model, parser, tier, and lane stay the
