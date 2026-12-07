@@ -1502,6 +1502,34 @@ def test_explicit_window_survives_unknown_memory_estimate(has_scheduler):
     assert _resolve_max_model_len(cfg.model_name, _CONTEXT_WINDOW) == 80
 
 
+def _raise_probe(_native):
+    raise RuntimeError("probe exploded")
+
+
+@pytest.mark.parametrize(
+    ("probe", "expected"),
+    [
+        (_raise_probe, 80),  # a failing probe never 500s the listing
+        (lambda _: 0, 80),  # a non-positive ceiling is ignored
+        (lambda _: "64", 80),  # a non-int ceiling is ignored
+        (lambda _: 64, 64),  # a smaller live ceiling wins
+        (lambda _: 10**9, 80),  # the configured window caps a larger ceiling
+    ],
+)
+def test_served_window_probe_is_best_effort(probe, expected):
+    from rapid_mlx.routes.models import _resolve_max_model_len
+
+    cfg = reset_config()
+    cfg.engine = _StubEngine()
+    cfg.engine.scheduler = SimpleNamespace(
+        projected_memory_max_context=lambda _: None,
+        memory_context_ceiling=probe,
+    )
+    cfg.model_name = "qwen3-0.6b-8bit"
+    cfg.context_length = 80
+    assert _resolve_max_model_len(cfg.model_name, _CONTEXT_WINDOW) == expected
+
+
 @pytest.mark.parametrize("projected", [None, 20_000, 38_000])
 def test_model_card_budget_honors_prompt_admission_cap(projected):
     from rapid_mlx.routes.models import _resolve_max_model_len
