@@ -41,6 +41,7 @@ from rapid_mlx.models.inkling2.kernels import (
     route_topk_decode,
     route_weights_decode,
     short_convolution_decode,
+    static_short_convolution_prefill,
 )
 from rapid_mlx.models.inkling2.visit_norm import visit_norm_decode
 
@@ -362,7 +363,7 @@ def _conv_input(
 
 def _conv_state(window: mx.array, lengths: mx.array | None, n: int) -> mx.array:
     if window.shape[1] == n:
-        # Decode kernels already selected and copied the retained state,
+        # Fused kernels already selected and copied the retained state,
         # including rows with no valid input token.
         return window
     if lengths is None:
@@ -398,6 +399,18 @@ class ShortConvolution(nn.Module):
                 K,
                 lengths=lengths,
             )
+        if (
+            hidden_states.shape[1] > 1
+            and conv_mask is None
+            and lengths is None
+            and os.environ.get("RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "1") != "0"
+            and _use_kernels()
+        ):
+            fused = static_short_convolution_prefill(
+                hidden_states, conv_state, self.conv1d.weight, K
+            )
+            if fused is not None:
+                return fused
         residual = hidden_states.astype(mx.float32)
         window = _conv_input(hidden_states, conv_state, conv_mask, K)
         # As the reference, the conv runs in the weight dtype.
