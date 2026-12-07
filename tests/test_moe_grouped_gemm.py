@@ -229,8 +229,11 @@ def test_wiring(monkeypatch, fused, fb):
 @pytest.mark.parametrize("row_map", [False, True])
 def test_exact(counts, row_map):
     p = proj(4, 128, 128)
-    if reason := g.decline_reason(p, mx.bfloat16, 4, sum(counts)):
+    # Skip only unsupported hardware/configuration; on admitted hardware the
+    # probe must pass so a broken kernel fails here instead of skipping.
+    if reason := g.decline_reason(p, mx.bfloat16, 4, sum(counts), probe=False):
         pytest.skip(reason)
+    assert g._ensure_probed()
     ids = mx.array([e for e, c in enumerate(counts) for _ in range(c)], mx.uint32)
     offs = mx.concatenate(
         [mx.zeros(1, mx.uint32), mx.cumsum(mx.array(counts, mx.uint32))]
@@ -270,8 +273,11 @@ def test_block(monkeypatch, fused):
     assert not fused or fuse_gate_up(blk) == 1
     monkeypatch.setenv(g.ENV_VAR, "1")
     p = blk.switch_mlp.gate_up_proj if fused else blk.switch_mlp.up_proj
-    if reason := g.decline_reason(p, mx.bfloat16, 8, 64):
+    # Skip only unsupported hardware/configuration; on admitted hardware the
+    # probe must pass so a broken kernel fails here instead of skipping.
+    if reason := g.decline_reason(p, mx.bfloat16, 8, 64, probe=False):
         pytest.skip(reason)
+    assert g._ensure_probed()
     monkeypatch.setenv("RAPID_MLX_QWEN4_MOE_PREFILL_FUSED", "1")
     for length in (1, 32):
         x = mx.random.normal((1, length, 64)).astype(mx.bfloat16)
