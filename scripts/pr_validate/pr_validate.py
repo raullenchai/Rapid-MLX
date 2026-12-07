@@ -7,17 +7,9 @@ import argparse
 import os
 import signal
 import sys
-from pathlib import Path
 
-if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from scripts.pr_validate.context import env_truthy
-from scripts.pr_validate.runner import (
-    STAGE_NAMES,
-    _terminate_child_processes,
-    run_pipeline,
-)
+from .context import env_truthy
+from .runner import STAGE_NAMES, _terminate_child_processes, run_pipeline
 
 
 def main(argv: list[str] | None = None) -> int:
