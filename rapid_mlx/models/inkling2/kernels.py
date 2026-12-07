@@ -1298,6 +1298,16 @@ def relative_attention(
     (B, L, Hq, D)."""
     B, Hq, L, D = q.shape
     Hkv, S = k.shape[1], k.shape[2]
+    if L > 1 and D == 128 and q.dtype == mx.bfloat16:
+        from rapid_mlx.models.inkling2.relative_attention_nax import (
+            try_relative_attention,
+        )
+
+        out = try_relative_attention(
+            q, k, v, rel, sinks, scale=scale, window=window, key_start=key_start
+        )
+        if out is not None:
+            return out
     return _relative_attention_kernel(
         inputs=[
             q,
