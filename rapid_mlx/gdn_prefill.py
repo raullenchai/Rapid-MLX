@@ -35,8 +35,12 @@ kernel unchanged. Set ``RAPID_MLX_GDN_PREFILL=0`` to disable.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
+import sys
+from collections.abc import Callable
+from typing import Any
 
 import mlx.core as mx
 
@@ -304,44 +308,74 @@ _installed = False
 # callers (tests) that need the stock implementation after the module
 # attribute has been rebound to the wrapper.
 _original_kernel = None
+_mllm_installed = False
+_mllm_original_kernel = None
+_MLLM_GDN_MODULE = "mlx_vlm.models.qwen3_5.gated_delta"
 
 
-def install() -> bool:
+def install(*, include_mllm: bool = False) -> bool:
     """Idempotently wrap mlx-lm's GDN GPU dispatch with the fast path.
 
     Returns True when the wrapper is (already) in place, False when
     disabled or unavailable. Safe to call from any lane: models that never
     route through ``gated_delta_kernel`` are unaffected.
     """
-    global _installed, _original_kernel
-    if _installed:
-        return True
+    global _installed, _original_kernel, _mllm_installed, _mllm_original_kernel
     if os.environ.get("RAPID_MLX_GDN_PREFILL", "1") == "0":
         logger.info("[gdn_prefill] disabled via RAPID_MLX_GDN_PREFILL=0")
         return False
+    if _installed and (
+        _mllm_installed or (not include_mllm and _MLLM_GDN_MODULE not in sys.modules)
+    ):
+        return True
     if not mx.metal.is_available():
         return False
-    try:
-        from mlx_lm.models import gated_delta as _gd
-    except ImportError:
-        return False
+    probed = _installed or _mllm_installed
+    if not _installed:
+        try:
+            from mlx_lm.models import gated_delta as _gd
 
-    # getattr, not attribute access: an older mlx-lm without this symbol
-    # must degrade to "no fast path", never break scheduler import.
-    stock_kernel = getattr(_gd, "gated_delta_kernel", None)
-    if stock_kernel is None:
-        logger.info(
-            "[gdn_prefill] mlx-lm has no gated_delta_kernel — fast path unavailable"
-        )
-        return False
-    if getattr(stock_kernel, "_rapid_gdn_wrapper", False):
-        # Already wrapped (e.g. this module was reloaded while the wrapper
-        # stayed bound). Never wrap the wrapper — that would make the
-        # "stock" fallback recurse into the fast path.
-        _original_kernel = stock_kernel._stock
-        _installed = True
-        return True
+            stock_kernel = getattr(_gd, "gated_delta_kernel", None)
+        except ImportError:
+            stock_kernel = None
+        if stock_kernel is None:
+            logger.info("[gdn_prefill] text gated_delta_kernel unavailable")
+        elif getattr(stock_kernel, "_rapid_gdn_wrapper", False):
+            _original_kernel = stock_kernel._stock
+            _installed = True
+        else:
+            if not probed and not _probe_kernel():
+                return False
+            probed = True
+            _original_kernel = stock_kernel
+            _gd.gated_delta_kernel = _make_wrapper(stock_kernel)
+            _installed = True
+            logger.debug("[gdn_prefill] blocked-seq GDN prefill kernel installed")
+    if not _mllm_installed:
+        _vlm_gd: Any = sys.modules.get(_MLLM_GDN_MODULE)
+        if _vlm_gd is None and include_mllm:
+            try:
+                _vlm_gd = importlib.import_module(_MLLM_GDN_MODULE)
+            except ImportError:
+                logger.debug("[gdn_prefill] multimodal GDN module unavailable")
+        if _vlm_gd is not None:
+            stock_kernel = getattr(_vlm_gd, "gated_delta_kernel", None)
+            if stock_kernel is None:
+                logger.debug("[gdn_prefill] multimodal gated_delta_kernel unavailable")
+            elif getattr(stock_kernel, "_rapid_gdn_wrapper", False):
+                _mllm_original_kernel = stock_kernel._stock
+                _mllm_installed = True
+            else:
+                if not probed and not _probe_kernel():
+                    return False
+                _vlm_gd.gated_delta_kernel = _make_wrapper(stock_kernel)
+                _mllm_original_kernel = stock_kernel
+                _mllm_installed = True
+                logger.debug("[gdn_prefill] multimodal GDN prefill kernel installed")
+    return bool(_installed or _mllm_installed)
 
+
+def _probe_kernel() -> bool:
     # Eagerly compile-and-run both kernel variants BEFORE rebinding
     # anything: mlx is lazy, so a Metal rejection would otherwise surface at
     # mx.eval() inside a production request, outside any wrapper try/except.
@@ -365,6 +399,10 @@ def install() -> bool:
         )
         return False
 
+    return True
+
+
+def _make_wrapper(stock_kernel) -> Callable:
     # Kernel JIT happens lazily on the first eligible call. If Metal ever
     # rejects the source (exotic GPU, future toolchain change), the failure
     # must degrade to the stock kernel — permanently, so a broken fast path
@@ -390,13 +428,4 @@ def install() -> bool:
     gated_delta_kernel_fast._rapid_gdn_wrapper = True
     gated_delta_kernel_fast._stock = stock_kernel
 
-    _original_kernel = stock_kernel
-    _gd.gated_delta_kernel = gated_delta_kernel_fast
-    _installed = True
-    logger.debug(
-        "[gdn_prefill] blocked-seq GDN prefill kernel installed "
-        "(prompt>=%d tokens, Dk=%d)",
-        _MIN_TOKENS,
-        _REQUIRED_DK,
-    )
-    return True
+    return gated_delta_kernel_fast

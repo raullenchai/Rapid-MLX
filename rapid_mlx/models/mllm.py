@@ -1882,6 +1882,11 @@ class MLXMultimodalLM:
                 if isinstance(self.config, dict)
                 else getattr(self.config, "model_type", None)
             )
+            if config_model_type in {"qwen3_5", "qwen3_5_moe"}:
+                from ..gdn_prefill import install as install_gdn_prefill_kernel
+
+                install_gdn_prefill_kernel(include_mllm=True)
+
             if config_model_type in {"glm5_next", "qwen3_5_moe"}:
                 # Qwen's qualified extended contract preserves routed-output
                 # combination; GLM keeps the default contract gate because its
