@@ -347,7 +347,9 @@ def test_eager_submission_preserves_values_and_cache_with_opt_out(monkeypatch, r
     assert not submitted
 
 
-def test_eager_submission_interval_on_deep_stack(monkeypatch):
+@pytest.mark.parametrize("interval,submissions", [(3, 4), (10, 2)])
+def test_eager_submission_interval_on_deep_stack(monkeypatch, interval, submissions):
+    monkeypatch.setattr(q4, "_eager_dispatch_interval_cache", interval)
     model = text_model(layers=8)
     tokens = mx.zeros((1, 1), mx.int32)
 
@@ -364,9 +366,8 @@ def test_eager_submission_interval_on_deep_stack(monkeypatch):
     monkeypatch.setattr(mx, "async_eval", lambda x: (submitted.append(x), submit(x)))
     monkeypatch.setenv("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH", "1")
     actual = run()
-    # Layers 0 and 1, then every third layer: 3 and 6.
-    assert q4._EAGER_DISPATCH_INTERVAL == 3
-    assert len(submitted) == 4
+    # Layers 0 and 1, then multiples of the interval (3 and 6 for interval 3).
+    assert len(submitted) == submissions
     assert_equal(expected, actual)
 
 

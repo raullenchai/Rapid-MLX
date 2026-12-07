@@ -11,7 +11,11 @@ QSA_MLX_VERSIONS = frozenset({"0.32.2"})
 
 
 def requirement_reason(name: str, ctx: LatticeContext) -> str | None:
-    if name in {"prefix_boundary_min_tokens", "admission_window_ms"}:
+    if name in {
+        "prefix_boundary_min_tokens",
+        "admission_window_ms",
+        "qwen4_eager_dispatch_interval",
+    }:
         # Scheduling policies need no numerical kernel or installed MTP head.
         return None
     if name == "qwen35_eager_layer_dispatch":

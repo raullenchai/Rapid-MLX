@@ -119,11 +119,21 @@ def _gdn_output_gate(normalized, gate, activation):
 # Decode and verify steps feed the PLE short convolution only a handful of new
 # rows; above this the stock grouped convolution is kept.
 _PLE_SHIFTED_CONV_MAX_ROWS = 16
-# Layers between mid-graph submissions on the short-input decode path. Each
-# submission lets the GPU start while Python builds the following layers; on
-# Apple M3 Ultra and M5 Max every third layer decodes faster than every tenth
-# or every layer, with identical output.
-_EAGER_DISPATCH_INTERVAL = 3
+_eager_dispatch_interval_cache: int | None = None
+
+
+def _eager_dispatch_interval() -> int:
+    """Layers between mid-graph submissions on the short-input decode path.
+
+    Resolved once per process from the device's Lattice profile.
+    """
+    global _eager_dispatch_interval_cache
+    if _eager_dispatch_interval_cache is None:
+        from ..lattice.scheduling import qwen4_eager_dispatch_interval
+
+        _eager_dispatch_interval_cache = qwen4_eager_dispatch_interval()
+    return _eager_dispatch_interval_cache
+
 
 _PLE_QUANT_GATHER_CHUNK = 8
 _PLE_DENSE_GATHER_CHUNK = 28
@@ -2936,6 +2946,7 @@ class Qwen4ExpTextModel(nn.Module):
             and hidden_states.shape[0] == 1
             and 1 <= hidden_states.shape[1] <= 8
         )
+        interval = _eager_dispatch_interval() if eager_dispatch else 1
         # A replaced or wrapped mixer without the fused path keeps stock writes.
         fused_enabled = getattr(self.hyper_connection_mixer, "_fused_hc_enabled", None)
         defer_write = (
@@ -2988,7 +2999,7 @@ class Qwen4ExpTextModel(nn.Module):
                 hidden_states, pending_output, pending_injection = hidden_states
                 write = (pending_output, pending_injection)
             if index + 1 in ple_prefetches or (
-                eager_dispatch and (index < 2 or index % _EAGER_DISPATCH_INTERVAL == 0)
+                eager_dispatch and (index < 2 or index % interval == 0)
             ):
                 mx.async_eval(
                     (hidden_states, *write) if write is not None else hidden_states

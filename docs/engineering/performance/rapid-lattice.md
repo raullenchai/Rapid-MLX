@@ -133,6 +133,7 @@ Existing timing diagnostics retain `prompt_lookup_proposals`,
 
 | Knob | Default | Candidates | Environment override | Builtin policy |
 | --- | --- | --- | --- | --- |
+| `qwen4_eager_dispatch_interval` | `10` | `2`, `3`, `5`, `10` | `RAPID_MLX_QWEN4_EAGER_DISPATCH_INTERVAL` | `3` on generation 15 Ultra and generation 17 Max (1.5-6.5% faster decode); generation 16 Pro keeps `10` (4.5% slower at long context) |
 | `prefix_boundary_min_tokens` | `0` | `0`, `128`, `256`, `512` | `RAPID_MLX_PREFIX_BOUNDARY_MIN_TOKENS` | `256` for singleton MTP on M5 Max 36 GB, Qwen3.8-27B (hidden 5120) affine4/group64, MLX 0.32.4, macOS 27.0.1 ([evidence](2026-11-17-m5-short-request-ttft.md)) |
 | `admission_window_ms` | `8.0` | `0`, `8` | `RAPID_ADMISSION_WINDOW_MS` | `0` for the same measured batch-1 MTP cell ([evidence](2026-11-17-m5-short-request-ttft.md)) |
 

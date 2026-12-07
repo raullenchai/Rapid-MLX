@@ -27,6 +27,48 @@
       }
     },
     {
+      "id": "qwen4-eager-dispatch-interval-15-ultra",
+      "hardware": [
+        {
+          "gpu_generation": 15,
+          "tier": "Ultra"
+        }
+      ],
+      "model": {
+        "family": "qwen4_eager_dispatch_runtime"
+      },
+      "knobs": {
+        "qwen4_eager_dispatch_interval": 3
+      },
+      "provenance": {
+        "date": "2026-12-07",
+        "evidence": "Qwen4-35B-A3B 4-bit served streaming, natural-text prompts, 256 completion tokens, 48 samples per cell, median decode ms/token, every-10 vs every-3: M3 Ultra 7.017 vs 6.915 at 574 prompt tokens, 7.489 vs 7.352 at 4350; M5 Max 7.865 vs 7.351 and 8.261 vs 7.836; M4 Pro 48 GB 10.986 vs 11.017 and 11.601 vs 12.120.",
+        "decision": "Submit every third layer only on measured device classes; other devices keep 10 (M4 Pro regressed 4.5% at long context).",
+        "hardware_scope": "M3 Ultra-class generation/tier."
+      }
+    },
+    {
+      "id": "qwen4-eager-dispatch-interval-17-max",
+      "hardware": [
+        {
+          "gpu_generation": 17,
+          "tier": "Max"
+        }
+      ],
+      "model": {
+        "family": "qwen4_eager_dispatch_runtime"
+      },
+      "knobs": {
+        "qwen4_eager_dispatch_interval": 3
+      },
+      "provenance": {
+        "date": "2026-12-07",
+        "evidence": "Qwen4-35B-A3B 4-bit served streaming, natural-text prompts, 256 completion tokens, 48 samples per cell, median decode ms/token, every-10 vs every-3: M5 Max 7.865 vs 7.351 at 574 prompt tokens, 8.261 vs 7.836 at 4350; M3 Ultra 7.017 vs 6.915 and 7.489 vs 7.352; M4 Pro 48 GB 10.986 vs 11.017 and 11.601 vs 12.120.",
+        "decision": "Submit every third layer only on measured device classes; other devices keep 10 (M4 Pro regressed 4.5% at long context).",
+        "hardware_scope": "M5 Max-class generation/tier."
+      }
+    },
+    {
       "id": "mtp-lookup-17-max-36g-qwen38-27b",
       "hardware": [
         {

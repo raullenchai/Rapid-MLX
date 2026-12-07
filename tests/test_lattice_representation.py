@@ -59,6 +59,7 @@ def test_builtin_resolution_snapshot(monkeypatch):
     count = 0
     migrated_knobs = {
         "step_workgroup_duty_switch",
+        "qwen4_eager_dispatch_interval",
         "mtp_lookup_max_copy",
         "prefix_boundary_min_tokens",
         "admission_window_ms",
@@ -191,6 +192,7 @@ def test_existing_validator_domains():
     # New memory and lookup domains have dedicated validation coverage. This oracle
     # continues to characterize only the pre-extension registry.
     extended_knobs = {
+        "qwen4_eager_dispatch_interval",
         "mtp_lookup_max_copy",
         "prefix_boundary_min_tokens",
         "admission_window_ms",
