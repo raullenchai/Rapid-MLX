@@ -2310,10 +2310,36 @@ def _load_strict_false(
     )
     # Inject MTP support if model has MTP config + weights
     _try_inject_mtp(model, model_path, config)
+    _try_inject_inkling2_harmonic(model, model_path, config)
     _apply_chat_template_sidecar(model_path, tokenizer)
     augment_eos_token_ids_from_generation_config(tokenizer, str(model_path))
     repair_byte_level_decoder(tokenizer)
     return model, tokenizer
+
+
+def _try_inject_inkling2_harmonic(model, model_path, config):
+    """Auto-load bundled Orbit-2 harmonic sidecar for Inkling-2 looped repos."""
+    if config.get("model_type") != "inkling2_loop":
+        return
+    if os.environ.get("RAPID_MLX_DISABLE_INKLING2_HARMONIC", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return
+    from ..models.inkling2.harmonic_loop import (
+        has_bundled_inkling2_harmonic,
+        load_inkling2_harmonic_adapter,
+    )
+
+    if has_bundled_inkling2_harmonic(model_path):
+        loop = load_inkling2_harmonic_adapter(model, model_path)
+        logger.info(
+            "[inkling2] Auto-loaded bundled Orbit-2 harmonic sidecar (adaptive=%s, tau3=%s) from %s",
+            loop.adaptive,
+            loop.tau3,
+            model_path,
+        )
 
 
 def _try_inject_mtp(model, model_path, config):

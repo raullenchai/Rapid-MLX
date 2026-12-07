@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Unit and numerical-parity tests for Inkling-2 Orbit-2 harmonic sidecar & Period-3 halting."""
+
+import copy
+import json
+
+import numpy as np
+import pytest
+
+mx = pytest.importorskip("mlx.core", exc_type=ImportError)
+pytest.importorskip("mlx_lm")
+pytestmark = pytest.mark.requires_mlx
+
+from rapid_mlx.models.inkling2.config import ModelArgs
+from rapid_mlx.models.inkling2.harmonic_loop import (
+    BUNDLED_ADAPTER_MANIFEST,
+    BUNDLED_ADAPTER_WEIGHTS,
+    FORMAT,
+    Orbit2HarmonicLoop,
+    compute_orbit1_boundary_residual,
+    load_inkling2_harmonic_adapter,
+)
+from rapid_mlx.models.inkling2.model import Model
+from tests.test_inkling2_model import CONFIG
+
+
+def _tiny_model(sliding_window: int = 8) -> Model:
+    mx.random.seed(0)
+    cfg = copy.deepcopy(CONFIG)
+    cfg["text_config"]["sliding_window_size"] = sliding_window
+    m = Model(ModelArgs.from_dict(cfg))
+    m.eval()
+    return m
+
+
+def _make_adapter(*, zero_init: bool = False, adaptive: bool = False, tau3: float = 1.45):
+    h, r = 64, 8
+    meta = {
+        "format": FORMAT,
+        "hidden_size": h,
+        "gate_rank": r,
+        "alpha_scale": 2.0,
+        "mode": "adaptive_fast" if adaptive else "fixed_t6",
+        "adaptive_early_exit": {"enabled": adaptive, "tau3_fast": tau3},
+    }
+    rng = np.random.default_rng(77)
+    w = {
+        "g_h": np.zeros((1,), np.float32) if zero_init else np.array([0.25], np.float32),
+        "g_b": np.zeros((1,), np.float32) if zero_init else np.array([0.35], np.float32),
+        "gate_h_down.weight": rng.uniform(-0.1, 0.1, (r, 2 * h)).astype(np.float32),
+        "gate_h_up.weight": rng.uniform(-0.1, 0.1, (h, r)).astype(np.float32),
+        "gate_h_up.bias": rng.uniform(-0.05, 0.05, (h,)).astype(np.float32),
+        "gate_b_down.weight": rng.uniform(-0.1, 0.1, (r, 2 * h)).astype(np.float32),
+        "gate_b_up.weight": rng.uniform(-0.1, 0.1, (h, r)).astype(np.float32),
+        "gate_b_up.bias": rng.uniform(-0.05, 0.05, (h,)).astype(np.float32),
+        "lora_h_down.weight": rng.uniform(-0.1, 0.1, (r, 3 * h)).astype(np.float32),
+        "lora_h_up.weight": (
+            np.zeros((h, r), np.float32)
+            if zero_init
+            else rng.uniform(-0.05, 0.05, (h, r)).astype(np.float32)
+        ),
+        "lora_b_down.weight": rng.uniform(-0.1, 0.1, (r, 3 * h)).astype(np.float32),
+        "lora_b_up.weight": (
+            np.zeros((h, r), np.float32)
+            if zero_init
+            else rng.uniform(-0.05, 0.05, (h, r)).astype(np.float32)
+        ),
+    }
+    return meta, w
+
+
+def _write_adapter(path, meta, w):
+    (path / BUNDLED_ADAPTER_MANIFEST).write_text(json.dumps(meta))
+    mx.save_safetensors(
+        str(path / BUNDLED_ADAPTER_WEIGHTS),
+        {k: mx.array(v) for k, v in w.items()},
+    )
+
+
+def test_orbit2_sidecar_mix_matches_numpy():
+    m = _tiny_model()
+    meta, w = _make_adapter()
+    loop = Orbit2HarmonicLoop(
+        m.args.text, meta, {k: mx.array(v) for k, v in w.items()}
+    )
+    rng = np.random.default_rng(11)
+    h1, h2 = rng.standard_normal((2, 1, 3, 64)).astype(np.float32)
+    bs1, bs2 = rng.standard_normal((2, 3, 1, 3, 64)).astype(np.float32)
+
+    def rn(x):
+        return x / np.sqrt(np.mean(x**2, axis=-1, keepdims=True) + 1e-6)
+
+    def silu(x):
+        return x / (1.0 + np.exp(-x))
+
+    def sig(x):
+        return 1.0 / (1.0 + np.exp(-x))
+
+    b1, b2 = bs1[-1], bs2[-1]
+    dh, db = h2 - h1, b2 - b1
+    u1, ub1, udh, udb = rn(h1), rn(b1), rn(dh), rn(db)
+    f3 = np.concatenate([u1, udh, udb], axis=-1)
+    fgh = np.concatenate([u1, udh], axis=-1)
+    fgb = np.concatenate([ub1, udb], axis=-1)
+    ah = 2.0 * sig(silu(fgh @ w["gate_h_down.weight"].T) @ w["gate_h_up.weight"].T + w["gate_h_up.bias"])
+    ab = 2.0 * sig(silu(fgb @ w["gate_b_down.weight"].T) @ w["gate_b_up.weight"].T + w["gate_b_up.bias"])
+    lh = silu(f3 @ w["lora_h_down.weight"].T) @ w["lora_h_up.weight"].T
+    lb = silu(f3 @ w["lora_b_down.weight"].T) @ w["lora_b_up.weight"].T
+    exp_h = h1 + np.tanh(w["g_h"]) * (ah * dh) + lh
+    exp_b12 = b1 + np.tanh(w["g_b"]) * (ab * db) + lb
+
+    got_h, got_bs = loop.mix_orbit2(mx.array(h1), mx.array(bs1), mx.array(h2), mx.array(bs2))
+    np.testing.assert_allclose(got_h, exp_h, atol=1e-5, rtol=0)
+    np.testing.assert_allclose(got_bs[-1], exp_b12, atol=1e-5, rtol=0)
+    np.testing.assert_array_equal(got_bs[:-1], bs1[:-1])
+
+
+def test_step0_zero_init_is_exact_stock_t3_identity(tmp_path):
+    meta, w = _make_adapter(zero_init=True, adaptive=False)
+    _write_adapter(tmp_path, meta, w)
+    stock = _tiny_model()
+    harm = _tiny_model()
+    load_inkling2_harmonic_adapter(harm, tmp_path)
+
+    tokens = mx.array([[1, 2, 3, 4]])
+    out_s = stock(tokens)
+    out_h = harm(tokens)
+    mx.eval(out_s, out_h)
+    np.testing.assert_array_equal(out_s, out_h)
+
+
+def test_adaptive_boundary_parities_and_wrapped_twin_cache(tmp_path):
+    meta, w = _make_adapter(zero_init=False, adaptive=False)
+    d_fix = tmp_path / "fixed"
+    d_inf = tmp_path / "inf"
+    d_neg = tmp_path / "neg"
+    for d in (d_fix, d_inf, d_neg):
+        d.mkdir()
+    _write_adapter(d_fix, meta, w)
+    _write_adapter(
+        d_inf,
+        {**meta, "mode": "adaptive_fast", "adaptive_early_exit": {"enabled": True, "tau3_fast": 1e9}},
+        w,
+    )
+    _write_adapter(
+        d_neg,
+        {**meta, "mode": "adaptive_fast", "adaptive_early_exit": {"enabled": True, "tau3_fast": -1.0}},
+        w,
+    )
+
+    # sliding_window=4 + 7 total tokens tests wrapped RotatingKVCache twin copy!
+    m_stock = _tiny_model(sliding_window=4)
+    m_fix = _tiny_model(sliding_window=4)
+    m_inf = _tiny_model(sliding_window=4)
+    m_neg = _tiny_model(sliding_window=4)
+    load_inkling2_harmonic_adapter(m_fix, d_fix)
+    load_inkling2_harmonic_adapter(m_inf, d_inf)
+    load_inkling2_harmonic_adapter(m_neg, d_neg)
+
+    cs, cf, ci, cn = (
+        m_stock.make_cache(),
+        m_fix.make_cache(),
+        m_inf.make_cache(),
+        m_neg.make_cache(),
+    )
+    # Stock T=3 has 3 + 3*3 + 2 = 14 visits; Orbit-2 T=6 has 3 + 3*6 + 2 = 23 visits.
+    assert len(cs) == 14 and len(cf) == 23 and len(ci) == 23 and len(cn) == 23
+
+    prompt = mx.array([[1, 2, 3, 4, 5]])
+    ps = m_stock(prompt, cache=cs)
+    pf = m_fix(prompt, cache=cf)
+    pi = m_inf(prompt, cache=ci)
+    pn = m_neg(prompt, cache=cn)
+    mx.eval(ps, pf, pi, pn)
+    np.testing.assert_array_equal(pi, ps)
+    np.testing.assert_array_equal(pn, pf)
+
+    for tok in (6, 7):
+        t = mx.array([[tok]])
+        ls = m_stock(t, cache=cs)
+        lf = m_fix(t, cache=cf)
+        li = m_inf(t, cache=ci)
+        ln = m_neg(t, cache=cn)
+        mx.eval(ls, lf, li, ln)
+        np.testing.assert_array_equal(li, ls)
+        np.testing.assert_array_equal(ln, lf)
+
+    # Verify Orbit-2 twin caches kept exact offset alignment after wrapped twin copy!
+    for j in range(9):
+        assert ci[3 + j][0].offset == ci[12 + j][0].offset == 7
+    assert m_inf.model.language_model.harmonic_loop.telemetry["mean_passes"] == 3.0
+    assert m_neg.model.language_model.harmonic_loop.telemetry["mean_passes"] == 6.0
+
+
+def test_mixed_t3_and_t6_decode_transitions_stay_cache_aligned(tmp_path):
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=1.45)
+    _write_adapter(tmp_path, meta, w)
+    m = _tiny_model(sliding_window=4)
+    loop = load_inkling2_harmonic_adapter(m, tmp_path)
+    cache = m.make_cache()
+
+    prompt = mx.array([[1, 2, 3]])
+    mx.eval(m(prompt, cache=cache))
+    # Force alternating T=3 (twin copy) and T=6 (full Orbit-2) steps across sliding-window wrap!
+    for step, tau in enumerate([1e9, -1.0, 1e9, -1.0, 1e9, -1.0]):
+        loop.tau3 = tau
+        out = m(mx.array([[4 + step]]), cache=cache)
+        mx.eval(out)
+        assert not mx.any(mx.isnan(out)).item()
+        expected_off = 3 + step + 1
+        for j in range(9):
+            assert cache[3 + j][0].offset == cache[12 + j][0].offset == expected_off
+    telem = loop.telemetry
+    assert telem["pass_counts"] == {3: 3, 6: 3}
+    assert telem["mean_passes"] == 4.5
+
+
+def test_rejects_bad_geometry_and_nonzero_extra_tensors(tmp_path):
+    meta, w = _make_adapter()
+    d1 = tmp_path / "bad_h"
+    d1.mkdir()
+    _write_adapter(d1, {**meta, "hidden_size": 32}, w)
+    with pytest.raises(ValueError, match="geometry"):
+        load_inkling2_harmonic_adapter(_tiny_model(), d1)
+
+    d2 = tmp_path / "extra"
+    d2.mkdir()
+    _write_adapter(d2, meta, {**w, "layer.6.lora_b": np.ones((4, 4), np.float32)})
+    with pytest.raises(ValueError, match="unsupported tensor layer.6.lora_b"):
+        load_inkling2_harmonic_adapter(_tiny_model(), d2)

@@ -52,6 +52,7 @@ class TextModel(PipelineMixin, nn.Module):
         ]
         self.final_input = BlockAttentionResidual(args.hidden_size)
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
+        self.harmonic_loop: Any | None = None
         if args.loop_config is not None:
             self.message_input = MessageInput(args.hidden_size, len(args.loop_core))
 
@@ -63,7 +64,12 @@ class TextModel(PipelineMixin, nn.Module):
         if self.args.loop_config is None:
             return cast(list[DecoderLayer], self.pipeline_layers)
         core = self.args.loop_core
-        passes = cast(int, self.args.loop_config["num_passes"])
+        harmonic = getattr(self, "harmonic_loop", None)
+        passes = (
+            int(harmonic.total_passes)
+            if harmonic is not None
+            else cast(int, self.args.loop_config["num_passes"])
+        )
         layers = cast(list[DecoderLayer], self.layers)
         return (
             layers[: core.start]
@@ -111,22 +117,149 @@ class TextModel(PipelineMixin, nn.Module):
                     mx.async_eval(hidden_states)
             return hidden_states, block_states
 
-        prelude = run(self.layers[: core.start], hidden_states, None)
-        hidden_states, block_states = prelude
-        for loop_pass in range(self.args.loop_config["num_passes"]):
+        harmonic = getattr(self, "harmonic_loop", None)
+        if harmonic is None:
+            prelude = run(self.layers[: core.start], hidden_states, None)
+            hidden_states, block_states = prelude
+            for loop_pass in range(self.args.loop_config["num_passes"]):
+                bank = None
+                if loop_pass > 0:
+                    assert block_states is not None
+                    assert prelude[1] is not None
+                    bank = (
+                        block_states[prelude[1].shape[0] + 1 :],
+                        unweighted_rms_norm(hidden_states.astype(mx.float32)),
+                    )
+                    hidden_states, block_states = prelude
+                hidden_states, block_states = run(
+                    self.layers[core.start : core.stop], hidden_states, block_states, bank
+                )
+            return run(self.layers[core.stop :], hidden_states, block_states)
+
+        from rapid_mlx.models.inkling2.harmonic_loop import (
+            compute_orbit1_boundary_residual,
+            copy_harmonic_twin_cache,
+        )
+
+        core_len = len(core)
+        prelude_len = core.start
+        orbit1_len = core_len * harmonic.base_passes
+        orbit1_start = prelude_len
+        orbit2_start = prelude_len + orbit1_len
+        coda_start = orbit2_start + orbit1_len
+
+        def run_indexed(
+            layers: list[DecoderLayer | None],
+            layer_caches: list[Any],
+            h_in: mx.array,
+            bs_in: mx.array | None,
+            bank: tuple[mx.array, mx.array] | None = None,
+        ) -> tuple[mx.array, mx.array | None]:
+            nonlocal visit
+            h_cur, bs_cur = h_in, bs_in
+            for i, (layer, lc) in enumerate(zip(layers, layer_caches)):
+                assert layer is not None
+                messages = None if bank is None else self.message_input(bank, i)
+                h_cur, bs_cur = layer(
+                    h_cur,
+                    bs_cur,
+                    cache=lc,
+                    conv_mask=conv_mask,
+                    messages=messages,
+                )
+                visit += 1
+                if dispatch_early and visit % 4 == 0:
+                    mx.async_eval(h_cur)
+            return h_cur, bs_cur
+
+        core_layers = self.layers[core.start : core.stop]
+        prelude = run_indexed(
+            self.layers[: core.start], cache[:prelude_len], hidden_states, None
+        )
+        assert prelude[1] is not None
+        h_cur, bs_cur = prelude
+
+        # Orbit 1 (passes 0, 1, 2) — 100% bit-identical to Stock T=3.
+        h_p2: mx.array | None = None
+        for loop_pass in range(harmonic.base_passes):
             bank = None
             if loop_pass > 0:
-                assert block_states is not None
-                assert prelude[1] is not None
+                assert bs_cur is not None
                 bank = (
-                    block_states[prelude[1].shape[0] + 1 :],
-                    unweighted_rms_norm(hidden_states.astype(mx.float32)),
+                    bs_cur[prelude[1].shape[0] + 1 :],
+                    unweighted_rms_norm(h_cur.astype(mx.float32)),
                 )
-                hidden_states, block_states = prelude
-            hidden_states, block_states = run(
-                self.layers[core.start : core.stop], hidden_states, block_states, bank
+                h_cur, bs_cur = prelude
+            p_off = orbit1_start + loop_pass * core_len
+            h_cur, bs_cur = run_indexed(
+                core_layers,
+                cache[p_off : p_off + core_len],
+                h_cur,
+                bs_cur,
+                bank,
             )
-        return run(self.layers[core.stop :], hidden_states, block_states)
+            if loop_pass == harmonic.base_passes - 2:
+                h_p2 = h_cur
+
+        assert bs_cur is not None and h_p2 is not None
+        h_orb1, bs_orb1 = h_cur, bs_cur
+
+        batch_size = int(h_orb1.shape[0])
+        seq_len = int(h_orb1.shape[1])
+        active_rows = [True] * batch_size
+        passes_used = [harmonic.total_passes] * batch_size
+
+        if harmonic.adaptive and harmonic.tau3 is not None:
+            s3 = compute_orbit1_boundary_residual(
+                h_orb1[:, -1:, :], h_p2[:, -1:, :]
+            ).reshape(-1).tolist()
+            for r_i in range(batch_size):
+                if s3[r_i] <= harmonic.tau3:
+                    active_rows[r_i] = False
+                    passes_used[r_i] = harmonic.base_passes
+
+        if not any(active_rows):
+            # Zero-FLOP Harmonic Twin Cache Copy (Orbit 1 -> Orbit 2).
+            copy_harmonic_twin_cache(
+                cache[orbit1_start : orbit1_start + orbit1_len],
+                cache[orbit2_start : orbit2_start + orbit1_len],
+                seq_len,
+            )
+            h_final, bs_final = h_orb1, bs_orb1
+        else:
+            # Orbit 2 (passes 3, 4, 5)
+            h_orb2, bs_orb2 = h_orb1, bs_orb1
+            for extra_pass in range(harmonic.base_passes):
+                assert bs_orb2 is not None
+                bank = (
+                    bs_orb2[prelude[1].shape[0] + 1 :],
+                    unweighted_rms_norm(h_orb2.astype(mx.float32)),
+                )
+                h_orb2, bs_orb2 = prelude
+                p_off = orbit2_start + extra_pass * core_len
+                h_orb2, bs_orb2 = run_indexed(
+                    core_layers,
+                    cache[p_off : p_off + core_len],
+                    h_orb2,
+                    bs_orb2,
+                    bank,
+                )
+            assert bs_orb2 is not None
+            h_mixed, bs_mixed = harmonic.mix_orbit2(h_orb1, bs_orb1, h_orb2, bs_orb2)
+            if not all(active_rows):
+                mask_h = mx.array(active_rows, dtype=mx.bool_)[:, None, None]
+                mask_bs = mx.array(active_rows, dtype=mx.bool_)[None, :, None, None]
+                h_final = mx.where(mask_h, h_mixed, h_orb1)
+                bs_final = mx.where(mask_bs, bs_mixed, bs_orb1)
+            else:
+                h_final, bs_final = h_mixed, bs_mixed
+
+        if seq_len == 1:
+            harmonic.record_decode_passes(passes_used)
+
+        return run_indexed(
+            self.layers[core.stop :], cache[coda_start:], h_final, bs_final
+        )
 
     def __call__(
         self,
