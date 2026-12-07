@@ -22,7 +22,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, overload
 
 import mlx.core as mx
 
@@ -30,6 +30,7 @@ from ._env import env_truthy
 from .engine_startup_errors import startup_failure_boundary
 from .lattice.memory import memory_policy
 from .lattice.scheduling import scheduling_value
+from .middleware.activity import activity_tracker
 from .middleware.priority import request_priority
 from .model_registry import get_registry
 from .output_collector import RequestOutputCollector, RequestStreamState
@@ -98,7 +99,15 @@ def _init_mlx_step_thread() -> None:
     )
 
 
-def _env_float(name: str, default: float) -> float:
+@overload
+def _env_float(name: str, default: float) -> float: ...
+
+
+@overload
+def _env_float(name: str, default: None) -> float | None: ...
+
+
+def _env_float(name: str, default: float | None) -> float | None:
     """Parse a float env var, falling back to ``default`` on any garbage.
 
     Used by the admission-wave knobs, which are read inside the engine
@@ -611,8 +620,9 @@ class EngineCore:
         would deadlock against its own queue. Engages only when nothing
         is running (fresh wave — alignment achievable; mid-batch joins
         are ragged by definition and must not be delayed). The wait is
-        tick-based and extends only while new submissions keep arriving;
-        a lone request pays exactly one tick of extra TTFT. Ticks are
+        tick-based and extends only while new submissions keep arriving.
+        By default, it starts only with evidence of a burst. An explicit
+        window can also hold a lone request. Ticks are
         awaited on the loop, so pending route handlers and executor-side
         ``scheduler.add_request`` tasks make progress during the hold,
         and submissions counted before the hold ends are admitted with
@@ -625,18 +635,35 @@ class EngineCore:
         get_running = getattr(self.scheduler, "get_num_running", None)
         if get_running is None or get_running() != 0:
             return
-        window_ms = scheduling_value(
-            "admission_window_ms",
-            getattr(self, "model", None),
-            batch=max(1, getattr(self.scheduler, "get_num_waiting", lambda: 1)()),
-            mode=(
-                "mtp"
-                if getattr(getattr(self.scheduler, "config", None), "spec_decode", None)
-                == "mtp"
-                else "plain"
-            ),
-        )
-        tick_s = _env_float("RAPID_ADMISSION_WINDOW_MS", window_ms) / 1e3
+        window_ms = _env_float("RAPID_ADMISSION_WINDOW_MS", None)
+        if window_ms is None:
+            waiting = getattr(self.scheduler, "get_num_waiting", lambda: 1)()
+            # An admission can be queued on the step executor before it is
+            # visible to the scheduler. Its finish event already exists.
+            events = getattr(self, "_finished_events", {})
+            if (
+                waiting <= 1
+                and (
+                    len(events) <= 1
+                    or sum(not event.is_set() for event in events.values()) <= 1
+                )
+                and activity_tracker.snapshot()["in_flight"] <= 1
+            ):
+                return
+            window_ms = scheduling_value(
+                "admission_window_ms",
+                getattr(self, "model", None),
+                batch=max(1, waiting),
+                mode=(
+                    "mtp"
+                    if getattr(
+                        getattr(self.scheduler, "config", None), "spec_decode", None
+                    )
+                    == "mtp"
+                    else "plain"
+                ),
+            )
+        tick_s = window_ms / 1e3
         if tick_s <= 0:
             return
         cap_s = _env_float("RAPID_ADMISSION_WINDOW_CAP_MS", 120.0) / 1e3
