@@ -198,3 +198,35 @@ def test_metal_accuracy(window, key_starts, monkeypatch):
     assert mx.max(a).item() <= 2 * mx.max(base).item()
     # The second probability term keeps the L2 error close to stock.
     assert mx.sum(a**2).item() <= 1.10**2 * mx.sum(base**2).item()
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("layout", ["offset", "inner-stride"])
+def test_metal_kv_vector_load_matches_scalar(layout, monkeypatch):
+    import mlx.core as mx
+
+    from rapid_mlx.models.inkling2 import relative_attention_nax as nax
+
+    generation = nax._gpu_generation()
+    if generation is None or generation < 17:
+        pytest.skip("requires Apple GPU generation 17+")
+    monkeypatch.delenv(nax._ENV, raising=False)
+    mx.random.seed(54)
+    q = mx.random.normal((1, 3, 35, 128)).astype(mx.bfloat16)
+    k, v = [mx.random.normal((1, 1, 67, 128)).astype(mx.bfloat16) for _ in range(2)]
+    rel = mx.random.normal((1, 35, 3, 67)).astype(mx.bfloat16)
+    sinks = mx.zeros((1, 35, 3), dtype=mx.float32)
+    kwargs = dict(scale=128**-0.5, window=0, key_start=mx.array([2], dtype=mx.int32))
+
+    def scalar_view(x):
+        if layout == "offset":
+            return mx.pad(x, [(0, 0)] * 3 + [(1, 7)])[..., 1:129]
+        interleaved = mx.stack((x, mx.zeros_like(x)), axis=-1)
+        return interleaved.reshape(*x.shape[:-1], 256)[..., ::2]
+
+    vector = nax.try_relative_attention(q, k, v, rel, sinks, **kwargs)
+    scalar = nax.try_relative_attention(
+        q, scalar_view(k), scalar_view(v), rel, sinks, **kwargs
+    )
+    assert vector is not None and scalar is not None
+    assert mx.array_equal(vector.view(mx.uint16), scalar.view(mx.uint16)).item()

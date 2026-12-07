@@ -85,8 +85,8 @@ const device bfloat* qh = q + batch * q_strides[0] + head * q_strides[1];
 const device bfloat* kh = k + batch * k_strides[0] + kv_head * k_strides[1];
 const device bfloat* vh = v + batch * v_strides[0] + kv_head * v_strides[1];
 const float qscale = scale * LOG2E;
-threadgroup bfloat kt[BK * LD];
-threadgroup bfloat vt[BK * LD];
+alignas(16) threadgroup bfloat kt[BK * LD];
+alignas(16) threadgroup bfloat vt[BK * LD];
 
 BFloatFragment qfrag[D / 16];
 UNROLL for (int d = 0; d < D / 16; ++d) {
@@ -112,6 +112,18 @@ for (int k0 = first_key / BK * BK; k0 <= last_diag; k0 += BK) {
     for (int i = tid; i < BK * D / 8; i += TG) {
         const int r = i / (D / 8), d = (i % (D / 8)) * 8;
         const int key = k0 + r;
+        if (key < S && k_strides[3] == 1 && v_strides[3] == 1) {
+            const device bfloat* ks = kh + key * k_strides[2] + d;
+            const device bfloat* vs = vh + key * v_strides[2] + d;
+            if ((reinterpret_cast<ulong>(ks) & 15) == 0 &&
+                (reinterpret_cast<ulong>(vs) & 15) == 0) {
+                *reinterpret_cast<threadgroup BFloatFragment*>(kt + r * LD + d) =
+                    *reinterpret_cast<const device BFloatFragment*>(ks);
+                *reinterpret_cast<threadgroup BFloatFragment*>(vt + r * LD + d) =
+                    *reinterpret_cast<const device BFloatFragment*>(vs);
+                continue;
+            }
+        }
         UNROLL for (int e = 0; e < 8; ++e) {
             kt[r * LD + d + e] = key < S
                 ? kh[key * k_strides[2] + (d + e) * k_strides[3]] : bfloat(0);
