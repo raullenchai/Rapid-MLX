@@ -3,6 +3,7 @@
 import copy
 from concurrent.futures import Future
 from threading import Event, Thread
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -79,6 +80,7 @@ def test_singleton_gather_matches_general_path(tmp_path, quantized):
             general = table.prefetch(ids.reshape(3))
             with patch.object(np, "unique", side_effect=AssertionError("sorted")):
                 direct = table.prefetch(ids)
+            assert direct[2] is None  # Rows are already in output order.
             for actual, expected in zip(direct[1], general[1]):
                 if expected is None:
                     assert actual is None
@@ -134,6 +136,26 @@ def test_singleton_row_advice(tmp_path, monkeypatch, fail):
         monkeypatch.setattr(offload, "_WILLNEED", None)
         equal(table(mx.array([[[0]]])), mx.array(rows[:1]).reshape(1, 1, 1, dims))
         proxy.madvise.assert_not_called()
+    finally:
+        table.close()
+
+
+def test_singleton_read_ahead_tracks_recent_rows_and_page_ins(tmp_path, monkeypatch):
+    table = disk_table(tmp_path, ShardedEmbedding(384, 64, 3))
+    usage = SimpleNamespace(ru_majflt=0)
+    monkeypatch.setattr(offload, "_WILLNEED", 1)
+    monkeypatch.setattr(offload, "getrusage", lambda _: usage, raising=False)
+    monkeypatch.setattr(offload, "_RECENT_SINGLETON_ROWS", 2, raising=False)
+    a, b, c = (mx.array([[[i, i + 128, i + 256]]]) for i in range(3))
+    try:
+        with patch.object(type(table), "_advise_rows") as advise:
+            for ids, expected in [(a, 1), (a, 1), (b, 2), (a, 2)]:
+                table.prefetch(ids)
+                assert advise.call_count == expected
+            usage.ru_majflt += 1
+            for ids, expected in [(a, 3), (a, 3), (b, 4), (c, 5), (a, 6)]:
+                table.prefetch(ids)
+                assert advise.call_count == expected
     finally:
         table.close()
 
