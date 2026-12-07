@@ -16312,10 +16312,8 @@ def agents_command(args):
         context_length = None
         cfg = profile.get_config_for_version(args.agent_version)
         needs_ctx = bool(cfg.template and "{context_length}" in cfg.template)
-        # Claude Code does not expose the context window in its static profile
-        # template, but its first-class settings plan uses the live value to
-        # avoid an unknown-local-model fallback warning.
-        if profile.name == "claude-code":
+        # These profiles write their model window in the setup plan.
+        if profile.name in {"claude-code", "continue"}:
             needs_ctx = True
 
         offline = False

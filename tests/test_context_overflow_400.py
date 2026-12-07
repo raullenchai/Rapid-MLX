@@ -191,16 +191,28 @@ def _responses_overflow_error(response) -> dict:
 
 
 @pytest.mark.parametrize(
-    "limit_message",
+    "limit_message, configured, remedy",
     [
-        "exceeding --context-length 80",
-        "reaching or exceeding the context window of 80 tokens",
+        ("exceeding --context-length 80", None, "--context-length"),
+        (
+            "reaching or exceeding the context window of 80 tokens",
+            80,
+            "--context-length",
+        ),
+        (
+            "reaching or exceeding the context window of 80 tokens",
+            None,
+            "use a model with a larger context window",
+        ),
     ],
 )
-def test_expanded_media_context_error_has_token_counts_and_remedy(limit_message):
+def test_expanded_media_context_error_has_token_counts_and_remedy(
+    limit_message, configured, remedy
+):
     from rapid_mlx.request import ClientRequestError
     from rapid_mlx.service.helpers import context_overflow_from_client_error
 
+    reset_config().context_length = configured
     error = context_overflow_from_client_error(
         ClientRequestError(
             "context_length_exceeded: prompt has 101 tokens after media "
@@ -212,7 +224,7 @@ def test_expanded_media_context_error_has_token_counts_and_remedy(limit_message)
     assert error.prompt_tokens == 101
     assert error.limit == 80
     assert error.detail["error"]["code"] == "context_length_exceeded"
-    assert "--context-length" in error.detail["error"]["message"]
+    assert remedy in error.detail["error"]["message"]
     assert context_overflow_from_client_error(ValueError("internal")) is None
     assert context_overflow_from_client_error(ClientRequestError("other")) is None
 
@@ -243,7 +255,7 @@ def test_generic_exception_fallback_keeps_anthropic_overflow_wording():
     assert response.status_code == 400
     assert response.body == (
         b'{"type":"error","error":{"type":"invalid_request_error",'
-        b'"message":"prompt is too long: 101 tokens > 80 maximum"}}'
+        b'"message":"prompt is too long: 101 tokens > 80 maximum. overflow"}}'
     )
 
 
@@ -725,10 +737,12 @@ def test_context_length_override_applies_across_generation_routes():
         assert resp.status_code == 400, (path, resp.text)
         err = _extract_error(resp.json())
         if path == "/v1/messages":
-            assert err == {
-                "type": "invalid_request_error",
-                "message": "prompt is too long: 100 tokens > 80 maximum",
-            }
+            assert set(err) == {"type", "message"}
+            assert err["type"] == "invalid_request_error"
+            assert err["message"].startswith(
+                "prompt is too long: 100 tokens > 80 maximum"
+            )
+            assert "--context-length" in err["message"]
         else:
             assert err.get("code") == "context_length_exceeded"
             assert "80" in err.get("message", "")
@@ -814,8 +828,28 @@ def test_anthropic_messages_rejects_over_context_window():
     body = resp.json()
     assert body["type"] == "error"
     assert body["error"]["type"] == "invalid_request_error"
-    assert body["error"]["message"].startswith("prompt is too long: ")
-    assert body["error"]["message"].endswith(" tokens > 40960 maximum")
+    message = body["error"]["message"]
+    assert message.startswith("prompt is too long: 41000 tokens > 40960 maximum")
+    assert "use a model with a larger context window" in message
+    assert "--context-length" not in message
+
+
+def test_anthropic_prompt_at_window_leaves_room_for_generation():
+    from rapid_mlx.routes.anthropic import router as anthropic_router
+
+    response = _make_app([anthropic_router], context_length=80).post(
+        "/v1/messages",
+        json={
+            "model": "qwen3-0.6b-8bit",
+            "messages": [{"role": "user", "content": _huge_text(80)}],
+            "max_tokens": 16,
+        },
+    )
+    assert response.status_code == 400
+    message = response.json()["error"]["message"]
+    assert message.startswith("prompt is too long: 80 tokens > 79 maximum")
+    assert "maximum context length is 80 tokens" in message
+    assert "--context-length" in message
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -849,13 +883,13 @@ def test_agent_routes_surface_protocol_correct_context_error(route, stream):
         assert resp.status_code == 400, resp.text
         body = resp.json()
     if route == "messages":
-        assert body == {
-            "type": "error",
-            "error": {
-                "type": "invalid_request_error",
-                "message": "prompt is too long: 100 tokens > 80 maximum",
-            },
-        }
+        assert body["type"] == "error"
+        assert set(body["error"]) == {"type", "message"}
+        assert body["error"]["type"] == "invalid_request_error"
+        assert body["error"]["message"].startswith(
+            "prompt is too long: 100 tokens > 80 maximum"
+        )
+        assert "--context-length" in body["error"]["message"]
     else:
         error = body["error"]
         assert error["code"] == "context_length_exceeded"
@@ -911,15 +945,16 @@ def test_agent_routes_surface_operational_prompt_cap(route, stream, monkeypatch)
         assert response.status_code == 400, response.text
         error = response.json()["error"]
     if route == "messages":
-        assert error == {
-            "type": "invalid_request_error",
-            "message": "prompt is too long: 100 tokens > 80 maximum",
-        }
+        assert set(error) == {"type", "message"}
+        assert error["type"] == "invalid_request_error"
+        assert error["message"].startswith(
+            "prompt is too long: 100 tokens > 80 maximum"
+        )
     else:
         assert error["code"] == "context_length_exceeded"
         assert "100 tokens" in error["message"]
         assert "80 tokens" in error["message"]
-        assert "--max-prompt-tokens" in error["message"]
+    assert "--max-prompt-tokens" in error["message"]
     assert len(events) == 1
     assert events[0][1]["reject_reason"] == "operational_cap"
 
@@ -1115,9 +1150,10 @@ def test_expanded_media_late_overflow_uses_route_protocol(surface, stream):
     if response.status_code == 400:
         body = response.json()
         if surface == "messages":
-            assert body["error"]["message"] == (
+            assert body["error"]["message"].startswith(
                 "prompt is too long: 101 tokens > 80 maximum"
             )
+            assert "--context-length" in body["error"]["message"]
         else:
             assert body["error"]["code"] == "context_length_exceeded"
     else:
@@ -1198,8 +1234,12 @@ def test_routes_clamp_large_completion_budget_and_report_window_end(surface):
         assert body["choices"][0]["finish_reason"] == "length"
     elif surface == "messages":
         assert response.status_code == 400, response.text
-        assert body["error"]["message"] == (
+        assert body["error"]["message"].startswith(
             "prompt is too long: 40961 tokens > 40960 maximum"
+        )
+        assert (
+            "The prompt contains 40950 tokens and generation used 10 tokens"
+            in (body["error"]["message"])
         )
     else:
         assert response.status_code == 400, response.text
@@ -1382,10 +1422,13 @@ def test_memory_window_rejected_before_generation(route, stream, monkeypatch, ca
         assert response.status_code == 400, response.text
         error = _extract_error(response.json())
     if route == "messages":
-        assert error == {
-            "type": "invalid_request_error",
-            "message": "prompt is too long: 100 tokens > 80 maximum",
-        }
+        assert set(error) == {"type", "message"}
+        assert error["type"] == "invalid_request_error"
+        assert error["message"].startswith(
+            "prompt is too long: 100 tokens > 80 maximum"
+        )
+        assert "available memory" in error["message"]
+        assert "--gpu-memory-utilization" in error["message"]
     else:
         assert error["code"] == "context_length_exceeded"
         assert error["message"].startswith(
@@ -1457,6 +1500,22 @@ def test_explicit_window_survives_unknown_memory_estimate(has_scheduler):
             memory_context_ceiling=lambda _: None,
         )
     assert _resolve_max_model_len(cfg.model_name, _CONTEXT_WINDOW) == 80
+
+
+@pytest.mark.parametrize("projected", [None, 20_000, 38_000])
+def test_model_card_budget_honors_prompt_admission_cap(projected):
+    from rapid_mlx.routes.models import _resolve_max_model_len
+
+    cfg = reset_config()
+    cfg.engine = _StubEngine()
+    cfg.engine.scheduler = SimpleNamespace(
+        projected_memory_max_context=lambda _: projected,
+    )
+    cfg.model_name = "qwen3-0.6b-8bit"
+    cfg.max_prompt_tokens = 30_000
+    assert _resolve_max_model_len(cfg.model_name, _CONTEXT_WINDOW) == min(
+        projected or _CONTEXT_WINDOW, 30_000
+    )
 
 
 @pytest.mark.parametrize("stream", [False, True])

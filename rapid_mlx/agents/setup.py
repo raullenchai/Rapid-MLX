@@ -364,6 +364,8 @@ def build_setup_plan(
     if context_length is None and agent in {
         "claude",
         "claude-code",
+        "continue",
+        "continue-dev",
         "dsh",
         "deepseek-harness",
         "pi",
@@ -415,6 +417,7 @@ def build_setup_plan(
                 base_url,
                 model,
                 api_key=os.environ.get("RAPID_MLX_API_KEY") or "sk-noop",
+                context_length=context_length,
             )
         except launch_common.ConfigMergeError as exc:
             if emit_telemetry:

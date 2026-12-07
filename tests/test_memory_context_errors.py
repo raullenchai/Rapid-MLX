@@ -226,10 +226,10 @@ def test_runtime_route_memory_classification(
     elif kind in {"admission", "oom"}:
         assert response.status_code == 400, response.text
         if surface == "anthropic":
-            assert (
-                response.json()["error"]["message"]
-                == "prompt is too long: 101 tokens > 80 maximum"
-            )
+            message = response.json()["error"]["message"]
+            assert message.startswith("prompt is too long: 101 tokens > 80 maximum")
+            assert "prompt contains 101 tokens" in message
+            assert "--context-length" in message
         else:
             assert response.json()["error"]["code"] == "context_length_exceeded"
     else:
@@ -300,6 +300,7 @@ def test_admission_overflow_reports_total_requested_tokens():
     overflow = helpers.context_overflow_from_memory_error(None, error)
     assert overflow.prompt_tokens == 100
     assert "you requested 100 tokens" in overflow.error_payload["message"]
+    assert "prompt contains 10 tokens" in overflow.error_payload["message"]
     app = FastAPI()
     install_exception_handlers(app)
 
@@ -309,10 +310,9 @@ def test_admission_overflow_reports_total_requested_tokens():
 
     response = TestClient(app).get("/v1/messages")
     assert response.status_code == 400
-    assert (
-        response.json()["error"]["message"]
-        == "prompt is too long: 100 tokens > 50 maximum"
-    )
+    message = response.json()["error"]["message"]
+    assert message.startswith("prompt is too long: 100 tokens > 50 maximum")
+    assert "prompt contains 10 tokens" in message
 
 
 def test_real_oom_uses_advisory_ceiling_even_when_admission_cap_disabled():

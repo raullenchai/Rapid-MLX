@@ -135,7 +135,10 @@ def _check_admission_or_503(engine) -> None:
         check()
     except MemoryContextExceededError as exc:
         raise memory_context_overflow(
-            exc.requested_tokens, exc.memory_ceiling, engine=engine
+            exc.prompt_tokens,
+            exc.memory_ceiling,
+            engine=engine,
+            requested_tokens=exc.requested_tokens,
         ) from exc
     except BackpressureError as exc:
         _raise_backpressure_503(exc)
@@ -4946,13 +4949,7 @@ async def _run_disconnect_guard(
                     if path == "/v1/messages":
                         event = {
                             "type": "error",
-                            "error": {
-                                "type": "invalid_request_error",
-                                "message": (
-                                    f"prompt is too long: {context_error.prompt_tokens} "
-                                    f"tokens > {context_error.limit} maximum"
-                                ),
-                            },
+                            "error": context_error.anthropic_error_payload(),
                         }
                         yield f"event: error\ndata: {_json.dumps(event)}\n\n"
                     elif path == "/v1/responses":
@@ -5362,7 +5359,10 @@ async def _wait_with_disconnect(
             raise
         except MemoryContextExceededError as exc:
             raise memory_context_overflow(
-                exc.requested_tokens, exc.memory_ceiling, engine=engine
+                exc.prompt_tokens,
+                exc.memory_ceiling,
+                engine=engine,
+                requested_tokens=exc.requested_tokens,
             ) from exc
         except BackpressureError as exc:
             _raise_backpressure_503(exc)
@@ -5382,7 +5382,10 @@ def context_overflow_from_memory_error(engine, exc):
         return exc
     if isinstance(exc, MemoryContextExceededError):
         return memory_context_overflow(
-            exc.requested_tokens, exc.memory_ceiling, engine=engine
+            exc.prompt_tokens,
+            exc.memory_ceiling,
+            engine=engine,
+            requested_tokens=exc.requested_tokens,
         )
     if not isinstance(exc, InferenceAbortedError):
         return None
@@ -5391,7 +5394,9 @@ def context_overflow_from_memory_error(engine, exc):
     ceiling = memory_context_ceiling(engine, enforce_cap=False)
     total_tokens = exc.prompt_tokens + exc.completion_tokens
     if ceiling is not None and total_tokens > ceiling:
-        return memory_context_overflow(total_tokens, ceiling, engine=engine)
+        return memory_context_overflow(
+            exc.prompt_tokens, ceiling, engine=engine, requested_tokens=total_tokens
+        )
     return None
 
 
@@ -5726,6 +5731,18 @@ class ContextLengthExceeded(HTTPException):
         )
         logger.info("context_length_exceeded: %s", message)
 
+    def anthropic_error_payload(self) -> dict[str, str]:
+        # Claude Code recognizes this prefix for compaction recovery. At
+        # equality the last token belongs to generation, not the prompt.
+        prompt_limit = min(self.limit, self.prompt_tokens - 1)
+        return {
+            "type": "invalid_request_error",
+            "message": (
+                f"prompt is too long: {self.prompt_tokens} tokens > {prompt_limit} maximum. "
+                f"{self.error_payload['message']}"
+            ),
+        }
+
 
 def context_overflow_from_client_error(
     exc: BaseException,
@@ -5756,21 +5773,26 @@ def context_overflow_from_client_error(
         )
     match = re.fullmatch(
         r"context_length_exceeded: prompt has (\d+) tokens after media "
-        r"expansion, (?:exceeding --context-length |reaching or exceeding "
+        r"expansion, (exceeding --context-length |reaching or exceeding "
         r"the context window of )(\d+)(?: tokens)?",
         str(exc),
     )
     if match is None:
         return None
-    prompt_tokens, limit = map(int, match.groups())
+    prompt_count, source, window = match.groups()
+    prompt_tokens, limit = int(prompt_count), int(window)
+    remedy = (
+        "raise --context-length if the model and available memory permit"
+        if "--context-length" in source or get_config().context_length == limit
+        else "use a model with a larger context window"
+    )
     return ContextLengthExceeded(
         prompt_tokens=prompt_tokens,
         limit=limit,
         message=(
             f"The prompt contains {prompt_tokens} tokens after media expansion, "
-            f"exceeding this server's {limit}-token context limit. Start a new "
-            "session or compact the conversation, or raise --context-length "
-            "if the model and available memory permit."
+            f"leaving no room in the server's {limit}-token context window. "
+            f"Start a new session, compact the conversation, or {remedy}."
         ),
     )
 
@@ -5847,6 +5869,7 @@ def memory_context_overflow(
     limit: int,
     *,
     engine=None,
+    requested_tokens: int | None = None,
     telemetry_model: str | None = None,
     caller_agent: str | None = None,
     caller_client: str | None = None,
@@ -5868,16 +5891,25 @@ def memory_context_overflow(
         if native is not None and limit < native < _FALLBACK_MAX_CONTEXT_TOKENS
         else "up to the model's declared limit"
     )
+    requested_tokens = prompt_tokens if requested_tokens is None else requested_tokens
+    request_size = (
+        f"However, your prompt contains {prompt_tokens} tokens. "
+        if requested_tokens == prompt_tokens
+        else f"However, you requested {requested_tokens} tokens including output, "
+        f"and your prompt contains {prompt_tokens} tokens. "
+    )
     return ContextLengthExceeded(
-        prompt_tokens=prompt_tokens,
+        prompt_tokens=requested_tokens,
         limit=limit,
         message=(
             f"This model's maximum context length is {limit} tokens. "
-            f"However, you requested {prompt_tokens} tokens. "
+            f"{request_size}"
             "This limit comes from available memory. Start a new session "
             "or compact the conversation, or reduce the requested output. "
             f"To raise this window ({up_to}), restart the server with "
-            "--context-length <tokens>; higher context uses more unified "
+            "--context-length <tokens>. If an explicit --gpu-memory-utilization "
+            "cap still binds, raise or remove that cap as memory permits. "
+            "Higher context uses more unified "
             "memory and may cause macOS to swap or run out of memory."
         ),
     )
@@ -5997,6 +6029,11 @@ def _raise_prompt_count_unavailable(
         if cfg.max_prompt_tokens is not None
         else cfg.context_length
     )
+    flag = (
+        "--max-prompt-tokens"
+        if cfg.max_prompt_tokens is not None
+        else "--context-length"
+    )
     from rapid_mlx.telemetry.inference import emit_capability_rejected
 
     if code == "context_length_exceeded":
@@ -6007,7 +6044,7 @@ def _raise_prompt_count_unavailable(
             "error": {
                 "message": (
                     "This server could not determine the prompt token count "
-                    f"required to enforce its {cap}-token admission limit. "
+                    f"required to enforce its {cap}-token admission limit ({flag}). "
                     "The request was rejected before prefill."
                 ),
                 "type": "invalid_request_error",
