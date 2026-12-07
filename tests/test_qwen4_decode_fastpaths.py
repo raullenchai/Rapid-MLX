@@ -275,11 +275,11 @@ def test_shared_affine4_kernels_match_small_qwen4_moe(monkeypatch, rows):
     assert relative_rms.item() <= 0.025
 
 
-def text_model():
+def text_model(layers=2):
     config = q4.TextModelArgs(
         **vars(args()),
-        num_hidden_layers=2,
-        layer_types=["linear_attention"] * 2,
+        num_hidden_layers=layers,
+        layer_types=["linear_attention"] * layers,
         vocab_size=32,
         hc_count=4,
         hc_lowrank=8,
@@ -345,6 +345,29 @@ def test_eager_submission_preserves_values_and_cache_with_opt_out(monkeypatch, r
     monkeypatch.setenv("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH", "0")
     run()
     assert not submitted
+
+
+def test_eager_submission_interval_on_deep_stack(monkeypatch):
+    model = text_model(layers=8)
+    tokens = mx.zeros((1, 1), mx.int32)
+
+    def run():
+        cache = [Qwen4ExpStateCache(2) for _ in model.layers]
+        result = model(tokens, cache=cache)
+        mx.eval(result, [c.state for c in cache])
+        return result
+
+    monkeypatch.setenv("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH", "0")
+    expected = run()
+    submitted = []
+    submit = mx.async_eval
+    monkeypatch.setattr(mx, "async_eval", lambda x: (submitted.append(x), submit(x)))
+    monkeypatch.setenv("RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH", "1")
+    actual = run()
+    # Layers 0 and 1, then every third layer: 3 and 6.
+    assert q4._EAGER_DISPATCH_INTERVAL == 3
+    assert len(submitted) == 4
+    assert_equal(expected, actual)
 
 
 @pytest.mark.parametrize(

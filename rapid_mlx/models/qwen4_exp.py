@@ -119,6 +119,11 @@ def _gdn_output_gate(normalized, gate, activation):
 # Decode and verify steps feed the PLE short convolution only a handful of new
 # rows; above this the stock grouped convolution is kept.
 _PLE_SHIFTED_CONV_MAX_ROWS = 16
+# Layers between mid-graph submissions on the short-input decode path. Each
+# submission lets the GPU start while Python builds the following layers; on
+# Apple M3 Ultra and M5 Max every third layer decodes faster than every tenth
+# or every layer, with identical output.
+_EAGER_DISPATCH_INTERVAL = 3
 
 _PLE_QUANT_GATHER_CHUNK = 8
 _PLE_DENSE_GATHER_CHUNK = 28
@@ -2983,7 +2988,7 @@ class Qwen4ExpTextModel(nn.Module):
                 hidden_states, pending_output, pending_injection = hidden_states
                 write = (pending_output, pending_injection)
             if index + 1 in ple_prefetches or (
-                eager_dispatch and (index < 2 or index % 10 == 0)
+                eager_dispatch and (index < 2 or index % _EAGER_DISPATCH_INTERVAL == 0)
             ):
                 mx.async_eval(
                     (hidden_states, *write) if write is not None else hidden_states
