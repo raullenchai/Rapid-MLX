@@ -557,6 +557,11 @@ def test_pull_failure_subtype_rejects_free_text(value):
     )
 
 
+def test_agent_configuration_accepts_incompatible_config_reason():
+    props = {"agent": "opencode", "error_class": "config_incompatible"}
+    assert reg.validate("agent_configure_failed", props) == props
+
+
 def test_pull_failure_subtype_only_when_other():
     assert (
         reg.validate(

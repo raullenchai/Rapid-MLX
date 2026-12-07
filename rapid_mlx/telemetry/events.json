@@ -394,7 +394,8 @@
       "_about": [
         "The failure modes rapid_mlx/agents/setup.py can actually reach:",
         "no_safe_setup_flow  -> setup.py:230 'does not have a first-class safe setup flow'",
-        "config_invalid      -> setup.py:97 '<path> must contain a YAML mapping'",
+        "config_invalid      -> setup could not parse or merge the config's structure",
+        "config_incompatible -> OpenCode provider config needs a manual version migration",
         "config_changed      -> setup.py:242/246 '<path> changed after preview'",
         "config_write_failed -> an OSError out of the atomic-write / backup path",
         "server_not_running  -> local setup without a server or a selected model",
@@ -403,7 +404,7 @@
         "model_not_advertised-> setup.py:282 'server does not advertise model ...'"
       ],
       "values": [
-        "no_safe_setup_flow", "config_invalid", "config_changed",
+        "no_safe_setup_flow", "config_invalid", "config_incompatible", "config_changed",
         "config_write_failed", "server_not_running", "server_not_ready", "server_no_models",
         "model_not_advertised", "other"
       ]

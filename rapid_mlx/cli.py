@@ -16529,6 +16529,8 @@ def agents_command(args):
 
         # Both writers use the model and endpoint resolved above; an absent
         # local server defers verification rather than blocking configuration.
+        from pathlib import Path
+
         summary = setup_agent_config(
             profile,
             base_url,
@@ -16536,6 +16538,7 @@ def agents_command(args):
             agent_version=args.agent_version,
             context_length=context_length,
             dry_run=args.dry_run,
+            project_dir=Path.cwd(),
             **({"server_state": "not_running"} if offline else {}),
         )
         if summary.startswith("Cannot"):

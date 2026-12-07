@@ -109,6 +109,7 @@ def _deep_merge(
     *,
     _path: tuple[str, ...] = (),
     _supported_toolsets: set[str] | None = None,
+    _require_mappings: bool = False,
 ) -> dict:
     """Recursively merge *override* into *base*.
 
@@ -121,12 +122,21 @@ def _deep_merge(
     """
     merged = dict(base)
     for key, val in override.items():
+        if (
+            _require_mappings
+            and isinstance(val, dict)
+            and key in base
+            and not isinstance(base[key], dict)
+        ):
+            field = ".".join((*_path, key))
+            raise _MergeParseError(f"`{field}` must be a JSON object")
         if key in merged and isinstance(merged[key], dict) and isinstance(val, dict):
             merged[key] = _deep_merge(
                 merged[key],
                 val,
                 _path=(*_path, key),
                 _supported_toolsets=_supported_toolsets,
+                _require_mappings=_require_mappings,
             )
         elif key == "models" and isinstance(merged.get(key), list) and is_id_list(val):
             # An id-keyed model list (pi's providers.<name>.models) is shared
@@ -195,7 +205,7 @@ def _resolve_config_path(cfg) -> Path:
     return Path(os.path.expanduser(override)) / default.name
 
 
-def _atomic_write(target: Path, content: str) -> bool:
+def _atomic_write(target: Path, content: str, *, backup: bool = False) -> bool:
     """Write changed *content* atomically and report whether bytes changed.
 
     When *target* already exists, its mode bits are copied to the
@@ -218,6 +228,11 @@ def _atomic_write(target: Path, content: str) -> bool:
     else:
         resolved.parent.mkdir(parents=True, exist_ok=True)
         mode = 0o600
+    if backup:
+        from rapid_mlx.launch._common import backup_existing, require_config_writable
+
+        require_config_writable(resolved)
+        backup_existing(resolved)
 
     fd, tmp_path = tempfile.mkstemp(
         dir=str(resolved.parent), prefix=".rapid-mlx-", suffix=".tmp"
@@ -247,6 +262,7 @@ def setup_agent_config(
     context_length: int | None = None,
     dry_run: bool = False,
     server_state: str | None = None,
+    project_dir: Path | None = None,
     _probe_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
 ) -> str:
     """Write the agent's config file or print env vars to set up the integration.
@@ -321,8 +337,13 @@ def setup_agent_config(
         return summary
 
     if cfg.path:
+        opencode = profile.name == "opencode" and cfg.type == "json"
         try:
             config_path = _resolve_config_path(cfg)
+            if opencode and cfg.path == "~/.config/opencode/opencode.json":
+                from .opencode_config import setup_path
+
+                config_path = setup_path(config_path, project_dir)
             if not dry_run:
                 config_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -358,12 +379,17 @@ def setup_agent_config(
                     )
 
         try:
+            if opencode:
+                from rapid_mlx.launch import _ownership
+
+                original = _ownership._snapshot(config_path)
             merged_text = _merge_file_config(
                 config_path,
                 rendered,
                 cfg.type,
                 hermes_supported_toolsets=hermes_supported_toolsets,
                 preserve_goose_models=profile.name == "goose",
+                opencode=opencode,
             )
         except OSError as exc:
             track_failure("other")
@@ -371,24 +397,26 @@ def setup_agent_config(
                 f"Cannot read existing config at {config_path} ({exc}). "
                 "Remove or fix it manually, then re-run --setup."
             )
-        except _MergeParseError as exc:
+        except (_MergeParseError, UnicodeError) as exc:
             track_failure("config_invalid")
             return (
                 f"Cannot parse existing config at {config_path} ({exc}). "
-                "Fix or remove it manually, then re-run --setup."
+                f"Save it as a valid UTF-8 {cfg.type.upper()} object and rerun --setup."
             )
 
-        if profile.name == "opencode":
+        if opencode:
             import json
+
+            from rapid_mlx.launch._common import parse_jsonc
 
             from .opencode_config import reconcile
 
             try:
-                before = json.loads(merged_text)
-                merged = reconcile(json.loads(merged_text), agent_version)
+                before = parse_jsonc(merged_text)
+                merged = reconcile(parse_jsonc(merged_text), agent_version)
             except ValueError as exc:
-                track_failure("config_invalid")
-                return str(exc)
+                track_failure("config_incompatible")
+                return f"Cannot merge config at {config_path}. {exc}"
             if merged != before:
                 merged_text = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
 
@@ -401,7 +429,16 @@ def setup_agent_config(
             )
 
         try:
-            config_changed = _atomic_write(config_path, merged_text)
+            if opencode:
+                with _ownership.locked(config_path):
+                    if _ownership._snapshot(config_path) != original:
+                        track_failure("config_changed")
+                        return f"Cannot write config at {config_path}. It changed during setup. Rerun --setup."
+                    config_changed = _atomic_write(
+                        config_path, merged_text, backup=True
+                    )
+            else:
+                config_changed = _atomic_write(config_path, merged_text)
         except OSError as exc:
             track_failure("config_write_failed")
             return (
@@ -537,6 +574,7 @@ def _merge_file_config(
     *,
     hermes_supported_toolsets: set[str] | None = None,
     preserve_goose_models: bool = False,
+    opencode: bool = False,
 ) -> str:
     """Merge *rendered* template into an existing config file.
 
@@ -564,7 +602,10 @@ def _merge_file_config(
     if config_type == "toml":
         return _merge_toml(existing_text, rendered)
     return _merge_json(
-        existing_text, rendered, preserve_goose_models=preserve_goose_models
+        existing_text,
+        rendered,
+        preserve_goose_models=preserve_goose_models,
+        opencode=opencode,
     )
 
 
@@ -676,7 +717,11 @@ def _merge_yaml(
 
 
 def _merge_json(
-    existing_text: str, rendered: str, *, preserve_goose_models: bool = False
+    existing_text: str,
+    rendered: str,
+    *,
+    preserve_goose_models: bool = False,
+    opencode: bool = False,
 ) -> str:
     """Parse both JSON strings, deep-merge, and re-serialize.
 
@@ -684,10 +729,12 @@ def _merge_json(
     """
     import json
 
+    from rapid_mlx.launch._common import parse_jsonc
+
     if not existing_text.strip():
         return rendered
     try:
-        existing = json.loads(existing_text)
+        existing = parse_jsonc(existing_text) if opencode else json.loads(existing_text)
     except Exception as exc:
         raise _MergeParseError(f"invalid JSON: {exc}") from exc
     if not isinstance(existing, dict):
@@ -698,7 +745,9 @@ def _merge_json(
         raise _MergeParseError(f"rendered template is not valid JSON: {exc}") from exc
     if not isinstance(template, dict):
         raise _MergeParseError("rendered template is not a JSON object")
-    merged = _deep_merge(existing, template)
+    if opencode and "$schema" in existing:
+        template.pop("$schema", None)
+    merged = _deep_merge(existing, template, _require_mappings=opencode)
     if (
         preserve_goose_models
         and isinstance(existing.get("models"), list)

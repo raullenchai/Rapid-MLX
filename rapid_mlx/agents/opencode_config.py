@@ -2,6 +2,29 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
+
+def setup_path(default: Path, project_dir: Path | None) -> Path:
+    """Choose the highest-priority existing config, or the global default."""
+    directories = [default.parent]
+    if project_dir is not None:
+        if xdg := os.environ.get("XDG_CONFIG_HOME"):
+            directories = [Path(xdg).expanduser() / "opencode"]
+        ancestors = (project_dir, *project_dir.parents)
+        directories = [
+            *(path / ".opencode" for path in ancestors),
+            *ancestors,
+            *directories,
+        ]
+    for directory in directories:
+        for name in ("opencode.jsonc", "opencode.json"):
+            path = directory / name
+            if path.exists() or path.is_symlink():
+                return path.resolve()
+    return (directories[-1] / default.name).resolve()
+
 
 def reconcile(config: dict, version: str | None) -> dict:
     """Reconcile Rapid-MLX's two provider shapes without dropping user config."""
@@ -12,7 +35,16 @@ def reconcile(config: dict, version: str | None) -> dict:
         if not isinstance(native, dict) or any(key != "rapid-mlx" for key in native):
             raise ValueError(
                 "OpenCode 1.x cannot read the remaining 2.x `providers` entries. "
-                "Migrate or remove them manually, then re-run --setup."
+                "Use OpenCode 2.x or move your custom providers to the 1.x "
+                "`provider` map, then rerun --setup."
+            )
+        if "rapid-mlx" in native and not _generated_provider(
+            native["rapid-mlx"], config
+        ):
+            raise ValueError(
+                "OpenCode 1.x cannot read custom `providers.rapid-mlx` fields. "
+                "Use OpenCode 2.x or move those fields to the 1.x "
+                "`provider.rapid-mlx` entry, then rerun --setup."
             )
         del config["providers"]
         return config
@@ -41,10 +73,34 @@ def reconcile(config: dict, version: str | None) -> dict:
     return config
 
 
+def _generated_provider(native: object, config: dict) -> bool:
+    if not isinstance(native, dict) or native.keys() - {
+        "package",
+        "name",
+        "settings",
+        "models",
+    }:
+        return False
+    models, settings = native.get("models"), native.get("settings")
+    legacy = config.get("provider", {}).get("rapid-mlx", {})
+    return (
+        isinstance(models, dict)
+        and isinstance(settings, dict)
+        and settings.keys() <= legacy.get("options", {}).keys()
+        and models.keys() <= legacy.get("models", {}).keys()
+        and all(
+            isinstance(model, dict)
+            and not model.keys() - {"name", "limit", "capabilities"}
+            for model in models.values()
+        )
+    )
+
+
 def _migrate_model(model_id: str, old_model: object) -> dict:
     if not isinstance(old_model, dict):
         raise ValueError(
-            f"Cannot migrate legacy OpenCode model {model_id!r}: invalid entry"
+            f"Cannot migrate legacy OpenCode model {model_id!r}: replace its "
+            "`provider.rapid-mlx.models` entry with a JSON object and rerun --setup."
         )
     supported = {
         "id",

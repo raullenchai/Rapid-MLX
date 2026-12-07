@@ -24,11 +24,49 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import stat
 import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+_JSON_STRING = r'"(?:[^"\\]|\\.)*"'
+_JSONC_COMMENTS = re.compile(rf"{_JSON_STRING}|//[^\r\n]*|/\*[\s\S]*?\*/")
+_JSONC_COMMAS = re.compile(rf"{_JSON_STRING}|,([ \t\r\n]*[}}\]])")
+
+
+def parse_jsonc(text: str) -> Any:
+    """Read JSON with comments and trailing commas, leaving strings untouched."""
+    text = _JSONC_COMMENTS.sub(
+        lambda token: (
+            re.sub(r"[^\r\n]", " ", token[0]) if token[0].startswith("/") else token[0]
+        ),
+        text.removeprefix("\ufeff"),
+    )
+
+    def strip_trailing_comma(token: re.Match[str]) -> str:
+        if token[1] and not text[: token.start()].rstrip().endswith(("{", "[", ",")):
+            return " " + token[1]
+        return token[0]
+
+    text = _JSONC_COMMAS.sub(strip_trailing_comma, text)
+    return json.loads(text if text.strip() else "{}")
+
+
+def require_config_writable(path: Path) -> None:
+    """Respect read-only files even when an atomic rename could replace them."""
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return
+    if not mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH) or not os.access(
+        path, os.W_OK
+    ):
+        raise PermissionError(
+            f"{path} is read-only. Make it writable and rerun --setup."
+        )
 
 
 def backup_existing(path: Path) -> Path | None:

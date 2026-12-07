@@ -117,7 +117,7 @@ class SetupPlan:
             return "\n".join([diff, *(f"  Note: {note}" for note in self.notes)])
         before_data = self.before
         after_data = self.after
-        if self.agent in {"cline", "qwen-code"}:
+        if self.agent in {"cline", "pi", "qwen-code"}:
             # Preserved provider credentials belong in the file, never in
             # the preview printed before consent or during a dry run.
             before_data = launch_common.redact_secrets(self.before)
@@ -527,14 +527,23 @@ def build_setup_plan(
         path = _pi_models_path()
         try:
             loaded_pi = launch_common.load_json_lenient(path)
-        except json.JSONDecodeError:
+            if not isinstance(loaded_pi, dict):
+                raise ValueError("the root must be a JSON object")
+            providers = loaded_pi.get("providers", {})
+            if not isinstance(providers, dict):
+                raise ValueError("`providers` must be a JSON object")
+            provider = providers.get("rapid-mlx", {})
+            if not isinstance(provider, dict):
+                raise ValueError("`providers.rapid-mlx` must be a JSON object")
+            if not isinstance(provider.get("models", []), list):
+                raise ValueError("`providers.rapid-mlx.models` must be a JSON array")
+        except (ValueError, RecursionError) as exc:
             if emit_telemetry:
                 track_agent_configure_failed("config_invalid", "pi")
-            raise
-        if not isinstance(loaded_pi, dict):
-            if emit_telemetry:
-                track_agent_configure_failed("config_invalid", "pi")
-            raise ValueError(f"{path} must contain a JSON object")
+            raise ValueError(
+                f"Cannot merge {path}: {exc}. Correct the indicated entry in "
+                "the UTF-8 JSON file and rerun --setup."
+            ) from exc
         # Render the shipped profile template so the plan and the profile can
         # never drift; merge so the user's other providers AND their other
         # models under providers.rapid-mlx survive (models merge by ``id``).
@@ -620,7 +629,7 @@ def build_setup_plan(
 
 def apply_setup_plan(plan: SetupPlan) -> Path:
     """Apply an owned-adapter plan under its read/compare/write operation lock."""
-    if plan.agent in {"cline", "continue"}:
+    if plan.agent in {"cline", "continue", "pi"}:
         # Generated plans already resolve paths; normalize direct callers too.
         plan = replace(plan, path=plan.path.resolve())
         with launch_ownership.locked(plan.path):
@@ -633,8 +642,16 @@ def _apply_setup_plan(plan: SetupPlan) -> Path:
     # Re-read to prevent overwriting an edit made between preview and consent.
     # The shape check on ``after`` picks the loader: a patch-layer plan (dsh)
     # re-reads a top-level list, everything else a mapping / JSON object.
-    if plan.format == "yaml" and isinstance(plan.after, list):
-        current: Any = _load_patch_layers(plan.path, plan.agent)
+    if plan.agent == "continue":
+        try:
+            current: Any = continue_dev.load_yaml_config(plan.path)
+        except ValueError as exc:
+            track_agent_configure_failed("config_changed", plan.agent)
+            raise RuntimeError(
+                f"{plan.path} changed after preview; re-run --setup"
+            ) from exc
+    elif plan.format == "yaml" and isinstance(plan.after, list):
+        current = _load_patch_layers(plan.path, plan.agent)
     elif plan.format == "yaml":
         current = _load_yaml_mapping(plan.path, plan.agent)
     else:
@@ -652,7 +669,7 @@ def _apply_setup_plan(plan: SetupPlan) -> Path:
         raise RuntimeError(f"{plan.path} changed after preview; re-run --setup")
     if plan.migrated_from is not None:
         try:
-            source_current: Any = launch_common.load_json_lenient(plan.migrated_from)
+            source_current: Any = continue_dev.load_legacy_config(plan.migrated_from)
         except (OSError, ValueError):
             # Unreadable now (e.g. a half-saved edit): it changed after preview.
             source_current = None
@@ -670,9 +687,11 @@ def _apply_setup_plan(plan: SetupPlan) -> Path:
             )
     # SetupPlan.changed includes credential deltas, so independent credential
     # updates still run even when the adapter configuration itself is unchanged.
-    if plan.agent in {"cline", "continue"} and not plan.changed:
+    if plan.agent in {"cline", "continue", "pi"} and not plan.changed:
         return plan.path
     try:
+        if plan.agent in {"continue", "pi"}:
+            launch_common.require_config_writable(plan.path)
         launch_common.backup_existing(plan.path)
         if plan.credentials_path is not None and plan.credentials_after is not None:
             launch_common.backup_existing(plan.credentials_path)

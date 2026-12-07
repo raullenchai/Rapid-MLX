@@ -94,28 +94,40 @@ def load_yaml_config(path: Path) -> dict[str, Any]:
 
     if not path.exists():
         return {}
-    raw = path.read_text(encoding="utf-8")
-    if not raw.strip():
-        return {}
     try:
+        raw = path.read_text(encoding="utf-8")
         value = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"{path} is not valid YAML: {exc}") from exc
+        if value is None and yaml.compose(raw) is None:
+            return {}
+    except (UnicodeError, yaml.YAMLError) as exc:
+        raise ValueError(
+            f"{path} is not valid YAML. Save a valid UTF-8 YAML mapping and rerun --setup."
+        ) from exc
     if not isinstance(value, dict):
-        raise ValueError(f"{path} must contain a YAML mapping")
+        raise ValueError(
+            f"{path} must contain a YAML mapping. Fix the root and rerun --setup."
+        )
+    if "models" in value and not isinstance(value["models"], list):
+        raise ValueError(
+            f"{path} must define `models` as a YAML list. Fix it and rerun --setup."
+        )
     return value
 
 
 def load_legacy_config(path: Path) -> dict[str, Any]:
     """Read the legacy ``config.json``; ``{}`` when missing or blank."""
-    import json
-
     try:
-        value = _common.load_json_lenient(path)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+        value = _common.parse_jsonc(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(
+            f"{path} is not valid JSONC. Save a valid UTF-8 JSON object and rerun --setup."
+        ) from exc
     if not isinstance(value, dict):
-        raise ValueError(f"{path} must contain a JSON object")
+        raise ValueError(
+            f"{path} must contain a JSON object. Fix the root and rerun --setup."
+        )
     return value
 
 

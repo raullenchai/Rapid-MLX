@@ -154,14 +154,17 @@ def test_opencode_upgrade_keeps_legacy_models_and_options(tmp_path, monkeypatch)
     assert "new-model" in native["models"]
 
 
-def test_opencode_downgrade_reports_other_native_providers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider", ["other", "rapid-mlx"])
+def test_opencode_downgrade_reports_other_native_providers(
+    tmp_path, monkeypatch, provider
+):
     profile = get_profile("opencode")
     assert profile is not None
     monkeypatch.setenv("HOME", str(tmp_path))
     setup_agent_config(profile, model_id="local-model", agent_version="2.0.26")
     path = tmp_path / ".config/opencode/opencode.json"
     config = json.loads(path.read_text())
-    config["providers"]["other"] = {"models": {"other-model": {}}}
+    config["providers"].setdefault(provider, {})["futureSetting"] = True
     original = json.dumps(config)
     path.write_text(original)
     message = setup_agent_config(
@@ -194,6 +197,22 @@ def test_opencode_reconcile_leaves_unrelated_provider_config_intact():
     no_rapid_mlx = {"provider": {"other": {}}, "providers": {"other": {}}}
     assert reconcile(no_legacy, "2.0.26") == no_legacy
     assert reconcile(no_rapid_mlx, "2.0.26") == no_rapid_mlx
+
+
+def test_opencode_refuses_to_replace_an_incompatible_options_container(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = tmp_path / ".config/opencode/opencode.jsonc"
+    path.parent.mkdir(parents=True)
+    config = '{"provider":{"rapid-mlx":{"options":["custom"]}}}'
+    path.write_text(config)
+    result = setup_agent_config(get_profile("opencode"), agent_version="2.0.26")
+    assert all(
+        part in result
+        for part in (str(path), "provider.rapid-mlx.options", "rerun --setup")
+    )
+    assert path.read_text() == config
 
 
 def test_opencode_instructions_detect_old_major():
