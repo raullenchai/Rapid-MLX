@@ -5614,9 +5614,9 @@
        "class": "argparse._StoreAction",
        "completer": null,
        "const": null,
-       "default": 1,
+       "default": null,
        "dest": "loop",
-       "help": "Qwen4-Exp core passes (1 disables looping). Disables speculative decoding and prefix reuse when active.",
+       "help": "Qwen4-Exp core passes (1 disables looping, including any bundled loop adapter). Disables speculative decoding and prefix reuse when active.",
        "metavar": null,
        "nargs": null,
        "option_strings": [
@@ -5636,6 +5636,22 @@
        "nargs": null,
        "option_strings": [
         "--loop-adapter"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse.BooleanOptionalAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "loop_adaptive",
+       "help": "Enable or disable 4-stream HC syndrome adaptive early-exit when serving a Qwen4 loop adapter (default: follow adapter manifest).",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--loop-adaptive",
+        "--no-loop-adaptive"
        ],
        "required": false,
        "type": null
@@ -8168,6 +8184,7 @@
         "help",
         "loop",
         "loop_adapter",
+        "loop_adaptive",
         "cua_only",
         "yes",
         "served_model_name",

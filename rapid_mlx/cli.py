@@ -7390,11 +7390,18 @@ def serve_command(args):
 
     from .models.deepseek_v41_native.lanes import serve_lanes
 
-    loop_passes = getattr(args, "loop", 1)
+    raw_loop = getattr(args, "loop", None)
+    allow_bundled_loop = raw_loop is None
+    loop_passes = 1 if raw_loop is None else raw_loop
     loop_adapter = getattr(args, "loop_adapter", None)
-    if loop_passes < 1 or (loop_passes == 1 and loop_adapter is not None):
+    loop_adaptive = getattr(args, "loop_adaptive", None)
+    if (
+        loop_passes < 1
+        or (loop_passes == 1 and loop_adapter is not None)
+        or (raw_loop == 1 and loop_adaptive is not None)
+    ):
         print(
-            "error: --loop requires N >= 1 and --loop-adapter requires N > 1",
+            "error: --loop requires N >= 1 and --loop-adapter/--loop-adaptive require N > 1",
             file=sys.stderr,
         )
         _serve_usage_exit()
@@ -9373,6 +9380,8 @@ def serve_command(args):
             disk_stream_cache_gb=getattr(args, "disk_stream_cache_gb", 1.0),
             adapter_path=getattr(args, "adapter", None),
             loop=(loop_passes, loop_adapter) if loop_passes > 1 else None,
+            allow_bundled_loop=allow_bundled_loop,
+            loop_adaptive=loop_adaptive,
             effective_runtime_config=_effective_runtime_config,
         )
     except OptionalRuntimeMissing:

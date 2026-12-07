@@ -556,12 +556,18 @@ def _add_serve_parser(
     serve_parser.add_argument(
         "--loop",
         type=int,
-        default=1,
-        help="Qwen4-Exp core passes (1 disables looping). Disables speculative decoding and prefix reuse when active.",
+        default=None,
+        help="Qwen4-Exp core passes (1 disables looping, including any bundled loop adapter). Disables speculative decoding and prefix reuse when active.",
     )
     serve_parser.add_argument(
         "--loop-adapter",
         help="Loop adapter directory or HF repo[:subdir] (default: MLX pack for the selected pass count).",
+    )
+    serve_parser.add_argument(
+        "--loop-adaptive",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable 4-stream HC syndrome adaptive early-exit when serving a Qwen4 loop adapter (default: follow adapter manifest).",
     )
     serve_parser.add_argument(
         "--cua-only",
