@@ -53,7 +53,7 @@ def _extract_recent_kv(kv: Any, n_tokens: int) -> tuple[mx.array, mx.array]:
     if keys is None or values is None:
         raise ValueError("Source harmonic twin KV cache is empty")
 
-    if isinstance(kv, RotatingKVCache):
+    if isinstance(kv, RotatingKVCache) or hasattr(kv, "max_size"):
         idx = int(kv._idx)
         max_size = int(kv.max_size)
         if idx >= n_tokens:
@@ -61,7 +61,7 @@ def _extract_recent_kv(kv: Any, n_tokens: int) -> tuple[mx.array, mx.array]:
                 keys[..., idx - n_tokens : idx, :],
                 values[..., idx - n_tokens : idx, :],
             )
-        # Wrapped across the circular boundary of RotatingKVCache.
+        # Wrapped across the circular boundary of RotatingKVCache / BatchRotatingKVCache.
         rem = n_tokens - idx
         k_tail = keys[..., max_size - rem : max_size, :]
         v_tail = values[..., max_size - rem : max_size, :]

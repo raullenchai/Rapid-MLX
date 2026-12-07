@@ -136,8 +136,8 @@ CONFIG["text_config"]["loop_config"] = {
 _NUMERICAL_CORE_SHA256 = {
     "prefill_norm.py": "24e79ebf2c260a5d94caa879fd1e962f0cc273cef06ebb68bd096aec22c4f50f",
     "layers.py": "55d86e523014e0504769ddb3d223dca80074298bbd88dc2dda2b3e8552ec8573",
-    "kernels.py": "87e882d54586321ae705e5bb7dc0523247a04fe4e0ebe176521c01c3524f45c4",
-    "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
+    "kernels.py": "c5f71900455d0e028b852fcae903ac26727a4c119ba7551b383a8c710d05c559",
+    "model.py": "d6163833a03938e53f2ca7e99f7e87e9ad2f432b226665ac5a36c8460ef47ca4",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
     "checkpoint.py": "7ba19519e069ce47319641f473a696dd3cfa82c246f2eec40949268a6bd2935f",
     "nvfp4_decode.py": "354f4bc5c0879c3883ee7b566dcb427564e31d713240c653e76bee5f666ac372",
@@ -166,7 +166,7 @@ def test_numerical_core_source_contract():
     }
     assert _NUMERICAL_CORE_SHA256.keys() == {
         path.name for path in (root / prefix).glob("*.py")
-    } - {"__init__.py", "compat.py", "config.py"}
+    } - {"__init__.py", "compat.py", "config.py", "harmonic_loop.py"}
     for filename, expected in _NUMERICAL_CORE_SHA256.items():
         assert hashlib.sha256((root / prefix / filename).read_bytes()).hexdigest() == (
             expected

@@ -1733,6 +1733,7 @@ def load_model_with_fallback(
                 eos_token_ids=config.get("eos_token_id"),
             )
             _try_inject_mtp_post_load(model, model_name)
+            _try_inject_inkling2_harmonic_post_load(model, model_name)
             if not getattr(tokenizer, "chat_template", None):
                 _apply_chat_template_sidecar(Path(model_name), tokenizer)
             augment_eos_token_ids_from_generation_config(tokenizer, model_name)
@@ -1820,6 +1821,7 @@ def load_model_with_fallback(
         # and run to max_tokens instead, the same checkpoint stopping
         # correctly without the flag.
         _try_inject_mtp_post_load(model, model_name)
+        _try_inject_inkling2_harmonic_post_load(model, model_name)
         if not getattr(tokenizer, "chat_template", None):
             mp = _resolve_model_path(model_name)
             if mp is not None:
@@ -1861,6 +1863,7 @@ def load_model_with_fallback(
         # Preserve the historical two-argument call shape for downstream
         # wrappers and tests that instrument this internal dispatch boundary.
         result = _load_model_with_fallback_impl(model_name, tokenizer_config)
+    _try_inject_inkling2_harmonic_post_load(result[0], model_name)
     _resolve_loaded_template(result)
     # Defect 4: evict UBC mirror of safetensors shards on Darwin so
     # the (mmap mirror + materialised weights) burst does not double
@@ -2175,6 +2178,7 @@ def _load_model_with_fallback_impl(
         # layers and the model came back without a .mtp attribute;
         # if so, re-inject from the safetensors on disk.
         _try_inject_mtp_post_load(model, model_name)
+        _try_inject_inkling2_harmonic_post_load(model, model_name)
         # Sidecar chat-template recovery: AutoTokenizer doesn't merge
         # ``chat_template.json`` on transformers ≤5.6, leaving
         # ``tokenizer.chat_template`` None for newer mlx-community repos
@@ -2327,6 +2331,9 @@ def _try_inject_inkling2_harmonic(model, model_path, config):
         "yes",
     ):
         return
+    lm = getattr(getattr(model, "model", None), "language_model", None)
+    if lm is not None and getattr(lm, "harmonic_loop", None) is not None:
+        return
     from ..models.inkling2.harmonic_loop import (
         has_bundled_inkling2_harmonic,
         load_inkling2_harmonic_adapter,
@@ -2340,6 +2347,25 @@ def _try_inject_inkling2_harmonic(model, model_path, config):
             loop.tau3,
             model_path,
         )
+
+
+def _try_inject_inkling2_harmonic_post_load(model, model_name):
+    """Auto-load bundled Orbit-2 harmonic sidecar after mlx_lm.load() returns."""
+    if getattr(model, "model_type", None) != "inkling2_loop":
+        return
+    if os.environ.get("RAPID_MLX_DISABLE_INKLING2_HARMONIC", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return
+    lm = getattr(getattr(model, "model", None), "language_model", None)
+    if lm is not None and getattr(lm, "harmonic_loop", None) is not None:
+        return
+    model_path = _resolve_model_path(model_name)
+    if model_path is None:
+        return
+    _try_inject_inkling2_harmonic(model, model_path, {"model_type": "inkling2_loop"})
 
 
 def _try_inject_mtp(model, model_path, config):

@@ -228,3 +228,53 @@ def test_rejects_bad_geometry_and_nonzero_extra_tensors(tmp_path):
     _write_adapter(d2, meta, {**w, "layer.6.lora_b": np.ones((4, 4), np.float32)})
     with pytest.raises(ValueError, match="unsupported tensor layer.6.lora_b"):
         load_inkling2_harmonic_adapter(_tiny_model(), d2)
+
+
+def test_post_load_autoload_and_disable_env(tmp_path, monkeypatch):
+    from rapid_mlx.utils.tokenizer import _try_inject_inkling2_harmonic_post_load
+
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=1.48)
+    _write_adapter(tmp_path, meta, w)
+
+    m_disabled = _tiny_model()
+    monkeypatch.setenv("RAPID_MLX_DISABLE_INKLING2_HARMONIC", "1")
+    _try_inject_inkling2_harmonic_post_load(m_disabled, str(tmp_path))
+    assert m_disabled.model.language_model.harmonic_loop is None
+
+    monkeypatch.delenv("RAPID_MLX_DISABLE_INKLING2_HARMONIC", raising=False)
+    m_auto = _tiny_model()
+    _try_inject_inkling2_harmonic_post_load(m_auto, str(tmp_path))
+    loop = m_auto.model.language_model.harmonic_loop
+    assert loop is not None
+    assert loop.adaptive is True
+    assert loop.tau3 == pytest.approx(1.48)
+    assert len(m_auto.make_cache()) == 23
+
+
+def test_metal_message_mix_large_gate_no_nan():
+    from rapid_mlx.models.inkling2.kernels import (
+        loop_message_bf16_decode,
+        message_mix_decode,
+    )
+
+    x = mx.ones((1, 1, 128), mx.float32)
+    m = mx.full((1, 1, 128), 2.0, mx.float32)
+    low = mx.ones((1, 1, 64), mx.float32)
+    forget = mx.ones((128, 64), mx.float32)  # dot = 64.0 > 45.0 (fast metal::tanh -> NaN!)
+    gain = mx.ones((128, 64), mx.float32)
+    out = message_mix_decode(x, m, low, forget, gain)
+    mx.eval(out)
+    assert not mx.any(mx.isnan(out)).item()
+    # (1 - tanh(64)) * 1 + tanh(64) * 2 == 2.0
+    np.testing.assert_allclose(np.array(out), 2.0, atol=1e-5)
+
+    # Also verify loop_message_bf16_decode with large gate logits (> 45) never produces NaN.
+    x4 = mx.ones((1, 1, 1, 128), mx.float32)
+    m4 = mx.full((1, 1, 4, 128), 2.0, mx.float32)
+    down_t = mx.ones((1, 2, 64, 128), mx.bfloat16)
+    gf_t = mx.ones((1, 128, 2, 64), mx.bfloat16)
+    nw = mx.ones((1, 128), mx.float32)
+    out2 = loop_message_bf16_decode(x4, m4, down_t, gf_t, nw, 3, 1e-6, mx.bfloat16)
+    if out2 is not None:
+        mx.eval(out2)
+        assert not mx.any(mx.isnan(out2)).item()
