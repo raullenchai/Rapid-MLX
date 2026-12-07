@@ -333,7 +333,7 @@ def setup_agent_config(
             track_failure("other")
             raise
 
-        if opencode_json:
+        if opencode_json and isinstance(rendered, str):
             from rapid_mlx.launch._common import ConfigMergeError
 
             try:
