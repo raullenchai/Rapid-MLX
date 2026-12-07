@@ -7,9 +7,17 @@ import argparse
 import os
 import signal
 import sys
+from pathlib import Path
 
-from .context import env_truthy
-from .runner import STAGE_NAMES, _terminate_child_processes, run_pipeline
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.pr_validate.context import env_truthy
+from scripts.pr_validate.runner import (
+    STAGE_NAMES,
+    _terminate_child_processes,
+    run_pipeline,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -69,8 +77,7 @@ def main(argv: list[str] | None = None) -> int:
             "Run ONLY the description-quality gate (fetch + "
             "cl_description_quality) and reproduce its verdict locally — no "
             "tests, no codex, no diff review. Use to check a PR's title/body "
-            "hygiene cheaply (e.g. a fresh PR from the template should pass "
-            "with no edits)."
+            "hygiene after filling in the PR template."
         ),
     )
     parser.add_argument(

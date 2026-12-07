@@ -24,7 +24,7 @@ source .venv/bin/activate
 rapid-mlx serve qwen3.5-4b-4bit --port 8000
 ```
 
-**Requirements:** Python 3.12+, macOS with Apple Silicon (M1/M2/M3/M4).
+**Requirements:** Python 3.12+, macOS with Apple Silicon.
 
 ## Running Tests
 
@@ -87,36 +87,20 @@ Before opening (or after pushing fixes to) your PR, run our validation pipeline 
 python3 -m scripts.pr_validate.pr_validate <PR#>
 ```
 
-The script grades your PR through 11 steps and prints a strict markdown scorecard. Exit code 0 = `MERGE-SAFE`, exit code 1 = at least one step failed.
-
-| step | what it does | when |
-|---|---|---|
-| `fetch` | pulls your PR + diff, classifies blast radius | always |
-| `test_plan_check` | fails on any unchecked `- [ ]` task item anywhere in your PR body | always |
-| `cl_description_quality` | title + body hygiene (empty body, bad title, no rationale) | always |
-| `supply_chain` | flags new deps, install hooks, `eval`/`exec`/`shell=True`, hardcoded URLs | always |
-| `test_env_check` | verifies the test interpreter can import required pytest plugins (trusted-pins auto-install) | always |
-| `review_vocabulary` | rejects reviewer-severity directives embedded in added diff lines | when a diff is available |
-| `codex_review` | adversarial code review via `codex exec` (skips if the codex CLI is missing / not logged in) | unless `PR_VALIDATE_NO_CODEX=1` |
-| `lint` | `ruff check` + `ruff format --check` | when diff has `.py` |
-| `targeted_tests` | runs tests touching the files you changed; **negative-control** filters pre-existing flakes | when diff has `.py` |
-| `full_unit` | full pytest suite minus integrations | medium/high blast |
-| `stress_e2e_bench` | boots a server, runs stress + agent integrations + bench vs baseline | high blast (engine/scheduler/memory_cache) |
+The validator prints a Markdown scorecard. Run `python3 -m scripts.pr_validate --help` for CLI options, including `--local-full-suite` for nightly runs. See the [pipeline reference](scripts/pr_validate/README.md) for stage order, gating, and verdicts.
 
 **You don't need every step to pass for a clean PR**, but the more green checks you have, the faster review goes. In particular:
 
 - **`lint` and `targeted_tests` are non-negotiable** — run these locally even without the full pipeline.
 - **`supply_chain` warnings** mean a maintainer will read your changes carefully (especially if you touched `setup.py`, `.github/workflows/`, `Makefile`, or added a new dep). That's not a problem — just be ready to explain the why.
 - **`stress_e2e_bench` requires Apple Silicon + enough RAM** to load a small model (≥6GB free). If you don't have the hardware, opt out with `PR_VALIDATE_NO_STRESS=1` — maintainers will run it for you on merge.
-- **`codex_review` needs the `codex` CLI logged in via ChatGPT** (`~/.codex/auth.json`) — no API key involved. It skips automatically if codex isn't installed; opt out explicitly with `PR_VALIDATE_NO_CODEX=1`. (The legacy `PR_VALIDATE_NO_DEEPSEEK=1` from the retired DeepSeek review step still works as a deprecated alias.) Maintainers will run it for you.
+- **`codex_review` requires a working, authenticated Codex CLI.** When review is required, missing tooling or failed authentication fails the gate. Use `PR_VALIDATE_NO_CODEX=1` to opt out of local review.
 
 ```bash
 # Quick local check (no codex review, no stress) — covers the "did I break anything obvious" case in <1 minute for most PRs:
 PR_VALIDATE_NO_CODEX=1 PR_VALIDATE_NO_STRESS=1 \
     python3 -m scripts.pr_validate.pr_validate <PR#>
 ```
-
-Full step list, gating logic, and how to add steps: [`scripts/pr_validate/README.md`](scripts/pr_validate/README.md) — the **canonical** pipeline reference; if this table and that README disagree, the README wins.
 
 ### What if my PR fails on a pre-existing main bug?
 
@@ -216,17 +200,9 @@ satisfies the "all five must pass" contract.
 
 ## How to Add a Model Alias
 
-The easiest contribution — no model download needed!
+Follow the closest existing profile in [`rapid_mlx/aliases.json`](rapid_mlx/aliases.json). For a pinned text profile, see `minicpm5-2b-4bit`. Use a lowercase alias such as `qwen3.5-9b-4bit`.
 
-**File:** `rapid_mlx/aliases.json`
-
-```json
-{
-  "my-model-7b": "mlx-community/My-Model-7B-Instruct-4bit"
-}
-```
-
-That's it. Find the MLX model on [HuggingFace mlx-community](https://huggingface.co/mlx-community) and add the mapping. Convention: `<family>-<size>` in lowercase (e.g., `qwen3.5-9b-4bit`, `gemma-4-26b-4bit`).
+For aliases selected for packaged digest coverage, keep the pinned revision, digest manifest, and inventory lock in sync. Verify them offline with `python scripts/build_model_digests.py --check`.
 
 ## How to Add Parser Auto-Detection
 
