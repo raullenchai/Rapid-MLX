@@ -350,6 +350,8 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # to 0 restores the unfused path for an already-selected model; it does
         # not select a model, parser, engine, or lane.
         "RAPID_MLX_INKLING2_FAST_DECODE",
+        # Kill switch for the default-on static prefill convolution kernel.
+        "RAPID_MLX_INKLING2_STATIC_PREFILL_CONV",
         # Opt-in fp32-input fast RMSNorm for narrow Qwen4 decode/verify. This
         # changes only the normalization implementation after model selection;
         # prefill and other model families retain their existing path.

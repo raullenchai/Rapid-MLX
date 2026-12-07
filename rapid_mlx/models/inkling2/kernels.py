@@ -300,6 +300,131 @@ def short_convolution_decode(
     return out, state
 
 
+_STATIC_PREFILL_CONV_SOURCE = """
+    #pragma clang fp contract(off)
+    const int c = thread_position_in_grid.x;
+    const int t = thread_position_in_grid.y;
+    const int L = x_shape[1], C = x_shape[2];
+    if (c >= C || t >= L + K - 1) return;
+
+    if (t >= L) {
+        // Copy the last K-1 rows, including old history for short chunks.
+        const int p = t - (K - 1);
+        next_state[(t - L) * C + c] = p >= 0
+            ? float(x[p * x_strides[1] + c * x_strides[2]])
+            : (HAS_STATE ? history[t * history_strides[1] + c * history_strides[2]]
+                         : 0.0f);
+        return;
+    }
+
+    float acc = 0.0f;
+    for (int j = 0; j < K; ++j) {
+        const int p = t + j - (K - 1);
+        const float sample = p >= 0
+            ? float(x[p * x_strides[1] + c * x_strides[2]])
+            : (HAS_STATE ? history[(t + j) * history_strides[1] + c * history_strides[2]]
+                         : 0.0f);
+        acc = metal::fma(float(W(sample)),
+                         float(weight[c * weight_strides[0] + j * weight_strides[1]]),
+                         acc);
+    }
+    // Match the static decode tap order and Conv1d's weight-dtype rounding.
+    const float residual = float(x[t * x_strides[1] + c * x_strides[2]]);
+    out[t * C + c] = T((float(W(acc)) + residual) / divisor);
+"""
+
+_STATIC_PREFILL_CONV_LOCK = Lock()
+_STATIC_PREFILL_CONV_KERNELS: dict[
+    tuple[mx.Dtype, mx.Dtype, int, bool], Callable[..., list[mx.array]] | None
+] = {}
+
+
+def _launch_static_prefill_conv(
+    kernel: Callable[..., list[mx.array]],
+    x: mx.array,
+    state: mx.array | None,
+    weight: mx.array,
+    width: int,
+) -> tuple[mx.array, mx.array]:
+    _, length, channels = x.shape
+    out, retained = kernel(
+        inputs=[
+            x,
+            state if state is not None else scalar(0.0).reshape(1, 1, 1),
+            weight,
+            scalar(math.sqrt(width + 1)),
+        ],
+        template=[
+            ("T", x.dtype),
+            ("W", weight.dtype),
+            ("K", width),
+            ("HAS_STATE", state is not None),
+        ],
+        grid=(channels, length + width - 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[x.shape, (1, width - 1, channels)],
+        output_dtypes=[x.dtype, mx.float32],
+    )
+    return out, retained
+
+
+def _probe_static_prefill_conv(dtype, weight_dtype, width, has_state):
+    try:
+        kernel = mx.fast.metal_kernel(
+            name="inkling2_static_prefill_conv",
+            input_names=["x", "history", "weight", "divisor"],
+            output_names=["out", "next_state"],
+            source=_STATIC_PREFILL_CONV_SOURCE,
+            ensure_row_contiguous=False,
+            compile_options={"math_mode": "safe"},
+        )
+        x = mx.ones((1, 2, 32), dtype=dtype)
+        weight = mx.ones((32, width, 1), dtype=weight_dtype)
+        state = mx.zeros((1, width - 1, 32), dtype=mx.float32) if has_state else None
+        mx.eval(*_launch_static_prefill_conv(kernel, x, state, weight, width))
+        return kernel
+    except Exception:
+        return None
+
+
+def static_short_convolution_prefill(
+    x: mx.array, state: mx.array | None, weight: mx.array, width: int
+) -> tuple[mx.array, mx.array] | None:
+    """Fuse an unmasked single-sequence static Conv1d and its retained state."""
+    batch, length, channels = x.shape
+    dtypes = (mx.float32, mx.float16, mx.bfloat16)
+    if (
+        batch != 1
+        or length < 2
+        or channels < 2
+        or not 2 <= width <= 5
+        or x.dtype not in dtypes
+        or weight.dtype not in dtypes
+        or weight.shape != (channels, width, 1)
+        or (
+            state is not None
+            and (state.shape != (1, width - 1, channels) or state.dtype != mx.float32)
+        )
+    ):
+        return None
+    variant = (x.dtype, weight.dtype, width, state is not None)
+    if variant not in _STATIC_PREFILL_CONV_KERNELS:
+        with _STATIC_PREFILL_CONV_LOCK:
+            if variant not in _STATIC_PREFILL_CONV_KERNELS:
+                _STATIC_PREFILL_CONV_KERNELS[variant] = _probe_static_prefill_conv(
+                    *variant
+                )
+    kernel = _STATIC_PREFILL_CONV_KERNELS[variant]
+    if kernel is None:
+        return None
+    try:
+        return _launch_static_prefill_conv(kernel, x, state, weight, width)
+    except Exception:
+        with _STATIC_PREFILL_CONV_LOCK:
+            _STATIC_PREFILL_CONV_KERNELS[variant] = None
+        return None
+
+
 # Four consecutive values per thread preserve the stock row reduction order.
 _MESSAGE_NORM_SOURCE = """
     #pragma clang fp contract(off)

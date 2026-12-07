@@ -135,8 +135,8 @@ CONFIG["text_config"]["loop_config"] = {
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
     "prefill_norm.py": "24e79ebf2c260a5d94caa879fd1e962f0cc273cef06ebb68bd096aec22c4f50f",
-    "layers.py": "0611ceaf200375c3e0ecb95c1bf6643fa9ee41634927a6c9cf58f89ba79f9f74",
-    "kernels.py": "2e29ea8e8f65199595df960a452bc2233d8f9ee50af9bb4521428afe44f9840f",
+    "layers.py": "55d86e523014e0504769ddb3d223dca80074298bbd88dc2dda2b3e8552ec8573",
+    "kernels.py": "62aa925d7a41b25eaf6b54bf2c4062bb26b8979eca906656ba02ac011e5c6e5b",
     "model.py": "6a85d4a92de2acca3c0c364ded54eb39ab3abfbdda3f0c4b0b5ef3feed59274d",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
     "checkpoint.py": "7ba19519e069ce47319641f473a696dd3cfa82c246f2eec40949268a6bd2935f",
@@ -2430,6 +2430,144 @@ def test_short_conv_weight_rounding(metal_runtime, monkeypatch):
     _assert_conv_close(mx, actual, expected)
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "cold",
+        "warm",
+        "cpu",
+        "disabled",
+        "decode",
+        "batch",
+        "mask",
+        "lengths",
+        "width",
+        "weight_layout",
+        "weight_dtype",
+        "input_dtype",
+        "state_layout",
+        "state_dtype",
+        "construction",
+        "probe",
+        "evaluation",
+        "invocation",
+    ],
+)
+def test_static_conv_prefill_dispatch(decode_cpu, monkeypatch, case):
+    c = decode_cpu
+    monkeypatch.setenv(
+        "RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "0" if case == "disabled" else "1"
+    )
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    monkeypatch.setattr(c.layers, "_use_kernels", lambda: case != "cpu")
+    batch, length, channels = (
+        2 if case == "batch" else 1,
+        1 if case == "decode" else 3,
+        8,
+    )
+    width = 6 if case == "width" else 4
+    x = np.ones(
+        (batch, length, channels), np.int32 if case == "input_dtype" else np.float16
+    )
+    weight = np.ones(
+        (channels, width, 2 if case == "weight_layout" else 1),
+        np.int32 if case == "weight_dtype" else np.float16,
+    )
+    state = None
+    if case in ("warm", "state_layout", "state_dtype"):
+        rows = width if case == "state_layout" else width - 1
+        state = np.zeros(
+            (batch, rows, channels), np.float16 if case == "state_dtype" else np.float32
+        )
+    mask = np.ones((batch, length), dtype=bool) if case == "mask" else None
+    lengths = np.full((batch,), length) if case == "lengths" else None
+    monkeypatch.setattr(c.mx, "where", np.where, raising=False)
+    conv = c.layers.ShortConvolution.__new__(c.layers.ShortConvolution)
+    conv.kernel_size = width
+    conv.conv1d = Mock(return_value=np.ones_like(x))
+    conv.conv1d.weight = weight
+    out, retained = object(), object()
+    kernel = Mock(return_value=[out, retained])
+    factory = c.mx.fast.metal_kernel
+    factory.reset_mock()
+    factory.return_value = kernel
+    if case == "construction":
+        factory.side_effect = RuntimeError("build")
+    elif case == "probe":
+        kernel.side_effect = RuntimeError("probe")
+    elif case == "evaluation":
+        c.mx.eval.side_effect = RuntimeError("eval")
+    elif case == "invocation":
+        kernel.side_effect = [[out, retained], RuntimeError("invoke")]
+
+    for _ in range(2):
+        result, next_state = conv(x, state, mask, lengths=lengths)
+        if case in ("cold", "warm"):
+            assert result is out and next_state is retained
+        else:
+            assert result.shape == x.shape
+            assert next_state.shape == (
+                batch,
+                (width if case == "state_layout" else width - 1) + length,
+                channels,
+            )
+    assert factory.call_count == int(
+        case in ("cold", "warm", "construction", "probe", "evaluation", "invocation")
+    )
+    assert kernel.call_count == {
+        "cold": 3,
+        "warm": 3,
+        "probe": 1,
+        "evaluation": 1,
+        "invocation": 2,
+    }.get(case, 0)
+    assert c.mx.eval.call_count == int(
+        case in ("cold", "warm", "evaluation", "invocation")
+    )
+    assert conv.conv1d.call_count == (0 if case in ("cold", "warm") else 2)
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("width", [2, 3, 4, 5])
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("weight_dtype", ["float32", "float16", "bfloat16"])
+def test_static_conv_prefill_bit_exact(
+    metal_runtime, monkeypatch, width, dtype, weight_dtype
+):
+    mx, _ = metal_runtime
+    from rapid_mlx.models.inkling2 import layers
+
+    mx.random.seed(29)
+    channels = 33
+    conv = layers.ShortConvolution(channels, width)
+    conv.conv1d.weight = mx.random.normal((channels, 2 * width, 1)).astype(
+        getattr(mx, weight_dtype)
+    )[:, ::2, :]
+    dtype = getattr(mx, dtype)
+    bits = mx.uint32 if dtype == mx.float32 else mx.uint16
+    state = None
+    for length in (2, 3, 67):
+        x = mx.random.normal((1, length, 2 * channels)).astype(dtype)[..., ::2]
+        monkeypatch.setenv("RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "0")
+        expected, window = conv(x, state, None)
+        expected_state = layers._conv_state(window, None, width - 1)
+        monkeypatch.setenv("RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "1")
+        actual, retained = conv(x, state, None)
+        # metal_runtime already skips non-Metal runtimes, so a fallback here
+        # means the fused kernel failed and must not pass silently.
+        assert retained.shape != window.shape, "static prefill conv not admitted"
+        assert actual.dtype == expected.dtype == dtype
+        assert retained.shape == (1, width - 1, channels)
+        assert retained.dtype == mx.float32
+        assert mx.array_equal(actual.view(bits), expected.view(bits)).item()
+        assert mx.array_equal(
+            retained.view(mx.uint32), expected_state.view(mx.uint32)
+        ).item()
+        # Force the next chunk to read a strided history without changing bits.
+        state = mx.broadcast_to(retained[..., None], (*retained.shape, 2))
+        state = mx.contiguous(state).reshape(1, width - 1, -1)[..., ::2]
+
+
 @pytest.mark.requires_mlx
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_compiled_decode_helpers(metal_runtime, monkeypatch, dtype):
@@ -4166,6 +4304,7 @@ def projection_cpu(glue_loader, monkeypatch):
                 "route_topk_decode",
                 "route_weights_decode",
                 "short_convolution_decode",
+                "static_short_convolution_prefill",
             )
         },
     )
