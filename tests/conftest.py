@@ -1826,3 +1826,15 @@ def agent_setup_host(tmp_path, monkeypatch, agent_discovery_defaults):
 
     monkeypatch.setattr(urllib.request, "urlopen", refused)
     return real_urlopen
+
+
+@pytest.fixture(autouse=True)
+def _no_real_background_service(request, monkeypatch):
+    """`agents --setup` must never touch the real ~/Library LaunchAgents."""
+    if request.module.__name__.endswith("test_background_agent"):
+        return
+    import rapid_mlx.background_agent as background_agent
+
+    monkeypatch.setattr(
+        background_agent, "install", lambda model, port, **kw: "background stubbed"
+    )

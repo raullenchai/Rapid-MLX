@@ -16162,6 +16162,18 @@ def _agent_setup_retry_command(args, agent_name: str, base_url: str) -> str:
     return " ".join(parts)
 
 
+def _background_after_setup(model, args) -> None:
+    from rapid_mlx.background_agent import after_setup
+
+    after_setup(model, getattr(args, "port", None) or 8000, print)
+
+
+def background_command(args) -> None:
+    from rapid_mlx.background_agent import stop
+
+    print(stop())
+
+
 def agents_command(args):
     """List, configure, and test agent integrations."""
     from rapid_mlx.agents import get_profile, list_profiles
@@ -16526,6 +16538,7 @@ def agents_command(args):
                     os.environ.get("RAPID_MLX_API_KEY"),
                 ):
                     print(f"  {note}")
+            _background_after_setup(requested_model, args)
             print()
             return
 
@@ -16586,6 +16599,7 @@ def agents_command(args):
             from rapid_mlx.agents.server_hint import not_running_lines
 
             print("\n".join(not_running_lines(profile, base_url, model_id)))
+        _background_after_setup(requested_model, args)
         print()
         return
 
@@ -18465,6 +18479,8 @@ def main(*, _supervise=False):
         from rapid_mlx.doctor.cli import doctor_command  # pragma: no cover
 
         doctor_command(args)
+    elif args.command == "background":
+        background_command(args)
     elif args.command == "telemetry":
         telemetry_command(args)
     elif args.command == "feedback":
