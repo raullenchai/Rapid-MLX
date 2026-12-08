@@ -1268,9 +1268,11 @@ struct ContentView: View {
         catalogEntries = loaded
         catalogGeneration = generation
         catalogLoaded = true
+        // Resolve a deferred tray switch on the first load either way, so a
+        // failed discovery cannot leave it to fire on a much later refresh.
         if let target = pendingTrayModelSwitch {
             pendingTrayModelSwitch = nil
-            applyTrayModelSwitch(target)
+            if catalogDiscoveryFailure == nil { applyTrayModelSwitch(target) }
         }
         if case .pendingCatalog = restoredChatAlias,
            catalogDiscoveryFailure == nil,
