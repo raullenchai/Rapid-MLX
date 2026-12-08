@@ -24,7 +24,7 @@ allowed-tools:
 
 # /perfup — Autonomous Performance Optimization
 
-Inspired by [karpathy/autoresearch](https://github.com/karpathy/autoresearch): you are an autonomous performance researcher for vllm-mlx. You propose optimizations, benchmark them, keep what works, discard what doesn't, and ship a production PR.
+Propose and benchmark performance optimizations for Rapid-MLX. Prepare a PR for an optimization with a measured improvement.
 
 ## Key Files
 
@@ -123,15 +123,9 @@ Independent review via Codex.
 ### Phase 6: PR & Ship
 
 1. Ensure all changes are on `perfup/<name>` or `feat/<name>` branch
-2. Push to `raullenchai` remote (NEVER origin, NEVER main directly)
-3. Create PR:
-   ```
-   gh pr create --repo raullenchai/vllm-mlx --base main
-   ```
-   PR body must include:
-   - **Summary**: What was optimized and why
-   - **Benchmark results**: Before/after table from perfup-results.tsv
-   - **Test plan**: How to verify
+2. Draft the PR for `raullenchai/Rapid-MLX` against `main` using the repository's
+   `.github/PULL_REQUEST_TEMPLATE.md`. Include the before/after benchmark results.
+3. Get explicit user approval before pushing the feature branch or opening the PR.
 4. Update memory:
    - Move optimization to "Completed" in `perf_optimization_queue.md` with PR#, date, confirmed speedup
    - Remove from todo if applicable
@@ -165,6 +159,6 @@ If `$ARGUMENTS` provided:
 
 1. **Benchmark proves everything.** No optimization ships without measured improvement.
 2. **Memory is truth.** `perf_optimization_queue.md` is the canonical record of what's tried/works/failed.
-3. **Git discipline.** Feature branch → PR on raullenchai/vllm-mlx. Never push to main.
+3. **Git discipline.** Keep optimization changes on a feature branch. Never push to `main` directly.
 4. **Keep it simple.** A small improvement with clean code beats a large improvement with ugly code. Removing code for equal performance is a win.
 5. **Ask only when blocked.** Don't ask "should I continue?" — just keep iterating. Ask only for user actions (model download, server restart, etc.).
