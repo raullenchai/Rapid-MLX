@@ -369,7 +369,9 @@ def _emit_app_opened(surface: str, command: str | None = None) -> None:
     """
     global _app_opened_attempted
     try:
-        if not _upload_allowed():
+        # Skip before the dedupe claim so a silenced background start cannot
+        # consume the window a real launch right after login needs.
+        if not _upload_allowed() or _background_silenced("app_opened"):
             return
     except BaseException:
         return
