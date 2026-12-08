@@ -106,7 +106,7 @@ def install(model: str | None, port: int, *, runner=subprocess.run) -> str:
     body = build_plist(launcher, model, port, home, log_dir)
     # Setting up another agent against the same service must not restart it:
     # a restart drops the running server in the middle of that setup.
-    if path.exists() and path.read_bytes() == body and _loaded(target, runner):
+    if path.exists() and path.read_bytes() == body and _running(target, runner):
         return f"Background service already running: {model} on port {port}."
     tmp = path.with_suffix(".plist.tmp")
     tmp.write_bytes(body)
@@ -136,6 +136,17 @@ def install(model: str | None, port: int, *, runner=subprocess.run) -> str:
 
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
+
+
+def _running(target: str, runner) -> bool:
+    """Loaded and its process is up (a crash-looping job is not)."""
+    try:
+        done = runner(
+            ["launchctl", "print", target], capture_output=True, text=True, timeout=3
+        )
+    except Exception:
+        return False
+    return done.returncode == 0 and "state = running" in (done.stdout or "")
 
 
 def _loaded(target: str, runner) -> bool:

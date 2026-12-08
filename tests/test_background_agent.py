@@ -17,15 +17,17 @@ from rapid_mlx import background_agent as bg
 class FakeRunner:
     """rc for every call; optional per-verb queues (e.g. print=[0, 113])."""
 
-    def __init__(self, rc=0, **queues):
+    def __init__(self, rc=0, stdout="\tstate = running\n", **queues):
         self.calls = []
         self.rc = rc
+        self.stdout = stdout
         self.queues = {k: list(v) for k, v in queues.items()}
 
     def __call__(self, argv, **kw):
         self.calls.append(argv)
         queue = self.queues.get(argv[1]) if len(argv) > 1 else None
-        return SimpleNamespace(returncode=queue.pop(0) if queue else self.rc)
+        rc = queue.pop(0) if queue else self.rc
+        return SimpleNamespace(returncode=rc, stdout=self.stdout)
 
     def verbs(self):
         return [argv[1] for argv in self.calls]
@@ -112,6 +114,27 @@ def test_install_same_config_while_running_is_a_noop(home, monkeypatch):
     msg = bg.install("m", 8000, runner=runner)
     assert msg == "Background service already running: m on port 8000."
     assert runner.verbs() == ["print"]
+
+
+def test_install_same_config_crash_looping_restarts(home):
+    bg.install("m", 8000, runner=FakeRunner(print=[113]))
+    runner = FakeRunner(stdout="\tstate = not running\n", print=[0, 113])
+    assert "installed:" in bg.install("m", 8000, runner=runner)
+    assert runner.verbs() == ["print", "bootout", "print", "bootstrap"]
+
+
+def test_install_changed_model_restarts_running_service(home):
+    bg.install("a", 8000, runner=FakeRunner(print=[113]))
+    runner = FakeRunner(print=[113])
+    assert "installed: b" in bg.install("b", 8000, runner=runner)
+    assert runner.verbs() == ["bootout", "print", "bootstrap"]
+
+
+def test_install_bootstraps_after_unload_wait_caps(home):
+    runner = FakeRunner()
+    bg.install("m", 8000, runner=runner)
+    assert runner.verbs().count("print") == 20
+    assert runner.verbs()[-1] == "bootstrap"
 
 
 def test_install_same_config_not_loaded_reloads(home):
