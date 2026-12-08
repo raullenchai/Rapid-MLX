@@ -11750,6 +11750,16 @@
         }
       }
     },
+    "Connect a coding agent…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接编程智能体…"
+          }
+        }
+      }
+    },
     "Copy API endpoint" : {
       "localizations" : {
         "zh-Hans" : {

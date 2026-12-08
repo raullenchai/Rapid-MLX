@@ -262,6 +262,12 @@ final class MenuBarController: NSObject {
             // open (``menuNeedsUpdate``), so this label self-heals back
             // to "Copy API endpoint" next time without a timer.
             sender.title = "Copied ✓"
+        case .connectAgent:
+            // Same target as the command palette's "Open Agent". The request
+            // is stored before the window is surfaced, so a main window that
+            // SwiftUI has to re-create still picks it up in ``onAppear``.
+            SidebarSectionRequest.request(.launch)
+            bringMainWindowForward()
         case .about:
             if let server = AppDelegate.shared.server {
                 AboutPanel.show(server: server)

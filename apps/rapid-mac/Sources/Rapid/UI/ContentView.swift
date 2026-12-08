@@ -362,6 +362,13 @@ struct ContentView: View {
         .onAppear {
             showCommandPaletteFromRequest(commandPaletteRequest.requestID)
         }
+        .onAppear {
+            if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SidebarSectionRequest.didRequest)) { _ in
+            // Posted by the tray's "Connect a coding agent…" row.
+            if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
         .lifecycleModifiers(
             of: self,
             displayedMemoryWarning: displayedMemoryWarning,

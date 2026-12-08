@@ -495,7 +495,7 @@ and offers copy/reveal of connection details
 `DockVisibilityPromptStore`). A persisted "hide always" choice boots the app in
 `.accessory` policy (`RapidApp.swift:695`). The app stays alive behind the
 single `MenuBarController` tray, which exposes open / new chat / status /
-settings / quit; a Dock click re-opens the main window
+connect a coding agent / settings / quit; a Dock click re-opens the main window
 (`applicationShouldHandleReopen`, `RapidApp.swift:819`).
 
 **Touches.** `UI/MainWindowCloseInterceptor.swift`,

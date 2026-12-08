@@ -99,3 +99,43 @@ struct MenuBarStatusTests {
         #expect(copyRow(in: items) == nil)
     }
 }
+
+@Suite("Menu-bar connect-agent row")
+struct MenuBarConnectAgentTests {
+    private func hasConnect(_ items: [MenuBarStatus.MenuBarItem]) -> Bool {
+        items.contains {
+            if case .button(.connectAgent, let title, let enabled, _) = $0 {
+                return title == "Connect a coding agent…" && enabled
+            }
+            return false
+        }
+    }
+
+    @Test("'Connect a coding agent…' is present whether or not the server is serving")
+    func connectRowAlwaysPresent() {
+        for (state, url) in [
+            (ServerState.idle, String?.none),
+            (ServerState.ready(alias: "demo"), String?.none),
+            (ServerState.ready(alias: "demo"), "http://127.0.0.1:8000/v1"),
+        ] {
+            let items = MenuBarStatus.menuItems(
+                state: state, hasUpdate: false, updateVersion: "", checking: false, baseURL: url
+            )
+            #expect(hasConnect(items))
+        }
+    }
+
+    @Test("connectAgent is appended last so existing tag raw values stay stable")
+    func connectAgentRawValueStable() {
+        #expect(MenuBarStatus.MenuBarAction.quit.rawValue == 7)
+        #expect(MenuBarStatus.MenuBarAction.connectAgent.rawValue == 8)
+    }
+
+    @Test("A tray section request is consumed exactly once")
+    @MainActor
+    func sectionRequestConsumedOnce() {
+        SidebarSectionRequest.request(.launch)
+        #expect(SidebarSectionRequest.consume() == .launch)
+        #expect(SidebarSectionRequest.consume() == nil)
+    }
+}

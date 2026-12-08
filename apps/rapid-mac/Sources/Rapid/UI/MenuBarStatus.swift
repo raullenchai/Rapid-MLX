@@ -62,6 +62,8 @@ enum MenuBarStatus {
         case about
         case settings
         case quit
+        // Appended last: raw values are the NSMenuItem tags, keep them stable.
+        case connectAgent
     }
 
     /// A keyboard chord attached to a tray menu item. AppKit-free so
@@ -128,6 +130,17 @@ enum MenuBarStatus {
                 )
             )
         }
+        // Developers live in the tray: one click to the Launch section,
+        // which lists the coding agents and how to point them at Rapid-MLX.
+        // Always shown — it does not depend on the server being up.
+        items.append(
+            .button(
+                .connectAgent,
+                title: String(localized: "Connect a coding agent…"),
+                enabled: true,
+                shortcut: nil
+            )
+        )
         items.append(.separator)
 
         if hasUpdate {
@@ -168,5 +181,25 @@ enum MenuBarStatus {
             )
         )
         return items
+    }
+}
+
+/// A sidebar section asked for from outside the main window's view tree
+/// (the tray). Stored until ``ContentView`` consumes it, either from the
+/// notification when the window is alive or from ``onAppear`` when SwiftUI
+/// re-creates a closed window.
+@MainActor
+enum SidebarSectionRequest {
+    static let didRequest = Notification.Name("RapidSidebarSectionRequest")
+    private static var pending: SidebarSection?
+
+    static func request(_ section: SidebarSection) {
+        pending = section
+        NotificationCenter.default.post(name: didRequest, object: nil)
+    }
+
+    static func consume() -> SidebarSection? {
+        defer { pending = nil }
+        return pending
     }
 }
