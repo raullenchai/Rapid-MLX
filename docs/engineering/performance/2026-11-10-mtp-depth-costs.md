@@ -200,3 +200,20 @@ Full per-run histograms, calibration prices, source hashes, operating-state
 monitors and cleanup receipts are in
 `/private/tmp/rapid-mlx-gap-round20/REPORT.md` and its `review/` evidence directory.
 M5's owned lease was released after cleanup confirmation.
+
+## MLX 0.32.4 re-check (2026-12-07)
+
+The M5 Max 36 GiB entry is re-pinned from MLX 0.32.3 to 0.32.4 with unchanged
+values. Method as in the depth re-check: five interleaved fresh servers per arm,
+564 prompt tokens, 256 greedy output tokens.
+
+| Arm | tok/s median | Range | Output digests over five servers |
+| --- | --- | --- | --- |
+| Entry applied | 187.16 | 186.98–187.21 | 1 |
+| Entry not applied (live calibration, no GDN fusion) | 179.84 | 179.19–181.96 | 4 |
+
+The entry is 4.07% faster and keeps output identical across restarts. Live
+calibration on 0.32.4 measured `[6.550, 8.558, 10.051, 11.371, 13.121, 1.063]`
+ms: only the one-row step moved (-2.49%); the rest are within 0.35% of the
+frozen values. Serving with the re-calibrated costs was 2.2% slower on this
+workload (182.89 vs 187.02 tok/s), so the frozen costs are kept.

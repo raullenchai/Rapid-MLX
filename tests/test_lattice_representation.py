@@ -108,7 +108,7 @@ def test_builtin_resolution_snapshot(monkeypatch):
     # Recorded before changing representation on 7b25e1b4c8dcf80cadc7021bff69a48f76db5aca.
     assert (
         digest.hexdigest()
-        == "404b9ba6cbe992468bc0ac74cdac4dee9bbd8534489754b85fb5ba9c95e12720"
+        == "0bd8d007f994d6c08bd44ab72c1f22bb9714f8a05ce197ce6db3492a916ac7b4"
     )
 
 

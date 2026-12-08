@@ -247,7 +247,7 @@ def test_real_adapter_qualifies_installed_experts(monkeypatch):
     "generation,tier,cores,memory,mlx,macos,depth",
     [
         (15, "Ultra", 60, 256, "0.32.4", "26.5.2", 3),
-        (17, "Max", 40, 36, "0.32.3", "27.0.1", 4),
+        (17, "Max", 40, 36, "0.32.4", "27.0.1", 4),
     ],
 )
 def test_builtin_measured_cells_and_explicit_depth_priority(

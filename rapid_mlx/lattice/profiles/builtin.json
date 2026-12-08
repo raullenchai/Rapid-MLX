@@ -359,7 +359,7 @@
         "hardware_scope": "Exact memory qualification; all core variants as in the original cell."
       },
       "software": {
-        "mlx": "===0.32.3",
+        "mlx": "===0.32.4",
         "macos": "===27.0.1"
       },
       "model": {
@@ -475,7 +475,7 @@
         }
       ],
       "software": {
-        "mlx": "===0.32.3",
+        "mlx": "===0.32.4",
         "macos": "===27.0.1"
       },
       "model": {
