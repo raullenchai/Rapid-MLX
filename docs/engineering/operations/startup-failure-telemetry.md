@@ -25,9 +25,10 @@ The ten startup boundaries are fixed in `rapid_mlx/engine_startup_errors.py`:
 Two of these operations are optimizations and degrade instead of failing
 (#6098). A dispatch that finishes without attaching the MTP draft serves plain
 decode; only a timed-out dispatch, which may still be mutating the model, stays
-a `draft_attach` failure. A failed text scheduler construction is retried once
-without the retained prefix cache; explicit paged-cache and KV-quantization
-refusals, and a retry that also fails, stay `cache_setup` failures. Each
+a `draft_attach` failure. A failed scheduler construction for the primary text
+engine is retried once without the retained prefix cache; explicit paged-cache
+and KV-quantization refusals, invalid cache settings, and a retry that also
+fails stay `cache_setup` failures. Each
 fallback logs one warning and sets the optional `model_served.startup_fallback`
 enum (`draft_attach` or `cache_setup`).
 

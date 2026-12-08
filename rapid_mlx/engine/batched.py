@@ -2629,7 +2629,7 @@ class BatchedEngine(BaseEngine):
         # traceback.
         sc = self._scheduler_config
         _new_arch_mtp = sc is not None and getattr(sc, "spec_decode", "none") == "mtp"
-        if _new_arch_mtp:
+        if sc is not None and _new_arch_mtp:
             # Codex round-G NIT #4 + BLOCKING #3: entire dispatch
             # gate now lives in :func:`_apply_mtp_dispatch` so tests
             # can exercise it end-to-end (not just via a source
@@ -2685,6 +2685,7 @@ class BatchedEngine(BaseEngine):
             no_hybrid=self._no_hybrid,
             force_spec_decode=self._force_spec_decode,
             no_spec_decode=self._no_spec_decode,
+            prefix_cache_fallback=True,
         )
 
         # Create async engine and hand it the EXISTING model-load executor

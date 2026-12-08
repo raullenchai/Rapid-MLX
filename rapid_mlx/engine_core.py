@@ -188,6 +188,9 @@ class EngineConfig:
     # Keep this appended after every established field so positional callers
     # retain their historical constructor semantics.
     profile_name: str | None = None
+    # Primary text engine only (#6098): if the retained prefix cache cannot
+    # be set up, retry once without it instead of refusing to serve.
+    prefix_cache_fallback: bool = False
 
 
 def _resolve_model_identity(engine_config: Any, configured: str | None) -> str | None:
@@ -325,11 +328,20 @@ class EngineCore:
             # once on the model's default cache. Explicit cache requests
             # that cannot be honored keep failing closed (#78, #2955).
             fallback = None
-            if getattr(
-                scheduler_config, "enable_prefix_cache", False
-            ) and not isinstance(
-                exc,
-                (PagedCacheUnsupportedLayoutError, KVCacheQuantizationUnsupportedError),
+            # Invalid settings (ValueError/TypeError) are operator errors, not
+            # an unavailable cache, and are never retried.
+            if (
+                self.config.prefix_cache_fallback
+                and getattr(scheduler_config, "enable_prefix_cache", False)
+                and not isinstance(
+                    exc,
+                    (
+                        PagedCacheUnsupportedLayoutError,
+                        KVCacheQuantizationUnsupportedError,
+                        ValueError,
+                        TypeError,
+                    ),
+                )
             ):
                 try:
                     fallback = build_scheduler(

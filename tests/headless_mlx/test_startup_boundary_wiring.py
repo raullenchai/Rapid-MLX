@@ -178,7 +178,7 @@ def test_multimodal_config_load_boundary(monkeypatch, native):
     assert serve_failure_subtype(error) == "config_load"
 
 
-def _engine_core_with_scheduler(monkeypatch, scheduler, config=None):
+def _engine_core_with_scheduler(monkeypatch, scheduler, config=None, fallback=True):
     from rapid_mlx import engine_core
 
     monkeypatch.setattr(engine_core, "Scheduler", scheduler)
@@ -187,7 +187,9 @@ def _engine_core_with_scheduler(monkeypatch, scheduler, config=None):
         "get_registry",
         lambda: SimpleNamespace(acquire=lambda **kwargs: None),
     )
-    engine_config = engine_core.EngineConfig(scheduler_config=config)
+    engine_config = engine_core.EngineConfig(
+        scheduler_config=config, prefix_cache_fallback=fallback
+    )
     return engine_core.EngineCore(SimpleNamespace(), SimpleNamespace(), engine_config)
 
 
@@ -211,7 +213,10 @@ def test_text_cache_setup_failure_serves_the_default_cache(monkeypatch, caplog, 
     assert all("default cache" in message for message in warnings)
 
 
-@pytest.mark.parametrize("case", ["explicit_paged", "explicit_kv", "cache_off"])
+@pytest.mark.parametrize(
+    "case",
+    ["explicit_paged", "explicit_kv", "cache_off", "invalid_setting", "other_lane"],
+)
 def test_text_cache_setup_keeps_failing_closed_without_a_fallback(monkeypatch, case):
     from rapid_mlx.errors import PagedCacheUnsupportedLayoutError
     from rapid_mlx.kv_cache_dtype import KVCacheQuantizationUnsupportedError
@@ -223,6 +228,8 @@ def test_text_cache_setup_keeps_failing_closed_without_a_fallback(monkeypatch, c
             requested="int8", model_name="model", family_reason="unsupported"
         ),
         "cache_off": RuntimeError("unrelated"),
+        "invalid_setting": ValueError("cache_memory_percent out of range"),
+        "other_lane": RuntimeError("retained cache unavailable"),
     }[case]
     calls = []
 
@@ -232,7 +239,9 @@ def test_text_cache_setup_keeps_failing_closed_without_a_fallback(monkeypatch, c
 
     config = SchedulerConfig(enable_prefix_cache=case != "cache_off")
     with pytest.raises(type(error)) as caught:
-        _engine_core_with_scheduler(monkeypatch, scheduler, config)
+        _engine_core_with_scheduler(
+            monkeypatch, scheduler, config, fallback=case != "other_lane"
+        )
     assert caught.value is error
     assert len(calls) == 1
     assert serve_failure_subtype(error) == "cache_setup"
