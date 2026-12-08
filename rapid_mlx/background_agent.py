@@ -133,6 +133,55 @@ def stop(*, runner=subprocess.run) -> str:
     )
 
 
+def _read_serve_args(path: Path) -> tuple[str | None, int | None]:
+    """Model and port from our plist's argv; (None, None) if unreadable."""
+    try:
+        argv = parse_plist(path.read_bytes())["ProgramArguments"]
+        return argv[argv.index("serve") + 1], int(argv[argv.index("--port") + 1])
+    except Exception:
+        return None, None
+
+
+def status(*, runner=subprocess.run) -> dict:
+    """Read-only service state; never raises."""
+    path = plist_path()
+    info: dict = {
+        "installed": path.exists(),
+        "model": None,
+        "port": None,
+        "loaded": False,
+        "listening": False,
+    }
+    if info["installed"]:
+        info["model"], info["port"] = _read_serve_args(path)
+    try:
+        if sys.platform == "darwin" and not _guarded():
+            done = runner(
+                ["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
+                capture_output=True,
+            )
+            info["loaded"] = done.returncode == 0
+        if info["port"] is not None:
+            info["listening"] = bool(_port_busy("127.0.0.1", info["port"]))
+    except Exception:
+        pass
+    return info
+
+
+def describe(info: dict) -> list[str]:
+    """Human lines for ``background status`` / doctor."""
+    if not info["installed"]:
+        return ["Background service: not installed"]
+    if not info["loaded"]:
+        return ["Background service: installed but not loaded", STOP_HINT]
+    what = f"{info['model'] or 'unknown model'} on port {info['port'] or '?'}"
+    return [
+        f"Background service: running — {what} "
+        f"(loads on first use, frees memory after {IDLE_UNLOAD_SECONDS // 60} idle min)",
+        STOP_HINT,
+    ]
+
+
 def after_setup(model: str | None, port: int, emit: Callable[[str], None]) -> None:
     """Setup hook: never raises, so a failure cannot fail ``--setup``."""
     try:
