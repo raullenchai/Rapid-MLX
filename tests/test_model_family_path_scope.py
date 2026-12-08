@@ -81,3 +81,20 @@ def test_repo_ids_and_aliases_use_full_string(ident):
 )
 def test_scoped_string_shapes(path, expected):
     assert _family_match_path(path) == expected
+
+
+@pytest.mark.parametrize("tail", ["4bit", "mlx/8bit"])
+def test_hf_cache_variant_subfolder_keeps_the_repo_family(tail):
+    cache = f"/h/hub/models--org--Llama-3-8B/snapshots/{SHA}/{tail}"
+    assert _family_match_path(cache) == f"org/Llama-3-8B/{tail.rsplit('/', 1)[-1]}"
+    assert _parser(cache) == _parser("org/Llama-3-8B")
+    assert detect_model_config(cache) is not None
+
+
+def test_hf_cache_refs_tail_and_hidden_ancestor():
+    assert _family_match_path("/h/hub/models--org--Llama-3-8B/refs/main") == (
+        "org/Llama-3-8B/main"
+    )
+    hidden = f"/Users/x/.hermes/hub/models--org--Neutral/snapshots/{SHA}/4bit"
+    assert _family_match_path(hidden) == "org/Neutral/4bit"
+    assert _parser(hidden) != "hermes"

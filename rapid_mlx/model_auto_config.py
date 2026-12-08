@@ -741,7 +741,7 @@ def _detect_mistral_family_config(model_path: str) -> ModelConfig | None:
     Classifies on the MODEL-NAME SEGMENT (via ``_extract_model_name_segment``
     so HF cache layouts like ``models--<org>--<name>/snapshots/<sha>``
     resolve to the canonical name), NOT the full path. This is deliberate:
-    the generic ``_MODEL_PATTERNS`` loop uses ``pattern.search(full_path)``,
+    the generic ``_MODEL_PATTERNS`` loop searches ``<parent>/<name>``,
     which would mis-route a model that merely lives under a family-named
     PARENT directory / org (``/cache/mistral/models/Llama-…``,
     ``ministral-labs/Llama-…``). Doing the Mistral-family classification on
@@ -1748,7 +1748,9 @@ def _family_match_path(model_path: str) -> str:
     ``<parent>/<name>`` is searched, so a distant ancestor directory such as
     ``/Users/x/.hermes/models/Foo`` cannot choose the model family. The
     parent is the org for an HF-cache layout, else the directory directly
-    above the name; this keeps the ``org/name`` shape of a repo id.
+    above the name; this keeps the ``org/name`` shape of a repo id. A family
+    word that appears only two or more levels above the last segment (an org
+    above ``<name>/<variant>``) is deliberately not searched.
     """
     parts = [p for p in model_path.rstrip("/").split("/") if p]
     is_fs_path = model_path.startswith(("/", "~", "./", "../")) or any(
@@ -1757,12 +1759,14 @@ def _family_match_path(model_path: str) -> str:
     if not is_fs_path:
         return model_path
     name = _extract_model_name_segment(model_path)
-    for i in range(len(parts) - 1, -1, -1):
-        seg = parts[i]
+    for seg in parts:
         if seg.startswith("models--") and seg.count("--") >= 2:
-            org = seg[len("models--") :].rsplit("--", 1)[0]
-            return f"{org}/{name}"
-        if seg == name and i > 0:
+            # The cache directory names the repo wherever it sits in the
+            # path; a variant subfolder below the snapshot stays attached.
+            org, repo = seg[len("models--") :].rsplit("--", 1)
+            return f"{org}/{repo}" if name == repo else f"{org}/{repo}/{name}"
+    for i in range(len(parts) - 1, 0, -1):
+        if parts[i] == name:
             return f"{parts[i - 1]}/{name}"
     return name
 
