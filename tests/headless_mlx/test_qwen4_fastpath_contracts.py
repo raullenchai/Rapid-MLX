@@ -300,16 +300,15 @@ def test_injection_enrolls_after_weight_validation(monkeypatch, qwen4, valid, tr
     monkeypatch.setattr(inject, "_build_mtp", lambda _: head)
     monkeypatch.setattr(inject, "_mtp_weight_files", lambda _: ["weights"])
     tensor = SimpleNamespace(shape=(1,))
-    monkeypatch.setattr(
-        sys.modules["mlx.utils"],
-        "tree_flatten",
-        lambda _: [("weight", tensor)],
-        raising=False,
+    # Patch through the module dict: undoing ``setattr`` on the shared inert
+    # MLX stub deletes the attribute for every later test in the process.
+    monkeypatch.setitem(
+        vars(sys.modules["mlx.utils"]), "tree_flatten", lambda _: [("weight", tensor)]
     )
-    monkeypatch.setattr(
-        mx, "load", lambda _: {"mtp.weight": tensor} if valid else {}, raising=False
+    monkeypatch.setitem(
+        vars(mx), "load", lambda _: {"mtp.weight": tensor} if valid else {}
     )
-    monkeypatch.setattr(mx, "eval", lambda *a: None, raising=False)
+    monkeypatch.setitem(vars(mx), "eval", lambda *a: None)
     monkeypatch.setattr(qwen4, "ZeroCenteredRMSNorm", object, raising=False)
     monkeypatch.setattr(
         qwen4_norm_convention, "apply_qwen4_norm_convention", lambda *a: None

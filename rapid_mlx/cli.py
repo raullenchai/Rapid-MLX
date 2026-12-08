@@ -1064,6 +1064,7 @@ def _print_model_load_error(args: argparse.Namespace, exc: BaseException) -> Non
         "other",
         "corrupt_weights",
         "incompatible_weights",
+        "quantization_mismatch",
         "invalid_config",
         "backend_load_failed",
         "insufficient_memory",
