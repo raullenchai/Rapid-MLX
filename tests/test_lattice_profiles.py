@@ -585,3 +585,7 @@ def test_qwen4_eager_dispatch_interval_env_and_fallback(monkeypatch):
 
     monkeypatch.setattr(scheduling, "resolve", broken)
     assert scheduling.qwen4_eager_dispatch_interval({}) == 10
+    monkeypatch.setattr(
+        scheduling, "resolve", lambda *a, **k: lattice.Decision(0, "profile")
+    )
+    assert scheduling.qwen4_eager_dispatch_interval({}) == 10
