@@ -605,7 +605,13 @@ def _convert_param_value(
             suffix = wire[end:]
             if suffix.startswith('"'):
                 suffix = suffix[1:]
-            return prefix + suffix
+            # A value whose quoted prefix decodes to nothing (a Python
+            # module docstring opens with three quotes) never streamed any
+            # decoded bytes, so there is no emitted prefix to stay in parity
+            # with. If text follows, it is raw payload whose quotes are
+            # content: return it exactly as sent instead of dropping them.
+            if prefix or not suffix.strip():
+                return prefix + suffix
         return param_value
 
     if param_type.startswith(("int", "uint", "long", "short", "unsigned")):
