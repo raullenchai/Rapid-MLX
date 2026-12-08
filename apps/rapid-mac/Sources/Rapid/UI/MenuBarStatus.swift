@@ -104,7 +104,7 @@ enum MenuBarStatus {
         baseURL: String?
     ) -> [MenuBarItem] {
         var items: [MenuBarItem] = [
-            .button(.open, title: String(localized: "Open Rapid-MLX"), enabled: true, shortcut: nil),
+            .button(.open, title: String(localized: "Open Rapid-MLX Desktop"), enabled: true, shortcut: nil),
             .button(
                 .newChat,
                 title: String(localized: "New Chat"),
@@ -162,7 +162,7 @@ enum MenuBarStatus {
             .button(.checkForUpdates, title: String(localized: "Check for updates…"), enabled: !checking, shortcut: nil)
         )
         items.append(.separator)
-        items.append(.button(.about, title: String(localized: "About Rapid-MLX…"), enabled: true, shortcut: nil))
+        items.append(.button(.about, title: String(localized: "About Rapid-MLX Desktop…"), enabled: true, shortcut: nil))
         items.append(.separator)
         items.append(
             .button(

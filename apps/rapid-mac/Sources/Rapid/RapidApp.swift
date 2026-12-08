@@ -572,7 +572,7 @@ struct RapidApp: App {
         .commands {
             // Replace the system-default "About" item with our own.
             CommandGroup(replacing: .appInfo) {
-                Button("About Rapid-MLX") {
+                Button("About Rapid-MLX Desktop") {
                     AboutPanel.show(server: server)
                 }
             }
@@ -1106,7 +1106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Bridge between AppKit (``applicationShouldHandleReopen``, the
-    /// menu-bar tray's "Open Rapid-MLX" item, future URL handlers) and
+    /// menu-bar tray's "Open Rapid-MLX Desktop" item, future URL handlers) and
     /// SwiftUI's ``@Environment(\.openWindow)``. ``RapidApp`` captures
     /// its ``openWindow`` action on the main scene's first ``.task`` and
     /// writes it here; AppKit-side callers invoke it without owning an

@@ -1917,12 +1917,12 @@ APPLESCRIPT
 }
 
 open_about() {
-    "$AX_DRIVER" app-menu "$APP_PID" 'About Rapid-MLX' > "$OUT/open-about.json"
+    "$AX_DRIVER" app-menu "$APP_PID" 'About Rapid-MLX Desktop' > "$OUT/open-about.json"
 
     local probe=2
     for _ in {1..40}; do
         probe=0
-        ax_window_present "About Rapid-MLX" "$OUT/about-windows.json" || probe=$?
+        ax_window_present "About Rapid-MLX Desktop" "$OUT/about-windows.json" || probe=$?
         [[ "$probe" == 0 ]] && return
         [[ "$probe" == 2 ]] && die "could not observe whether About opened"
         sleep 0.25
