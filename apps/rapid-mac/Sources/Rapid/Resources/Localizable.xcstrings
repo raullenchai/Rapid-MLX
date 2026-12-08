@@ -9918,22 +9918,22 @@
         }
       }
     },
-    "About Rapid-MLX" : {
+    "About Rapid-MLX Desktop" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关于 Rapid-MLX"
+            "value" : "关于 Rapid-MLX Desktop"
           }
         }
       }
     },
-    "About Rapid-MLX…" : {
+    "About Rapid-MLX Desktop…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关于 Rapid-MLX…"
+            "value" : "关于 Rapid-MLX Desktop…"
           }
         }
       }
@@ -14172,12 +14172,12 @@
         }
       }
     },
-    "Open Rapid-MLX" : {
+    "Open Rapid-MLX Desktop" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开 Rapid-MLX"
+            "value" : "打开 Rapid-MLX Desktop"
           }
         }
       }
@@ -22359,6 +22359,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快速 · 此 Mac 上的本地活动"
+          }
+        }
+      }
+    },
+    "Rapid-MLX Desktop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid-MLX Desktop"
           }
         }
       }

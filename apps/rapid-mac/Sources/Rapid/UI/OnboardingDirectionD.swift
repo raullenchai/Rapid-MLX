@@ -190,7 +190,7 @@ struct OnboardingSetupRail: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 9) {
                     OnboardingRailMark()
-                    Text("Rapid-MLX")
+                    Text("Rapid-MLX Desktop")
                         .scaledSystemFont(13, weight: .semibold)
                         .foregroundStyle(RapidTheme.textPrimary)
                 }
