@@ -235,6 +235,36 @@
         }
       }
     },
+    "Keep this window open. Setup finishes on its own and opens coding agent setup as soon as the files land." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请保持此窗口打开。设置会自动完成，文件下载完毕后立即打开编码智能体设置。"
+          }
+        }
+      }
+    },
+    "Set up coding agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置编码智能体"
+          }
+        }
+      }
+    },
+    "Set up coding agents with %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 %@ 设置编码智能体"
+          }
+        }
+      }
+    },
     "Set up for coding agents" : {
       "localizations" : {
         "zh-Hans" : {

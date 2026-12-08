@@ -3925,7 +3925,7 @@ struct QuickstartView: View {
             VStack(spacing: 0) {
                 downloadFact(
                     String(localized: "LEAVING"),
-                    String(localized: "Keep this window open. Setup finishes on its own and opens chat as soon as the files land."),
+                    OnboardingIntent.load().downloadLeavingFact,
                     isFirst: true
                 )
                 downloadFact(
@@ -4119,7 +4119,7 @@ struct QuickstartView: View {
             message: String(localized: "It is loaded on this Mac and answering locally. Online tools such as web search send only what they need to their service.")
         ) {
             OnboardingActionLane {
-                Button("Start chatting") {
+                Button(OnboardingIntent.load().readyButtonTitle) {
                     completeOnboarding()
                 }
                 .buttonStyle(.onboardingPrimary)
@@ -4128,7 +4128,7 @@ struct QuickstartView: View {
                 // AppKit's ordinary button semantics.
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("Quickstart.Ready.StartChatting")
-                .accessibilityLabel(String(localized: "Start chatting with \(coordinator.selection.displayName)"))
+                .accessibilityLabel(OnboardingIntent.load().readyAccessibilityLabel(displayName: coordinator.selection.displayName))
             }
         }
     }
