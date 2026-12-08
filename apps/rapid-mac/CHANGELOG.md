@@ -17,6 +17,12 @@ can actually understand.
 
 ## [Unreleased]
 
+
+## [1.1.6] — 2026-12-08
+
+The bundled engine is 1.1.6. It sets up coding agents against configs you already have and adds an on-demand background service for them. It also gives clearer errors when a model fails to start, adds MiniCPM5 MoE and the LFM3 4-bit models, and makes Qwen4-35B-A3B and other models faster.
+
+
 The app is now called **Rapid-MLX Desktop** in its menus, About window and onboarding, and the menu bar gains **Switch model** and **Connect a coding agent…**.
 
 ### Added
@@ -4794,7 +4800,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...HEAD
+[1.1.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...rapid-mac-v1.1.6
 [1.1.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...rapid-mac-v1.1.5
 [1.1.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.3...rapid-mac-v1.1.4
 [1.1.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.2...rapid-mac-v1.1.3
