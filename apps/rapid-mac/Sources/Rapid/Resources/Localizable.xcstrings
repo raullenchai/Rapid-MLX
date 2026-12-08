@@ -15912,6 +15912,16 @@
         }
       }
     },
+    "Switch model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换模型"
+          }
+        }
+      }
+    },
     "Switch to %@" : {
       "localizations" : {
         "zh-Hans" : {

@@ -321,6 +321,10 @@ struct ModelPickerBar: View {
         // classification becomes available. Custom text aliases are left
         // untouched because absence from the chat catalog is not evidence of
         // being media-only.
+        .onAppear { consumeModelSwitchRequest() }
+        .onReceive(NotificationCenter.default.publisher(for: ModelSwitchRequest.didRequest)) { _ in
+            consumeModelSwitchRequest()
+        }
         .onChange(of: knownNonChatAliases) { _, aliases in
             reconcileKnownNonChatSelection(aliases)
         }
@@ -1692,6 +1696,18 @@ struct ModelPickerBar: View {
     /// The alert state is held by ``pendingTooBigStart``; the actual
     /// ``server.start(alias:)`` call fires either immediately (safe
     /// fit) or from the alert's "Start anyway" handler.
+    /// Tray "Switch model": select the alias and run the normal Start path.
+    private func consumeModelSwitchRequest() {
+        // Wait for the catalog: an unloaded one would read as "not cached" and
+        // turn the switch into a download. refreshCatalog retries afterwards.
+        guard !catalog.isEmpty, let requested = ModelSwitchRequest.consume(),
+              catalog.contains(where: { $0.alias == requested && $0.cached })
+        else { return }
+        alias = requested
+        onUserSelection(requested)
+        handleStartTap()
+    }
+
     private func handleStartTap() {
         let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -2168,6 +2184,8 @@ struct ModelPickerBar: View {
         discoveryFailure = result.failure
         self.catalog = entries
         catalogGeneration = generation
+        TrayModelSource.cachedAliases = entries.filter(\.cached).map(\.alias)
+        consumeModelSwitchRequest()
         let normalized = Self.normalizedChatSelection(
             currentAlias: alias,
             catalog: entries,

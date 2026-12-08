@@ -150,7 +150,8 @@ final class MenuBarController: NSObject {
             hasUpdate: Self.hasAvailableUpdate(),
             updateVersion: AppDelegate.shared.updater?.availableUpdate?.version ?? "",
             checking: AppDelegate.shared.updater?.checking ?? false,
-            baseURL: Self.apiBaseURL()
+            baseURL: Self.apiBaseURL(),
+            cachedAliases: TrayModelSource.cachedAliases
         ) {
             switch item {
             case .separator:
@@ -169,6 +170,21 @@ final class MenuBarController: NSObject {
                     card.view?.frame = NSRect(x: 0, y: 0, width: 320, height: 236)
                     menu.addItem(card)
                 }
+
+            case .modelSwitch(let title, let choices):
+                let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                let submenu = NSMenu(title: title)
+                submenu.autoenablesItems = false
+                for choice in choices {
+                    let row = NSMenuItem(title: choice.title, action: #selector(handleMenuAction(_:)), keyEquivalent: "")
+                    row.target = self
+                    row.tag = MenuBarStatus.MenuBarAction.switchModel.rawValue
+                    row.representedObject = choice.alias
+                    row.state = choice.isCurrent ? .on : .off
+                    submenu.addItem(row)
+                }
+                parent.submenu = submenu
+                menu.addItem(parent)
 
             case .button(let action, let title, let enabled, let shortcut):
                 let key = shortcut.map { String($0.key) } ?? ""
@@ -267,6 +283,10 @@ final class MenuBarController: NSObject {
             // is stored before the window is surfaced, so a main window that
             // SwiftUI has to re-create still picks it up in ``onAppear``.
             SidebarSectionRequest.request(.launch)
+            bringMainWindowForward()
+        case .switchModel:
+            guard let alias = sender.representedObject as? String else { return }
+            ModelSwitchRequest.request(alias)
             bringMainWindowForward()
         case .about:
             if let server = AppDelegate.shared.server {
