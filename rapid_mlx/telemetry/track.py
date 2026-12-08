@@ -61,6 +61,18 @@ class _ProcessContext:
 # reachable by same-process code, which is explicitly outside the threat model.
 __ACCEPTED_EVENT_AUTHORITY = object()
 
+# Startup-only events a login-time background service (``agents --setup``
+# LaunchAgent, RAPID_MLX_BACKGROUND=1) must not send: they would count an
+# install as active on days nobody used it. Request-driven events still flow.
+_BACKGROUND_SILENT_EVENTS = frozenset({"app_opened", "server_start_state"})
+
+
+def _background_silenced(event: str) -> bool:
+    return (
+        os.environ.get("RAPID_MLX_BACKGROUND") == "1"
+        and event in _BACKGROUND_SILENT_EVENTS
+    )
+
 
 def _has_accepted_event_authority(candidate: object) -> bool:
     """Check the misuse guard without class-scope name mangling."""
@@ -275,6 +287,8 @@ def _enqueue_accepted(accepted: _AcceptedEvent) -> bool:
             return False
         authority = accepted._authority
         event = str(accepted.event)
+        if _background_silenced(event):
+            return False
         props = dict(accepted.props)
         nth_model_served = accepted.nth_model_served
         if not _has_accepted_event_authority(authority):

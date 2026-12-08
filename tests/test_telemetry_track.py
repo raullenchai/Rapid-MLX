@@ -2081,3 +2081,28 @@ def test_desktop_opened_bridge_rejects_unregistered_trigger(monkeypatch):
     monkeypatch.setenv("RAPID_MLX_PROCESS_ROLE", "desktop-sidecar")
     report("arbitrary free text")
     assert sender.calls == 0
+
+
+def test_background_service_silences_startup_events_only(monkeypatch):
+    sender = inject_sender(monkeypatch)
+    monkeypatch.setenv("RAPID_MLX_BACKGROUND", "1")
+
+    opened = track_module.would_accept("app_opened", {})
+    assert opened is not None
+    assert track_module._enqueue_accepted(opened) is False
+    assert sender.items == []
+
+    active = track_module.would_accept("active_day", {})
+    assert active is not None
+    assert track_module._enqueue_accepted(active) is True
+    assert [item["event"] for item in sender.items] == ["active_day"]
+
+
+def test_startup_events_flow_without_background_marker(monkeypatch):
+    sender = inject_sender(monkeypatch)
+    monkeypatch.delenv("RAPID_MLX_BACKGROUND", raising=False)
+
+    opened = track_module.would_accept("app_opened", {})
+    assert opened is not None
+    assert track_module._enqueue_accepted(opened) is True
+    assert len(sender.items) == 1
