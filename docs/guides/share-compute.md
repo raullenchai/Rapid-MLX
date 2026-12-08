@@ -72,13 +72,16 @@ that runtime. For the curl installer (`curl -fsSL https://rapidmlx.com/install.s
 install its qualified revision once into Rapid’s environment:
 
 ```bash
-~/.rapid-mlx/bin/python -m pip install 'mlx==0.32.3' 'mlx-audio==0.5.3' \
+~/.rapid-mlx/bin/python -m pip install 'mlx>=0.32.4,<=0.32.5' 'mlx-audio==0.5.3'
+~/.rapid-mlx/bin/python -m pip install --no-deps \
   'tensorfold @ git+https://github.com/ashhart/TensorFold.git@cb2ebf0540f42604e2759b2ddef497861e928248'
 ```
 
 For other Python installs (including pip and uv tool), use the same Python that
 runs `rapid-mlx`; the runtime error prints the exact install command. The audio
-pin keeps the base audio stack compatible with the qualified MLX version.
+pin keeps the base audio stack compatible with the selected MLX version.
+TensorFold 0.6.6 declares `mlx<0.32.4` on macOS, so install its dependencies
+first and use `--no-deps` for the pinned source.
 Homebrew does not bundle TensorFold and manages its own MLX dependency; use the
 curl or Python install for this lane rather than modifying the Homebrew environment.
 
