@@ -249,16 +249,20 @@ enum SidebarSectionRequest {
 @MainActor
 enum ModelSwitchRequest {
     static let didRequest = Notification.Name("RapidModelSwitchRequest")
-    private static var pending: String?
+    /// A request older than this is dropped, so a switch the window could not
+    /// act on never fires on a much later visit.
+    static let maxAge: TimeInterval = 10
+    private static var pending: (alias: String, at: Date)?
 
-    static func request(_ alias: String) {
-        pending = alias
+    static func request(_ alias: String, now: Date = Date()) {
+        pending = (alias, now)
         NotificationCenter.default.post(name: didRequest, object: nil)
     }
 
-    static func consume() -> String? {
+    static func consume(now: Date = Date()) -> String? {
         defer { pending = nil }
-        return pending
+        guard let pending, now.timeIntervalSince(pending.at) <= maxAge else { return nil }
+        return pending.alias
     }
 }
 

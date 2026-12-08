@@ -208,6 +208,8 @@ struct ContentView: View {
     /// catalogs would reintroduce exactly the drift ``ModelReadiness``
     /// exists to remove. Empty until the first refresh lands.
     @State private var catalogEntries: [ModelEntry] = []
+    /// Tray "Switch model" request that arrived before the catalog loaded.
+    @State private var pendingTrayModelSwitch: String?
     /// False until the first catalog refresh completes. Distinguishes
     /// "this alias is not downloaded" from "we don't know yet", which
     /// are different sentences and different next steps.
@@ -368,6 +370,10 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: SidebarSectionRequest.didRequest)) { _ in
             // Posted by the tray's "Connect a coding agent…" row.
             if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
+        .onAppear { handleTrayModelSwitch() }
+        .onReceive(NotificationCenter.default.publisher(for: ModelSwitchRequest.didRequest)) { _ in
+            handleTrayModelSwitch()
         }
         .lifecycleModifiers(
             of: self,
@@ -1262,6 +1268,10 @@ struct ContentView: View {
         catalogEntries = loaded
         catalogGeneration = generation
         catalogLoaded = true
+        if let target = pendingTrayModelSwitch {
+            pendingTrayModelSwitch = nil
+            applyTrayModelSwitch(target)
+        }
         if case .pendingCatalog = restoredChatAlias,
            catalogDiscoveryFailure == nil,
            !loaded.isEmpty || catalogRestoreRetryAttempted {
@@ -1354,6 +1364,26 @@ struct ContentView: View {
     private func downloadModel(_ target: String) {
         let entry = catalogEntries.first(where: { $0.alias == target })
         _ = downloads.startDownload(alias: target, hfPath: entry?.hfRepo, totalBytes: entry?.displayedModelSize?.byteCount)
+    }
+
+    /// Tray "Switch model": behave exactly like picking the row in the Chat
+    /// picker (``selectChatModel`` swaps the resident assistant). Dropped while
+    /// onboarding is showing or when the model is no longer downloaded.
+    private func handleTrayModelSwitch() {
+        guard let target = ModelSwitchRequest.consume() else { return }
+        // A window reopened from the tray may not have its catalog yet; apply
+        // once it loads instead of reading "not downloaded" and dropping it.
+        guard catalogLoaded else { pendingTrayModelSwitch = target; return }
+        applyTrayModelSwitch(target)
+    }
+
+    private func applyTrayModelSwitch(_ target: String) {
+        guard !quickstartVisible,
+              catalogEntries.contains(where: { $0.alias == target && $0.cached })
+        else { return }
+        section = .chat
+        alias = target
+        selectChatModel(target)
     }
 
     private func selectChatModel(_ target: String) {

@@ -182,4 +182,14 @@ struct TrayModelSwitchTests {
         #expect(ModelSwitchRequest.consume() == "a")
         #expect(ModelSwitchRequest.consume() == nil)
     }
+
+    @Test("a stale request is dropped")
+    func staleRequest() {
+        let then = Date(timeIntervalSince1970: 1_000)
+        ModelSwitchRequest.request("a", now: then)
+        #expect(ModelSwitchRequest.consume(now: then.addingTimeInterval(ModelSwitchRequest.maxAge + 1)) == nil)
+        #expect(ModelSwitchRequest.consume(now: then) == nil)
+        ModelSwitchRequest.request("b", now: then)
+        #expect(ModelSwitchRequest.consume(now: then.addingTimeInterval(1)) == "b")
+    }
 }
