@@ -154,7 +154,7 @@ def _loaded(target: str, runner) -> bool:
         done = runner(["launchctl", "print", target], capture_output=True, timeout=3)
     except Exception:
         return False
-    return done.returncode == 0
+    return bool(done.returncode == 0)
 
 
 def stop(*, runner=subprocess.run) -> str:
