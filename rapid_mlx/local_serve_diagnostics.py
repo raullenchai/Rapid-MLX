@@ -427,7 +427,7 @@ def _weights_class_fallback(
             )
         if error_class == "corrupt_weights" and any(
             isinstance(error, RuntimeError)
-            and "invalid data offsets" in str(error)
+            and str(error).startswith("[load_safetensors] ")
             and "Perhaps an incomplete download" in str(error)
             for error in errors
         ):

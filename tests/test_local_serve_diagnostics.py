@@ -622,7 +622,7 @@ def _typed(boundary, exc):
         (
             "dtype",
             None,
-            RuntimeError("[safetensor] unsupported dtype F4"),
+            RuntimeError("[safetensor] unsupported dtype F64"),
             "incompatible_weights",
             "data type this MLX backend cannot load",
             "bf16, fp16",
@@ -671,3 +671,35 @@ def test_weights_fallback_fails_closed():
 
     assert _weights_class_fallback(HostileError(), None, "corrupt_weights") is None
     assert _weights_class_fallback(ValueError("x"), None, "other") is None
+
+
+def test_truncated_hub_shard_names_the_pull_step():
+    from rapid_mlx.local_serve_diagnostics import startup_error_lines
+
+    error = _typed(
+        None,
+        RuntimeError(
+            "[load_safetensors] The JSON header is 900 bytes long but the file "
+            "is only 64 bytes. Perhaps an incomplete download or corrupt file?"
+        ),
+    )
+    assert serve_error_class(error, model_ref="org/repo") == "corrupt_weights"
+    lines = startup_error_lines(error, "org/repo")
+    assert lines is not None
+    assert "rapid-mlx pull org/repo" in lines[1]
+
+
+def test_cli_prints_quantization_guidance(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from rapid_mlx.cli import _print_model_load_error
+
+    model = _model(tmp_path)
+    error = _typed(
+        "quant",
+        ValueError("[quantize] mxfp4 quantization requires group size 32 but got 64."),
+    )
+    _print_model_load_error(SimpleNamespace(model=str(model)), error)
+    err = capsys.readouterr().err
+    assert "Cause: The checkpoint's quantization" in err
+    assert "Next step: Re-export" in err
