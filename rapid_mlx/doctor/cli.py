@@ -539,7 +539,9 @@ def _print_background_info() -> None:
     try:
         from rapid_mlx.background_agent import describe, status
 
-        print(describe(status())[0])
+        info = status()
+        if info["installed"]:
+            print(describe(info)[0])
     except Exception:
         pass
 

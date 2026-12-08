@@ -154,17 +154,21 @@ def status(*, runner=subprocess.run) -> dict:
     }
     if info["installed"]:
         info["model"], info["port"] = _read_serve_args(path)
-    try:
-        if sys.platform == "darwin" and not _guarded():
+    if info["installed"] and sys.platform == "darwin" and not _guarded():
+        try:
             done = runner(
                 ["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
                 capture_output=True,
+                timeout=3,
             )
             info["loaded"] = done.returncode == 0
-        if info["port"] is not None:
+        except Exception:
+            pass
+    if info["port"] is not None:
+        try:
             info["listening"] = bool(_port_busy("127.0.0.1", info["port"]))
-    except Exception:
-        pass
+        except Exception:
+            pass
     return info
 
 

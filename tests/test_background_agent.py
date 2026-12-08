@@ -301,7 +301,25 @@ def test_status_never_raises_and_skips_off_darwin(home, monkeypatch):
     assert runner.calls == []
 
 
+def test_status_skips_launchctl_when_not_installed(home):
+    runner = FakeRunner()
+    assert bg.status(runner=runner)["installed"] is False
+    assert runner.calls == []
+
+
+def test_status_port_probe_failure_is_isolated(home, monkeypatch):
+    bg.install("m", 8000, runner=FakeRunner())
+
+    def broken(host, port):
+        raise OSError("probe")
+
+    monkeypatch.setattr(bg, "_port_busy", broken)
+    info = bg.status(runner=FakeRunner())
+    assert info["loaded"] is True and info["listening"] is False
+
+
 def test_status_guard_skips_launchctl(home, monkeypatch):
+    bg.install("m", 8000, runner=FakeRunner())
     monkeypatch.setattr(bg, "_ALLOW_IN_TESTS", False)
     runner = FakeRunner()
     assert bg.status(runner=runner)["loaded"] is False
@@ -335,7 +353,15 @@ def test_doctor_background_info_line(monkeypatch, capsys):
 
     monkeypatch.setattr(bg, "status", lambda: {"installed": False})
     _print_background_info()
-    assert capsys.readouterr().out == "Background service: not installed\n"
+    assert capsys.readouterr().out == ""
+
+    monkeypatch.setattr(
+        bg,
+        "status",
+        lambda: {"installed": True, "loaded": False, "model": "m", "port": 8000},
+    )
+    _print_background_info()
+    assert capsys.readouterr().out == "Background service: installed but not loaded\n"
 
     def boom():
         raise RuntimeError
