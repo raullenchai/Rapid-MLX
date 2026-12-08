@@ -325,6 +325,9 @@ def test_agent_without_home_env_still_uses_isolated_home(monkeypatch):
     """Every profile must avoid the operator's HOME, not only Codex/Hermes."""
     real_home = "/Users/operator"
     monkeypatch.setenv("HOME", real_home)
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/operator/config")
+    monkeypatch.setenv("OPENCODE_CONFIG", "/operator/custom.jsonc")
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", "/operator/opencode")
     monkeypatch.setenv("CFFIXED_USER_HOME", real_home)
     monkeypatch.setenv("BROWSER", "/usr/bin/open")
     monkeypatch.setenv("ZDOTDIR", "/operator/zdotdir")
@@ -341,6 +344,10 @@ def test_agent_without_home_env_still_uses_isolated_home(monkeypatch):
 
     def _capture_setup(*_args, **_kwargs):
         observed["setup_home"] = os.environ["HOME"]
+        assert os.environ["XDG_CONFIG_HOME"] == os.path.join(
+            os.environ["HOME"], ".config"
+        )
+        assert os.environ["OPENCODE_CONFIG"] == os.environ["OPENCODE_CONFIG_DIR"] == ""
         assert os.environ["CFFIXED_USER_HOME"] == os.environ["HOME"]
         assert os.environ["BROWSER"] == os.path.join(
             os.path.dirname(os.environ["_AGENT_TEST_GUI_MARKER"]), "browser"
@@ -380,6 +387,9 @@ def test_agent_without_home_env_still_uses_isolated_home(monkeypatch):
     assert observed["setup_home"] == observed["child_home"]
     assert "rapid-mlx-opencode-home-" in observed["child_home"]
     assert os.environ["HOME"] == real_home
+    assert os.environ["XDG_CONFIG_HOME"] == "/operator/config"
+    assert os.environ["OPENCODE_CONFIG"] == "/operator/custom.jsonc"
+    assert os.environ["OPENCODE_CONFIG_DIR"] == "/operator/opencode"
     assert os.environ["CFFIXED_USER_HOME"] == real_home
     assert os.environ["BROWSER"] == "/usr/bin/open"
     assert os.environ["ZDOTDIR"] == "/operator/zdotdir"

@@ -610,7 +610,9 @@ def test_non_oserror_write_failure_is_not_misclassified(
     assert _items(loopback_telemetry) == []
 
 
-def test_adapter_failure_outcomes_use_closed_mapping(loopback_telemetry, monkeypatch):
+def test_adapter_failure_outcomes_use_closed_mapping(
+    loopback_telemetry, monkeypatch, tmp_path
+):
     # Exercise the supplied config specs rather than a host-dependent version
     # override (which can replace the deliberately path-less spec below).
     monkeypatch.setattr(
@@ -656,38 +658,27 @@ def test_adapter_failure_outcomes_use_closed_mapping(loopback_telemetry, monkeyp
             "Cannot write Codex model catalog"
         )
 
-    with monkeypatch.context() as scoped:
-        scoped.setattr(
-            agent_adapter,
-            "_merge_file_config",
-            lambda *_a, **_k: (_ for _ in ()).throw(OSError("cannot read")),
-        )
-        assert agent_adapter.setup_agent_config(opencode).startswith(
-            "Cannot read existing config"
-        )
+    path = tmp_path / "opencode.jsonc"
+    monkeypatch.setenv("OPENCODE_CONFIG", str(path))
+    path.mkdir()
+    assert f"Cannot read {path}" in agent_adapter.setup_agent_config(opencode)
+    path.rmdir()
+    path.write_text("{ broken")
+    assert f"{path} is not valid JSONC" in agent_adapter.setup_agent_config(opencode)
+    path.write_text('{"provider": []}')
+    assert (
+        f"{path} field provider must be an object"
+        in agent_adapter.setup_agent_config(opencode)
+    )
+    path.unlink()
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(
-            agent_adapter,
-            "_merge_file_config",
-            lambda *_a, **_k: (_ for _ in ()).throw(
-                agent_adapter._MergeParseError("invalid")
-            ),
-        )
-        assert agent_adapter.setup_agent_config(opencode).startswith(
-            "Cannot parse existing config"
-        )
-
-    with monkeypatch.context() as scoped:
-        scoped.setattr(agent_adapter, "_merge_file_config", lambda *_a, **_k: "{}")
         scoped.setattr(
             agent_adapter,
             "_atomic_write",
             lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")),
         )
-        assert agent_adapter.setup_agent_config(opencode).startswith(
-            "Cannot write config"
-        )
+        assert f"Cannot write {path}" in agent_adapter.setup_agent_config(opencode)
 
     no_path = replace(
         opencode,
@@ -705,8 +696,9 @@ def test_adapter_failure_outcomes_use_closed_mapping(loopback_telemetry, monkeyp
         {"agent": "opencode", "error_class": "config_write_failed"},
         {"agent": "opencode", "error_class": "other"},
         {"agent": "codex", "error_class": "config_write_failed"},
-        {"agent": "opencode", "error_class": "other"},
+        {"agent": "opencode", "error_class": "config_read_failed"},
         {"agent": "opencode", "error_class": "config_invalid"},
+        {"agent": "opencode", "error_class": "config_incompatible"},
         {"agent": "opencode", "error_class": "config_write_failed"},
         {"agent": "opencode", "error_class": "other"},
     ]

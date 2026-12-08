@@ -1,0 +1,13 @@
+{
+  /* Custom team gateway */
+  "models": [
+    {
+      "title": "Office Chat",
+      "provider": "openai",
+      "model": "office-chat",
+      "apiBase": "https://gateway.example/v1", // local IDE config
+      "requestOptions": {"headers": {"X-Client": "Continue"}},
+    },
+  ],
+  "systemMessage": "Follow the repository conventions.",
+}

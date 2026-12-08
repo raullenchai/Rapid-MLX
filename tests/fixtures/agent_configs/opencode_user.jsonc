@@ -1,0 +1,12 @@
+{
+  // Shared by the whole team.
+  "$schema": "./opencode-schema.json",
+  "instructions": ["./AGENTS.md",],
+  "provider": {
+    "office": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "https://gateway.example/v1", "apiKey": "{env:OFFICE_KEY}" },
+      "models": { "office-chat": { "name": "Office Chat" } },
+    },
+  },
+}

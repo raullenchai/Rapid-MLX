@@ -2,18 +2,42 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
+
+def config_path(default: Path) -> Path:
+    """Choose the effective global file, keeping project layers untouched."""
+    override = os.environ.get("OPENCODE_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    directory = os.environ.get("OPENCODE_CONFIG_DIR", "").strip()
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if directory:
+        default = Path(directory).expanduser() / default.name
+    elif xdg:
+        default = Path(xdg).expanduser() / "opencode" / default.name
+    jsonc = default.with_suffix(".jsonc")
+    return jsonc if jsonc.exists() else default
+
 
 def reconcile(config: dict, version: str | None) -> dict:
     """Reconcile Rapid-MLX's two provider shapes without dropping user config."""
     if version and version.startswith("1."):
-        native = config.get("providers")
-        if native is None:
+        if "providers" not in config:
             return config
+        native = config["providers"]
         if not isinstance(native, dict) or any(key != "rapid-mlx" for key in native):
             raise ValueError(
                 "OpenCode 1.x cannot read the remaining 2.x `providers` entries. "
                 "Migrate or remove them manually, then re-run --setup."
             )
+        if "rapid-mlx" in native:
+            if not _has_legacy_copy(config.get("provider"), native["rapid-mlx"]):
+                raise ValueError(
+                    "OpenCode 1.x cannot read custom 2.x settings in providers.rapid-mlx. "
+                    "Move them to the 1.x provider section and remove the 2.x entry."
+                )
         del config["providers"]
         return config
 
@@ -41,10 +65,37 @@ def reconcile(config: dict, version: str | None) -> dict:
     return config
 
 
+def _has_legacy_copy(providers: object, native: object) -> bool:
+    if not isinstance(providers, dict) or not isinstance(native, dict):
+        return False
+    legacy = providers.get("rapid-mlx")
+    if not isinstance(legacy, dict):
+        return False
+    old_models, new_models = legacy.get("models"), native.get("models")
+    if not isinstance(old_models, dict) or not isinstance(new_models, dict):
+        return False
+    expected = {
+        "name": legacy.get("name"),
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": legacy.get("options", {}),
+        "models": {},
+    }
+    for model_id in new_models:
+        if model_id not in old_models:
+            return False
+        expected["models"][model_id] = {
+            "name": model_id,
+            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+            **_migrate_model(model_id, old_models[model_id]),
+        }
+    return native == expected
+
+
 def _migrate_model(model_id: str, old_model: object) -> dict:
     if not isinstance(old_model, dict):
         raise ValueError(
-            f"Cannot migrate legacy OpenCode model {model_id!r}: invalid entry"
+            f"Cannot migrate legacy OpenCode model {model_id!r}. "
+            "Make its entry a model object and rerun setup."
         )
     supported = {
         "id",
