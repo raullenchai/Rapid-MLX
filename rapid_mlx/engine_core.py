@@ -28,6 +28,8 @@ import mlx.core as mx
 
 from ._env import env_truthy
 from .engine_startup_errors import startup_failure_boundary
+from .errors import PagedCacheUnsupportedLayoutError
+from .kv_cache_dtype import KVCacheQuantizationUnsupportedError
 from .lattice.memory import memory_policy
 from .lattice.scheduling import scheduling_value
 from .middleware.activity import activity_tracker
@@ -186,6 +188,9 @@ class EngineConfig:
     # Keep this appended after every established field so positional callers
     # retain their historical constructor semantics.
     profile_name: str | None = None
+    # Primary text engine only (#6098): if the retained prefix cache cannot
+    # be set up, retry once without it instead of refusing to serve.
+    prefix_cache_fallback: bool = False
 
 
 def _resolve_model_identity(engine_config: Any, configured: str | None) -> str | None:
@@ -304,12 +309,55 @@ class EngineCore:
                 "disabled even though CLI flag is set",
                 e,
             )
-        with startup_failure_boundary("cache_setup"):
-            self.scheduler = Scheduler(
+
+        def build_scheduler(config: SchedulerConfig) -> Scheduler:
+            return Scheduler(
                 model=model,
                 tokenizer=tokenizer,
-                config=scheduler_config,
+                config=config,
                 tool_logits_processor_factory=self.config.tool_logits_processor_factory,
+            )
+
+        # Closed token for an optional startup step that was skipped.
+        self.startup_fallback: str | None = None
+        try:
+            with startup_failure_boundary("cache_setup"):
+                self.scheduler = build_scheduler(scheduler_config)
+        except Exception as exc:
+            # The retained prefix cache is an optimization (#6098): retry
+            # once on the model's default cache. Explicit cache requests
+            # that cannot be honored keep failing closed (#78, #2955).
+            fallback = None
+            # Invalid settings (ValueError/TypeError) are operator errors, not
+            # an unavailable cache, and are never retried.
+            if (
+                self.config.prefix_cache_fallback
+                and getattr(scheduler_config, "enable_prefix_cache", False)
+                and not isinstance(
+                    exc,
+                    (
+                        PagedCacheUnsupportedLayoutError,
+                        KVCacheQuantizationUnsupportedError,
+                        ValueError,
+                        TypeError,
+                    ),
+                )
+            ):
+                try:
+                    fallback = build_scheduler(
+                        replace(scheduler_config, enable_prefix_cache=False)
+                    )
+                except Exception:
+                    pass
+            if fallback is None:
+                raise
+            self.scheduler = fallback
+            self.startup_fallback = "cache_setup"
+            logger.warning(
+                "Cache setup failed (%s: %s); serving with the model's default "
+                "cache, so prompts are not reused across requests.",
+                type(exc).__name__,
+                exc,
             )
 
         # Output collectors for low-latency streaming (vLLM pattern)

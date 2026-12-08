@@ -5278,3 +5278,91 @@ def test_scheduler_rejected_mtp_installer_is_ordinary_not_mixed(
     assert reference["status"] == "known"
     assert reference["method"] == "none"
     assert reference["config_key"] == "none"
+
+
+@pytest.mark.parametrize("cli_vetted_model_type", [None, "qwen3_5"])
+def test_start_llm_serves_plain_decode_when_draft_attach_is_rejected(
+    monkeypatch, caplog, cli_vetted_model_type
+):
+    """A rejected draft attach degrades to plain decode (#6098), for the
+    direct config and for the CLI-vetted (alias default or explicit) one."""
+    import asyncio
+
+    from rapid_mlx import dense_decode_fusion, engine_core, execution_reference
+    from rapid_mlx.engine import batched as _batched
+    from rapid_mlx.scheduler import SchedulerConfig
+    from rapid_mlx.utils import tokenizer as _tokenizer_mod
+
+    requested = SchedulerConfig(
+        spec_decode="mtp", mtp_model_type=cli_vetted_model_type, mtp_sidecar="org/draft"
+    )
+    engine = object.__new__(_batched.BatchedEngine)
+    engine._model_name = "org/model"
+    engine._scheduler_config = requested
+    engine._gpu_memory_utilization = 0.90
+    engine._stream_interval = 1
+    for name in ("_model", "_tokenizer", "_engine", "_model_load_executor"):
+        setattr(engine, name, None)
+    for name in ("_profile_name", "_tool_logits_processor_factory"):
+        setattr(engine, name, None)
+    for name in ("_trust_remote_code", "_is_mllm", "_loaded", "_engine_started"):
+        setattr(engine, name, False)
+    for name in (
+        "_force_hybrid",
+        "_no_hybrid",
+        "_force_spec_decode",
+        "_no_spec_decode",
+    ):
+        setattr(engine, name, False)
+    built = []
+
+    class _FakeAsyncEngineCore:
+        def __init__(self, *, model, tokenizer, config):
+            built.append(config.scheduler_config)
+            self.engine = SimpleNamespace(start=self._start, startup_fallback=None)
+
+        async def _start(self, *, executor):
+            return None
+
+    monkeypatch.setattr(
+        _tokenizer_mod,
+        "load_model_with_fallback",
+        lambda name, tokenizer_config=None, *, return_source=False: (
+            object(),
+            SimpleNamespace(eos_token_id=0),
+            "snapshot",
+        ),
+    )
+    monkeypatch.setattr(
+        dense_decode_fusion, "install_dense_decode_fusion", lambda model, **kw: None
+    )
+    monkeypatch.setattr(
+        _batched,
+        "_run_dispatch_mtp_inject",
+        lambda *a, **kw: _batched._DISPATCH_REJECTED,
+    )
+    monkeypatch.setattr(engine_core, "AsyncEngineCore", _FakeAsyncEngineCore)
+    monkeypatch.setattr(
+        execution_reference, "freeze_load_receipt", lambda *a, **kw: None
+    )
+    for name in ("_install_resolved_metal_budget", "_run_metal_admission_preflight"):
+        monkeypatch.setattr(_batched.BatchedEngine, name, lambda self: None)
+    monkeypatch.setattr(
+        _batched.BatchedEngine, "_bind_prompt_host_cache", lambda self, core: None
+    )
+    assert engine.startup_fallback is None
+    try:
+        with caplog.at_level("WARNING"):
+            asyncio.run(engine._start_llm())
+    finally:
+        engine._model_load_executor.shutdown(wait=True)
+
+    assert engine._engine_started is True
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "draft was not attached" in warnings[0].getMessage()
+    (served,) = built
+    assert served is engine._scheduler_config is not requested
+    assert (served.spec_decode, served.enable_mtp) == ("none", False)
+    assert requested.spec_decode == "mtp"
+    assert engine.startup_fallback == "draft_attach"

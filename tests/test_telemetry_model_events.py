@@ -2761,3 +2761,29 @@ def test_pull_exception_chain_stops_when_cause_access_raises():
 
     failure = HostileCauseError()
     assert list(model_events._pull_exception_chain(failure)) == [failure]
+
+
+@pytest.mark.parametrize(
+    "fallback,expected",
+    [
+        ("draft_attach", "draft_attach"),
+        ("cache_setup", "cache_setup"),
+        (None, None),
+        ("/Users/secret/model", None),
+        (["draft_attach"], None),
+    ],
+)
+def test_model_served_carries_only_closed_startup_fallback(
+    monkeypatch, fallback, expected
+):
+    monkeypatch.setattr(model_id, "engine_telemetry_id", lambda _engine: "<local>")
+    monkeypatch.setattr(model_events, "model_type", lambda _name: "llm")
+    engine = SimpleNamespace(startup_fallback=fallback)
+    props = model_events._serve_props(engine, "/Users/secret/model", False)
+    assert props.get("startup_fallback") == expected
+    assert ("startup_fallback" in props) is (expected is not None)
+    assert registry.validate("model_served", props) == props
+    assert (
+        registry.validate("model_served", {**props, "startup_fallback": "private text"})
+        is None
+    )
