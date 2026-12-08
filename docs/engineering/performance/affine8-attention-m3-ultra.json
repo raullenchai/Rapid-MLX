@@ -281,5 +281,27 @@
         "1:True": 2496
       }
     }
+  },
+  "requalification": {
+    "date": "2026-12-07",
+    "mlx": "0.32.4",
+    "os": "macOS 26.5.2",
+    "hardware": "Apple M3 Ultra, 256 GiB",
+    "model_revision": "eb4e4dd38cf2f0a34045347e7a4cbfb60487df2a",
+    "method": "Same script and settings as the original run; three alternating pairs after one excluded warmup per arm.",
+    "median": {
+      "off": {
+        "decode_tps": 39.260852124112915,
+        "elapsed_s": 3.6243525409372523,
+        "ttft_s": 0.38957812497392297
+      },
+      "on": {
+        "decode_tps": 47.46034079018744,
+        "elapsed_s": 3.07208337506745,
+        "ttft_s": 0.3961649580160156
+      }
+    },
+    "decode_gain_percent": 20.88464264645602,
+    "identical_output_all_measured": true
   }
 }
