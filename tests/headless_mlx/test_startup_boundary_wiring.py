@@ -245,3 +245,17 @@ def test_text_cache_setup_keeps_failing_closed_without_a_fallback(monkeypatch, c
     assert caught.value is error
     assert len(calls) == 1
     assert serve_failure_subtype(error) == "cache_setup"
+
+
+def test_text_cache_setup_reports_the_first_error_when_the_retry_fails(monkeypatch):
+    errors = [RuntimeError("retained cache unavailable"), RuntimeError("retry")]
+    calls = []
+
+    def scheduler(**kwargs):
+        calls.append(kwargs["config"].enable_prefix_cache)
+        raise errors[len(calls) - 1]
+
+    with pytest.raises(RuntimeError) as caught:
+        _engine_core_with_scheduler(monkeypatch, scheduler)
+    assert caught.value is errors[0]
+    assert calls == [True, False]
