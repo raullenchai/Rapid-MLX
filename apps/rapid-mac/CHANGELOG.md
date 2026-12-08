@@ -17,8 +17,17 @@ can actually understand.
 
 ## [Unreleased]
 
+The app is now called **Rapid-MLX Desktop** in its menus, About window and onboarding, and the menu bar gains **Switch model** and **Connect a coding agent…**.
 
+### Added
 
+- **Switch model from the menu bar**: when at least one model is downloaded, a **Switch model** submenu lists up to five downloaded chat models with the current one checked. Picking one opens Chat and switches exactly as picking it in the Chat model picker does, including the memory confirmation ([#6119](https://github.com/raullenchai/Rapid-MLX/pull/6119)).
+- **Connect a coding agent from the menu bar**: **Connect a coding agent…** opens the agent setup page directly ([#6100](https://github.com/raullenchai/Rapid-MLX/pull/6100)).
+- **First-launch choice**: the welcome screen offers **Set up for coding agents** next to the primary **Get started** button. Choosing it finishes setup on the agent setup page instead of the chat composer ([#6101](https://github.com/raullenchai/Rapid-MLX/pull/6101)).
+
+### Changed
+
+- **New name in the app**: the menu bar items, the app menu's About item, the About window and the onboarding header now say **Rapid-MLX Desktop**. The main window title, bundle and update channel are unchanged ([#6102](https://github.com/raullenchai/Rapid-MLX/pull/6102)).
 
 ## [1.1.5] — 2026-12-05
 
