@@ -122,3 +122,24 @@ def test_stream_matches_non_stream(payload, size):
 def test_known_limitation_quoted_prefix_then_text(payload):
     calls, _ = non_stream(_envelope(payload), REQUEST)
     assert json.loads(calls[0][1])["content"] == payload
+
+
+# A quoted run that contains a raw control character before its first closing
+# quote fails the strict decode at EOS and yields an empty prefix, even though
+# earlier stream chunks (which had not seen the control character yet) already
+# emitted decoded text. These must keep stream/non-stream parity, i.e. stay on
+# the recovery path, so the gate keys on the leading `""` shape and not on an
+# empty decoded prefix.
+CONTROL_CHAR_RUNS = [
+    pytest.param('"line1\nline2"', id="newline-inside-quoted-run"),
+    pytest.param('"line1\nline2', id="newline-inside-unterminated-run"),
+    pytest.param('"col1\tcol2"', id="tab-inside-quoted-run"),
+    pytest.param('"abc\nd"e"f', id="newline-then-more-quotes"),
+]
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 0])
+@pytest.mark.parametrize("value", CONTROL_CHAR_RUNS)
+def test_control_character_in_quoted_run_keeps_stream_parity(value, size):
+    text = _envelope(value)
+    assert stream(text, REQUEST, size) == non_stream(text, REQUEST)
