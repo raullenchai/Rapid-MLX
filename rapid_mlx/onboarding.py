@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 
 from rapid_mlx.first_run import _state_dir
@@ -9,6 +10,8 @@ from rapid_mlx.first_run import _state_dir
 
 def record_serve_success() -> None:
     """Remember the first readiness, including quiet and piped CLI sessions."""
+    if os.environ.get("RAPID_MLX_BACKGROUND") == "1":
+        return  # login-time start is not a user's first serve
     try:
         marker = _state_dir() / "first_serve_success"
         marker.parent.mkdir(parents=True, exist_ok=True)

@@ -16186,8 +16186,17 @@ def _background_after_setup(requested_model, base_url, model_id) -> None:
 
 
 def background_command(args) -> None:
-    from rapid_mlx.background_agent import stop
+    import json
 
+    from rapid_mlx.background_agent import describe, status, stop
+
+    if args.background_action == "status":
+        info = status()
+        if args.json:
+            print(json.dumps(info))
+        else:
+            print("\n".join(describe(info)))
+        return
     print(stop())
 
 

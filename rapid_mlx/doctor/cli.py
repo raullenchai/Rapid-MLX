@@ -530,7 +530,20 @@ def doctor_command(args: Any) -> None:
         render_summary(report)
     else:
         render(report, verbose=verbose)
+        _print_background_info()
     sys.exit(report.exit_code)
+
+
+def _print_background_info() -> None:
+    """Informational only: never affects the report or exit code."""
+    try:
+        from rapid_mlx.background_agent import describe, status
+
+        info = status()
+        if info["installed"]:
+            print(describe(info)[0])
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------

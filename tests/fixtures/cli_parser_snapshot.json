@@ -599,6 +599,7 @@
       },
       {
        "choices_help": {
+        "status": "Show whether the background service is installed and running",
         "stop": "Stop and remove the background LaunchAgent"
        },
        "class": "argparse._SubParsersAction",
@@ -611,6 +612,64 @@
        "nargs": "A...",
        "option_strings": [],
        "subcommands": {
+        "status": {
+         "actions": [
+          {
+           "class": "argparse._HelpAction",
+           "completer": null,
+           "const": null,
+           "default": "==SUPPRESS==",
+           "dest": "help",
+           "help": "show this help message and exit",
+           "metavar": null,
+           "nargs": 0,
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "required": false,
+           "type": null
+          },
+          {
+           "class": "argparse._StoreTrueAction",
+           "completer": null,
+           "const": true,
+           "default": false,
+           "dest": "json",
+           "help": "Print the status as JSON",
+           "metavar": null,
+           "nargs": 0,
+           "option_strings": [
+            "--json"
+           ],
+           "required": false,
+           "type": null
+          }
+         ],
+         "allow_abbrev": true,
+         "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+         "defaults": {},
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse.HelpFormatter",
+         "groups": [
+          {
+           "description": null,
+           "dests": [],
+           "title": "positional arguments"
+          },
+          {
+           "description": null,
+           "dests": [
+            "help",
+            "json"
+           ],
+           "title": "options"
+          }
+         ],
+         "mutually_exclusive": [],
+         "prog": "rapid-mlx background status"
+        },
         "stop": {
          "actions": [
           {

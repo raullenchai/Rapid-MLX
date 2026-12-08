@@ -3238,6 +3238,12 @@ def _add_background_parser(
     background_subparsers.add_parser(
         "stop", help="Stop and remove the background LaunchAgent"
     )
+    status_parser = background_subparsers.add_parser(
+        "status", help="Show whether the background service is installed and running"
+    )
+    status_parser.add_argument(
+        "--json", action="store_true", help="Print the status as JSON"
+    )
 
 
 def _add_telemetry_parser(
