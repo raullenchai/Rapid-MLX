@@ -208,6 +208,9 @@ service:
     SHA-256 digests of suggested model references and their timestamps on the
     device, written only while telemetry uploads are allowed; the file itself
     is never sent.
+  * For a served model, which optional startup step was skipped while the
+    model still came up (`startup_fallback`: `draft_attach` or `cache_setup`).
+    The cause, messages, paths, and model names are never sent.
   * For `rapid-mlx import`, the source model under the same model-identity
     rules as above (never the import's own name), the requested quantization
     width, and on failure one closed class (`invalid_ref`,

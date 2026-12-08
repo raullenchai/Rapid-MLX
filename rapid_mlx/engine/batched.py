@@ -371,10 +371,9 @@ def _run_dispatch_mtp_inject(
         )
         return _DISPATCH_ATTACHED
 
-    logger.warning(
+    logger.info(
         "[MTP-vendored] dispatch_mtp_inject returned False for "
-        "model_type=%r sidecar=%r; family injector rejected. "
-        "MTP speculative config will be a hard-fail at boot.",
+        "model_type=%r sidecar=%r; family injector rejected.",
         model_type,
         mtp_sidecar,
     )
@@ -468,6 +467,10 @@ def _log_mtp_dispatch_timeout(timeout_sec: float) -> None:
         "to 0 to opt out of the safety net.",
         timeout_sec,
     )
+
+
+class _MTPDraftNotAttachedError(RuntimeError):
+    """The dispatch finished without attaching a draft; nothing is in flight."""
 
 
 def _decide_mtp_dispatch_action(
@@ -633,7 +636,7 @@ def _apply_mtp_dispatch(
         cli_vetted_model_type=preferred_mt,
     )
     if action == "raise":
-        raise RuntimeError(err_msg)
+        raise _MTPDraftNotAttachedError(err_msg)
     if action == "continue":
         logger.info(
             "[MTP-vendored] dispatch soft-skipped (result=%r); "
@@ -1443,6 +1446,14 @@ class BatchedEngine(BaseEngine):
         if scheduler is not None:
             return getattr(getattr(scheduler, "config", None), "max_num_seqs", 1) > 1
         return None
+
+    @property
+    def startup_fallback(self) -> str | None:
+        """Closed token for an optional startup step that was skipped."""
+        core = getattr(getattr(self, "_engine", None), "engine", None)
+        return getattr(self, "_startup_fallback", None) or getattr(
+            core, "startup_fallback", None
+        )
 
     @property
     def serving_lane_reason(self) -> str | None:
@@ -2626,13 +2637,32 @@ class BatchedEngine(BaseEngine):
             # timeout that converts a stuck HF/DNS load into a
             # clean startup ``RuntimeError`` instead of an
             # indefinite hang.
-            with startup_failure_boundary("draft_attach"):
-                _apply_mtp_dispatch(
-                    model=self._model,
-                    model_name=self._model_name,
-                    scheduler_config=sc,
-                    executor=self._model_load_executor,
-                    checkpoint_source=checkpoint_source,
+            try:
+                with startup_failure_boundary("draft_attach"):
+                    _apply_mtp_dispatch(
+                        model=self._model,
+                        model_name=self._model_name,
+                        scheduler_config=sc,
+                        executor=self._model_load_executor,
+                        checkpoint_source=checkpoint_source,
+                    )
+            except _MTPDraftNotAttachedError:
+                # The draft is an optimization (#6098): serve without it.
+                # A timed-out dispatch may still be mutating the model, so
+                # it keeps aborting startup. Clearing the request on this
+                # engine's own config keeps the scheduler from reading any
+                # draft surface off the model.
+                self._scheduler_config = replace(
+                    sc,
+                    spec_decode="none",
+                    enable_mtp=False,
+                    mtp_continuous_batching=False,
+                    mtp_allow_dynamic_membership=False,
+                )
+                self._startup_fallback = "draft_attach"
+                logger.warning(
+                    "The requested MTP draft was not attached; serving with "
+                    "plain decode. Pass --no-spec-decode to skip the attempt."
                 )
 
         # Resolve the per-model Metal budget on the model-owning worker

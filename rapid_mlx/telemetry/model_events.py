@@ -716,7 +716,7 @@ def _serve_props(
 ) -> dict[str, object]:
     from rapid_mlx.telemetry.model_id import engine_telemetry_id, telemetry_model_id
 
-    return {
+    props = {
         "model": (
             engine_telemetry_id(engine)
             if engine is not None
@@ -727,6 +727,11 @@ def _serve_props(
         "quant": _quant_for_ref(alias_or_path),
         **_byom_props(alias_or_path, failed=False),
     }
+    # Closed note for an optional startup step the engine skipped (#6098).
+    fallback = getattr(engine, "startup_fallback", None)
+    if isinstance(fallback, str) and fallback in ("draft_attach", "cache_setup"):
+        props["startup_fallback"] = fallback
+    return props
 
 
 def _record_model_served(

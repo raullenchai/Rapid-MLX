@@ -267,6 +267,15 @@
         "cache_layout", "cancelled_error"
       ]
     },
+    "serve_startup_fallback": {
+      "_about": [
+        "Optional startup step that failed and was skipped while the model",
+        "still came up: draft_attach serves without the speculative draft,",
+        "cache_setup serves with the model's default cache. No message, path,",
+        "or model name is inspected."
+      ],
+      "values": ["draft_attach", "cache_setup"]
+    },
     "byom_preflight": {
       "_about": [
         "Outcome of the bring-your-own-model metadata preflight for the model",
@@ -792,7 +801,10 @@
         "auto_selected": {"kind": "bool", "required": true},
         "quant": {"kind": "enum", "enum": "quant", "required": true},
         "preflight": {"kind": "enum", "enum": "byom_preflight", "required": false},
-        "via_suggestion": {"kind": "bool", "required": false}
+        "via_suggestion": {"kind": "bool", "required": false},
+        "startup_fallback": {
+          "kind": "enum", "enum": "serve_startup_fallback", "required": false
+        }
       }
     },
     "model_serve_failed": {
@@ -824,6 +836,9 @@
         "failure_subtype": {
           "kind": "enum", "enum": "serve_failure_subtype", "required": false,
           "only_when": {"error_class": ["other"]}
+        },
+        "startup_fallback": {
+          "kind": "enum", "enum": "serve_startup_fallback", "required": false
         },
         "failure_stage": {"kind": "enum", "enum": "failure_stage", "required": false},
         "extra": {
