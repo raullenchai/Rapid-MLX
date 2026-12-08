@@ -3028,13 +3028,7 @@ async def _stream_anthropic_messages(
     if _window_error is not None:
         error_event = {
             "type": "error",
-            "error": {
-                "type": "invalid_request_error",
-                "message": (
-                    f"prompt is too long: {_window_error.prompt_tokens} tokens > "
-                    f"{_window_error.limit} maximum"
-                ),
-            },
+            "error": _window_error.anthropic_error_payload(),
         }
         yield f"event: error\ndata: {json.dumps(error_event)}\n\n"
         return

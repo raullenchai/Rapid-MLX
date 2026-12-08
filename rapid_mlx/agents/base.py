@@ -244,6 +244,7 @@ class AgentProfile:
                 .replace("{base_url_no_v1}", base_url_no_v1)
                 .replace("{context_length}", ctx_str)
                 .replace("{context_output}", str(output_budget))
+                .replace("{context_compact}", str(max(1, context_length * 9 // 10)))
                 .replace(
                     "{codex_auth_line}",
                     'env_key = "RAPID_MLX_API_KEY"' if has_rapid_key else "",

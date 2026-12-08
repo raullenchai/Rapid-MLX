@@ -277,6 +277,15 @@ def setup_agent_config(
         )
 
     try:
+        if profile.name == "codex" and context_length is None:
+            from .context_budget import agent_context_budget
+
+            # Reject a malformed root URL before any discovery request.
+            profile.normalize_base_url(base_url)
+
+            context_length = agent_context_budget(
+                profile.name, base_url, model_id, fallback=32768
+            )
         rendered = profile.render_config(
             base_url, model_id, agent_version, context_length=context_length
         )

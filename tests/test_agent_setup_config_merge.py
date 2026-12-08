@@ -64,8 +64,15 @@ def _hermes_profile(**overrides) -> AgentProfile:
 
 
 class TestContextLengthPlaceholder:
-    def test_default_fallback(self):
+    def test_default_fallback(self, monkeypatch):
         """When no context_length is provided, falls back to 32768."""
+        monkeypatch.setattr(
+            "rapid_mlx.agents.context_budget.served_context_ceiling",
+            lambda *_a, **_k: None,
+        )
+        monkeypatch.setattr(
+            "rapid_mlx.agents.context_budget.offline_context_ceiling", lambda _: None
+        )
         profile = _hermes_profile()
         rendered = profile.render_config("http://localhost:8000/v1", "qwen3.5-4b-4bit")
         parsed = yaml.safe_load(rendered)

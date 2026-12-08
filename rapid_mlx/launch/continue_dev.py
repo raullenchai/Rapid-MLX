@@ -309,12 +309,13 @@ def patched_config(
     server_url: str,
     model: str,
     api_key: str = "sk-noop",
+    *,
+    context_length: int | None = None,
 ) -> dict[str, Any]:
     """Return the ``config.yaml`` mapping we would write, without touching disk.
 
-    An existing ``rapid-mlx`` entry is updated in place (fields we do not
-    own, e.g. a user's ``defaultCompletionOptions``, survive); otherwise the
-    entry is inserted first so it is the default chat model.
+    Update the Rapid-MLX entry in place while preserving the user's other
+    options. Insert a new entry first so it is the default chat model.
     """
     result = dict(existing)
     for key, value in _DEFAULT_HEADER.items():
@@ -332,6 +333,27 @@ def patched_config(
         "apiKey": api_key,
     }
 
+    def with_context(entry: dict[str, Any]) -> dict[str, Any]:
+        if context_length is None:
+            return entry
+        from rapid_mlx.agents.context_budget import context_output_budget
+
+        existing_options = entry.get("defaultCompletionOptions")
+        options = dict(existing_options) if isinstance(existing_options, dict) else {}
+        # This entry is owned by setup; recompute from the served window so a
+        # value written for an earlier, smaller window never ratchets down.
+        output = context_output_budget(context_length)
+        # Current Continue versions prefer this model-level override when
+        # present. Keep the documented nested key for older configs as well.
+        if "contextLength" in entry:
+            entry["contextLength"] = context_length
+        entry["defaultCompletionOptions"] = {
+            **options,
+            "contextLength": context_length,
+            "maxTokens": output,
+        }
+        return entry
+
     models = list(result.get("models") or [])
     for i, entry in enumerate(models):
         # Entries can also be hub references (``uses: ...``); only a mapping
@@ -344,10 +366,10 @@ def patched_config(
             # out of the chat picker.
             if isinstance(roles, list) and "chat" not in roles:
                 updated["roles"] = ["chat", *roles]
-            models[i] = updated
+            models[i] = with_context(updated)
             break
     else:
-        models.insert(0, ours)
+        models.insert(0, with_context(ours))
     result["models"] = models
     return result
 
@@ -374,6 +396,8 @@ def build_plan(
     model: str,
     api_key: str = "sk-noop",
     config_path: Path | None = None,
+    *,
+    context_length: int | None = None,
 ) -> ContinuePlan:
     logical = config_path or current_config_path()
     assert logical is not None
@@ -386,14 +410,22 @@ def build_plan(
         # its default) is what Continue reads; config.json is then ignored
         # and must not be migrated.
         return ContinuePlan(
-            path, before, patched_config(before, server_url, model, api_key)
+            path,
+            before,
+            patched_config(
+                before, server_url, model, api_key, context_length=context_length
+            ),
         )
 
     legacy_path = legacy_config_path(logical)
     legacy = load_legacy_config(legacy_path)
     if not legacy:
         return ContinuePlan(
-            path, before, patched_config({}, server_url, model, api_key)
+            path,
+            before,
+            patched_config(
+                {}, server_url, model, api_key, context_length=context_length
+            ),
         )
     try:
         base = convert_legacy_config(legacy)
@@ -413,7 +445,7 @@ def build_plan(
     return ContinuePlan(
         path,
         before,
-        patched_config(base, server_url, model, api_key),
+        patched_config(base, server_url, model, api_key, context_length=context_length),
         migrated_from=legacy_path,
         migrated_from_before=legacy,
         notes=notes,
@@ -482,13 +514,15 @@ def write_owned_config(path: Path, data: dict[str, Any]) -> None:
             for m in data["models"]
             if isinstance(m, dict) and m.get("name") == _MODEL_ENTRY_NAME
         )
+        managed = {"name", "provider", "model", "apiBase", "apiKey"}
+        options = entry.get("defaultCompletionOptions")
+        if isinstance(options, dict) and set(options) == {"contextLength", "maxTokens"}:
+            managed.add("defaultCompletionOptions")
         _ownership.write(
             path,
             # Mixed entries (including migrated user customizations) are not
             # owned as a whole, even if their extra fields are later removed.
-            {"model_entry": entry}
-            if set(entry) == {"name", "provider", "model", "apiBase", "apiKey"}
-            else {},
+            {"model_entry": entry} if set(entry) == managed else {},
             lambda: _common.atomic_write_text(path, dump_yaml(data)),
             before_fields={} if previous is None else {"model_entry": previous},
             claim_changes=False,

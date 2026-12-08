@@ -771,19 +771,11 @@ def _wrap_for_anthropic(
     # Claude Code recognizes Anthropic's prompt-too-long wording and can
     # compact the conversation. The shared admission guard retains the
     # OpenAI error code for the other routes; only this wire format changes.
-    prompt_tokens = getattr(exc, "prompt_tokens", None)
-    limit = getattr(exc, "limit", None)
-    if (
-        body["error"].get("code") == "context_length_exceeded"
-        and isinstance(prompt_tokens, int)
-        and isinstance(limit, int)
+    anthropic_error = getattr(exc, "anthropic_error_payload", None)
+    if body["error"].get("code") == "context_length_exceeded" and callable(
+        anthropic_error
     ):
-        wrapped["error"] = {
-            "type": "invalid_request_error",
-            "message": (
-                f"prompt is too long: {prompt_tokens} tokens > {limit} maximum"
-            ),
-        }
+        wrapped["error"] = anthropic_error()
     # Preserve any non-error sibling keys (none expected today but
     # forward-compatible) by surfacing them at the top level.
     for k, v in body.items():
