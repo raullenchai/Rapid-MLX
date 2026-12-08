@@ -511,6 +511,7 @@ struct AccessibilityIdentifierInventoryTests {
         try assertDeclared(
             [
                 #""Quickstart.GetStarted""#,
+                #""Quickstart.AgentIntent""#,
                 #""Quickstart.Skip""#,
                 #""Quickstart.BrowseAll""#,
                 #""Quickstart.LowDisk.Continue""#,

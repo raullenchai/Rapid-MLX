@@ -26,7 +26,8 @@ from .tensorfold_runtime import (
     INSTALL_HINT as INSTALL_HINT,
 )
 from .tensorfold_runtime import (
-    SUPPORTED_MLX_VERSION,
+    SUPPORTED_MLX_VERSIONS,
+    SUPPORTED_MLX_VERSIONS_TEXT,
     SUPPORTED_REVISION,
     SUPPORTED_RUNTIME_URL,
     SUPPORTED_VERSION,
@@ -231,11 +232,11 @@ def require_environment(
         found = mlx_version or importlib.metadata.version("mlx")
     except importlib.metadata.PackageNotFoundError as exc:
         raise TensorFoldUnavailable(
-            f"tensorfold-qwen27 requires mlx=={SUPPORTED_MLX_VERSION}"
+            f"tensorfold-qwen27 requires MLX {SUPPORTED_MLX_VERSIONS_TEXT}"
         ) from exc
-    if found != SUPPORTED_MLX_VERSION:
+    if found not in SUPPORTED_MLX_VERSIONS:
         raise TensorFoldUnavailable(
-            f"tensorfold-qwen27 requires mlx=={SUPPORTED_MLX_VERSION}; found {found}"
+            f"tensorfold-qwen27 requires MLX {SUPPORTED_MLX_VERSIONS_TEXT}; found {found}"
         )
 
 

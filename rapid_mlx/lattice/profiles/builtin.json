@@ -324,7 +324,7 @@
         "hardware_scope": "Explicit historical generation/tier generalization: all core/memory variants, including missing features. Measured features are provenance only."
       },
       "software": {
-        "mlx": "===0.32.3",
+        "mlx": "===0.32.4",
         "macos": "===26.5.2"
       },
       "capabilities": [
@@ -401,7 +401,7 @@
         "hardware_scope": "Exact memory qualification; all core variants as in the original cell."
       },
       "software": {
-        "mlx": "===0.32.3",
+        "mlx": "===0.32.4",
         "macos": "===27.0.1"
       },
       "model": {
@@ -517,7 +517,7 @@
         }
       ],
       "software": {
-        "mlx": "===0.32.3",
+        "mlx": "===0.32.4",
         "macos": "===27.0.1"
       },
       "model": {

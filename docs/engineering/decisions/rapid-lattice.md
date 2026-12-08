@@ -51,8 +51,8 @@ software pins and model scope:
 | `singleton-16-pro` | Generation 16 / Pro, all core/memory variants | pair off, MLX 0.32.4 |
 | `singleton-17-max` | Generation 17 / Max, all core/memory variants | pair on, MLX 0.32.4 |
 | `affine4-m4-pro-rows` | Generation 16 / Pro, all core/memory variants | rows (2, 4), historically unpinned software |
-| `affine8-m3-ultra` | Generation 15 / Ultra, all core/memory variants | affine8 on, MLX 0.32.3 and macOS 26.5.2 |
-| `mtp-depth-17-max-36g-qwen35-moe` | Generation 17 / Max, exactly 36 GiB, all core variants | cap 4, MLX 0.32.3 and macOS 27.0.1, qualified model |
+| `affine8-m3-ultra` | Generation 15 / Ultra, all core/memory variants | affine8 on, MLX 0.32.4 and macOS 26.5.2 |
+| `mtp-depth-17-max-36g-qwen35-moe` | Generation 17 / Max, exactly 36 GiB, all core variants | cap 4, MLX 0.32.4 and macOS 27.0.1, qualified model |
 | `mtp-depth-15-ultra-256g-qwen35-moe` | Generation 15 / Ultra, exactly 256 GiB, including both 60/80-core variants | cap 3, MLX 0.32.4 and macOS 26.5.2, qualified model |
 
 The first five rows explicitly retain their historical tier-wide generalization;

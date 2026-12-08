@@ -1,5 +1,5 @@
 # Release-tested versions shared by candidate-wheel and Desktop sidecar builds.
-mlx==0.32.3
+mlx==0.32.4
 tensorfold==0.6.6
 transformers==5.15.1
 mlx-vlm==0.7.2
@@ -57,7 +57,7 @@ mcp==1.30.0
 mdurl==0.1.2
 miniaudio==1.71
 mlx-lm==0.31.3
-mlx-metal==0.32.3
+mlx-metal==0.32.4
 mpmath==1.3.0
 networkx==3.7
 numpy==2.5.4

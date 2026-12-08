@@ -22,6 +22,7 @@ from rapid_mlx.agents.chat_models import (
     preferred_model,
 )
 from rapid_mlx.agents.config_merge import (
+    check_merge_shape,
     deep_merge,
     is_id_list,
     merge_by_id,
@@ -117,7 +118,7 @@ class SetupPlan:
             return "\n".join([diff, *(f"  Note: {note}" for note in self.notes)])
         before_data = self.before
         after_data = self.after
-        if self.agent in {"cline", "qwen-code"}:
+        if self.agent in {"cline", "pi", "qwen-code"}:
             # Preserved provider credentials belong in the file, never in
             # the preview printed before consent or during a dry run.
             before_data = launch_common.redact_secrets(self.before)
@@ -363,6 +364,8 @@ def build_setup_plan(
     if context_length is None and agent in {
         "claude",
         "claude-code",
+        "continue",
+        "continue-dev",
         "dsh",
         "deepseek-harness",
         "pi",
@@ -414,10 +417,11 @@ def build_setup_plan(
                 base_url,
                 model,
                 api_key=os.environ.get("RAPID_MLX_API_KEY") or "sk-noop",
+                context_length=context_length,
             )
-        except ValueError:
+        except launch_common.ConfigMergeError as exc:
             if emit_telemetry:
-                track_agent_configure_failed("config_invalid", "continue")
+                track_agent_configure_failed(exc.error_class, "continue")
             raise
         return SetupPlan(
             "continue",
@@ -525,22 +529,21 @@ def build_setup_plan(
         )
     if agent == "pi":
         path = _pi_models_path()
-        try:
-            loaded_pi = launch_common.load_json_lenient(path)
-        except json.JSONDecodeError:
-            if emit_telemetry:
-                track_agent_configure_failed("config_invalid", "pi")
-            raise
-        if not isinstance(loaded_pi, dict):
-            if emit_telemetry:
-                track_agent_configure_failed("config_invalid", "pi")
-            raise ValueError(f"{path} must contain a JSON object")
         # Render the shipped profile template so the plan and the profile can
         # never drift; merge so the user's other providers AND their other
         # models under providers.rapid-mlx survive (models merge by ``id``).
         template = json.loads(
             _pi_profile().render_config(base_url, model, context_length=context_length)
         )
+        try:
+            loaded_pi = launch_common.parse_jsonc_object(
+                launch_common.read_config_text(path), path
+            )
+            check_merge_shape(loaded_pi, template, path)
+        except launch_common.ConfigMergeError as exc:
+            if emit_telemetry:
+                track_agent_configure_failed(exc.error_class, "pi")
+            raise
         return SetupPlan(
             "pi",
             "Pi Coding Agent",
@@ -620,7 +623,7 @@ def build_setup_plan(
 
 def apply_setup_plan(plan: SetupPlan) -> Path:
     """Apply an owned-adapter plan under its read/compare/write operation lock."""
-    if plan.agent in {"cline", "continue"}:
+    if plan.agent in {"cline", "continue", "pi"}:
         # Generated plans already resolve paths; normalize direct callers too.
         plan = replace(plan, path=plan.path.resolve())
         with launch_ownership.locked(plan.path):
@@ -635,11 +638,18 @@ def _apply_setup_plan(plan: SetupPlan) -> Path:
     # re-reads a top-level list, everything else a mapping / JSON object.
     if plan.format == "yaml" and isinstance(plan.after, list):
         current: Any = _load_patch_layers(plan.path, plan.agent)
-    elif plan.format == "yaml":
+    elif plan.format == "yaml" and plan.agent != "continue":
         current = _load_yaml_mapping(plan.path, plan.agent)
     else:
         try:
-            current = launch_common.load_json_lenient(plan.path)
+            if plan.agent == "continue":
+                current = continue_dev.load_yaml_config(plan.path)
+            elif plan.agent == "pi":
+                current = launch_common.parse_jsonc_object(
+                    launch_common.read_config_text(plan.path), plan.path
+                )
+            else:
+                current = launch_common.load_json_lenient(plan.path)
         except (ValueError, RecursionError) as exc:
             # The plan was built from a readable file, so one that no longer
             # parses was edited after the preview.
@@ -647,12 +657,14 @@ def _apply_setup_plan(plan: SetupPlan) -> Path:
             raise RuntimeError(
                 f"{plan.path} changed after preview; re-run --setup"
             ) from exc
-    if current != plan.before:
+    if current != plan.before or (
+        plan.migrated_from is not None and plan.path.exists()
+    ):
         track_agent_configure_failed("config_changed", plan.agent)
         raise RuntimeError(f"{plan.path} changed after preview; re-run --setup")
     if plan.migrated_from is not None:
         try:
-            source_current: Any = launch_common.load_json_lenient(plan.migrated_from)
+            source_current = continue_dev.load_legacy_config(plan.migrated_from)
         except (OSError, ValueError):
             # Unreadable now (e.g. a half-saved edit): it changed after preview.
             source_current = None
@@ -670,10 +682,12 @@ def _apply_setup_plan(plan: SetupPlan) -> Path:
             )
     # SetupPlan.changed includes credential deltas, so independent credential
     # updates still run even when the adapter configuration itself is unchanged.
-    if plan.agent in {"cline", "continue"} and not plan.changed:
+    if plan.agent in {"cline", "continue", "pi"} and not plan.changed:
         return plan.path
     try:
         launch_common.backup_existing(plan.path)
+        if plan.migrated_from is not None:
+            launch_common.backup_existing(plan.migrated_from)
         if plan.credentials_path is not None and plan.credentials_after is not None:
             launch_common.backup_existing(plan.credentials_path)
             # Publish the harmless loopback sentinel first.  If the later settings

@@ -19,6 +19,49 @@ from rapid_mlx.launch import claude_code, cline, continue_dev
 pytestmark = pytest.mark.usefixtures("agent_setup_host")
 
 
+def test_continue_setup_refreshes_served_window_and_preserves_options(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "config.yaml"
+    monkeypatch.setattr(continue_dev, "current_config_path", lambda: path)
+    monkeypatch.setattr(
+        "rapid_mlx.agents.adapter._fetch_models",
+        lambda _: [
+            {"id": "local-model", "context_window": 262144, "max_model_len": 6000}
+        ],
+    )
+    path.write_text(
+        "name: Local\nversion: 1.0.0\nschema: v1\nmodels:\n"
+        "  - name: rapid-mlx\n    provider: openai\n    model: old-model\n"
+        "    contextLength: 262144\n"
+        "    defaultCompletionOptions:\n      contextLength: 262144\n"
+        "      maxTokens: 8192\n      temperature: 0.2\n"
+        "  - uses: another/provider\n"
+    )
+
+    plan = build_setup_plan("continue", "http://localhost/v1", "local-model")
+    apply_setup_plan(plan)
+    models = continue_dev.load_yaml_config(path)["models"]
+    assert models[0]["contextLength"] == 6000
+    assert models[0]["defaultCompletionOptions"] == {
+        "contextLength": 6000,
+        "maxTokens": 1500,
+        "temperature": 0.2,
+    }
+    assert models[1] == {"uses": "another/provider"}
+
+
+def test_continue_can_remove_generated_context_settings(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    monkeypatch.setattr(continue_dev, "current_config_path", lambda: path)
+    plan = build_setup_plan(
+        "continue", "http://localhost/v1", "local-model", context_length=6000
+    )
+    apply_setup_plan(plan)
+    assert continue_dev.remove_config()
+    assert continue_dev.load_yaml_config(path)["models"] == []
+
+
 def test_cline_setup_plan_preserves_other_providers_and_hides_keys(
     tmp_path, monkeypatch
 ):

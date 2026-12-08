@@ -362,6 +362,13 @@ struct ContentView: View {
         .onAppear {
             showCommandPaletteFromRequest(commandPaletteRequest.requestID)
         }
+        .onAppear {
+            if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SidebarSectionRequest.didRequest)) { _ in
+            // Posted by the tray's "Connect a coding agent…" row.
+            if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
         .lifecycleModifiers(
             of: self,
             displayedMemoryWarning: displayedMemoryWarning,
@@ -1279,6 +1286,9 @@ struct ContentView: View {
             // Re-enter the existing RAM-aware chooser. Model Management is a
             // cache inspector and cannot actually select or start a chat
             // model, so routing there would leave the no-model state intact.
+            // Recovery from Chat must finish in Chat, whatever was picked on
+            // the welcome screen before.
+            OnboardingIntent.chat.save()
             quickstart.returnToChooser()
             quickstartDismissedThisSession = false
             modelChoiceRecoveryRequested = true
@@ -1660,7 +1670,13 @@ struct ContentView: View {
     /// user who hears the field described first never learns that the thing
     /// they just activated actually worked.
     private func finishOnboardingHandoff() {
-        section = .chat
+        let intent = OnboardingIntent.consume()
+        section = Self.handoffSection(for: intent)
+        if intent == .agents {
+            // Agent setup lives on Launch; there is no composer to focus.
+            VoiceOverAnnouncer.announce("Setup complete. Opening agent setup.")
+            return
+        }
         VoiceOverAnnouncer.announce("Setup complete. Opening your first chat.")
         composerFocusRequest &+= 1
     }
@@ -1730,6 +1746,12 @@ struct ContentView: View {
         case .idle, .dismissed:
             return false
         }
+    }
+
+    /// Where the onboarding handoff lands for the intent chosen on the
+    /// welcome screen.
+    static func handoffSection(for intent: OnboardingIntent) -> SidebarSection {
+        intent == .agents ? .launch : .chat
     }
 
     static func quickstartCanPresent(in section: SidebarSection) -> Bool {

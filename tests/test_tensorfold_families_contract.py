@@ -686,7 +686,7 @@ def test_preload_probes_leave_mlx_unimported_for_family_env() -> None:
         "import rapid_mlx.cli\n"
         "import rapid_mlx.speculative.tensorfold_qwen27_server\n"
         "from rapid_mlx.speculative import tensorfold_families as families\n"
-        "from rapid_mlx.speculative.tensorfold_qwen27 import SUPPORTED_MLX_VERSION\n"
+        "from rapid_mlx.speculative.tensorfold_runtime import SUPPORTED_MLX_VERSION\n"
         # Off macOS the probe refuses, which is as import-free as passing.
         "try:\n"
         "    families.require_environment(\n"

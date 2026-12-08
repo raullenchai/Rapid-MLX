@@ -165,9 +165,12 @@ start can be 1 even for a burst. Disabling the hold can reduce alignment and
 batched throughput, a downside a single-request community benchmark cannot measure.
 The builtin batch-1 MTP cell remains eligible.
 
-The admission window resolves with the waiting count before each fresh-wave
-hold; `0` disables the hold, and the default retains the 8 ms tick and existing cap. The legacy
-environment variable retains its parsing and wins over the Lattice selection,
-including benchmark JSON; invalid/nonfinite values fall back to the selected
-window. Negative legacy values still disable the hold. Benchmark JSON wins
-over the prefix-threshold environment override under normal Lattice precedence.
+An idle engine admits a lone request immediately by default. When at least
+two requests are visible in the scheduler queue, engine request events, or
+HTTP activity tracker, the engine resolves the window with the scheduler's
+waiting count, using an 8 ms tick by default and the existing cap. A finite
+`RAPID_ADMISSION_WINDOW_MS` takes precedence over the burst check and Lattice
+selection. Positive values also hold lone requests, and zero or negative
+values disable the hold. Invalid and nonfinite values fall back to the
+automatic policy. Benchmark JSON wins over the prefix-threshold environment
+override under normal Lattice precedence.

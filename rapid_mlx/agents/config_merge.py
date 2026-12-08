@@ -19,7 +19,29 @@ the same-id entry in place; new ids are appended; nothing else is touched).
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+from rapid_mlx.launch._common import ConfigMergeError
+
+
+def check_merge_shape(
+    existing: dict, template: dict, path: Path, prefix: str = ""
+) -> None:
+    """Refuse to replace a malformed shared mapping or model list."""
+    for key in existing.keys() & template.keys():
+        current, incoming = existing[key], template[key]
+        field = f"{prefix}{key}"
+        if isinstance(incoming, dict) and isinstance(current, dict):
+            check_merge_shape(current, incoming, path, f"{field}.")
+        elif (isinstance(incoming, dict) and not isinstance(current, dict)) or (
+            key == "models" and is_id_list(incoming) and not isinstance(current, list)
+        ):
+            expected = "an object" if isinstance(incoming, dict) else "a list"
+            raise ConfigMergeError(
+                f"{path} field {field} must be {expected}. Fix it and rerun setup.",
+                "config_incompatible",
+            )
 
 
 def is_id_list(value: Any) -> bool:

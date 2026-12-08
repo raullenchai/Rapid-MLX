@@ -2800,7 +2800,8 @@ def test_continue_saved_model_from_legacy_config(fake_home):
         ("continue-dev", "models: {}"),
         ("continue-dev", "models: false"),
         ("continue-dev", 'models: ""'),
-        ("continue-dev", "models: null"),
+        # ``models: null`` (every entry commented out) is treated as empty:
+        # tests/test_agent_setup_user_configs.py.
         ("continue-dev", "models: 0"),
     ],
 )

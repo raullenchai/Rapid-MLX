@@ -235,6 +235,26 @@
         }
       }
     },
+    "Set up for coding agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为编程智能体设置"
+          }
+        }
+      }
+    },
+    "Set up for coding agents — choose your first model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为编程智能体设置——选择你的第一个模型"
+          }
+        }
+      }
+    },
     "Waiting requests" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9898,22 +9918,22 @@
         }
       }
     },
-    "About Rapid-MLX" : {
+    "About Rapid-MLX Desktop" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关于 Rapid-MLX"
+            "value" : "关于 Rapid-MLX Desktop"
           }
         }
       }
     },
-    "About Rapid-MLX…" : {
+    "About Rapid-MLX Desktop…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关于 Rapid-MLX…"
+            "value" : "关于 Rapid-MLX Desktop…"
           }
         }
       }
@@ -11746,6 +11766,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制"
+          }
+        }
+      }
+    },
+    "Connect a coding agent…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接编程智能体…"
           }
         }
       }
@@ -14142,12 +14172,12 @@
         }
       }
     },
-    "Open Rapid-MLX" : {
+    "Open Rapid-MLX Desktop" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开 Rapid-MLX"
+            "value" : "打开 Rapid-MLX Desktop"
           }
         }
       }
@@ -22329,6 +22359,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快速 · 此 Mac 上的本地活动"
+          }
+        }
+      }
+    },
+    "Rapid-MLX Desktop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid-MLX Desktop"
           }
         }
       }

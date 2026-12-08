@@ -16312,10 +16312,8 @@ def agents_command(args):
         context_length = None
         cfg = profile.get_config_for_version(args.agent_version)
         needs_ctx = bool(cfg.template and "{context_length}" in cfg.template)
-        # Claude Code does not expose the context window in its static profile
-        # template, but its first-class settings plan uses the live value to
-        # avoid an unknown-local-model fallback warning.
-        if profile.name == "claude-code":
+        # These profiles write their model window in the setup plan.
+        if profile.name in {"claude-code", "continue"}:
             needs_ctx = True
 
         offline = False
@@ -16441,8 +16439,7 @@ def agents_command(args):
         # Cline, Claude Code, Continue, DSH, pi and Qwen Code have first-class setup
         # flows. They verify server readiness, preview an exact diff, require
         # consent, back up existing config, and write atomically. The generic
-        # profile writer below still lacks the diff/consent/backup half, but
-        # it does honour --dry-run, so a preview never writes on either path.
+        # profile writer below honours --dry-run without a consent prompt.
         if profile.name in FIRST_CLASS_SETUP_AGENTS:
             from rapid_mlx.agents.setup import (
                 apply_setup_plan,
@@ -16463,6 +16460,8 @@ def agents_command(args):
 
                 supports_reasoning = fetch_reasoning_support(base_url, model_id)
 
+            from rapid_mlx.launch._common import ConfigMergeError
+
             try:
                 plan = build_setup_plan(
                     profile.name,
@@ -16473,6 +16472,9 @@ def agents_command(args):
                     emit_telemetry=not args.dry_run,
                     agent_version=args.agent_version,
                 )
+            except ConfigMergeError as exc:
+                print(f"  {exc}")
+                sys.exit(1)
             except (OSError, ValueError) as exc:
                 print(f"\n  {profile.display_name} setup failed: {exc}")
                 print(
@@ -16538,6 +16540,9 @@ def agents_command(args):
             dry_run=args.dry_run,
             **({"server_state": "not_running"} if offline else {}),
         )
+        if summary.startswith("Cannot configure OpenCode:"):
+            print(f"  {summary}")
+            sys.exit(1)
         if summary.startswith("Cannot"):
             print(f"\n  {profile.display_name} setup failed.")
             print(f"  {summary}")

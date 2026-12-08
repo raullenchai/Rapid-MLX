@@ -11,12 +11,19 @@ from __future__ import annotations
 # https://opencode.ai/docs/models/#limits
 # Hermes retains the supported 64K minimum and 128K cap:
 # https://hermes-agent.nousresearch.com/docs/user-guide/configuration/
-# Other templates (including pi, DSH and Qwen Code) conservatively reserve 10%;
-# their compaction semantics are not assumed here.
+# Pi and OpenCode retain 10% server-side headroom for template/token count
+# differences, in addition to their own compaction reserves.
 _HERMES_MIN_CONTEXT = 64_000
 _HERMES_MAX_CONTEXT = 131_072
 _FALLBACK_WINDOWS = {"hermes-isolated": _HERMES_MIN_CONTEXT, "codex-catalog": 262_144}
-_WINDOW_FRACTIONS = {"claude": 1.0, "claude-code": 1.0, "codex": 1.0, "hermes": 1.0}
+_FULL_WINDOW_CLIENTS = {
+    "claude",
+    "claude-code",
+    "codex",
+    "continue",
+    "continue-dev",
+    "hermes",
+}
 
 
 def context_fallback(agent: str, default: int | None = 32768) -> int | None:
@@ -25,12 +32,7 @@ def context_fallback(agent: str, default: int | None = 32768) -> int | None:
 
 
 def context_output_budget(context: int) -> int:
-    """Reserve output inside OpenCode's total context window.
-
-    OpenCode compacts once input exceeds ``context - output``, so on small
-    memory-fitted windows the reservation must stay a fraction of the window
-    or every turn would trigger compaction.
-    """
+    """Keep the output allowance inside even small memory-fitted windows."""
     return min(8192, max(1, context // 4))
 
 
@@ -151,7 +153,7 @@ def context_budget_for_ceiling(
     """Apply the client policy to an already-resolved ceiling."""
     if ceiling is None:
         return context_fallback(agent, fallback)
-    window = max(1, int(ceiling * _WINDOW_FRACTIONS.get(agent, 0.90)))
+    window = ceiling if agent in _FULL_WINDOW_CLIENTS else max(1, ceiling * 9 // 10)
     if agent == "hermes":
         window = min(window, _HERMES_MAX_CONTEXT)
         if window < _HERMES_MIN_CONTEXT:

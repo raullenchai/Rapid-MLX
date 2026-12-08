@@ -171,8 +171,13 @@ TensorFold; use a curl or Python install for these profiles. See the
 [Share Compute runtime setup](../guides/share-compute.md) for details:
 
 ```bash
-~/.rapid-mlx/bin/python -m pip install "mlx==0.32.3" "mlx-audio==0.5.3" "tensorfold @ git+https://github.com/ashhart/TensorFold.git@cb2ebf0540f42604e2759b2ddef497861e928248"
+~/.rapid-mlx/bin/python -m pip install 'mlx>=0.32.4,<=0.32.5' 'mlx-audio==0.5.3'
+~/.rapid-mlx/bin/python -m pip install --no-deps \
+  'tensorfold @ git+https://github.com/ashhart/TensorFold.git@cb2ebf0540f42604e2759b2ddef497861e928248'
 ```
+
+Install the pinned runtime after its dependencies. TensorFold 0.6.6 declares
+`mlx<0.32.4` on macOS, so the source install uses `--no-deps`.
 
 This dependency remains an explicit opt-in because it is not available as an
 indexed wheel. The normal `rapid-mlx` package and its extras do not install it.

@@ -6,9 +6,8 @@ Inference requests flow through tokenize → prefix-cache lookup → prefill →
 
 Design principles:
 
-1. **No monkey-patching** — use mlx-lm's public API (`insert`/`next`/`remove`/`close`).
-2. **mlx-lm version agnostic** — the public API is stable across versions.
-3. **Per-request parsers** — reasoning + tool-call parsers are instantiated per request, never shared.
+1. **Runtime compatibility** — the scheduler uses mlx-lm's batching API. Targeted compatibility patches live in [`rapid_mlx/patches/`](../rapid_mlx/patches/).
+2. **Per-request parsers** — reasoning + tool-call parsers are instantiated per request, never shared.
 
 ## System Overview
 
@@ -62,7 +61,8 @@ rapid_mlx/
 │   ├── chat.py                # /v1/chat/completions
 │   ├── completions.py         # /v1/completions
 │   ├── anthropic.py           # /v1/messages (Anthropic API)
-│   ├── health.py              # /health, /v1/cache/*, /v1/status
+│   ├── health.py              # /health, /v1/status, cache clear and stats
+│   ├── cache.py               # Cache snapshot export, import, and info
 │   ├── models.py, embeddings.py, audio.py, mcp_routes.py
 │
 ├── engine/                    # Engine abstraction
@@ -207,7 +207,7 @@ Key design points (following vLLM's paged-attention design):
 
 Rapid-MLX auto-detects Apple Silicon:
 
-- Chip name (M1–M4 series, including Pro/Max/Ultra variants)
+- Chip name and Apple M-series generation, including Pro, Max, and Ultra variants
 - Total unified memory
 - Memory bandwidth and GPU cores (from known chip profiles)
 

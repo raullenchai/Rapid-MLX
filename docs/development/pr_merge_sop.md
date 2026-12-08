@@ -142,7 +142,7 @@ Never assume — confirm. Document any confirmed pre-existing fails in the PR de
 python3.12 -m scripts.pr_validate.pr_validate <PR#> --verbose
 ```
 
-Eleven-step pipeline: `fetch → test_plan_check → cl_description_quality → supply_chain → test_env_check → review_vocabulary → codex_review → lint → targeted_tests → full_unit → stress_e2e_bench`. The **canonical** step list, gating logic, and env-var overrides live in [`scripts/pr_validate/README.md`](../../scripts/pr_validate/README.md) — if this doc and that README disagree, the README wins.
+See the [pipeline reference](../../scripts/pr_validate/README.md) for stage order, gating, and overrides.
 
 ## Step 7 — Supply-chain audit
 
@@ -290,17 +290,17 @@ the `pr_validate` scorecard.
 
 ## CI coverage of these steps
 
-The full `pr_validate` pipeline runs on every PR via `.github/workflows/pr-validate.yml` — the scorecard is posted as a PR comment so you can see verdicts without leaving the PR page. The table below maps each SOP step to its CI status:
+The hosted [PR validation workflow](../../.github/workflows/pr-validate.yml) posts its scorecard as a PR comment. The table maps each SOP step to its CI coverage.
 
 | Step | CI coverage | Local-only | Notes |
 |---|---|---|---|
 | 0 — necessity | — | judgment | can't automate |
 | 1 — pre-flight | `version-check.yml` blast-radius detection + `pr_validate.fetch` (in pr-validate.yml) | — | PR-template fields still need a human read |
-| 2 — codex review | `pr_validate.codex_review` step skips on CI (no `~/.codex/auth.json`); humans run codex locally | maintainer | runs in the human's terminal; conclusions feed the PR thread |
-| 3 — test coverage | `ci.yml` (existence of `tests/test_<scope>*.py` files) | mutation spot-check | mutation testing is the cheap manual step |
+| 2 — codex review | Workflow sets `PR_VALIDATE_NO_CODEX=1` | maintainer review | Record conclusions in the PR thread |
+| 3 — test coverage | `ci.yml` runs applicable test suites and gates changed-line coverage for engine PRs | mutation spot-check | Reviewers assess whether tests cover the changed behavior |
 | 4 — lint + format | `ci.yml` lint job (ruff, ruff format, audit_cli_config_fidelity, mandatory GHA SHA pinning, parser microbench) | — | full coverage |
 | 5 — broader unit suite | `ci.yml` test-matrix (linux-compat subset) + test-apple-silicon (mlx-dependent) | `pr_validate.full_unit` on M3 | CI covers the two surfaces it can; full tests/ tree runs on M3 |
-| 6 — pr_validate | **pipeline** (8 of 11 steps; `codex_review` self-skips on CI — see step 2) auto via `pr-validate.yml` | `stress_e2e_bench` + `full_unit` | both skipped steps need MLX / a live server; covered by `make release-check-m3` |
+| 6 — pr_validate | `pr-validate.yml` sets the hosted opt-outs | applicable local checks | See the pipeline reference for stage selection |
 | 7 — supply chain | `pr_validate.supply_chain` (auto) + mandatory GHA SHA pinning | license drift + transitive deps still need a human read | partial automation; pip-audit is automated |
 | 8 — live benchmark baseline (`pr_validate` `stress_e2e_bench`) | — | **M3** (needs MLX + cached weights) | inference-touching PRs only |
 | 9 — Anthropic-compat | — | **M3** (needs MLX + live server) | parser/router PRs only — covered by `make release-check-m3` |

@@ -19,7 +19,7 @@ body:
     id: app_version
     attributes:
       label: App version
-      description: Menu bar → **About Rapid-MLX…**. Copy the whole line, including the number in brackets.
+      description: Menu bar → **About Rapid-MLX Desktop…**. Copy the whole line, including the number in brackets.
       placeholder: "e.g. 0.12.6 (150)"
     validations:
       required: true
