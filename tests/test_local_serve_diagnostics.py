@@ -545,3 +545,129 @@ def test_memory_tier_recommendation_returns_none_when_ram_unknown(monkeypatch):
         recommendations.memory_tier_recommendation(ram_gb=-1, exclude="qwen3.5-9b-4bit")
         is None
     )
+
+
+_OFFSETS = (
+    "[load_safetensors] Tensor 'x' invalid data offsets (0, 4) exceeding the "
+    "size of the file. Perhaps an incomplete download or corrupt file?"
+)
+
+
+def _typed(boundary, exc):
+    from rapid_mlx.engine_startup_errors import startup_failure_boundary
+    from rapid_mlx.model_load_errors import (
+        QuantizationMismatch,
+        typed_weight_boundary,
+    )
+
+    try:
+        with startup_failure_boundary("weights_load"):
+            if boundary == "quant":
+                raise QuantizationMismatch(f"incompatible: {exc}") from exc
+            if boundary == "weights":
+                with typed_weight_boundary():
+                    raise exc
+            raise exc
+    except Exception as caught:
+        return caught
+
+
+@pytest.mark.parametrize(
+    ("case", "boundary", "failure", "expected", "cause", "step"),
+    [
+        (
+            "missing_shard_index",
+            None,
+            RuntimeError(_OFFSETS),
+            "corrupt_weights",
+            "lists model-00002.safetensors, which is missing",
+            "Re-download or re-export",
+        ),
+        (
+            "unreadable_shard",
+            None,
+            RuntimeError(_OFFSETS),
+            "corrupt_weights",
+            "corrupt, incomplete or unreadable",
+            "Re-download or re-export",
+        ),
+        (
+            "quantization_layout",
+            "quant",
+            ValueError(
+                "[quantize] mxfp4 quantization requires group size 32 but got 64."
+            ),
+            "quantization_mismatch",
+            "quantization (bits, group size or mode)",
+            "`quantization` block",
+        ),
+        (
+            "renamed_keys",
+            "weights",
+            ValueError("Received 1 parameters not in model: \nforeign.weight."),
+            "incompatible_weights",
+            "tensor names or shapes",
+            "compatible MLX conversion",
+        ),
+        (
+            "shape_mismatch",
+            "weights",
+            ValueError(
+                "Expected shape (2, 2) but received shape (3, 3) for parameter w"
+            ),
+            "incompatible_weights",
+            "tensor names or shapes",
+            "compatible MLX conversion",
+        ),
+        (
+            "dtype",
+            None,
+            RuntimeError("[safetensor] unsupported dtype F4"),
+            "incompatible_weights",
+            "data type this MLX backend cannot load",
+            "bf16, fp16",
+        ),
+    ],
+)
+def test_weights_load_causes_are_classified_with_cause_and_step(
+    tmp_path, case, boundary, failure, expected, cause, step
+):
+    from rapid_mlx.local_serve_diagnostics import startup_error_lines
+    from rapid_mlx.telemetry.model_events import serve_failure_subtype
+
+    model = _model(tmp_path)
+    if case == "missing_shard_index":
+        (model / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {"a": "model-00002.safetensors"}})
+        )
+    error = _typed(boundary, failure)
+    assert serve_error_class(error, model_ref=str(model)) == expected
+    # The weights_load boundary is still recorded for the unclassified bucket.
+    assert serve_failure_subtype(error) == "weights_load"
+    lines = startup_error_lines(error, str(model))
+    assert lines is not None
+    assert cause in lines[0]
+    assert step in lines[1]
+
+
+def test_unknown_weights_load_error_stays_other(tmp_path):
+    from rapid_mlx.local_serve_diagnostics import startup_error_lines
+    from rapid_mlx.telemetry.model_events import serve_failure_subtype
+
+    model = _model(tmp_path)
+    error = _typed(None, RuntimeError("something unrelated broke"))
+    assert serve_error_class(error, model_ref=str(model)) == "other"
+    assert serve_failure_subtype(error) == "weights_load"
+    assert startup_error_lines(error, str(model)) is None
+
+
+def test_weights_fallback_fails_closed():
+    from rapid_mlx.local_serve_diagnostics import _weights_class_fallback
+
+    class HostileError(Exception):
+        @property
+        def __cause__(self):
+            raise RuntimeError("no")
+
+    assert _weights_class_fallback(HostileError(), None, "corrupt_weights") is None
+    assert _weights_class_fallback(ValueError("x"), None, "other") is None

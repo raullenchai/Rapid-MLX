@@ -461,6 +461,11 @@ def serve_error_class(exc: BaseException, *, model_ref: object = None) -> str:
                 re.IGNORECASE,
             ):
                 return "backend_load_failed"
+            if isinstance(current, RuntimeError) and re.fullmatch(
+                r"\[safetensor\] unsupported dtype .+", text
+            ):
+                # A tensor dtype this backend cannot hold, not a damaged file.
+                return "incompatible_weights"
             if "safetensor" in name or any(
                 marker in text.lower()
                 for marker in ("safetensor", "corrupt", "checksum", "size mismatch")
