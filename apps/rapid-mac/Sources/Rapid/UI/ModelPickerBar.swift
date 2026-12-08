@@ -2168,6 +2168,7 @@ struct ModelPickerBar: View {
         discoveryFailure = result.failure
         self.catalog = entries
         catalogGeneration = generation
+        TrayModelSource.cachedAliases = entries.filter(\.cached).map(\.alias)
         let normalized = Self.normalizedChatSelection(
             currentAlias: alias,
             catalog: entries,

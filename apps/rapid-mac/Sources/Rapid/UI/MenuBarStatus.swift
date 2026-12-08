@@ -64,6 +64,29 @@ enum MenuBarStatus {
         case quit
         // Appended last: raw values are the NSMenuItem tags, keep them stable.
         case connectAgent
+        case switchModel
+    }
+
+    /// One downloaded model offered by the tray's "Switch model" submenu.
+    struct ModelChoice: Equatable {
+        let alias: String
+        let title: String
+        let isCurrent: Bool
+    }
+
+    /// Max rows in the "Switch model" submenu.
+    static let maxModelChoices = 5
+
+    /// Up to ``maxModelChoices`` cached aliases, the current one first.
+    static func modelChoices(cachedAliases: [String], current: String?) -> [ModelChoice] {
+        var ordered = cachedAliases
+        if let current, let index = ordered.firstIndex(of: current) {
+            ordered.remove(at: index)
+            ordered.insert(current, at: 0)
+        }
+        return ordered.prefix(maxModelChoices).map {
+            ModelChoice(alias: $0, title: ModelDisplayName.name(for: $0), isCurrent: $0 == current)
+        }
     }
 
     /// A keyboard chord attached to a tray menu item. AppKit-free so
@@ -85,6 +108,8 @@ enum MenuBarStatus {
         case button(MenuBarAction, title: String, enabled: Bool, shortcut: MenuShortcut?)
         /// A non-interactive, disabled informational line.
         case status(String)
+        /// A submenu of models to switch to (``MenuBarAction.switchModel``).
+        case modelSwitch(title: String, choices: [ModelChoice])
         /// A separator rule.
         case separator
     }
@@ -101,7 +126,8 @@ enum MenuBarStatus {
         hasUpdate: Bool,
         updateVersion: String,
         checking: Bool,
-        baseURL: String?
+        baseURL: String?,
+        cachedAliases: [String] = []
     ) -> [MenuBarItem] {
         var items: [MenuBarItem] = [
             .button(.open, title: String(localized: "Open Rapid-MLX Desktop"), enabled: true, shortcut: nil),
@@ -141,6 +167,19 @@ enum MenuBarStatus {
                 shortcut: nil
             )
         )
+        // Switch the chat model without opening the picker. Hidden with no
+        // downloaded models, and while the server is mid-start / stopping.
+        var current: String?
+        var transitioning = false
+        switch state {
+        case .ready(let alias): current = alias.isEmpty ? nil : alias
+        case .starting: transitioning = true
+        default: break
+        }
+        let choices = modelChoices(cachedAliases: cachedAliases, current: current)
+        if !choices.isEmpty && !transitioning {
+            items.append(.modelSwitch(title: String(localized: "Switch model"), choices: choices))
+        }
         items.append(.separator)
 
         if hasUpdate {
@@ -202,4 +241,34 @@ enum SidebarSectionRequest {
         defer { pending = nil }
         return pending
     }
+}
+
+/// A model the tray asked to start. Consumed by ``ModelPickerBar``, which runs
+/// it through the same Start path as the picker button (memory guards and
+/// alerts included).
+@MainActor
+enum ModelSwitchRequest {
+    static let didRequest = Notification.Name("RapidModelSwitchRequest")
+    /// A request older than this is dropped, so a switch the window could not
+    /// act on never fires on a much later visit.
+    static let maxAge: TimeInterval = 10
+    private static var pending: (alias: String, at: Date)?
+
+    static func request(_ alias: String, now: Date = Date()) {
+        pending = (alias, now)
+        NotificationCenter.default.post(name: didRequest, object: nil)
+    }
+
+    static func consume(now: Date = Date()) -> String? {
+        defer { pending = nil }
+        guard let pending, now.timeIntervalSince(pending.at) <= maxAge else { return nil }
+        return pending.alias
+    }
+}
+
+/// Downloaded chat aliases, published by ``ModelPickerBar`` after each catalog
+/// load so the tray (which has no catalog of its own) can list them.
+@MainActor
+enum TrayModelSource {
+    static var cachedAliases: [String] = []
 }

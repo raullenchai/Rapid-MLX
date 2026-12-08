@@ -139,3 +139,57 @@ struct MenuBarConnectAgentTests {
         #expect(SidebarSectionRequest.consume() == nil)
     }
 }
+
+@Suite("Tray Switch model submenu")
+@MainActor
+struct TrayModelSwitchTests {
+    private func switchRow(_ state: ServerState, cached: [String]) -> [MenuBarStatus.ModelChoice]? {
+        let items = MenuBarStatus.menuItems(
+            state: state, hasUpdate: false, updateVersion: "", checking: false,
+            baseURL: nil, cachedAliases: cached
+        )
+        for case .modelSwitch(_, let choices) in items { return choices }
+        return nil
+    }
+
+    @Test("Present only with cached models, hidden mid-start")
+    func visibility() {
+        #expect(switchRow(.idle, cached: ["a", "b"])?.map(\.alias) == ["a", "b"])
+        #expect(switchRow(.idle, cached: []) == nil)
+        #expect(switchRow(.starting(alias: "a"), cached: ["a", "b"]) == nil)
+    }
+
+    @Test("Current model is marked, listed first, list capped at 5")
+    func currentMarkedAndCapped() {
+        let choices = switchRow(.ready(alias: "c"), cached: ["a", "b", "c", "d", "e", "f", "g"])
+        #expect(choices?.count == 5)
+        #expect(choices?.first?.alias == "c")
+        #expect(choices?.filter(\.isCurrent).map(\.alias) == ["c"])
+    }
+
+    @Test("Existing action raw values are unchanged; new case is last")
+    func rawValues() {
+        #expect(MenuBarStatus.MenuBarAction.open.rawValue == 0)
+        #expect(MenuBarStatus.MenuBarAction.quit.rawValue == 7)
+        #expect(MenuBarStatus.MenuBarAction.connectAgent.rawValue == 8)
+        #expect(MenuBarStatus.MenuBarAction.switchModel.rawValue == 9)
+    }
+
+    @Test("consume clears the pending request")
+    func requestConsume() {
+        _ = ModelSwitchRequest.consume()
+        ModelSwitchRequest.request("a")
+        #expect(ModelSwitchRequest.consume() == "a")
+        #expect(ModelSwitchRequest.consume() == nil)
+    }
+
+    @Test("a stale request is dropped")
+    func staleRequest() {
+        let then = Date(timeIntervalSince1970: 1_000)
+        ModelSwitchRequest.request("a", now: then)
+        #expect(ModelSwitchRequest.consume(now: then.addingTimeInterval(ModelSwitchRequest.maxAge + 1)) == nil)
+        #expect(ModelSwitchRequest.consume(now: then) == nil)
+        ModelSwitchRequest.request("b", now: then)
+        #expect(ModelSwitchRequest.consume(now: then.addingTimeInterval(1)) == "b")
+    }
+}
