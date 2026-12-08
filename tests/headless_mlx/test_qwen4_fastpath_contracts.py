@@ -191,6 +191,7 @@ def native_text_call():
         env_falsey=env_falsey,
         create_ssm_mask=lambda *a: None,
         create_attention_mask=lambda *a: None,
+        _eager_dispatch_interval=lambda: 10,
     )
     from rapid_mlx.qwen4_fastpath_stats import record, trace_forward
 

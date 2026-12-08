@@ -579,3 +579,9 @@ def test_qwen4_eager_dispatch_interval_env_and_fallback(monkeypatch):
     monkeypatch.delenv("RAPID_MLX_BENCHMARK_KNOBS", raising=False)
     assert scheduling.qwen4_eager_dispatch_interval({}) == 10
     assert scheduling.qwen4_eager_dispatch_interval({"device_name": 5}) == 10
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("profile unavailable")
+
+    monkeypatch.setattr(scheduling, "resolve", broken)
+    assert scheduling.qwen4_eager_dispatch_interval({}) == 10
