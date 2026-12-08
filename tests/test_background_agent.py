@@ -15,13 +15,20 @@ from rapid_mlx import background_agent as bg
 
 
 class FakeRunner:
-    def __init__(self, rc=0):
+    """rc for every call; optional per-verb queues (e.g. print=[0, 113])."""
+
+    def __init__(self, rc=0, **queues):
         self.calls = []
         self.rc = rc
+        self.queues = {k: list(v) for k, v in queues.items()}
 
     def __call__(self, argv, **kw):
         self.calls.append(argv)
-        return SimpleNamespace(returncode=self.rc)
+        queue = self.queues.get(argv[1]) if len(argv) > 1 else None
+        return SimpleNamespace(returncode=queue.pop(0) if queue else self.rc)
+
+    def verbs(self):
+        return [argv[1] for argv in self.calls]
 
 
 @pytest.fixture
@@ -32,6 +39,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(bg, "_port_busy", lambda host, port: False)
     monkeypatch.setattr(bg, "_ALLOW_IN_TESTS", True)
     monkeypatch.setattr(bg.shutil, "which", lambda name: "/opt/bin/rapid-mlx")
+    monkeypatch.setattr(bg, "_sleep", lambda s: None)
     return tmp_path
 
 
@@ -68,18 +76,49 @@ def test_resolve_launcher(tmp_path, monkeypatch):
 
 
 def test_install_bootout_then_bootstrap(home):
-    runner = FakeRunner()
+    runner = FakeRunner(print=[113])
     msg = bg.install("qwen3.5-4b", 8000, runner=runner)
     domain = f"gui/{os.getuid()}"
     assert runner.calls[0] == ["launchctl", "bootout", f"{domain}/{bg.LABEL}"]
-    assert runner.calls[1][:3] == ["launchctl", "bootstrap", domain]
+    assert runner.verbs() == ["bootout", "print", "bootstrap"]
+    assert runner.calls[-1][:3] == ["launchctl", "bootstrap", domain]
     assert bg.plist_path(home).exists()
-    assert "installed" in msg
+    assert "installed" in msg and "no need to run `rapid-mlx serve`" in msg
+
+
+def test_install_waits_for_unload_before_bootstrap(home):
+    runner = FakeRunner(print=[0, 0, 113])
+    assert "installed:" in bg.install("m", 8000, runner=runner)
+    assert runner.verbs() == ["bootout", "print", "print", "print", "bootstrap"]
+
+
+def test_install_retries_bootstrap_once(home):
+    runner = FakeRunner(print=[113], bootstrap=[5, 0])
+    assert "installed:" in bg.install("m", 8000, runner=runner)
+    assert runner.verbs()[-2:] == ["bootstrap", "bootstrap"]
 
 
 def test_install_bootstrap_failure(home):
-    msg = bg.install("m", 8000, runner=FakeRunner(rc=5))
+    runner = FakeRunner(rc=5)
+    msg = bg.install("m", 8000, runner=runner)
     assert "installed but not loaded" in msg and "next login" in msg
+    assert runner.verbs().count("bootstrap") == 2
+
+
+def test_install_same_config_while_running_is_a_noop(home, monkeypatch):
+    bg.install("m", 8000, runner=FakeRunner(print=[113]))
+    monkeypatch.setattr(bg, "_port_busy", lambda host, port: True)
+    runner = FakeRunner()
+    msg = bg.install("m", 8000, runner=runner)
+    assert msg == "Background service already running: m on port 8000."
+    assert runner.verbs() == ["print"]
+
+
+def test_install_same_config_not_loaded_reloads(home):
+    bg.install("m", 8000, runner=FakeRunner(print=[113]))
+    runner = FakeRunner(print=[113, 113])
+    assert "installed:" in bg.install("m", 8000, runner=runner)
+    assert runner.verbs() == ["print", "bootout", "print", "bootstrap"]
 
 
 def test_install_skips_without_launcher(home, monkeypatch):

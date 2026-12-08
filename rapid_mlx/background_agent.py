@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -100,18 +101,49 @@ def install(model: str | None, port: int, *, runner=subprocess.run) -> str:
     log_dir = home / ".rapid-mlx" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".plist.tmp")
-    tmp.write_bytes(build_plist(launcher, model, port, home, log_dir))
-    os.replace(tmp, path)
     domain = f"gui/{os.getuid()}"
-    runner(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
-    done = runner(["launchctl", "bootstrap", domain, str(path)], capture_output=True)
+    target = f"{domain}/{LABEL}"
+    body = build_plist(launcher, model, port, home, log_dir)
+    # Setting up another agent against the same service must not restart it:
+    # a restart drops the running server in the middle of that setup.
+    if path.exists() and path.read_bytes() == body and _loaded(target, runner):
+        return f"Background service already running: {model} on port {port}."
+    tmp = path.with_suffix(".plist.tmp")
+    tmp.write_bytes(body)
+    os.replace(tmp, path)
+    runner(["launchctl", "bootout", target], capture_output=True)
+    # bootout returns before launchd finishes tearing the job down, and a
+    # bootstrap issued meanwhile fails; wait for the unload, retry once.
+    for _ in range(20):
+        if not _loaded(target, runner):
+            break
+        _sleep(0.25)
+    bootstrap = ["launchctl", "bootstrap", domain, str(path)]
+    done = runner(bootstrap, capture_output=True)
+    if done.returncode != 0:
+        _sleep(1.0)
+        done = runner(bootstrap, capture_output=True)
     if done.returncode != 0:
         return (
             "Background service installed but not loaded "
             "(launchctl bootstrap failed); it starts at next login."
         )
-    return f"Background service installed: {model} on port {port} (loads on first use)."
+    return (
+        f"Background service installed: {model} on port {port} "
+        "(starts on the first request; no need to run `rapid-mlx serve`)."
+    )
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _loaded(target: str, runner) -> bool:
+    try:
+        done = runner(["launchctl", "print", target], capture_output=True, timeout=3)
+    except Exception:
+        return False
+    return done.returncode == 0
 
 
 def stop(*, runner=subprocess.run) -> str:
