@@ -7,6 +7,7 @@ AXApplication title="Rapid-MLX"
       AXStaticText value=text enabled=true
       AXStaticText value=text enabled=true
       AXButton id="Quickstart.GetStarted" desc="Get started — choose your first model" enabled=true
+      AXButton id="Quickstart.AgentIntent" desc="Set up for coding agents — choose your first model" enabled=true
       AXButton id="Quickstart.Skip" desc="Skip onboarding and go to the app" enabled=true
     AXButton subrole=AXCloseButton enabled=true
     AXButton subrole=AXFullScreenButton help="this button also has an action to zoom the window" enabled=true

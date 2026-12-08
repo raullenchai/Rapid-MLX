@@ -521,7 +521,10 @@ final class OnboardingCompletionBehaviorTests {
         #expect(!content.contains("seed" + "QuickstartWelcome"))
         #expect(!content.contains("seed" + "AssistantWelcome"))
         #expect(!content.contains("onSeed" + "Welcome"))
-        let handoff = "privatefuncfinishOnboardingHandoff(){section=.chat" +
+        let handoff = "privatefuncfinishOnboardingHandoff(){letintent=OnboardingIntent.load()" +
+            "section=Self.handoffSection(for:intent)" +
+            "ifintent==.agents{" +
+            #"VoiceOverAnnouncer.announce("Setupcomplete.Openingagentsetup.")return}"# +
             #"VoiceOverAnnouncer.announce("Setupcomplete.Openingyourfirstchat.")"# +
             "composerFocusRequest&+=1}"
         #expect(content.contains(handoff),
@@ -557,7 +560,10 @@ final class OnboardingCompletionBehaviorTests {
         let body = try Self.strippedSource("Sources/Rapid/UI/ContentView.swift")
         // Routing, announcement and focus all belong to the parent half of
         // the transaction, in that order.
-        let handoff = "privatefuncfinishOnboardingHandoff(){section=.chat" +
+        let handoff = "privatefuncfinishOnboardingHandoff(){letintent=OnboardingIntent.load()" +
+            "section=Self.handoffSection(for:intent)" +
+            "ifintent==.agents{" +
+            #"VoiceOverAnnouncer.announce("Setupcomplete.Openingagentsetup.")return}"# +
             #"VoiceOverAnnouncer.announce("Setupcomplete.Openingyourfirstchat.")"# +
             "composerFocusRequest&+=1"
         #expect(

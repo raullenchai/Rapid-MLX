@@ -1667,7 +1667,13 @@ struct ContentView: View {
     /// user who hears the field described first never learns that the thing
     /// they just activated actually worked.
     private func finishOnboardingHandoff() {
-        section = .chat
+        let intent = OnboardingIntent.load()
+        section = Self.handoffSection(for: intent)
+        if intent == .agents {
+            // Agent setup lives on Launch; there is no composer to focus.
+            VoiceOverAnnouncer.announce("Setup complete. Opening agent setup.")
+            return
+        }
         VoiceOverAnnouncer.announce("Setup complete. Opening your first chat.")
         composerFocusRequest &+= 1
     }
@@ -1737,6 +1743,12 @@ struct ContentView: View {
         case .idle, .dismissed:
             return false
         }
+    }
+
+    /// Where the onboarding handoff lands for the intent chosen on the
+    /// welcome screen.
+    static func handoffSection(for intent: OnboardingIntent) -> SidebarSection {
+        intent == .agents ? .launch : .chat
     }
 
     static func quickstartCanPresent(in section: SidebarSection) -> Bool {
