@@ -2820,7 +2820,7 @@ def _install_mtp_vendored(
         The singleton verifier owns the generation batch exclusively, so a
         request that arrives a moment after another used to wait for that
         whole generation.  At a token boundary the owner's target cache holds
-        exactly ``prompt + emitted[:-1]``: a prefix-cache hit whose remaining
+        exactly ``prompt + output[:-1]``: a prefix-cache hit whose remaining
         prompt is the last emitted token.  mlx-lm resumes that without replay
         -- its prompt step feeds the token and samples the next one -- so the
         owner can join the waiting requests in one batch.  A request that is
@@ -2843,7 +2843,12 @@ def _install_mtp_vendored(
             request_id = uid_to_request_id.get(owner)
             request = requests.get(request_id) if request_id is not None else None
         prompt_ids = getattr(request, "prompt_token_ids", None)
-        if emitted < 1 or remaining < 1 or not prompt_ids:
+        # ``emitted`` and ``remaining`` are relative to this row: a resumed
+        # row restarts its count at zero with the budget that was left.  The
+        # cache is not: it keeps every token since the original prompt, which
+        # only the request's own output record counts.
+        output_ids = getattr(request, "output_token_ids", None)
+        if emitted < 1 or remaining < 1 or not prompt_ids or not output_ids:
             return False
         # The verifier launches its next draft chain before yielding a
         # round's last token, consuming request-local RNG keys.  A seeded
@@ -2861,9 +2866,9 @@ def _install_mtp_vendored(
             logger.debug("[MTP-vendored] singleton cache extract refused: %s", exc)
             return False
         # Fail closed unless the cache provably ends at the boundary: every
-        # positional (attention) layer holds exactly prompt + emitted - 1
+        # positional (attention) layer holds exactly prompt + output - 1
         # positions, and there is at least one such layer to check.
-        expected_offset = len(prompt_ids) + emitted - 1
+        expected_offset = len(prompt_ids) + len(output_ids) - 1
         offsets = _positional_offsets(cache)
         if not offsets or any(
             isinstance(offset, bool)

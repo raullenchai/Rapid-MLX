@@ -124,6 +124,14 @@ KNOBS = {
         "step_workgroup_duty_switch",
         lambda c: c.model.family == "step_workgroup_runtime",
     ),
+    "qwen4_eager_dispatch_interval": _knob(
+        "qwen4_eager_dispatch_interval",
+        lambda c: c.model.family == "qwen4_eager_dispatch_runtime",
+        "RAPID_MLX_QWEN4_EAGER_DISPATCH_INTERVAL",
+        default=10,
+        validator=int_range(1, 64),
+        candidates=(2, 3, 5, 10),
+    ),
     "prefix_boundary_min_tokens": _knob(
         "prefix_boundary_min_tokens",
         lambda c: c.mode in {"plain", "mtp"},
