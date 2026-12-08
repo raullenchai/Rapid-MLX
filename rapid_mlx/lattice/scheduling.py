@@ -73,3 +73,21 @@ def step_workgroup_duty_switch_enabled(
     except Exception:
         logger.debug("Step workgroup duty policy unavailable", exc_info=True)
         return False
+
+
+def qwen4_eager_dispatch_interval(
+    device_info: Mapping[str, object] | None = None,
+) -> int:
+    """Resolve the mid-graph submission interval once; failures keep 10."""
+    try:
+        info = _runtime_device_info() if device_info is None else device_info
+        context = runtime_context(
+            info, model=ModelProfile(family="qwen4_eager_dispatch_runtime")
+        )
+        value = resolve("qwen4_eager_dispatch_interval", context).value
+        if type(value) is not int or not 1 <= value <= 64:
+            raise ValueError(f"invalid interval {value!r}")
+        return value
+    except Exception:
+        logger.debug("Qwen4 eager dispatch interval unavailable", exc_info=True)
+        return 10

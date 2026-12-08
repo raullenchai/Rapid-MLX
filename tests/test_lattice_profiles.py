@@ -290,7 +290,7 @@ def test_builtin_resource_and_package_declaration():
     resource = files("rapid_mlx.lattice").joinpath("profiles/builtin.json")
     data = json.loads(resource.read_text())
     assert data["schema_version"] == 1
-    assert len(defaults.builtin_profile().cells) == len(data["cells"]) == 37
+    assert len(defaults.builtin_profile().cells) == len(data["cells"]) == 39
     config = tomllib.loads(Path("pyproject.toml").read_text())
     assert (
         "lattice/profiles/*.json"
@@ -539,3 +539,53 @@ def test_step_workgroup_duty_switch(generation, tier, expected):
     assert decision.source == (
         "builtin:step-workgroup-duty-switch-15-ultra" if expected else "default"
     )
+
+
+@pytest.mark.parametrize(
+    "generation,tier,expected",
+    [
+        (15, "Ultra", 3),
+        (17, "Max", 3),
+        (16, "Pro", 10),
+        (17, "Pro", 10),
+        (15, "Max", 10),
+        (None, "unknown", 10),
+    ],
+)
+def test_qwen4_eager_dispatch_interval(generation, tier, expected):
+    ctx = context(
+        hardware=lattice.HardwareProfile(gpu_generation=generation, tier=tier),
+        model=lattice.ModelProfile(family="qwen4_eager_dispatch_runtime"),
+    )
+    assert lattice.resolve("qwen4_eager_dispatch_interval", ctx, environ={}).value == (
+        expected
+    )
+
+
+def test_qwen4_eager_dispatch_interval_env_and_fallback(monkeypatch):
+    from rapid_mlx.lattice import scheduling
+
+    name = "qwen4_eager_dispatch_interval"
+    env = {"RAPID_MLX_QWEN4_EAGER_DISPATCH_INTERVAL": "5"}
+    ctx = context(
+        hardware=lattice.HardwareProfile(gpu_generation=17, tier="Max"),
+        model=lattice.ModelProfile(family="qwen4_eager_dispatch_runtime"),
+    )
+    assert lattice.resolve(name, ctx, environ=env).value == 5
+    for bad in ("0", "65", "abc", ""):
+        env = {"RAPID_MLX_QWEN4_EAGER_DISPATCH_INTERVAL": bad}
+        assert lattice.resolve(name, ctx, environ=env).value == 3
+    monkeypatch.delenv("RAPID_MLX_QWEN4_EAGER_DISPATCH_INTERVAL", raising=False)
+    monkeypatch.delenv("RAPID_MLX_BENCHMARK_KNOBS", raising=False)
+    assert scheduling.qwen4_eager_dispatch_interval({}) == 10
+    assert scheduling.qwen4_eager_dispatch_interval({"device_name": 5}) == 10
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("profile unavailable")
+
+    monkeypatch.setattr(scheduling, "resolve", broken)
+    assert scheduling.qwen4_eager_dispatch_interval({}) == 10
+    monkeypatch.setattr(
+        scheduling, "resolve", lambda *a, **k: lattice.Decision(0, "profile")
+    )
+    assert scheduling.qwen4_eager_dispatch_interval({}) == 10

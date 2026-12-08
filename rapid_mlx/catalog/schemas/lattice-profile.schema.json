@@ -206,6 +206,11 @@
             "step_workgroup_duty_switch": {
               "type": "boolean"
             },
+            "qwen4_eager_dispatch_interval": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
             "mtp_gdn_fusion": {
               "type": "boolean"
             },
