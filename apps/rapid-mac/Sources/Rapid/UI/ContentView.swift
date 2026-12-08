@@ -1286,6 +1286,9 @@ struct ContentView: View {
             // Re-enter the existing RAM-aware chooser. Model Management is a
             // cache inspector and cannot actually select or start a chat
             // model, so routing there would leave the no-model state intact.
+            // Recovery from Chat must finish in Chat, whatever was picked on
+            // the welcome screen before.
+            OnboardingIntent.chat.save()
             quickstart.returnToChooser()
             quickstartDismissedThisSession = false
             modelChoiceRecoveryRequested = true
@@ -1667,7 +1670,7 @@ struct ContentView: View {
     /// user who hears the field described first never learns that the thing
     /// they just activated actually worked.
     private func finishOnboardingHandoff() {
-        let intent = OnboardingIntent.load()
+        let intent = OnboardingIntent.consume()
         section = Self.handoffSection(for: intent)
         if intent == .agents {
             // Agent setup lives on Launch; there is no composer to focus.

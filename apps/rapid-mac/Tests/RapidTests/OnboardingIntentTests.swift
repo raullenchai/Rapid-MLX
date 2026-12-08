@@ -41,4 +41,12 @@ struct OnboardingIntentTests {
         #expect(ContentView.handoffSection(for: .agents) == .launch)
         #expect(ContentView.handoffSection(for: .chat) == .chat)
     }
+
+    @Test("consume reads the intent once, then falls back to chat")
+    func consumeClearsTheIntent() {
+        let d = freshDefaults()
+        OnboardingIntent.agents.save(defaults: d)
+        #expect(OnboardingIntent.consume(defaults: d) == .agents)
+        #expect(OnboardingIntent.load(defaults: d) == .chat)
+    }
 }

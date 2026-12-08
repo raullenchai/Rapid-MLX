@@ -22,6 +22,14 @@ enum OnboardingIntent: String, Equatable, CaseIterable {
         OnboardingIntent(rawValue: defaults.string(forKey: defaultsKey) ?? "") ?? .chat
     }
 
+    /// Read the intent once and clear it, so a later re-entry into the
+    /// chooser (e.g. the no-model recovery from Chat) is not routed by a
+    /// choice made on a welcome screen long ago.
+    static func consume(defaults: UserDefaults = .standard) -> OnboardingIntent {
+        defer { defaults.removeObject(forKey: defaultsKey) }
+        return load(defaults: defaults)
+    }
+
     func save(defaults: UserDefaults = .standard) {
         defaults.set(rawValue, forKey: Self.defaultsKey)
     }
