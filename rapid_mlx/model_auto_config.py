@@ -741,7 +741,7 @@ def _detect_mistral_family_config(model_path: str) -> ModelConfig | None:
     Classifies on the MODEL-NAME SEGMENT (via ``_extract_model_name_segment``
     so HF cache layouts like ``models--<org>--<name>/snapshots/<sha>``
     resolve to the canonical name), NOT the full path. This is deliberate:
-    the generic ``_MODEL_PATTERNS`` loop uses ``pattern.search(full_path)``,
+    the generic ``_MODEL_PATTERNS`` loop searches ``<parent>/<name>``,
     which would mis-route a model that merely lives under a family-named
     PARENT directory / org (``/cache/mistral/models/Llama-…``,
     ``ministral-labs/Llama-…``). Doing the Mistral-family classification on
@@ -1583,10 +1583,11 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
         cfg = _with_checkpoint_architecture(cfg, metadata_cfg)
         return cfg
 
+    family_path = _family_match_path(model_path)
     for pattern, config in _MODEL_PATTERNS:
         # Qwen family markers belong to the checkpoint name; an organization
         # or storage parent can mention Qwen without changing the checkpoint.
-        match_path = name_segment if pattern.pattern.startswith("qwen") else model_path
+        match_path = name_segment if pattern.pattern.startswith("qwen") else family_path
         if not pattern.search(match_path):
             continue
         if config is _R1_DISTILL_FAMILY_SENTINEL:
@@ -1738,6 +1739,36 @@ def _extract_model_name_segment(path: str) -> str:
     if candidate.startswith("models--") and "--" in candidate[len("models--") :]:
         candidate = candidate.rsplit("--", 1)[-1]
     return candidate
+
+
+def _family_match_path(model_path: str) -> str:
+    """Return the string the generic family patterns should search.
+
+    A repo id or alias name is searched whole. For a filesystem path only
+    ``<parent>/<name>`` is searched, so a distant ancestor directory such as
+    ``/Users/x/.hermes/models/Foo`` cannot choose the model family. The
+    parent is the org for an HF-cache layout, else the directory directly
+    above the name; this keeps the ``org/name`` shape of a repo id. A family
+    word that appears only two or more levels above the last segment (an org
+    above ``<name>/<variant>``) is deliberately not searched.
+    """
+    parts = [p for p in model_path.rstrip("/").split("/") if p]
+    is_fs_path = model_path.startswith(("/", "~", "./", "../")) or any(
+        p in _HF_CACHE_INTERMEDIATE_SEGMENTS or p.startswith("models--") for p in parts
+    )
+    if not is_fs_path:
+        return model_path
+    name = _extract_model_name_segment(model_path)
+    for seg in parts:
+        if seg.startswith("models--") and seg.count("--") >= 2:
+            # The cache directory names the repo wherever it sits in the
+            # path; a variant subfolder below the snapshot stays attached.
+            org, repo = seg[len("models--") :].rsplit("--", 1)
+            return f"{org}/{repo}" if name == repo else f"{org}/{repo}/{name}"
+    for i in range(len(parts) - 1, 0, -1):
+        if parts[i] == name:
+            return f"{parts[i - 1]}/{name}"
+    return name
 
 
 # DeepSeek-Coder-V2 / V2-Lite name test — operates on an already-extracted
