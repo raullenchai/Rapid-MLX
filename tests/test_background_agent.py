@@ -30,6 +30,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(bg, "_port_busy", lambda host, port: False)
+    monkeypatch.setattr(bg, "_ALLOW_IN_TESTS", True)
+    monkeypatch.setattr(bg.shutil, "which", lambda name: "/opt/bin/rapid-mlx")
     return tmp_path
 
 
@@ -42,14 +44,22 @@ def test_build_plist_content(tmp_path):
     assert argv[argv.index("--host") + 1] == "127.0.0.1"
     assert "--lazy-load" in argv
     assert argv[argv.index("--idle-unload-seconds") + 1] == "900"
-    assert data["KeepAlive"] is True and data["RunAtLoad"] is True
-    assert data["ThrottleInterval"] == 10
-    assert data["EnvironmentVariables"] == {"HOME": str(tmp_path)}
+    assert data["KeepAlive"] == {"SuccessfulExit": False}
+    assert data["RunAtLoad"] is True
+    assert data["ThrottleInterval"] == 30
+    assert data["EnvironmentVariables"] == {
+        "HOME": str(tmp_path),
+        "PATH": bg.SERVICE_PATH,
+        "RAPID_MLX_BACKGROUND": "1",
+    }
     assert data["StandardOutPath"].endswith("background.out.log")
 
 
-def test_resolve_launcher(tmp_path):
-    assert bg.resolve_launcher(tmp_path) == [sys.executable, "-m", "rapid_mlx"]
+def test_resolve_launcher(tmp_path, monkeypatch):
+    monkeypatch.setattr(bg.shutil, "which", lambda name: None)
+    assert bg.resolve_launcher(tmp_path) is None
+    monkeypatch.setattr(bg.shutil, "which", lambda name: "/opt/bin/rapid-mlx")
+    assert bg.resolve_launcher(tmp_path) == "/opt/bin/rapid-mlx"
     exe = tmp_path / ".local" / "bin" / "rapid-mlx"
     exe.parent.mkdir(parents=True)
     exe.write_text("#!/bin/sh\n")
@@ -68,7 +78,23 @@ def test_install_bootout_then_bootstrap(home):
 
 
 def test_install_bootstrap_failure(home):
-    assert "could not be started" in bg.install("m", 8000, runner=FakeRunner(rc=5))
+    msg = bg.install("m", 8000, runner=FakeRunner(rc=5))
+    assert "installed but not loaded" in msg and "next login" in msg
+
+
+def test_install_skips_without_launcher(home, monkeypatch):
+    monkeypatch.setattr(bg.shutil, "which", lambda name: None)
+    runner = FakeRunner()
+    assert "no stable rapid-mlx launcher" in bg.install("m", 8000, runner=runner)
+    assert runner.calls == []
+
+
+def test_guard_noops_under_pytest(home, monkeypatch):
+    monkeypatch.setattr(bg, "_ALLOW_IN_TESTS", False)
+    runner = FakeRunner()
+    assert "test run" in bg.install("m", 8000, runner=runner)
+    assert bg.stop(runner=runner) == "Background service not installed."
+    assert runner.calls == [] and not bg.plist_path(home).exists()
 
 
 def test_install_skips(home, monkeypatch):
@@ -138,13 +164,35 @@ def test_background_stop_dispatch(monkeypatch, capsys):
     assert "stopped!" in capsys.readouterr().out
 
 
-def test_setup_hook_called_after_setup_not_dry_run(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("req", "base", "mid", "expected"),
+    [
+        ("m", "http://localhost:8000/v1", "x", [("m", 8000)]),
+        (None, "http://127.0.0.1:9000/v1", "final", [("final", 9000)]),
+        (None, "http://[::1]/v1", "default", [(None, 8000)]),
+        (None, "http://127.0.0.1:1/v1", "", [(None, 1)]),
+        ("m", "https://example.com/v1", "x", []),
+        ("m", None, "x", []),
+        ("m", "http://localhost:99999/v1", "x", []),
+    ],
+)
+def test_setup_hook_loopback_and_model(monkeypatch, req, base, mid, expected):
     import rapid_mlx.cli as cli
 
     seen = []
     monkeypatch.setattr(bg, "after_setup", lambda m, p, emit: seen.append((m, p)))
-    cli._background_after_setup("qwen3.5-4b", SimpleNamespace(port=None))
-    assert seen == [("qwen3.5-4b", 8000)]
+    cli._background_after_setup(req, base, mid)
+    assert seen == expected
+
+
+def test_port_collision_exits_zero_under_launchd(monkeypatch, capsys):
+    import rapid_mlx.cli as cli
+
+    monkeypatch.setenv("RAPID_MLX_BACKGROUND", "1")
+    with pytest.raises(SystemExit) as exc:
+        cli._exit_for_port_collision(8000, "127.0.0.1", model="m", port_explicit=True)
+    assert exc.value.code == 0
+    assert "already serving" in capsys.readouterr().out
 
 
 def _codex_args(**kw):
@@ -169,4 +217,27 @@ def test_agents_setup_hook_runs_only_when_written(
     seen = []
     monkeypatch.setattr(bg, "after_setup", lambda m, p, emit: seen.append((m, p)))
     agents_command(_codex_args(dry_run=dry_run, model="local-qwen"))
-    assert seen == ([] if dry_run else [("local-qwen", 8000)])
+    assert seen == ([] if dry_run else [("local-qwen", 18872)])
+
+
+def test_first_class_setup_hook_runs(tmp_path, monkeypatch):
+    from rapid_mlx.cli import agents_command
+
+    monkeypatch.setenv("CLINE_DATA_DIR", str(tmp_path / "cline-data"))
+    monkeypatch.delenv("CLINE_PROVIDER_SETTINGS_PATH", raising=False)
+    seen = []
+    monkeypatch.setattr(bg, "after_setup", lambda m, p, emit: seen.append((m, p)))
+    agents_command(
+        SimpleNamespace(
+            agent_name="cline",
+            base_url="http://127.0.0.1:18730/v1",
+            test=False,
+            setup=True,
+            model="local-model",
+            agent_version=None,
+            dry_run=False,
+            yes=True,
+            no_check=True,
+        )
+    )
+    assert seen == [("local-model", 18730)]

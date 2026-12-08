@@ -8,6 +8,7 @@ endpoint exists after login while holding ~0 model memory until first use.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -22,19 +23,25 @@ from rapid_mlx.headless_service.plist import (
 
 LABEL = "com.rapidmlx.background"
 IDLE_UNLOAD_SECONDS = 900
+SERVICE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+_ALLOW_IN_TESTS = False  # tests opt in; otherwise never touch real LaunchAgents
 STOP_HINT = "Stop it any time: rapid-mlx background stop"
+
+
+def _guarded() -> bool:
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) and not _ALLOW_IN_TESTS
 
 
 def plist_path(home: Path | None = None) -> Path:
     return (home or Path.home()) / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
-def resolve_launcher(home: Path) -> str | list[str]:
-    """Stable per-user launcher, else this interpreter's module invocation."""
+def resolve_launcher(home: Path) -> str | None:
+    """Stable launcher: ~/.local/bin/rapid-mlx, else rapid-mlx on PATH."""
     candidate = home / ".local" / "bin" / "rapid-mlx"
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return str(candidate)
-    return [sys.executable, "-m", "rapid_mlx"]
+    return shutil.which("rapid-mlx")
 
 
 def build_plist(
@@ -54,10 +61,14 @@ def build_plist(
         {
             "Label": LABEL,
             "ProgramArguments": argv,
-            "EnvironmentVariables": {"HOME": str(home)},
+            "EnvironmentVariables": {
+                "HOME": str(home),
+                "PATH": SERVICE_PATH,
+                "RAPID_MLX_BACKGROUND": "1",
+            },
             "RunAtLoad": True,
-            "KeepAlive": True,
-            "ThrottleInterval": 10,
+            "KeepAlive": {"SuccessfulExit": False},
+            "ThrottleInterval": 30,
             "StandardOutPath": str(log_dir / "background.out.log"),
             "StandardErrorPath": str(log_dir / "background.err.log"),
         }
@@ -73,6 +84,8 @@ def _is_ours(path: Path) -> bool:
 
 def install(model: str | None, port: int, *, runner=subprocess.run) -> str:
     """Install or refresh the LaunchAgent; returns a one-line status."""
+    if _guarded():
+        return "Background service skipped: test run."
     if sys.platform != "darwin":
         return "Background service skipped: macOS only."
     if not model:
@@ -81,22 +94,30 @@ def install(model: str | None, port: int, *, runner=subprocess.run) -> str:
     path = plist_path(home)
     if _port_busy("127.0.0.1", port) and not _is_ours(path):
         return f"Background service skipped: port {port} is already serving."
+    launcher = resolve_launcher(home)
+    if launcher is None:
+        return "Background service skipped: no stable rapid-mlx launcher found."
     log_dir = home / ".rapid-mlx" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".plist.tmp")
-    tmp.write_bytes(build_plist(resolve_launcher(home), model, port, home, log_dir))
+    tmp.write_bytes(build_plist(launcher, model, port, home, log_dir))
     os.replace(tmp, path)
     domain = f"gui/{os.getuid()}"
     runner(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
     done = runner(["launchctl", "bootstrap", domain, str(path)], capture_output=True)
     if done.returncode != 0:
-        return "Background service could not be started (launchctl bootstrap failed)."
+        return (
+            "Background service installed but not loaded "
+            "(launchctl bootstrap failed); it starts at next login."
+        )
     return f"Background service installed: {model} on port {port} (loads on first use)."
 
 
 def stop(*, runner=subprocess.run) -> str:
     """Unload and remove the LaunchAgent; idempotent."""
+    if _guarded():
+        return "Background service not installed."
     path = plist_path()
     if sys.platform == "darwin":
         runner(
