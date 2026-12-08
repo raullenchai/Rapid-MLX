@@ -1583,10 +1583,11 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
         cfg = _with_checkpoint_architecture(cfg, metadata_cfg)
         return cfg
 
+    family_path = _family_match_path(model_path)
     for pattern, config in _MODEL_PATTERNS:
         # Qwen family markers belong to the checkpoint name; an organization
         # or storage parent can mention Qwen without changing the checkpoint.
-        match_path = name_segment if pattern.pattern.startswith("qwen") else model_path
+        match_path = name_segment if pattern.pattern.startswith("qwen") else family_path
         if not pattern.search(match_path):
             continue
         if config is _R1_DISTILL_FAMILY_SENTINEL:
@@ -1738,6 +1739,32 @@ def _extract_model_name_segment(path: str) -> str:
     if candidate.startswith("models--") and "--" in candidate[len("models--") :]:
         candidate = candidate.rsplit("--", 1)[-1]
     return candidate
+
+
+def _family_match_path(model_path: str) -> str:
+    """Return the string the generic family patterns should search.
+
+    A repo id or alias name is searched whole. For a filesystem path only
+    ``<parent>/<name>`` is searched, so a distant ancestor directory such as
+    ``/Users/x/.hermes/models/Foo`` cannot choose the model family. The
+    parent is the org for an HF-cache layout, else the directory directly
+    above the name; this keeps the ``org/name`` shape of a repo id.
+    """
+    parts = [p for p in model_path.rstrip("/").split("/") if p]
+    is_fs_path = model_path.startswith(("/", "~", "./", "../")) or any(
+        p in _HF_CACHE_INTERMEDIATE_SEGMENTS or p.startswith("models--") for p in parts
+    )
+    if not is_fs_path:
+        return model_path
+    name = _extract_model_name_segment(model_path)
+    for i in range(len(parts) - 1, -1, -1):
+        seg = parts[i]
+        if seg.startswith("models--") and seg.count("--") >= 2:
+            org = seg[len("models--") :].rsplit("--", 1)[0]
+            return f"{org}/{name}"
+        if seg == name and i > 0:
+            return f"{parts[i - 1]}/{name}"
+    return name
 
 
 # DeepSeek-Coder-V2 / V2-Lite name test — operates on an already-extracted
