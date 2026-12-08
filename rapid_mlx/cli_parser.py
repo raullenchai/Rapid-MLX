@@ -3225,6 +3225,21 @@ def _add_doctor_parser(
     )
 
 
+def _add_background_parser(
+    subparsers: "argparse._SubParsersAction[_PortContextArgumentParser]",
+) -> None:
+    """Register ``background`` (manage the agents --setup LaunchAgent)."""
+    background_parser = subparsers.add_parser(
+        "background", help="Manage the background API service"
+    )
+    background_subparsers = background_parser.add_subparsers(
+        dest="background_action", required=True
+    )
+    background_subparsers.add_parser(
+        "stop", help="Stop and remove the background LaunchAgent"
+    )
+
+
 def _add_telemetry_parser(
     subparsers: "argparse._SubParsersAction[_PortContextArgumentParser]",
 ) -> None:
@@ -3347,6 +3362,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_connect_parser(subparsers)
     _add_doctor_parser(subparsers)
     _add_telemetry_parser(subparsers)
+    _add_background_parser(subparsers)
     _add_feedback_parser(subparsers)
 
     # Share subcommand — expose a local serve behind a public rapidmlx.com URL.

@@ -491,6 +491,18 @@ def test_app_opened_attempted_once_and_surface_selected(monkeypatch):
     assert track_module._surface == "server"
 
 
+def test_background_app_opened_skips_before_dedupe_claim(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(track_module, "_upload_allowed", lambda: True)
+    monkeypatch.setattr(
+        track_module, "_enqueue_accepted", lambda accepted: calls.append("x")
+    )
+    monkeypatch.setenv("RAPID_MLX_BACKGROUND", "1")
+    track_module._emit_app_opened("server")
+    assert calls == []
+    assert track_module._app_opened_attempted is False
+
+
 def test_app_opened_denial_and_gate_failure_are_inert(monkeypatch):
     monkeypatch.setattr(track_module, "_upload_allowed", lambda: False)
     track_module._emit_app_opened("cli")
@@ -2081,3 +2093,28 @@ def test_desktop_opened_bridge_rejects_unregistered_trigger(monkeypatch):
     monkeypatch.setenv("RAPID_MLX_PROCESS_ROLE", "desktop-sidecar")
     report("arbitrary free text")
     assert sender.calls == 0
+
+
+def test_background_service_silences_startup_events_only(monkeypatch):
+    sender = inject_sender(monkeypatch)
+    monkeypatch.setenv("RAPID_MLX_BACKGROUND", "1")
+
+    opened = track_module.would_accept("app_opened", {})
+    assert opened is not None
+    assert track_module._enqueue_accepted(opened) is False
+    assert sender.items == []
+
+    active = track_module.would_accept("active_day", {})
+    assert active is not None
+    assert track_module._enqueue_accepted(active) is True
+    assert [item["event"] for item in sender.items] == ["active_day"]
+
+
+def test_startup_events_flow_without_background_marker(monkeypatch):
+    sender = inject_sender(monkeypatch)
+    monkeypatch.delenv("RAPID_MLX_BACKGROUND", raising=False)
+
+    opened = track_module.would_accept("app_opened", {})
+    assert opened is not None
+    assert track_module._enqueue_accepted(opened) is True
+    assert len(sender.items) == 1

@@ -395,6 +395,11 @@ def _exit_for_port_collision(
 ) -> NoReturn:
     """Emit the established preflight failure and terminate with rc 1."""
 
+    if os.environ.get("RAPID_MLX_BACKGROUND") == "1":
+        # LaunchAgent respawn: another server owns the port; exit 0 so
+        # launchd (KeepAlive SuccessfulExit=false) does not restart us.
+        print(f"  Port {port} already serving; background service not needed.")
+        sys.exit(0)
     from rapid_mlx.control.protocol import report
     from rapid_mlx.telemetry.server_start import failed
 
@@ -16163,6 +16168,29 @@ def _agent_setup_retry_command(args, agent_name: str, base_url: str) -> str:
     return " ".join(parts)
 
 
+def _background_after_setup(requested_model, base_url, model_id) -> None:
+    """Install the local background service only for a loopback setup URL."""
+    from urllib.parse import urlparse
+
+    from rapid_mlx.background_agent import after_setup
+
+    try:
+        parsed = urlparse(base_url or "")
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return
+    if host not in ("localhost", "127.0.0.1", "::1"):
+        return
+    final = model_id if model_id not in (None, "", "default") else None
+    after_setup(requested_model or final, port or 8000, print)
+
+
+def background_command(args) -> None:
+    from rapid_mlx.background_agent import stop
+
+    print(stop())
+
+
 def agents_command(args):
     """List, configure, and test agent integrations."""
     from rapid_mlx.agents import get_profile, list_profiles
@@ -16527,6 +16555,7 @@ def agents_command(args):
                     os.environ.get("RAPID_MLX_API_KEY"),
                 ):
                     print(f"  {note}")
+            _background_after_setup(requested_model, base_url, model_id)
             print()
             return
 
@@ -16587,6 +16616,7 @@ def agents_command(args):
             from rapid_mlx.agents.server_hint import not_running_lines
 
             print("\n".join(not_running_lines(profile, base_url, model_id)))
+        _background_after_setup(requested_model, base_url, model_id)
         print()
         return
 
@@ -18466,6 +18496,8 @@ def main(*, _supervise=False):
         from rapid_mlx.doctor.cli import doctor_command  # pragma: no cover
 
         doctor_command(args)
+    elif args.command == "background":
+        background_command(args)
     elif args.command == "telemetry":
         telemetry_command(args)
     elif args.command == "feedback":

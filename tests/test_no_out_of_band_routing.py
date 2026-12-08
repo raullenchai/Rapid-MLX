@@ -427,6 +427,9 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         "RAPID_MLX_BASE_URL",
         # Telemetry consent toggle (off/on), not engine routing.
         "RAPID_MLX_TELEMETRY",
+        # Set only in the agents --setup LaunchAgent plist; makes serve exit 0
+        # when its port is already taken. Lifecycle, not engine routing.
+        "RAPID_MLX_BACKGROUND",
         # Telemetry debug log toggle (stderr trace of v2 internals). Pure
         # observability, not engine routing.
         "RAPID_MLX_TELEMETRY_DEBUG",
