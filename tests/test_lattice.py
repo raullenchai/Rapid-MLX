@@ -138,7 +138,7 @@ def test_preserved_qualified_choices():
         ctx = lattice.runtime_context({"architecture": arch})
         assert lattice.resolve("lane_tensor_units", ctx).value is units
         assert lattice.resolve("lane_simd_probe", ctx).value is probe
-    ctx = replace(context(library_version="0.32.3"), macos="26.5.2")
+    ctx = replace(context(library_version="0.32.4"), macos="26.5.2")
     assert lattice.resolve("affine8_attention", ctx, environ={}).value
     assert not lattice.resolve(
         "affine8_attention",
