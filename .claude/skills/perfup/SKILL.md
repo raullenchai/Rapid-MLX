@@ -159,6 +159,6 @@ If `$ARGUMENTS` provided:
 
 1. **Benchmark proves everything.** No optimization ships without measured improvement.
 2. **Memory is truth.** `perf_optimization_queue.md` is the canonical record of what's tried/works/failed.
-3. **Git discipline.** Keep optimization changes on a feature branch.
+3. **Git discipline.** Keep optimization changes on a feature branch. Never push to `main` directly.
 4. **Keep it simple.** A small improvement with clean code beats a large improvement with ugly code. Removing code for equal performance is a win.
 5. **Ask only when blocked.** Don't ask "should I continue?" — just keep iterating. Ask only for user actions (model download, server restart, etc.).
