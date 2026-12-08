@@ -116,6 +116,15 @@ def test_install_same_config_while_running_is_a_noop(home, monkeypatch):
     assert runner.verbs() == ["print"]
 
 
+def test_launchctl_probes_fail_closed_and_sleep():
+    def boom(argv, **kw):
+        raise OSError("launchctl hung")
+
+    assert bg._running("gui/1/x", boom) is False
+    assert bg._loaded("gui/1/x", boom) is False
+    bg._sleep(0)
+
+
 def test_install_same_config_crash_looping_restarts(home):
     bg.install("m", 8000, runner=FakeRunner(print=[113]))
     runner = FakeRunner(stdout="\tstate = not running\n", print=[0, 113])
