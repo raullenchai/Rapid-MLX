@@ -2279,8 +2279,10 @@ def _yielding_setup(monkeypatch, *, emissions=None, prompt_len=10):
         "req-7": SimpleNamespace(
             sampling_params=SimpleNamespace(temperature=0.0),
             prompt_token_ids=list(range(prompt_len)),
+            output_token_ids=[],
         )
     }
+    batch_gen.request = requests["req-7"]
     assert _install_mtp_vendored(
         batch_gen,
         model=_StubModel(),
@@ -2296,6 +2298,8 @@ def _emit(batch_gen, gb):
     """One mlx-lm cycle: generate, then count the emitted token."""
     batch_gen.next()
     gb._num_tokens[0] += 1
+    # The scheduler records every emitted token on the request.
+    batch_gen.request.output_token_ids.append(gb.tokens[0][-1])
 
 
 @pytest.mark.parametrize("waiting", ["queued", "prefilling"])
@@ -2426,6 +2430,48 @@ def test_singleton_yields_at_a_token_boundary_to_a_waiting_request(monkeypatch):
     assert batch_gen._unprocessed_sequences[1] == ("waiting",)
 
 
+def test_singleton_yields_again_after_a_resumed_row_restarts_its_count(monkeypatch):
+    """A resumed row counts its tokens and budget from zero, while the cache
+    and the request keep every token emitted since the original prompt."""
+    import mlx.core as mx
+
+    batch_gen, gb, requests, _fake = _yielding_setup(monkeypatch)
+    for _ in range(3):
+        _emit(batch_gen, gb)  # 500, draft 1001, round target 1002
+    batch_gen._unprocessed_sequences.append(("waiting",))
+    gb.cache = [SimpleNamespace(offset=10 + 3 - 1)]
+    batch_gen.next()  # first yield
+    resumed = batch_gen._unprocessed_sequences.popleft()
+    assert resumed[:3] == (7, [[1002]], 16 - 3)
+    batch_gen._unprocessed_sequences.clear()
+
+    # The resumed row: remaining budget, a zeroed count, the re-fed token back
+    # in its history, and alone again so it re-enters the singleton verifier.
+    gb.uids = [7]
+    gb.max_tokens = [resumed[2]]
+    gb._num_tokens = [0]
+    gb.tokens = [[*resumed[4], *resumed[1][0]]]
+    gb._next_tokens = mx.array([501], dtype=mx.uint32)
+    gb._next_logprobs = [mx.array([0.0])]
+    _emit(batch_gen, gb)  # primed token 501 (boundary); four emitted in total
+    assert batch_gen._mtp_vendored_admission_owner == 7
+    assert (gb._num_tokens, requests["req-7"].output_token_ids[-1]) == ([1], 501)
+
+    batch_gen._unprocessed_sequences.append(("waiting",))
+    # An offset that only covers the tokens since the resume is not the cache
+    # this request owns: refuse.
+    gb.cache = [SimpleNamespace(offset=10 + 1 - 1)]
+    assert batch_gen._mtp_vendored_requeue_owner() is False
+    gb.cache = [SimpleNamespace(offset=10 + 4 - 1)]
+    assert batch_gen._mtp_vendored_requeue_owner() is True
+
+    again = batch_gen._unprocessed_sequences[0]
+    # The budget keeps shrinking across yields: never more than 16 in total.
+    assert again[:3] == (7, [[501]], 16 - 4)
+    assert again[4] == [500, 1001, 1002]
+    assert batch_gen.removed == [(7,), (7,)]
+
+
 def test_parked_rounds_stop_running_ahead_while_a_request_waits(monkeypatch):
     """A parked round's run-ahead step would put the cache past the token
     boundary the yield above needs, so it is held while anyone waits."""
@@ -2464,6 +2510,8 @@ def test_singleton_yields_to_a_request_already_in_the_prompt_batch(monkeypatch):
         "remove_fails",
         "extract_fails",
         "no_prompt_ids",
+        "no_output_ids",
+        "output_ids_missing",
         "budget_exhausted",
         "matcher_mid_sequence",
         "matcher_other_state",
@@ -2495,6 +2543,10 @@ def test_singleton_yield_refusals_leave_the_owner_untouched(monkeypatch, case):
         gb.extract_cache = lambda _index: (_ for _ in ()).throw(RuntimeError("x"))
     if case == "no_prompt_ids":
         requests["req-7"].prompt_token_ids = []
+    if case == "no_output_ids":
+        requests["req-7"].output_token_ids = []
+    if case == "output_ids_missing":
+        del requests["req-7"].output_token_ids
     if case == "budget_exhausted":
         gb.max_tokens = [1]
     if case == "matcher_mid_sequence":
