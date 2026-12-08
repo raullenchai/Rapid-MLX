@@ -1852,6 +1852,7 @@ struct QuickstartView: View {
 
                 OnboardingActionLane {
                     Button {
+                        OnboardingIntent.chat.save()
                         advanceToModelChoice()
                     } label: {
                         Text(Self.welcomePrimaryTitle(resuming: coordinator.isResumingIncompleteSetup))
@@ -1864,6 +1865,18 @@ struct QuickstartView: View {
                             ? String(localized: "Continue setup — choose your first model")
                             : String(localized: "Get started — choose your first model")
                     )
+
+                    // Intent choice (growth decision 0001): the same model-choice
+                    // path, but the finished setup lands on Launch (agents)
+                    // instead of Chat. Deliberately low emphasis — Get started
+                    // stays the one primary action.
+                    Button("Set up for coding agents") {
+                        OnboardingIntent.agents.save()
+                        advanceToModelChoice()
+                    }
+                    .buttonStyle(.onboardingQuiet)
+                    .accessibilityIdentifier("Quickstart.AgentIntent")
+                    .accessibilityLabel(String(localized: "Set up for coding agents — choose your first model"))
 
                     // #549 (§16 wayfinding): the hero must answer "how do I
                     // get out?" — before this the only exit was the "Browse

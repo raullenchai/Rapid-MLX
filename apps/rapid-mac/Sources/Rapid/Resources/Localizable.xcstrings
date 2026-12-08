@@ -235,6 +235,26 @@
         }
       }
     },
+    "Set up for coding agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为编程智能体设置"
+          }
+        }
+      }
+    },
+    "Set up for coding agents — choose your first model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为编程智能体设置——选择你的第一个模型"
+          }
+        }
+      }
+    },
     "Waiting requests" : {
       "localizations" : {
         "zh-Hans" : {
