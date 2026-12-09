@@ -100,7 +100,11 @@ def _sustained_failures(
     base_url: str, *, timeout: float, thinking: bool = False
 ) -> list[tuple[str, str]]:
     """Ask each long-answer prompt once, in order. Returns ``(prompt, why)`` for
-    every request the server did not complete with a 200 and visible text."""
+    every request the server did not complete with a 200 and visible text.
+
+    A reasoning-distill model can spend its whole budget thinking, which leaves
+    the visible text empty on a healthy server, so with ``thinking`` only the
+    status counts."""
     failures: list[tuple[str, str]] = []
     for prompt in SUSTAINED_PROMPTS:
         try:
@@ -114,7 +118,7 @@ def _sustained_failures(
         except httpx.HTTPStatusError as exc:
             failures.append((prompt, f"HTTP {exc.response.status_code}"))
             continue
-        if not text.strip():
+        if not thinking and not text.strip():
             failures.append((prompt, "empty answer"))
     return failures
 

@@ -272,7 +272,7 @@ The G0a fleet covers these architecture classes: small dense (Qwen 3.5 4B), hybr
 RELEASE_FLEET_BASE_REF="$(git describe --tags --match 'v[0-9]*' --abbrev=0 HEAD^)" make release-check-m3
 ```
 
-After the golden answers, the coherence gate asks each model six questions that need an answer of about 120 words, one after another, and blocks unless every one returns HTTP 200 with visible text. Golden answers are a single word, so on their own they finish before a fault in sustained decoding shows: the 1.1.6 Qwen4 MTP regression (#6139) passed all six golden cases while most long answers were cut off with a 503.
+After the golden answers, the coherence gate asks each model six questions that need an answer of about 120 words, one after another, and blocks unless every one returns HTTP 200 with visible text (for a reasoning-distill family, which may spend the whole budget thinking, only the status counts). Golden answers are a single word, so on their own they finish before a fault in sustained decoding shows: the 1.1.6 Qwen4 MTP regression (#6139) passed all six golden cases while most long answers were cut off with a 503.
 
 A family may set `"reasoning_distill": true` in `scripts/release_fleet.json` (defaults to false) to mark a reasoning-distill family such as DeepSeek-R1. Such families participate in the G0a coherence sweep like any other, but the sweep boots them with `--thinking` (instead of `--no-thinking`) and passes `--reasoning-distill` to the coherence gate, which serves them with a larger token budget and scores the concluded (post-reasoning) answer against the golden token rather than the raw visible text (issue #1323).
 

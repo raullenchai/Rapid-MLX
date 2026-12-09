@@ -380,3 +380,17 @@ def test_gate_returns_infrastructure_code_when_server_dies_in_long_answers(
         raise httpx.ConnectError("server stopped")
 
     assert _run_gate_with_long_answers(monkeypatch, complete) == 2
+
+
+def test_long_answer_check_ignores_empty_text_for_reasoning_distill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A healthy reasoning-distill model can use its whole budget thinking.
+    monkeypatch.setattr(coherence_gate, "_complete", lambda *_a, **_k: "")
+    assert (
+        coherence_gate._sustained_failures("http://test", timeout=1.0, thinking=True)
+        == []
+    )
+    assert len(coherence_gate._sustained_failures("http://test", timeout=1.0)) == len(
+        coherence_gate.SUSTAINED_PROMPTS
+    )
