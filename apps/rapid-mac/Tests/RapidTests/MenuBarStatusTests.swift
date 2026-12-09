@@ -100,6 +100,26 @@ struct MenuBarStatusTests {
     }
 }
 
+@Suite("Menu-bar bottom grouping")
+struct MenuBarBottomGroupTests {
+    private func shape(hasUpdate: Bool) -> [String] {
+        MenuBarStatus.menuItems(state: .idle, hasUpdate: hasUpdate, updateVersion: "9.9", checking: false, baseURL: nil)
+            .suffix(hasUpdate ? 7 : 5).map {
+                switch $0 {
+                case .separator: "-"
+                case .button(let action, _, _, _): "\(action)"
+                default: "?"
+                }
+            }
+    }
+
+    @Test("Update checks and About share a group; one separator precedes Settings and Quit")
+    func updatesAndAboutGrouped() {
+        #expect(shape(hasUpdate: false) == ["-", "checkForUpdates", "about", "-", "settings", "quit"].suffix(5).map { $0 })
+        #expect(shape(hasUpdate: true) == ["-", "update", "-", "checkForUpdates", "about", "-", "settings", "quit"].suffix(7).map { $0 })
+    }
+}
+
 @Suite("Menu-bar connect-agent row")
 struct MenuBarConnectAgentTests {
     private func hasConnect(_ items: [MenuBarStatus.MenuBarItem]) -> Bool {

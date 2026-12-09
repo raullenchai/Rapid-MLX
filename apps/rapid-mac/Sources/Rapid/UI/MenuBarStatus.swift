@@ -200,7 +200,6 @@ enum MenuBarStatus {
         items.append(
             .button(.checkForUpdates, title: String(localized: "Check for updates…"), enabled: !checking, shortcut: nil)
         )
-        items.append(.separator)
         items.append(.button(.about, title: String(localized: "About Rapid-MLX Desktop…"), enabled: true, shortcut: nil))
         items.append(.separator)
         items.append(

@@ -2,6 +2,36 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "In memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存中"
+          }
+        }
+      }
+    },
+    "No models in memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存中没有模型"
+          }
+        }
+      }
+    },
+    "%@ RAM" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 内存"
+          }
+        }
+      }
+    },
     "Powered by %@" : {
       "comment" : "Image model attribution beside the model picker.",
       "localizations" : {

@@ -19,6 +19,7 @@ can actually understand.
 
 ### Fixed
 
+- The menu bar's memory card is now a single compact line when no model is loaded, instead of a mostly empty box with a disabled "free 0.00 GB" button. With models loaded it grows to fit their rows, and "Check for updates…" and "About" now sit together without a divider between them.
 - The menu bar's **Switch model** submenu now appears as soon as the app has read its model list. Before, it stayed hidden until the chat page had been opened once, for example after a first launch that ended on the Launch page.
 
 
