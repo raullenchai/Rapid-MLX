@@ -256,7 +256,8 @@ not retried. The milestones are:
 `onboarding_shown`, `model_download_started`, `model_download_completed`,
 `model_download_failed`, `engine_ready`, `engine_start_failed`,
 `first_chat_reply`, `setup_resumed`, `model_choice_shown`, `catalog_load_failed`,
-`download_review_shown`, and `onboarding_skipped`.
+`download_review_shown`, `onboarding_skipped`, `intent_chat`, and `intent_agents`
+(which welcome-screen button was pressed: chat or coding agents).
 These counters are sent only by installs whose first-run setup started on this
 version or later; existing installs never send them, including when setup is
 shown again. An already enrolled install can resume recording setup milestones

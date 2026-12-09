@@ -33,6 +33,8 @@ struct DesktopFunnelReporterTests {
             "catalog_load_failed",
             "download_review_shown",
             "onboarding_skipped",
+            "intent_chat",
+            "intent_agents",
         ])
     }
 
@@ -113,10 +115,17 @@ struct DesktopFunnelReporterTests {
         ) == nil)
     }
 
+    @Test("Each welcome-screen intent maps to its own milestone")
+    func intentMilestones() {
+        #expect(OnboardingIntent.chat.funnelMilestone == .intentChat)
+        #expect(OnboardingIntent.agents.funnelMilestone == .intentAgents)
+    }
+
     @Test("Every new milestone has the same minimal bounded wire body")
     func stepMilestoneWireBodies() throws {
         for milestone in [DesktopFunnelReporter.Milestone.setupResumed, .modelChoiceShown,
-                          .catalogLoadFailed, .downloadReviewShown, .onboardingSkipped] {
+                          .catalogLoadFailed, .downloadReviewShown, .onboardingSkipped,
+                          .intentChat, .intentAgents] {
             let body = try #require(DesktopFunnelReporter.request(
                 version: "1.0.0", milestone: milestone,
                 detail: .download(.network, source: .mirror), firstReplyBucket: .gt24h

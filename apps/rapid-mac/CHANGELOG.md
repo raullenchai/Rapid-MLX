@@ -17,6 +17,10 @@ can actually understand.
 
 ## [Unreleased]
 
+### Changed
+
+- The anonymous first-setup counters now include which welcome-screen button was pressed (chat or coding agents). Like the other setup counters, it carries only the app version and the counter name, and is sent at most once per install. See PRIVACY.md.
+
 ### Fixed
 
 - The menu bar's memory card is now a single compact line when no model is loaded, instead of a mostly empty box with a disabled "free 0.00 GB" button. With models loaded it grows to fit their rows, and "Check for updates…" and "About" now sit together without a divider between them.
