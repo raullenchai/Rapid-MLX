@@ -164,8 +164,8 @@ def normalize_model_path(path: str) -> str:
 # bucketed to that SDK — we never fabricate product attribution from the body.
 # The cline CLI (3.x) is in the same boat from the other side: it sends only
 # ``ai-sdk/openai-compatible/… runtime/bun/…`` with NO product token, so it
-# stays ``other`` (the ``cline`` marker above catches other cline surfaces
-# that do name themselves). goose sends no UA at all and stays ``unknown``.
+# is reported as its SDK family ``ai-sdk``, never as cline (the ``cline``
+# marker above catches other cline surfaces that do name themselves). goose sends no UA at all and stays ``unknown``.
 _CALLER_AGENT_MARKERS: tuple[tuple[str, str], ...] = (
     ("claude-code", "claude-code"),
     ("claudecode", "claude-code"),
@@ -228,6 +228,32 @@ _CALLER_AGENT_PREFIXES: tuple[tuple[str, str], ...] = (
 )
 
 
+# Runtime families — the last resort before ``other``, so a named agent or SDK
+# above always wins. They say which kind of software is calling when no product
+# names itself, which is what decides where client support work goes; none of
+# them identifies an app or a person. Order matters: an AI SDK UA also carries
+# ``runtime/bun/…``, and an Electron UA starts with ``Mozilla/``.
+#   * ``ai-sdk/``   Vercel AI SDK. The cline CLI sends only
+#     ``ai-sdk/openai-compatible/… runtime/bun/…`` (see the capture note above).
+#   * ``electron/`` desktop apps built on Electron (their UA is a browser UA
+#     with an added ``Electron/<version>`` token).
+#   * ``mozilla/``  every mainstream browser UA starts with ``Mozilla/5.0``:
+#     browser-based chat front ends. Coarse on purpose: a crawler or a tool
+#     that sends a browser-style UA lands here too.
+#   * ``cfnetwork/`` native macOS/iOS apps using URLSession, which appends
+#     ``CFNetwork/<v> Darwin/<v>``.
+#   * ``bun/`` ``deno/`` ``dart/`` the runtimes' default fetch/HTTP client UAs.
+_CALLER_RUNTIME_MARKERS: tuple[tuple[str, str], ...] = (
+    ("ai-sdk/", "ai-sdk"),
+    ("electron/", "electron"),
+    ("cfnetwork/", "apple-app"),
+    ("bun/", "bun"),
+    ("deno/", "deno"),
+    ("dart/", "dart"),
+)
+_CALLER_BROWSER_PREFIX = "mozilla/"
+
+
 def normalize_caller_agent(
     user_agent: str | None, client_header: str | None = None
 ) -> str:
@@ -260,6 +286,17 @@ def normalize_caller_agent(
     for marker, label in _CALLER_AGENT_MARKERS:
         if marker in ua:
             return label
+    # Node's built-in fetch sends exactly ``node`` (undici's fetch default).
+    if ua.strip() == "node":
+        return "node-fetch"
+    # A family token must start the UA or follow a space, so ``standart/1``
+    # is not Dart and ``libdeno/1`` is not Deno.
+    spaced = " " + ua
+    for marker, label in _CALLER_RUNTIME_MARKERS:
+        if " " + marker in spaced:
+            return label
+    if ua.startswith(_CALLER_BROWSER_PREFIX):
+        return "browser"
     return "other"
 
 
