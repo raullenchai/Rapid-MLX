@@ -196,10 +196,14 @@ def test_card_accepts_native_meter_with_percentage_range(state):
 
 def test_idle_is_one_compact_row_without_meter_activity_or_button():
     tree = evidence("idle")
-    assert [n["identifier"] for n in tree["data"]["ui_elements"]] == [CARD.PREFIX + "Memory"]
+    assert [n["identifier"] for n in tree["data"]["ui_elements"]] == [
+        CARD.PREFIX + "Memory"
+    ]
     for extra in ("Meter", "Activity", "UnloadAll"):
         bad = evidence("idle")
-        bad["data"]["ui_elements"].append({"depth": 2, "identifier": CARD.PREFIX + extra})
+        bad["data"]["ui_elements"].append(
+            {"depth": 2, "identifier": CARD.PREFIX + extra}
+        )
         with pytest.raises(AssertionError):
             CARD.validate(bad, "idle", 8_000_000_000)
     wrong = evidence("idle")
