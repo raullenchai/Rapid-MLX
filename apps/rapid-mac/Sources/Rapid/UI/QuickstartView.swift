@@ -1852,8 +1852,7 @@ struct QuickstartView: View {
 
                 OnboardingActionLane {
                     Button {
-                        OnboardingIntent.chat.save()
-                        advanceToModelChoice()
+                        chooseWelcomeIntent(.chat)
                     } label: {
                         Text(Self.welcomePrimaryTitle(resuming: coordinator.isResumingIncompleteSetup))
                     }
@@ -1871,8 +1870,7 @@ struct QuickstartView: View {
                     // instead of Chat. Deliberately low emphasis — Get started
                     // stays the one primary action.
                     Button("Set up for coding agents") {
-                        OnboardingIntent.agents.save()
-                        advanceToModelChoice()
+                        chooseWelcomeIntent(.agents)
                     }
                     .buttonStyle(.onboardingQuiet)
                     .accessibilityIdentifier("Quickstart.AgentIntent")
@@ -1939,6 +1937,14 @@ struct QuickstartView: View {
             catalog: catalogLoaded ? cachedModels : []
         )
         onSkip()
+    }
+
+    /// Welcome-screen choice: remember where setup should land, count the
+    /// choice once, then continue to the shared model-choice step.
+    private func chooseWelcomeIntent(_ intent: OnboardingIntent) {
+        intent.save()
+        enqueueVisibleFunnelMilestone(intent.funnelMilestone)
+        advanceToModelChoice()
     }
 
     /// Child views can appear before the shell's onAppear enrolls the flow.

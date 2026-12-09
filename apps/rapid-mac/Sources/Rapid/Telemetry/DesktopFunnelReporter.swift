@@ -24,6 +24,8 @@ actor DesktopFunnelReporter {
         case catalogLoadFailed = "catalog_load_failed"
         case downloadReviewShown = "download_review_shown"
         case onboardingSkipped = "onboarding_skipped"
+        case intentChat = "intent_chat"
+        case intentAgents = "intent_agents"
     }
 
     nonisolated enum DownloadFailureCause: String, CaseIterable, Sendable, Equatable {

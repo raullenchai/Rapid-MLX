@@ -35,6 +35,16 @@ enum OnboardingIntent: String, Equatable, CaseIterable {
     }
 }
 
+extension OnboardingIntent {
+    /// The identifier-free first-run counter for this welcome-screen choice.
+    var funnelMilestone: DesktopFunnelReporter.Milestone {
+        switch self {
+        case .chat: return .intentChat
+        case .agents: return .intentAgents
+        }
+    }
+}
+
 /// Onboarding copy that names where setup lands. The chat strings are the
 /// original wording; only the agent path says "coding agent setup".
 extension OnboardingIntent {
