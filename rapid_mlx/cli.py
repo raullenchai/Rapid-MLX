@@ -15317,9 +15317,11 @@ def chat_command(args):
     # truncates the response — producing zero usable output for a brand-new
     # user. ``--think`` opts back in for users who explicitly want to see
     # reasoning traces; ``--no-think`` is preserved as the legacy form.
-    extra: dict = {}
-    if not args.think:
-        extra["enable_thinking"] = False
+    #
+    # ``--think`` sends an explicit True: with the field omitted the server
+    # treats a plain chat turn as having no thinking preference and turns
+    # reasoning off itself, so the flag would do nothing.
+    extra: dict = {"enable_thinking": bool(args.think)}
 
     import time
 
