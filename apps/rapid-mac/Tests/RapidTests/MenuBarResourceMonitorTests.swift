@@ -20,7 +20,7 @@ struct MenuBarResourceMonitorTests {
         let server = server()
         let monitor = MenuBarResourceMonitor(residencyClient: residency, statusClient: status)
         await monitor.refresh(server: server)
-        #expect(monitor.model(for: server).memoryLabel.hasPrefix("4.00 GB / "))
+        #expect(monitor.model(for: server).memoryLabel.hasPrefix("4.0 GB of "))
         #expect(monitor.model(for: server).rows.count == 1)
         #expect(monitor.totalBytes == ProcessInfo.processInfo.physicalMemory)
         #expect(monitor.status?.generationTPS == 23)
@@ -48,7 +48,7 @@ struct MenuBarResourceMonitorTests {
                 #expect(monitor.residency != nil && monitor.status == nil)
             } else if bearer == "bad-residency" {
                 #expect(monitor.residency == nil && monitor.status != nil)
-                #expect(monitor.model(for: server).memoryLabel.hasPrefix("— / "))
+                #expect(monitor.model(for: server).memoryLabel.hasPrefix("— of "))
             } else {
                 #expect(monitor.residency == nil && monitor.status == nil)
             }

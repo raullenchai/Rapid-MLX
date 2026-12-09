@@ -138,6 +138,23 @@ final class MenuBarController: NSObject {
 
     // MARK: - Menu construction
 
+    /// Hosts the resource card at its content height and keeps the item's view
+    /// the same size as the card grows or shrinks (the monitor samples after
+    /// the menu opens).
+    static func hostResourceCard(server: ServerManager, monitor: MenuBarResourceMonitor,
+                                 item: NSMenuItem? = nil) -> NSHostingView<MenuBarResourceCard> {
+        let host = NSHostingView(rootView: MenuBarResourceCard(server: server, monitor: monitor))
+        host.rootView.onHeightChange = { [weak host, weak item] height in
+            guard let host, height > 0, abs(host.frame.height - height) > 0.5 else { return }
+            host.setFrameSize(NSSize(width: MenuBarResourceCard.width, height: height))
+            // Unverified: AppKit may not re-measure a custom item view once
+            // tracking has started; itemChanged asks the menu to lay out again.
+            if let item { item.menu?.itemChanged(item) }
+        }
+        host.frame = NSRect(x: 0, y: 0, width: MenuBarResourceCard.width, height: host.fittingSize.height)
+        return host
+    }
+
     /// Rebuild the whole menu from the pure ``MenuBarStatus.menuItems``
     /// description. Cheap (a dozen ``NSMenuItem`` allocations) and keeps
     /// the dynamic rows — status line, update call-to-action, the
@@ -165,9 +182,9 @@ final class MenuBarController: NSObject {
                 if let server = AppDelegate.shared.server {
                     let monitor = MenuBarResourceMonitor()
                     resourceMonitor = monitor
+                    monitor.seed(from: server)
                     let card = NSMenuItem()
-                    card.view = NSHostingView(rootView: MenuBarResourceCard(server: server, monitor: monitor))
-                    card.view?.frame = NSRect(x: 0, y: 0, width: 320, height: 236)
+                    card.view = Self.hostResourceCard(server: server, monitor: monitor, item: card)
                     menu.addItem(card)
                 }
 
