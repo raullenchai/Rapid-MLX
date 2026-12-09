@@ -118,6 +118,9 @@ def tag_suffix_candidate(name: str) -> str | None:
         return None
     if name.startswith(("/", ".", "~")) or os.path.exists(name):
         return None
+    # ``dir/file:x`` under an existing directory is a local path typo.
+    if "/" in name and os.path.isdir(os.path.dirname(name)):
+        return None
     match = _TAGGED_REF.fullmatch(name)
     if match is None:
         return None

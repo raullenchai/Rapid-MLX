@@ -1059,7 +1059,11 @@ def _print_tag_suffix_help(name: str, *, file=None) -> bool:
         return True
     known = list_aliases()
     exact = [a for a in (candidate, f"{candidate}-4bit") if a in known]
-    suggestions = exact + [s for s in suggest_similar(candidate) if s not in exact]
+    similar = suggest_similar(candidate)
+    if not exact:
+        # No alias for that size: also offer what the typed name is closest to.
+        similar += suggest_similar(name)
+    suggestions = list(dict.fromkeys(exact + similar))[:4]
     if suggestions:
         print(f"  Did you mean: {', '.join(suggestions)}?", file=file)
     return True
@@ -18078,8 +18082,6 @@ def main(*, _supervise=False):
                 emit_model_serve_failed(
                     exc, alias_or_path=resolved, failure_stage="resolve"
                 )
-            if _print_tag_suffix_help(supplied_model, file=sys.stderr):
-                raise SystemExit(1) from exc
             if getattr(args, "command", None) == "serve":
                 from rapid_mlx import log_file
 
@@ -18095,6 +18097,8 @@ def main(*, _supervise=False):
                 from rapid_mlx.local_models import flush_serve_startup_notes
 
                 flush_serve_startup_notes(args)
+                if _print_tag_suffix_help(supplied_model, file=sys.stderr):
+                    raise SystemExit(1) from exc
                 if isinstance(exc, InvalidModelConfig):
                     from rapid_mlx.local_serve_diagnostics import startup_error_lines
 
@@ -18128,7 +18132,7 @@ def main(*, _supervise=False):
                     print(f"\n  Cause: {cause}\n  Next step: {step}", file=sys.stderr)
                 else:
                     print(f"\n  Cause: {cause}", file=sys.stderr)
-            else:
+            elif not _print_tag_suffix_help(supplied_model, file=sys.stderr):
                 message = local_model_failure_message(
                     supplied_model, exc, include_supplied_path=True
                 )

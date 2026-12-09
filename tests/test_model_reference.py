@@ -236,6 +236,15 @@ def test_tag_suffix_candidate_ignores_existing_path(tmp_path, monkeypatch):
     assert tag_suffix_candidate("m:tag") is None
 
 
+def test_tag_suffix_candidate_skips_path_under_existing_dir(tmp_path, monkeypatch):
+    from rapid_mlx.model_reference import tag_suffix_candidate
+
+    (tmp_path / "models").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert tag_suffix_candidate("models/foo:bar") is None
+    assert tag_suffix_candidate("org/foo:bar") == "org/foo"
+
+
 def test_tag_suffix_help_cli(capsys):
     from rapid_mlx import cli
 
