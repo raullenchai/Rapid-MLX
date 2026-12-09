@@ -192,4 +192,26 @@ struct TrayModelSwitchTests {
         ModelSwitchRequest.request("b", now: then)
         #expect(ModelSwitchRequest.consume(now: then.addingTimeInterval(1)) == "b")
     }
+
+    /// The tray must list downloaded chat models from any catalog load, not
+    /// only after the chat picker has appeared (first launch can end on the
+    /// Launch page).
+    @Test("publish keeps downloaded chat models only")
+    func publishFiltersCatalog() {
+        defer { TrayModelSource.cachedAliases = [] }
+        TrayModelSource.publish(catalog: [
+            ModelEntry(alias: "chat-a", hfRepo: "t/a", sizeOnDisk: nil, cached: true, taskTypes: [.textGeneration], operationModes: [.chat]),
+            ModelEntry(alias: "chat-b", hfRepo: "t/b", sizeOnDisk: nil, cached: false, taskTypes: [.textGeneration], operationModes: [.chat]),
+            ModelEntry(alias: "asr", hfRepo: "t/c", sizeOnDisk: nil, cached: true, taskTypes: [.speechRecognition]),
+        ])
+        #expect(TrayModelSource.cachedAliases == ["chat-a"])
+        let items = MenuBarStatus.menuItems(
+            state: .ready(alias: "chat-a"), hasUpdate: false, updateVersion: "",
+            checking: false, baseURL: nil, cachedAliases: TrayModelSource.cachedAliases
+        )
+        #expect(items.contains {
+            if case .modelSwitch(_, let choices) = $0 { return choices.map(\.alias) == ["chat-a"] }
+            return false
+        })
+    }
 }
