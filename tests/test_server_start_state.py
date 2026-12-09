@@ -2231,7 +2231,44 @@ def test_memory_floor_refusal_is_actionable_and_classified(monkeypatch, capsys):
     starts = [p for name, p in events if name == "server_start_state"]
     assert starts[-1]["error_class"] == "insufficient_memory"
     assert starts[-1]["exit_reason"] == "memory_refused"
-    assert "Pick a smaller model: rapid-mlx models" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Pick a smaller model: rapid-mlx models" in err
+    assert "rapid-mlx serve" not in err  # unknown alias: no concrete suggestion
+
+
+@pytest.mark.parametrize("suggestion", ["qwen3.5-4b-4bit", None, RuntimeError("x")])
+def test_memory_floor_refusal_names_a_model_that_fits(monkeypatch, capsys, suggestion):
+    from rapid_mlx.byom import preflight
+
+    seen = {}
+
+    def recommend(ram_gb, *, exclude):
+        seen.update(ram_gb=ram_gb, exclude=exclude)
+        if isinstance(suggestion, Exception):
+            raise suggestion
+        return suggestion
+
+    monkeypatch.setattr(
+        "rapid_mlx.model_aliases.resolve_profile",
+        lambda _: SimpleNamespace(min_memory_gb=48),
+    )
+    monkeypatch.setattr(
+        "psutil.virtual_memory", lambda: SimpleNamespace(total=16 * 1024**3)
+    )
+    monkeypatch.setattr(preflight, "_enforced_memory_floor", lambda *_: True)
+    monkeypatch.setattr(
+        "rapid_mlx.recommendations.memory_tier_recommendation", recommend
+    )
+
+    with pytest.raises(SystemExit):
+        cli._check_alias_min_memory("qwen4-35b")
+    err = capsys.readouterr().err
+    assert seen == {"ram_gb": 16.0, "exclude": "qwen4-35b"}
+    assert "Pick a smaller model: rapid-mlx models" in err
+    if isinstance(suggestion, str):
+        assert "A model that fits this Mac:\n    rapid-mlx serve qwen3.5-4b-4bit" in err
+    else:
+        assert "rapid-mlx serve" not in err
 
 
 @pytest.mark.parametrize(
