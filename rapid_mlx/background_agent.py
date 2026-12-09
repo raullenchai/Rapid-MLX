@@ -169,7 +169,7 @@ def stop(*, runner=subprocess.run) -> str:
     if sys.platform == "darwin":
         target = f"gui/{os.getuid()}/{LABEL}"
         runner(["launchctl", "bootout", target], capture_output=True)
-        # Return only once the port is free and status reports it stopped.
+        # Return only once launchd reports the job gone.
         _wait_unloaded(target, runner)
     existed = path.exists()
     path.unlink(missing_ok=True)

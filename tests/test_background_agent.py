@@ -212,8 +212,14 @@ def test_stop_waits_for_unload(home):
     assert runner.verbs() == ["bootout", "print", "print", "print"]
 
 
+def test_stop_never_installed_polls_once(home):
+    runner = FakeRunner(print=[113])
+    assert bg.stop(runner=runner) == "Background service not installed."
+    assert runner.verbs() == ["bootout", "print"]
+
+
 def test_stop_unload_wait_is_capped(home):
-    runner = FakeRunner()
+    runner = FakeRunner()  # print keeps succeeding: a job that never unloads
     assert bg.stop(runner=runner) == "Background service not installed."
     assert runner.verbs().count("print") == 20
 
