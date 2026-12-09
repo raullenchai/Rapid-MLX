@@ -86,6 +86,16 @@ def eventually(fn, timeout=8):
     raise AssertionError("timed out waiting for control state")
 
 
+def _dead_or_zombie(pid):
+    """True if pid is gone or a zombie; tolerate exiting between lookups."""
+    import psutil
+
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     # macOS's sockaddr_un has a 104-byte limit; use a short TMPDIR.
@@ -1002,8 +1012,6 @@ def test_sigkill_supervisor_runner_watchdog(fake):
 
 @pytest.mark.parametrize("mode", ["grandchild", "grandchild-term"])
 def test_grandchild_inherited_pipes_shutdown_bounded(fake, mode):
-    import psutil
-
     base, launch = fake
     proc = launch(mode)
     eventually(lambda: (base / "armed").exists())
@@ -1013,10 +1021,7 @@ def test_grandchild_inherited_pipes_shutdown_bounded(fake, mode):
     proc.communicate(timeout=4.5)
     assert time.monotonic() - before < 4.5
     assert proc.returncode == 143
-    assert (
-        not psutil.pid_exists(grandchild)
-        or psutil.Process(grandchild).status() == psutil.STATUS_ZOMBIE
-    )
+    assert _dead_or_zombie(grandchild)
 
 
 def test_status_cross_tmpdir_and_stale_cleanup(fake, monkeypatch, tmp_path):
@@ -1539,8 +1544,6 @@ def test_stopped_runner_is_alive_and_status_recovers(fake):
 
 @pytest.mark.parametrize("mode", ["grandchild", "grandchild-term"])
 def test_sigkill_supervisor_cleans_grandchild(fake, mode):
-    import psutil
-
     base, launch = fake
     proc = launch(mode)
     eventually(lambda: (base / "armed").exists())
@@ -1551,11 +1554,7 @@ def test_sigkill_supervisor_cleans_grandchild(fake, mode):
         proc.kill()
         proc.wait(timeout=1)
         eventually(
-            lambda: all(
-                not psutil.pid_exists(pid)
-                or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
-                for pid in (runner, grandchild)
-            ),
+            lambda: all(_dead_or_zombie(pid) for pid in (runner, grandchild)),
             timeout=max(0, deadline - time.monotonic()),
         )
         proc.communicate(timeout=0.5)
