@@ -2311,11 +2311,11 @@ def _check_alias_min_memory(user_typed: str, *, stream=None) -> None:
         )
         if hint := ssd_offload_hint(raw_profile, user_typed, total_ram_bytes):
             print(hint, file=sys.stderr)
-        if fitting := _smaller_alias_for_this_mac(user_typed, total_ram_gb):
-            print(
-                f"  A model that fits this Mac:\n    rapid-mlx serve {fitting}",
-                file=sys.stderr,
-            )
+        # The curated picks are text models, so only offer one for a text alias.
+        is_text = getattr(raw_profile, "modality", "text") == "text"
+        fitting = _smaller_alias_for_this_mac(user_typed, total_ram_gb)
+        if is_text and fitting:
+            print(f"  A smaller model that fits this Mac: {fitting}", file=sys.stderr)
         print("  Pick a smaller model: rapid-mlx models", file=sys.stderr)
         from .memory_budget import MetalPreflightError
         from .telemetry.server_start import set_exit_reason

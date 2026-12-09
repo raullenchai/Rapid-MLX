@@ -2233,11 +2233,21 @@ def test_memory_floor_refusal_is_actionable_and_classified(monkeypatch, capsys):
     assert starts[-1]["exit_reason"] == "memory_refused"
     err = capsys.readouterr().err
     assert "Pick a smaller model: rapid-mlx models" in err
-    assert "rapid-mlx serve" not in err  # unknown alias: no concrete suggestion
+    assert "fits this Mac" not in err  # unknown alias: no concrete suggestion
 
 
-@pytest.mark.parametrize("suggestion", ["qwen3.5-4b-4bit", None, RuntimeError("x")])
-def test_memory_floor_refusal_names_a_model_that_fits(monkeypatch, capsys, suggestion):
+@pytest.mark.parametrize(
+    "suggestion, modality",
+    [
+        ("qwen3.5-4b-4bit", "text"),
+        ("qwen3.5-4b-4bit", "image-gen"),
+        (None, "text"),
+        (RuntimeError("x"), "text"),
+    ],
+)
+def test_memory_floor_refusal_names_a_model_that_fits(
+    monkeypatch, capsys, suggestion, modality
+):
     from rapid_mlx.byom import preflight
 
     seen = {}
@@ -2250,7 +2260,7 @@ def test_memory_floor_refusal_names_a_model_that_fits(monkeypatch, capsys, sugge
 
     monkeypatch.setattr(
         "rapid_mlx.model_aliases.resolve_profile",
-        lambda _: SimpleNamespace(min_memory_gb=48),
+        lambda _: SimpleNamespace(min_memory_gb=48, modality=modality),
     )
     monkeypatch.setattr(
         "psutil.virtual_memory", lambda: SimpleNamespace(total=16 * 1024**3)
@@ -2265,10 +2275,21 @@ def test_memory_floor_refusal_names_a_model_that_fits(monkeypatch, capsys, sugge
     err = capsys.readouterr().err
     assert seen == {"ram_gb": 16.0, "exclude": "qwen4-35b"}
     assert "Pick a smaller model: rapid-mlx models" in err
-    if isinstance(suggestion, str):
-        assert "A model that fits this Mac:\n    rapid-mlx serve qwen3.5-4b-4bit" in err
-    else:
-        assert "rapid-mlx serve" not in err
+    line = "A smaller model that fits this Mac: qwen3.5-4b-4bit"
+    assert (line in err) == (isinstance(suggestion, str) and modality == "text")
+    if line not in err:
+        assert "fits this Mac" not in err
+
+
+def test_curated_picks_are_never_refused_by_an_enforced_floor():
+    """A suggestion must not lead straight into another refusal."""
+    from rapid_mlx.model_aliases import resolve_profile
+    from rapid_mlx.recommendations import memory_tier_recommendation
+
+    for ram_gb in (8, 16, 24, 32, 36):
+        pick = memory_tier_recommendation(ram_gb, exclude="qwen4-35b")
+        assert pick, ram_gb
+        assert not getattr(resolve_profile(pick), "enforce_min_memory", False)
 
 
 @pytest.mark.parametrize(
