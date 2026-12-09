@@ -15,6 +15,7 @@
     {"repository": "prism-ml/Ternary-Bonsai-27B-mlx-2bit", "sources": ["telemetry_top10"]},
     {"repository": "mlx-community/gemma-4-12B-it-4bit", "sources": ["release_fleet"]},
     {"repository": "mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit", "sources": ["release_fleet"]},
+    {"repository": "rapid-mlx/Qwen4-35B-A3B-4bit-MTP", "sources": ["release_fleet"]},
     {"repository": "mlx-community/gpt-oss-20b-MXFP4-Q8", "sources": ["release_fleet"]},
     {"repository": "mlx-community/Hy3-preview-4bit", "sources": ["release_fleet"]}
   ]
