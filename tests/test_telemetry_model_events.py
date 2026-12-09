@@ -2586,7 +2586,11 @@ def test_startup_boundary_emission_is_closed_and_preserves_memory_class(
     if memory:
         expected["error_class"] = "insufficient_memory"
     else:
-        expected.update(error_class="other", failure_subtype=boundary)
+        expected.update(
+            error_class="other",
+            failure_subtype=boundary,
+            failure_exception="runtime_error",
+        )
     assert calls == [expected]
 
 
@@ -2625,11 +2629,48 @@ def test_emitted_properties_contain_only_closed_diagnostics(
             {
                 "error_class": "other",
                 "failure_subtype": boundary,
+                "failure_exception": "unknown",
                 "failure_stage": stage,
             },
         )
     ]
     assert registry.validate(*captured[0]) == captured[0][1]
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (ValueError("private"), "value_error"),
+        (OSError("private"), "io_error"),
+        (RuntimeError("private"), "runtime_error"),
+    ],
+)
+def test_boundary_failure_also_reports_its_exception_type(
+    monkeypatch, failure, expected
+):
+    # ``cache_setup`` alone cannot tell a rejected option from the runtime
+    # giving up; the exception type can, and it is still a closed token.
+    from rapid_mlx.engine_startup_errors import startup_failure_boundary
+
+    captured = []
+    _capture_accepted_events(
+        monkeypatch, lambda event, props: captured.append((event, props))
+    )
+    with pytest.raises(type(failure)), startup_failure_boundary("cache_setup"):
+        raise failure
+    model_events.emit_model_serve_failed(failure, failure_stage="engine_start")
+    assert captured[0][1] == {
+        "error_class": "other",
+        "failure_subtype": "cache_setup",
+        "failure_exception": expected,
+        "failure_stage": "engine_start",
+    }
+    assert registry.validate(*captured[0]) == captured[0][1]
+
+
+def test_failure_without_a_boundary_has_no_separate_exception_field():
+    assert model_events.serve_failure_exception(ValueError("private")) is None
+    assert model_events.serve_failure_subtype(ValueError("private")) == "value_error"
 
 
 @pytest.mark.parametrize(

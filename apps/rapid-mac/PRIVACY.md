@@ -149,6 +149,9 @@ service:
     no is `declined_download`. Failed-start events also carry the existing
     closed serve `error_class` and, for `other`, `failure_subtype`, so the cause
     is available without joining another event. They add no identifiers or text.
+  * When a failed serve's `failure_subtype` is a startup boundary, the event also
+    carries `failure_exception`: the exception type, drawn from the same closed
+    list. No message, path or model name is read.
   * A failed serve classified as `other` includes one closed startup boundary or exception type
     (`failure_subtype`): `config_parse`, `import_error`, `io_error`, `type_error`,
     `memory_error`, `key_error`, `attribute_error`, `assertion_error`,
