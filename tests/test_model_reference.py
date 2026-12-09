@@ -259,3 +259,37 @@ def test_tag_suffix_help_cli(capsys):
 
     assert not cli._print_tag_suffix_help("qwen3.5-4b-4bitt")
     assert capsys.readouterr().out == ""
+
+
+def test_tag_suffix_help_offers_closest_alias_when_size_is_unknown(capsys):
+    from rapid_mlx import cli
+
+    assert cli._print_tag_suffix_help("llama3:8b")
+    assert "llama-3.1-8b-4bit" in capsys.readouterr().out
+
+
+def test_model_load_error_explains_tag_suffix(capsys):
+    from types import SimpleNamespace
+
+    from rapid_mlx import cli
+
+    cli._print_model_load_error(
+        SimpleNamespace(model="org/name:latest"), OSError("missing")
+    )
+    assert "Use: org/name\n" in capsys.readouterr().err
+
+
+def test_serve_explains_tag_suffix_on_repo_id(tmp_path, monkeypatch, capsys):
+    from rapid_mlx import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RAPID_MLX_TELEMETRY", "0")
+    monkeypatch.setattr(
+        sys, "argv", ["rapid-mlx", "serve", "org/name:latest", "--port", "18931"]
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert "has a ':tag' suffix" in err
+    assert "Local model path" not in err
