@@ -72,18 +72,21 @@ inference._record_completed_request(
 
 ## Counter cardinality
 
-The closed registry currently has 9 endpoint values (including `other`), 32
+The closed registry currently has 9 endpoint values (including `other`), 39
 caller values (27 before the #4041 harness labels — codex, opencode, pi,
-qwen-code, deepseek-harness — joined), and one `ok` key plus one `failed` key
-per `inference_error_class` value (10): 9 × 32 × 11 = 3,168 worst-case counter
-keys per model. `store.MAX_KEYS = 90_000` therefore holds every combination for
-28 complete models (`28 × 3,168 = 88,704`); the 29th model is where a fully
+qwen-code, deepseek-harness — joined; 32 before the seven runtime-family
+labels — ai-sdk, electron, apple-app, bun, deno, dart, browser), and one `ok`
+key plus one `failed` key per `inference_error_class` value (10):
+9 × 39 × 11 = 3,861 worst-case counter keys per model.
+`store.MAX_KEYS = 110_000` therefore holds every combination for
+28 complete models (`28 × 3,861 = 108,108`); the 29th model is where a fully
 saturated worst-case installation begins exhausting new keys. The cap was
 raised from 2,000 to 12,000 when that allowed only 5 complete models, from
 12,000 to 67,000 when failures started being counted per class (which would
 otherwise have left 5), from 67,000 to 80,000 when #4041 added the five
-harness caller labels, and from 80,000 to 90,000 when `/v1/rerank` became the
-ninth endpoint value. Even 90,000 short rows remain a small local SQLite
+harness caller labels, from 80,000 to 90,000 when `/v1/rerank` became the
+ninth endpoint value, and from 90,000 to 110,000 when the runtime-family caller
+labels split the `other` bucket. Even 110,000 short rows remain a small local SQLite
 database, and existing keys continue counting at the cap. The longest key
 the registry permits (its 128-character `model_id` cap on a failed request) is
 204 characters, under `store.MAX_KEY_LENGTH = 256`; `telemetry_model_id()`

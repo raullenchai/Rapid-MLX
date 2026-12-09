@@ -3209,7 +3209,7 @@ def test_worst_case_counter_cardinality_supports_28_complete_models():
         * len(enums["caller"]["values"])
         * (1 + len(enums["inference_error_class"]["values"]))
     )
-    assert keys_per_model == 9 * 32 * 11  # 9 endpoints after /v1/rerank
+    assert keys_per_model == 9 * 39 * 11  # 39 callers after the runtime families
     assert store.MAX_KEYS // keys_per_model == 28
 
 
