@@ -234,7 +234,7 @@ struct MenuBarResourceCard: View {
             switch model.layout {
             case .loaded: loaded(model)
             case .empty: compact(String(localized: "No models in memory"), trailing: model.emptyTrailingLabel,
-                                      trailingID: model.isActive ? "MenuBar.Resources.Activity" : nil)
+                                      rowID: model.isActive ? "MenuBar.Resources.Activity" : "MenuBar.Resources.Memory")
             case .unknown: compact(String(localized: "Checking…"), trailing: nil)
             }
             if let notice = monitor.notice {
@@ -249,20 +249,19 @@ struct MenuBarResourceCard: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange?($0) }
     }
 
-    private func compact(_ title: String, trailing: String?, trailingID: String? = nil) -> some View {
+    /// One accessibility element carrying both texts, so the row reads the
+    /// same whether or not the system flattens the container.
+    private func compact(_ title: String, trailing: String?, rowID: String = "MenuBar.Resources.Memory") -> some View {
         HStack {
             Text(title)
             Spacer(minLength: 8)
-            if let trailing {
-                Text(trailing).monospacedDigit()
-                    .accessibilityIdentifier(trailingID ?? "MenuBar.Resources.Memory.Trailing")
-            }
+            if let trailing { Text(trailing).monospacedDigit() }
         }
         .font(.system(size: 13))
         .foregroundStyle(.secondary)
         .frame(minHeight: 16)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("MenuBar.Resources.Memory")
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(rowID)
     }
 
     @ViewBuilder
