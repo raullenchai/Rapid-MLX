@@ -188,6 +188,9 @@ class QSAIndexCache(ArraysCache):
     _rapid_native_batch_surface = True
     step = 256
     rollback_state: list[tuple[list[int], list[int], list[int], mx.array]] | None = None
+    # True when ``update`` must see every appended row to keep its undo
+    # journal current. Kernels that write cache state directly check this.
+    journals_every_update = False
 
     def __init__(
         self,
@@ -684,6 +687,7 @@ class Qwen4MTPIndexCache(QSAIndexCache):
 
     # Draft rollback requires B=1; batched extract/extend/rollback is unsupported.
     _rapid_native_batch_surface = False
+    journals_every_update = True
     max_drafts = 2
 
     def _boundary(self, raw_keys):
