@@ -1171,6 +1171,7 @@ class BatchedEngine(BaseEngine):
         *,
         adapter_path: str | None = None,
         loop: tuple[int, str | None] | None = None,
+        loop_adaptive: bool | None = None,
         force_text: bool = False,
         force_hybrid: bool = False,
         no_hybrid: bool = False,
@@ -1232,6 +1233,7 @@ class BatchedEngine(BaseEngine):
                 residency APIs report the decision that was actually loaded.
         """
         self._loop = loop
+        self._loop_adaptive = loop_adaptive
         if loop is not None:
             from ..pflash import PFlashConfig
             from ..scheduler import SchedulerConfig
@@ -1915,7 +1917,10 @@ class BatchedEngine(BaseEngine):
             return
 
         scope = getattr(self, "_adapter_cache_scope", None)
-        if getattr(self, "_adapter", None) is not None and scope is None:
+        if (
+            getattr(self, "_adapter", None) is not None
+            or getattr(self, "_loop", None) is not None
+        ) and scope is None:
             from .. import disk_caches, response_cache
 
             scope = ExitStack()
@@ -2585,10 +2590,20 @@ class BatchedEngine(BaseEngine):
         if loop := getattr(self, "_loop", None):
             from ..models.qwen4_loop import load_loop_adapter
 
+            loop_adaptive = getattr(self, "_loop_adaptive", None)
             with startup_failure_boundary("weights_load"):
-                self._model_load_executor.submit(  # type: ignore[attr-defined]
-                    load_loop_adapter, self._model, *loop
-                ).result()
+                if loop_adaptive is None:
+                    self._model_load_executor.submit(  # type: ignore[attr-defined]
+                        load_loop_adapter, self._model, *loop
+                    ).result()
+                else:
+                    self._model_load_executor.submit(  # type: ignore[attr-defined]
+                        functools.partial(
+                            load_loop_adapter, syndrome_early_exit=loop_adaptive
+                        ),
+                        self._model,
+                        *loop,
+                    ).result()
 
         # Capture persistence identity from the exact immutable snapshot
         # selected by the loader before this engine is published through

@@ -2358,6 +2358,7 @@ def _prefetch_routing_metadata(model_name: str) -> str:
             allow_patterns=[
                 f"{prefix}config.json",
                 f"{prefix}model.safetensors.index.json",
+                f"{prefix}loop_adapter_mlx.json",
             ],
         )
     except Exception as exc:  # noqa: BLE001 - mirror owns recovery, as above
@@ -2631,6 +2632,8 @@ def load_model(
     *,
     adapter_path: str | None = None,
     loop: tuple[int, str | None] | None = None,
+    allow_bundled_loop: bool = True,
+    loop_adaptive: bool | None = None,
     served_model_name: str | None = None,
     mtp: bool = False,
     max_tokens_is_explicit: bool | None = None,
@@ -3166,8 +3169,110 @@ def load_model(
     # already-resolved alias profile so the same call (alias-name or
     # full HF path) lands on the right lane without re-resolving.
     _profile_modality = _profile.modality if _profile is not None else "text"
-    if loop is not None and (_profile_modality != "text" or not _effective_force_text):
-        raise ValueError("--loop requires the qwen4_exp text lane")
+    if loop is None and allow_bundled_loop and _profile_modality == "text":
+        import json
+
+        from .models.qwen4_loop import (
+            BUNDLED_ADAPTER_WEIGHTS,
+            LOOP_MODEL_TYPES,
+            read_bundled_loop_passes,
+        )
+
+        is_user_local_dir = Path(model_name).expanduser().is_dir()
+        bundled_passes = read_bundled_loop_passes(
+            _engine_model_path, require_weights=is_user_local_dir
+        )
+        if bundled_passes is not None:
+            cfg_path = Path(_engine_model_path).expanduser() / "config.json"
+            bundled_model_type = None
+            if cfg_path.is_file():
+                try:
+                    bundled_model_type = json.loads(cfg_path.read_text()).get(
+                        "model_type"
+                    )
+                except (OSError, ValueError):
+                    bundled_model_type = None
+            if bundled_model_type in LOOP_MODEL_TYPES:
+                if (
+                    force_mllm
+                    or force_spec_decode
+                    or mtp
+                    or (
+                        scheduler_config is not None
+                        and (
+                            getattr(scheduler_config, "spec_decode", "none")
+                            not in (None, "none")
+                            or getattr(
+                                scheduler_config, "enable_suffix_decoding", False
+                            )
+                        )
+                    )
+                ):
+                    raise ValueError(
+                        "--loop requires text-only serving without speculative decoding"
+                    )
+                bundled_source = (
+                    _engine_model_path
+                    if (
+                        Path(_engine_model_path).expanduser() / BUNDLED_ADAPTER_WEIGHTS
+                    ).is_file()
+                    else (effective_model_alias or model_name)
+                )
+                loop = (bundled_passes, bundled_source)
+                _effective_force_text = True
+                no_spec_decode = True
+                logger.info(
+                    "Auto-enabled bundled Qwen4 loop adapter (%d passes) from %s",
+                    bundled_passes,
+                    bundled_source,
+                )
+    if loop is not None:
+        if _profile_modality != "text" or not _effective_force_text:
+            raise ValueError("--loop requires the qwen4_exp text lane")
+        from .runtime.effective_config import (
+            EffectiveRuntimeConfig,
+            EffectiveRuntimeValue,
+            RuntimeField,
+            RuntimeReasonCode,
+            RuntimeTraceAction,
+            RuntimeTraceEntry,
+            RuntimeValueSource,
+        )
+
+        if scheduler_config is not None:
+            scheduler_config.enable_prefix_cache = False
+            scheduler_config.use_paged_cache = False
+        _prefix_entry = effective_runtime_config.get(RuntimeField.ENABLE_PREFIX_CACHE)
+        if _prefix_entry.value is not False:
+            _fallback_trace = (
+                *_prefix_entry.trace,
+                RuntimeTraceEntry(
+                    value=False,
+                    source=RuntimeValueSource.COMPATIBILITY,
+                    source_id="model:qwen4-loop-compatibility",
+                    reason_code=RuntimeReasonCode.COMPATIBILITY_FALLBACK,
+                    action=RuntimeTraceAction.FALLBACK,
+                ),
+            )
+            effective_runtime_config = EffectiveRuntimeConfig(
+                fields=tuple(
+                    EffectiveRuntimeValue(
+                        field=RuntimeField.ENABLE_PREFIX_CACHE,
+                        value=False,
+                        source=RuntimeValueSource.COMPATIBILITY,
+                        source_id="model:qwen4-loop-compatibility",
+                        reason_code=RuntimeReasonCode.COMPATIBILITY_FALLBACK,
+                        trace=_fallback_trace,
+                    )
+                    if item.field is RuntimeField.ENABLE_PREFIX_CACHE
+                    else item
+                    for item in effective_runtime_config.fields
+                )
+            )
+    if loop is None and loop_adaptive is not None:
+        raise ValueError(
+            "--loop-adaptive/--no-loop-adaptive requires --loop or a bundled loop adapter"
+        )
     if adapter is not None:
         if _profile_modality != "text":
             raise ValueError(
@@ -3244,6 +3349,11 @@ def load_model(
         _engine = BatchedEngine(
             **({"adapter_path": adapter.path} if adapter is not None else {}),
             **({"loop": loop} if loop is not None else {}),
+            **(
+                {"loop_adaptive": loop_adaptive}
+                if loop is not None and loop_adaptive is not None
+                else {}
+            ),
             model_name=_engine_model_path,
             profile_name=effective_model_alias,
             chat_template_id=(

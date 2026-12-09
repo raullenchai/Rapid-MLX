@@ -587,6 +587,26 @@
     "active_params_b": 3,
     "experimental": true
   },
+  "adaptive-looped-qwen4-35b-4bit": {
+    "hf_path": "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX",
+    "revision": "839839f81b4032e5c6df73314e6331b006493480",
+    "model_type": "qwen4_moe",
+    "tool_call_parser": "qwen3_coder_xml",
+    "reasoning_parser": "qwen3",
+    "is_hybrid": true,
+    "is_hybrid_explicit": true,
+    "is_moe": true,
+    "is_text_only": true,
+    "supports_spec_decode": false,
+    "mtp_default_enabled": false,
+    "min_memory_gb": 48,
+    "ssd_offload_min_memory_gb": 32,
+    "ssd_offload_resident_memory_gb": 20,
+    "enforce_min_memory": true,
+    "total_params_b": 35,
+    "active_params_b": 3,
+    "experimental": true
+  },
   "qwen3.8-flash-next-4bit": {
     "hf_path": "rapid-mlx/Qwen3.8-Flash-Next-4bit",
     "revision": "afeb96d530bf07aee45b2f6f428e18ba464eb88a",

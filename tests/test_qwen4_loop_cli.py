@@ -9,7 +9,9 @@ from unittest.mock import Mock
 
 import pytest
 
-LOOP_COUNT_ERROR = "--loop requires N >= 1 and --loop-adapter requires N > 1"
+LOOP_COUNT_ERROR = (
+    "--loop requires N >= 1 and --loop-adapter/--loop-adaptive require N > 1"
+)
 SPEC_ERROR = "requires text-only serving without speculative decoding"
 
 
@@ -62,7 +64,13 @@ def serve_preflight(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "flags", [("--loop", "0"), ("--loop", "1", "--loop-adapter", "adapter")]
+    "flags",
+    [
+        ("--loop", "0"),
+        ("--loop", "1", "--loop-adapter", "adapter"),
+        ("--loop", "1", "--no-loop-adaptive"),
+        ("--loop", "1", "--loop-adaptive"),
+    ],
 )
 def test_invalid_loop_count_or_adapter(serve_preflight, capsys, flags):
     args, serve = serve_preflight.run(*flags)
@@ -154,7 +162,8 @@ def test_qwen4_moe_loop_sets_serve_flags(monkeypatch, serve_preflight, loop_modu
     disk_caches.configure.assert_called_once_with(True)
 
 
-def test_loop_adapter_loads_after_base_weights(monkeypatch, loop_module):
+@pytest.mark.parametrize("loop_adaptive", [None, False])
+def test_loop_adapter_loads_after_base_weights(monkeypatch, loop_module, loop_adaptive):
     from rapid_mlx.engine.batched import BatchedEngine
     from rapid_mlx.engine_startup_errors import startup_boundary_for
     from rapid_mlx.utils import tokenizer
@@ -191,11 +200,17 @@ def test_loop_adapter_loads_after_base_weights(monkeypatch, loop_module):
             _scheduler_config=None,
             _model_load_executor=executor,
             _loop=(3, "adapter"),
+            _loop_adaptive=loop_adaptive,
         )
         with pytest.raises(StartupSentinelError) as exc:
             asyncio.run(BatchedEngine._start_llm(engine))
-    submit.assert_any_call(loop_module.load_loop_adapter, model, 3, "adapter")
-    loop_module.load_loop_adapter.assert_called_once_with(model, 3, "adapter")
+    if loop_adaptive is None:
+        submit.assert_any_call(loop_module.load_loop_adapter, model, 3, "adapter")
+        loop_module.load_loop_adapter.assert_called_once_with(model, 3, "adapter")
+    else:
+        loop_module.load_loop_adapter.assert_called_once_with(
+            model, 3, "adapter", syndrome_early_exit=False
+        )
     assert startup_boundary_for(exc.value) == "weights_load"
 
 
@@ -262,3 +277,159 @@ def test_scheduler_estimates_admission_kv_from_loop_cache_config(
         scheduler._estimate_request_kv_bytes(request)
         == 2 * expected_layers * 2 * 16 * 2 * 15
     )
+
+
+@pytest.mark.usefixtures("isolated_server_model_state")
+@pytest.mark.parametrize("allow_bundled_loop", [True, False])
+def test_load_model_bundled_loop_adapter_autoload(
+    monkeypatch, tmp_path, allow_bundled_loop
+):
+    from rapid_mlx import local_model_path, server
+
+    (tmp_path / "config.json").write_text('{"model_type": "qwen4_moe"}')
+    (tmp_path / "loop_adapter_mlx.json").write_text('{"num_passes": 3}')
+    (tmp_path / "loop_adapter_mlx.safetensors").write_bytes(b"")
+    monkeypatch.setattr(local_model_path, "validate_local_model_for_serve", Mock())
+    path = str(tmp_path)
+    checkpoint = server._ServingCheckpoint(path, path, False, "test")
+    monkeypatch.setattr(
+        server, "_resolve_serving_checkpoint", Mock(return_value=checkpoint)
+    )
+    engine_cls = Mock(side_effect=StartupSentinelError)
+    monkeypatch.setattr(server, "BatchedEngine", engine_cls)
+
+    with pytest.raises(StartupSentinelError):
+        server.load_model(path, allow_bundled_loop=allow_bundled_loop)
+
+    engine_cls.assert_called_once()
+    kwargs = engine_cls.call_args.kwargs
+    if allow_bundled_loop:
+        assert kwargs["loop"] == (3, path)
+        assert kwargs["force_text"] is True
+        assert kwargs["no_spec_decode"] is True
+    else:
+        assert "loop" not in kwargs
+
+
+@pytest.mark.usefixtures("isolated_server_model_state")
+def test_load_model_loop_adaptive_override_and_unlooped_rejection(
+    monkeypatch, tmp_path
+):
+    from rapid_mlx import local_model_path, server
+
+    (tmp_path / "config.json").write_text('{"model_type": "qwen4_moe"}')
+    monkeypatch.setattr(local_model_path, "validate_local_model_for_serve", Mock())
+    path = str(tmp_path)
+    checkpoint = server._ServingCheckpoint(path, path, False, "test")
+    monkeypatch.setattr(
+        server, "_resolve_serving_checkpoint", Mock(return_value=checkpoint)
+    )
+    engine_cls = Mock(side_effect=StartupSentinelError)
+    monkeypatch.setattr(server, "BatchedEngine", engine_cls)
+
+    with pytest.raises(ValueError, match="requires --loop or a bundled loop adapter"):
+        server.load_model(path, loop_adaptive=False)
+    engine_cls.assert_not_called()
+
+    (tmp_path / "loop_adapter_mlx.json").write_text('{"num_passes": 3}')
+    (tmp_path / "loop_adapter_mlx.safetensors").write_bytes(b"")
+    (tmp_path / "config.json").write_text("{corrupt-json")
+    with pytest.raises(ValueError, match="requires --loop or a bundled loop adapter"):
+        server.load_model(path, loop_adaptive=False)
+
+    (tmp_path / "config.json").write_text('{"model_type": "qwen4_moe"}')
+    with pytest.raises(StartupSentinelError):
+        server.load_model(path, loop_adaptive=False)
+    kwargs = engine_cls.call_args.kwargs
+    assert kwargs["loop"] == (3, path)
+    assert kwargs["loop_adaptive"] is False
+
+    # Fail closed when incompatible flags are passed to a bundled loop checkpoint
+    with pytest.raises(ValueError, match=SPEC_ERROR):
+        server.load_model(path, force_spec_decode=True)
+
+
+@pytest.mark.usefixtures("isolated_server_model_state")
+def test_load_model_cold_cache_bundled_loop_and_effective_runtime_config(
+    monkeypatch, tmp_path
+):
+    from rapid_mlx import server
+    from rapid_mlx.runtime.effective_config import RuntimeField
+
+    # Cold-cache HF snapshot: config.json + loop_adapter_mlx.json prefetched,
+    # loop_adapter_mlx.safetensors not yet downloaded.
+    snap_dir = tmp_path / "hf_snap"
+    snap_dir.mkdir()
+    (snap_dir / "config.json").write_text('{"model_type": "qwen4_moe"}')
+    (snap_dir / "loop_adapter_mlx.json").write_text('{"num_passes": 3}')
+    checkpoint = server._ServingCheckpoint(str(snap_dir), str(snap_dir), False, "test")
+    monkeypatch.setattr(
+        server, "_resolve_serving_checkpoint", Mock(return_value=checkpoint)
+    )
+    captured = {}
+
+    def fake_engine(**kw):
+        captured.update(kw)
+        return SimpleNamespace(_loaded=True)
+
+    monkeypatch.setattr(server, "BatchedEngine", fake_engine)
+    monkeypatch.setattr(server, "_sync_config", Mock())
+    sched_cfg = SimpleNamespace(
+        prefill_step_size=2048,
+        max_num_seqs=256,
+        enable_prefix_cache=True,
+        kv_cache_dtype="bf16",
+        gpu_memory_utilization=0.0,
+        spec_decode="none",
+        enable_suffix_decoding=False,
+        use_paged_cache=True,
+    )
+    server.load_model(
+        "adaptive-looped-qwen4-35b-4bit",
+        scheduler_config=sched_cfg,
+        loop_adaptive=False,
+    )
+    assert captured["loop"] == (3, "adaptive-looped-qwen4-35b-4bit")
+    assert captured["loop_adaptive"] is False
+    assert sched_cfg.enable_prefix_cache is False
+    assert sched_cfg.use_paged_cache is False
+    eff = server.get_config().effective_runtime_config
+    assert eff.get(RuntimeField.ENABLE_PREFIX_CACHE).value is False
+
+
+def test_loop_engine_suspends_disk_and_response_caches():
+    from rapid_mlx import disk_caches, response_cache
+    from rapid_mlx.engine.batched import BatchedEngine
+
+    response_cache.configure_response_cache(8)
+    observed = {}
+    try:
+
+        async def fake_start_engine(self):
+            observed["disk_disabled"] = disk_caches.disabled()
+            observed["resp_cap"] = response_cache.get_response_cache().capacity
+            raise StartupSentinelError
+
+        async def fake_stop(self):
+            if self._adapter_cache_scope is not None:
+                self._adapter_cache_scope.close()
+                self._adapter_cache_scope = None
+
+        engine = SimpleNamespace(
+            _loaded=False,
+            _adapter=None,
+            _loop=(3, "adapter"),
+            _adapter_cache_scope=None,
+        )
+        engine._start_engine = fake_start_engine.__get__(engine, BatchedEngine)
+        engine.stop = fake_stop.__get__(engine, BatchedEngine)
+
+        with pytest.raises(StartupSentinelError):
+            asyncio.run(BatchedEngine.start(engine))
+
+        assert observed["disk_disabled"] is True
+        assert observed["resp_cap"] == 0
+        assert response_cache.get_response_cache().capacity == 8
+        assert engine._adapter_cache_scope is None
+    finally:
+        response_cache.configure_response_cache(0)

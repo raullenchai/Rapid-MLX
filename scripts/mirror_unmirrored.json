@@ -355,6 +355,11 @@
       "hf_path": "LiquidAI/LFM3-VL-2B-MLX-4bit",
       "reason": "new alias (#6079); clients pull from Hugging Face until the model is promoted and mirrored",
       "since": "2026-12-07"
+    },
+    {
+      "hf_path": "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX",
+      "reason": "experimental alias; clients pull from Hugging Face until the model is promoted and mirrored",
+      "since": "2026-12-09"
     }
   ]
 }

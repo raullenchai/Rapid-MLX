@@ -2404,3 +2404,34 @@ def test_bonsai_27b_ternary_routes_through_text_loader() -> None:
     assert profile.supports_spec_decode is False, (
         "bonsai-27b-2bit: no drafter benched for the ternary checkpoint."
     )
+
+
+def test_adaptive_looped_qwen4_35b_alias_pins_the_moe_text_chat_contract() -> None:
+    """Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX ships as an experimental text-only MoE."""
+
+    alias = "adaptive-looped-qwen4-35b-4bit"
+    profile = _execution_profiles()[alias]
+
+    assert profile.hf_path == "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX"
+    assert profile.revision == "839839f81b4032e5c6df73314e6331b006493480"
+    assert profile.model_type == "qwen4_moe"
+    assert profile.modality == "text"
+    assert profile.is_text_only is True
+    assert profile.experimental is True
+    assert profile.min_memory_gb == 48.0
+    assert profile.ssd_offload_min_memory_gb == 32.0
+    assert profile.ssd_offload_resident_memory_gb == 20.0
+    assert profile.enforce_min_memory is True
+    assert profile.tool_call_parser == "qwen3_coder_xml"
+    assert profile.reasoning_parser == "qwen3"
+    assert profile.is_hybrid is True
+    assert profile.is_hybrid_explicit is True
+    assert profile.is_moe is True
+    assert profile.supports_spec_decode is False
+    assert profile.supports_native_mtp is False
+    assert profile.mtp_default_enabled is False
+    assert profile.total_params_b == 35
+    assert profile.active_params_b == 3
+    assert detect_model_config(alias) == profile
+    assert detect_model_config(profile.hf_path) == profile
+    assert alias not in POPULAR_ALIASES
