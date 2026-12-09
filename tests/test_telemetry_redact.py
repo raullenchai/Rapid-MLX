@@ -379,6 +379,10 @@ def test_normalize_caller_agent_buckets_known(ua, expected):
         ("OpenAI/JS 4.95.1 Bun/1.3.14", "openai-node"),
         # Not a family: the token must be the real one.
         ("nodejs-thing/1.0", "other"),
+        ("standart/1.0", "other"),
+        ("libdeno/1", "other"),
+        ("Ubuntu/22.04 apt", "other"),
+        ("my-ai-sdk/2", "other"),
         ("proxy via mozilla/5.0", "other"),
     ],
 )

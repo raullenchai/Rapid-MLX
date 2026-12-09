@@ -238,7 +238,8 @@ _CALLER_AGENT_PREFIXES: tuple[tuple[str, str], ...] = (
 #   * ``electron/`` desktop apps built on Electron (their UA is a browser UA
 #     with an added ``Electron/<version>`` token).
 #   * ``mozilla/``  every mainstream browser UA starts with ``Mozilla/5.0``:
-#     browser-based chat front ends.
+#     browser-based chat front ends. Coarse on purpose: a crawler or a tool
+#     that sends a browser-style UA lands here too.
 #   * ``cfnetwork/`` native macOS/iOS apps using URLSession, which appends
 #     ``CFNetwork/<v> Darwin/<v>``.
 #   * ``bun/`` ``deno/`` ``dart/`` the runtimes' default fetch/HTTP client UAs.
@@ -288,8 +289,11 @@ def normalize_caller_agent(
     # Node's built-in fetch sends exactly ``node`` (undici's fetch default).
     if ua.strip() == "node":
         return "node-fetch"
+    # A family token must start the UA or follow a space, so ``standart/1``
+    # is not Dart and ``libdeno/1`` is not Deno.
+    spaced = " " + ua
     for marker, label in _CALLER_RUNTIME_MARKERS:
-        if marker in ua:
+        if " " + marker in spaced:
             return label
     if ua.startswith(_CALLER_BROWSER_PREFIX):
         return "browser"
