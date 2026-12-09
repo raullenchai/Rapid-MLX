@@ -1267,8 +1267,11 @@ struct ContentView: View {
         catalogDiscoveryFailure = failure
         catalogEntries = loaded
         // The tray lists downloaded models even if the chat picker never loads
-        // (e.g. first launch that ends on the Launch page).
-        TrayModelSource.publish(catalog: loaded)
+        // (e.g. first launch that ends on the Launch page). A failed read
+        // keeps the last good list instead of hiding the submenu.
+        if failure == nil || !loaded.isEmpty {
+            TrayModelSource.publish(catalog: loaded)
+        }
         catalogGeneration = generation
         catalogLoaded = true
         // Resolve a deferred tray switch on the first load either way, so a
