@@ -17,6 +17,14 @@ can actually understand.
 
 ## [Unreleased]
 
+
+## [1.1.7] — 2026-12-09
+
+The bundled engine is 1.1.7. It adds `adaptive-looped-qwen4-35b-4bit`, native 1x-memory looped Qwen4-35B-A3B serving with adaptive hyper-connection early exit and `--no-loop-adaptive` max-depth control, and fixes for `rapid-mlx background stop` and `name:tag` model errors.
+
+In **Rapid-MLX Desktop**, the menu bar's memory card is now a single compact line when no model is loaded, and **Switch model** appears as soon as the app reads its model list.
+
+
 ### Changed
 
 - The anonymous first-setup counters now include which welcome-screen button was pressed (chat or coding agents). Like the other setup counters, it carries only the app version and the counter name, and is sent at most once per install. See PRIVACY.md.
@@ -4809,7 +4817,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...HEAD
+[1.1.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...rapid-mac-v1.1.7
 [1.1.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...rapid-mac-v1.1.6
 [1.1.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...rapid-mac-v1.1.5
 [1.1.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.3...rapid-mac-v1.1.4
