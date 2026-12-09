@@ -841,6 +841,10 @@
           "kind": "enum", "enum": "serve_failure_subtype", "required": false,
           "only_when": {"error_class": ["other"]}
         },
+        "failure_exception": {
+          "kind": "enum", "enum": "serve_failure_subtype", "required": false,
+          "only_when": {"error_class": ["other"]}
+        },
         "startup_fallback": {
           "kind": "enum", "enum": "serve_startup_fallback", "required": false
         },

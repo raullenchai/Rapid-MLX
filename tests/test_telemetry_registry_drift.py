@@ -327,6 +327,7 @@ def test_failed_twins_exist_and_mirror_their_success_event(registry):
                 "extra_recovery",
                 "failure_stage",
                 "failure_subtype",
+                "failure_exception",
                 # Agent readiness cause is failure-only diagnostic context.
                 "cause",
                 "suggestion",

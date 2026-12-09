@@ -7,6 +7,14 @@ an exception type, scanning the bounded explicit cause chain. Implicit exception
 context is deliberately ignored. No messages, paths, model identifiers, or
 traceback frames are read by the subtype classifier.
 
+A boundary names the step that failed but not how. When the subtype is a
+boundary, `model_serve_failed` also carries `failure_exception`: the
+exception-type token the classifier would have returned without the boundary
+(`value_error`, `memory_error`, `runtime_error`, `cache_layout`, ...), from the
+same closed enum. It is absent when the subtype already is the exception type.
+Example: `cache_setup` + `value_error` is a rejected explicit cache option;
+`cache_setup` + `runtime_error` is the runtime failing while building the cache.
+
 The ten startup boundaries are fixed in `rapid_mlx/engine_startup_errors.py`:
 
 | Boundary | Owned operation |
