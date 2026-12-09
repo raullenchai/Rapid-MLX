@@ -1041,6 +1041,23 @@ def _print_unknown_model_help(name: str, *, full_path_example: str) -> None:
     print(f"  or pass a full path like: {full_path_example}")
 
 
+def _alias_in_canonical_case(model: str) -> str:
+    """Map ``Qwen4-35B`` to the alias ``qwen4-35b``; return anything else as is."""
+    if os.path.exists(model):
+        return model
+    from rapid_mlx.model_aliases import alias_ignoring_case
+    from rapid_mlx.user_aliases import UserAliasError
+
+    try:
+        canonical = alias_ignoring_case(model)
+    except UserAliasError:
+        return model  # the resolver reports a broken user alias file
+    if canonical is None:
+        return model
+    print(f"  Note: model aliases are lowercase; using {canonical}.")
+    return canonical
+
+
 def _print_tag_suffix_help(name: str, *, file=None) -> bool:
     """Explain a ``name:tag`` reference; return False when ``name`` has no tag."""
     from rapid_mlx.model_aliases import list_aliases, suggest_similar
@@ -18063,6 +18080,8 @@ def main(*, _supervise=False):
         )
         from rapid_mlx.model_load_errors import InvalidModelConfig
         from rapid_mlx.user_aliases import UserAliasError
+
+        args.model = _alias_in_canonical_case(args.model)
 
         resolved = args.model
         validating_local_model = False
