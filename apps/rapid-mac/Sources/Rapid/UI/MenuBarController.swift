@@ -141,11 +141,15 @@ final class MenuBarController: NSObject {
     /// Hosts the resource card at its content height and keeps the item's view
     /// the same size as the card grows or shrinks (the monitor samples after
     /// the menu opens).
-    static func hostResourceCard(server: ServerManager, monitor: MenuBarResourceMonitor) -> NSHostingView<MenuBarResourceCard> {
+    static func hostResourceCard(server: ServerManager, monitor: MenuBarResourceMonitor,
+                                 item: NSMenuItem? = nil) -> NSHostingView<MenuBarResourceCard> {
         let host = NSHostingView(rootView: MenuBarResourceCard(server: server, monitor: monitor))
-        host.rootView.onHeightChange = { [weak host] height in
+        host.rootView.onHeightChange = { [weak host, weak item] height in
             guard let host, height > 0, abs(host.frame.height - height) > 0.5 else { return }
             host.setFrameSize(NSSize(width: MenuBarResourceCard.width, height: height))
+            // Unverified: AppKit may not re-measure a custom item view once
+            // tracking has started; itemChanged asks the menu to lay out again.
+            if let item { item.menu?.itemChanged(item) }
         }
         host.frame = NSRect(x: 0, y: 0, width: MenuBarResourceCard.width, height: host.fittingSize.height)
         return host
@@ -180,7 +184,7 @@ final class MenuBarController: NSObject {
                     resourceMonitor = monitor
                     monitor.seed(from: server)
                     let card = NSMenuItem()
-                    card.view = Self.hostResourceCard(server: server, monitor: monitor)
+                    card.view = Self.hostResourceCard(server: server, monitor: monitor, item: card)
                     menu.addItem(card)
                 }
 

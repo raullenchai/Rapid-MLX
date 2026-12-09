@@ -130,6 +130,25 @@ struct MenuBarResourceTests {
         #expect(MenuBarResourceModel(residency: snapshot([], audio: [audio]), totalBytes: 1, status: nil).layout == .loaded)
     }
 
+    @Test func activeRequestsReplaceRamFigureInEmptyLayout() {
+        let busy = MenuBarResourceModel(residency: snapshot([], activity: ServerActivity(inFlight: 1, idleSeconds: 0)),
+                                        totalBytes: 19_330_000_000, status: nil)
+        #expect(busy.layout == .empty)
+        #expect(busy.emptyTrailingLabel == "Generating")
+        let quiet = MenuBarResourceModel(residency: .empty, totalBytes: 19_330_000_000, status: nil)
+        #expect(quiet.emptyTrailingLabel == "19.3 GB RAM")
+    }
+
+    @Test func onlyAReadyUnsampledServerIsUnknown() {
+        let monitor = MenuBarResourceMonitor()
+        for state: ServerState in [.idle, .stopped, .missing, .starting(alias: "x"), .crashed(alias: "x", message: "m")] {
+            let server = ServerManager(testingState: state, activePort: 7661, activeBearer: "b")
+            #expect(monitor.model(for: server).layout == .empty)
+        }
+        let ready = ServerManager(testingState: .ready(alias: "x"), activePort: 7661, activeBearer: "b")
+        #expect(monitor.model(for: ready).layout == .unknown)
+    }
+
     @Test func cardFiguresUseOneDecimal() {
         #expect(MenuBarResourceModel.gigabytes(19_330_000_000) == "19.3 GB")
         #expect(MenuBarResourceModel.gigabytes(nil) == "—")
@@ -161,9 +180,10 @@ struct MenuBarResourceTests {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 400),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView?.addSubview(host)
+        host.layoutSubtreeIfNeeded()
         let compact = host.frame.height
         monitor.seed(residency: snapshot([resident("a"), resident("b")]), totalBytes: 19_330_000_000, server: server)
-        for _ in 0..<20 where host.frame.height == compact {
+        for _ in 0..<60 where host.frame.height == compact {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(50))
         }

@@ -49,6 +49,10 @@ struct MenuBarResourceModel {
         return String(format: "%.1f GB", locale: Locale(identifier: "en_US_POSIX"), gb)
     }
 
+    /// Trailing text of the compact "nothing in memory" row: requests still
+    /// running must not be hidden, so activity replaces the RAM figure.
+    var emptyTrailingLabel: String { isActive ? activityLabel : ramLabel }
+
     var ramLabel: String { String(localized: "\(Self.gigabytes(totalBytes)) RAM") }
 
     var memoryLabel: String {
@@ -127,6 +131,8 @@ final class MenuBarResourceMonitor {
     /// replaces it within moments.
     func seed(from server: ServerManager) {
         totalBytes = ProcessInfo.processInfo.physicalMemory
+        // ServerManager does not record which session its snapshot came from,
+        // so only a ready server is trusted; the first refresh corrects it.
         guard case .ready = server.state, residency == nil else { return }
         let known = server.residency
         guard !known.models.isEmpty || !known.audioLanes.isEmpty else { return }
@@ -142,10 +148,12 @@ final class MenuBarResourceMonitor {
     }
 
     func model(for server: ServerManager) -> MenuBarResourceModel {
-        if server.state == .idle || server.state == .stopped {
+        // Only a ready server that has not been sampled yet is "unknown";
+        // idle, stopped, starting, crashed and missing hold nothing in memory.
+        guard case .ready = server.state else {
             return MenuBarResourceModel(residency: .empty, totalBytes: totalBytes, status: nil)
         }
-        guard sampledSession == Self.session(for: server), case .ready = server.state else {
+        guard sampledSession == Self.session(for: server) else {
             return MenuBarResourceModel(residency: nil, totalBytes: totalBytes, status: nil)
         }
         return MenuBarResourceModel(residency: residency, totalBytes: totalBytes, status: status)
@@ -225,7 +233,8 @@ struct MenuBarResourceCard: View {
         VStack(alignment: .leading, spacing: 8) {
             switch model.layout {
             case .loaded: loaded(model)
-            case .empty: compact(String(localized: "No models in memory"), trailing: model.ramLabel)
+            case .empty: compact(String(localized: "No models in memory"), trailing: model.emptyTrailingLabel,
+                                      trailingID: model.isActive ? "MenuBar.Resources.Activity" : nil)
             case .unknown: compact(String(localized: "Checking…"), trailing: nil)
             }
             if let notice = monitor.notice {
@@ -240,16 +249,19 @@ struct MenuBarResourceCard: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange?($0) }
     }
 
-    private func compact(_ title: String, trailing: String?) -> some View {
+    private func compact(_ title: String, trailing: String?, trailingID: String? = nil) -> some View {
         HStack {
             Text(title)
             Spacer(minLength: 8)
-            if let trailing { Text(trailing).monospacedDigit() }
+            if let trailing {
+                Text(trailing).monospacedDigit()
+                    .accessibilityIdentifier(trailingID ?? "MenuBar.Resources.Memory.Trailing")
+            }
         }
         .font(.system(size: 13))
         .foregroundStyle(.secondary)
         .frame(minHeight: 16)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("MenuBar.Resources.Memory")
     }
 
