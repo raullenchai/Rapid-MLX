@@ -17,6 +17,10 @@ can actually understand.
 
 ## [Unreleased]
 
+### Fixed
+
+- The menu bar's **Switch model** submenu now appears as soon as the app has read its model list. Before, it stayed hidden until the chat page had been opened once, for example after a first launch that ended on the Launch page.
+
 
 ## [1.1.6] — 2026-12-08
 

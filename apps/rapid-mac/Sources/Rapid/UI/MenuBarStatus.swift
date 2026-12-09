@@ -266,9 +266,17 @@ enum ModelSwitchRequest {
     }
 }
 
-/// Downloaded chat aliases, published by ``ModelPickerBar`` after each catalog
-/// load so the tray (which has no catalog of its own) can list them.
+/// Downloaded chat aliases, published after each catalog load so the tray
+/// (which has no catalog of its own) can list them. ``ContentView`` publishes
+/// on every load; ``ModelPickerBar`` republishes when the chat picker reloads.
 @MainActor
 enum TrayModelSource {
     static var cachedAliases: [String] = []
+
+    /// Publish from a raw catalog read: downloaded, resolvable chat models.
+    static func publish(catalog: [ModelEntry]) {
+        cachedAliases = ModelSelectionPurpose.chat.entries(in: catalog)
+            .filter { $0.cached && !ModelDisplayName.isUnresolved($0.alias) }
+            .map(\.alias)
+    }
 }
