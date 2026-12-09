@@ -112,12 +112,8 @@ def install(model: str | None, port: int, *, runner=subprocess.run) -> str:
     tmp.write_bytes(body)
     os.replace(tmp, path)
     runner(["launchctl", "bootout", target], capture_output=True)
-    # bootout returns before launchd finishes tearing the job down, and a
-    # bootstrap issued meanwhile fails; wait for the unload, retry once.
-    for _ in range(20):
-        if not _loaded(target, runner):
-            break
-        _sleep(0.25)
+    # A bootstrap issued before the old job is gone fails; retry once.
+    _wait_unloaded(target, runner)
     bootstrap = ["launchctl", "bootstrap", domain, str(path)]
     done = runner(bootstrap, capture_output=True)
     if done.returncode != 0:
@@ -149,6 +145,14 @@ def _running(target: str, runner) -> bool:
     return done.returncode == 0 and "state = running" in (done.stdout or "")
 
 
+def _wait_unloaded(target: str, runner) -> None:
+    """bootout returns before launchd finishes tearing the job down."""
+    for _ in range(20):
+        if not _loaded(target, runner):
+            break
+        _sleep(0.25)
+
+
 def _loaded(target: str, runner) -> bool:
     try:
         done = runner(["launchctl", "print", target], capture_output=True, timeout=3)
@@ -163,10 +167,10 @@ def stop(*, runner=subprocess.run) -> str:
         return "Background service not installed."
     path = plist_path()
     if sys.platform == "darwin":
-        runner(
-            ["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"],
-            capture_output=True,
-        )
+        target = f"gui/{os.getuid()}/{LABEL}"
+        runner(["launchctl", "bootout", target], capture_output=True)
+        # Return only once launchd reports the job gone.
+        _wait_unloaded(target, runner)
     existed = path.exists()
     path.unlink(missing_ok=True)
     return (

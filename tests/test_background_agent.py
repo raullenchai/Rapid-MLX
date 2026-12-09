@@ -204,6 +204,26 @@ def test_stop_idempotent(home):
     assert runner.calls[0][:2] == ["launchctl", "bootout"]
 
 
+def test_stop_waits_for_unload(home):
+    runner = FakeRunner(print=[0, 0, 113])
+    bg.plist_path(home).parent.mkdir(parents=True)
+    bg.plist_path(home).write_bytes(b"x")
+    assert bg.stop(runner=runner) == "Background service stopped."
+    assert runner.verbs() == ["bootout", "print", "print", "print"]
+
+
+def test_stop_never_installed_polls_once(home):
+    runner = FakeRunner(print=[113])
+    assert bg.stop(runner=runner) == "Background service not installed."
+    assert runner.verbs() == ["bootout", "print"]
+
+
+def test_stop_unload_wait_is_capped(home):
+    runner = FakeRunner()  # print keeps succeeding: a job that never unloads
+    assert bg.stop(runner=runner) == "Background service not installed."
+    assert runner.verbs().count("print") == 20
+
+
 def test_stop_non_darwin_skips_launchctl(home, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     runner = FakeRunner()
