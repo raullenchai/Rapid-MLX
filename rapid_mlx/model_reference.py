@@ -101,3 +101,27 @@ def normalize_model_reference(
                 "Note: URL revision is ignored; using the default branch or catalog pin."
             )
     return repo
+
+
+_TAG_SIDE = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+_TAGGED_REF = re.compile(rf"({_TAG_SIDE}(?:/{_TAG_SIDE})?):({_TAG_SIDE})")
+
+
+def tag_suffix_candidate(name: str) -> str | None:
+    """Return the corrected spelling for a ``name:tag`` reference, else None.
+
+    Rapid-MLX model names never carry a ``:tag`` part. Existing paths, URLs and
+    drive-letter paths are left alone. ``org/name:tag`` drops the tag; a bare
+    ``name:tag`` becomes ``name-tag`` (``:latest`` is dropped).
+    """
+    if not isinstance(name, str) or name.count(":") != 1 or "://" in name:
+        return None
+    if name.startswith(("/", ".", "~")) or os.path.exists(name):
+        return None
+    match = _TAGGED_REF.fullmatch(name)
+    if match is None:
+        return None
+    left, tag = match.groups()
+    if "/" in left or tag == "latest":
+        return left
+    return f"{left}-{tag}"

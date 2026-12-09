@@ -201,3 +201,52 @@ def test_normalized_custom_repo_keeps_existing_telemetry_privacy(monkeypatch):
     monkeypatch.setattr(model_id, "is_proven_public", lambda ref: False)
     repo = normalize_model_reference("https://hf.co/private-owner/private-model")
     assert model_id.telemetry_model_id(repo) == model_id.CUSTOM
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("qwen3.5:4b", "qwen3.5-4b"),
+        ("qwen3.5:latest", "qwen3.5"),
+        ("mlx-community/Qwen3.5-4B-4bit:latest", "mlx-community/Qwen3.5-4B-4bit"),
+        ("mlx-community/Qwen3.5-4B-4bit:4b", "mlx-community/Qwen3.5-4B-4bit"),
+        ("https://hf.co/org/name:tag", None),
+        ("/abs/path:tag", None),
+        ("./rel:tag", None),
+        ("~/m:tag", None),
+        ("a:b:c", None),
+        ("C:\\models\\x", None),
+        ("C:/models/x", None),
+        ("qwen3.5-4b-4bit", None),
+        (":tag", None),
+        ("name:", None),
+    ],
+)
+def test_tag_suffix_candidate(name, expected):
+    from rapid_mlx.model_reference import tag_suffix_candidate
+
+    assert tag_suffix_candidate(name) == expected
+
+
+def test_tag_suffix_candidate_ignores_existing_path(tmp_path, monkeypatch):
+    from rapid_mlx.model_reference import tag_suffix_candidate
+
+    (tmp_path / "m:tag").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert tag_suffix_candidate("m:tag") is None
+
+
+def test_tag_suffix_help_cli(capsys):
+    from rapid_mlx import cli
+
+    assert cli._print_tag_suffix_help("qwen3.5:4b")
+    out = capsys.readouterr().out
+    assert "has a ':tag' suffix" in out
+    assert "Did you mean: qwen3.5-4b-4bit" in out
+
+    assert cli._print_tag_suffix_help("mlx-community/Qwen3.5-4B-4bit:latest")
+    out = capsys.readouterr().out
+    assert "Use: mlx-community/Qwen3.5-4B-4bit\n" in out
+
+    assert not cli._print_tag_suffix_help("qwen3.5-4b-4bitt")
+    assert capsys.readouterr().out == ""

@@ -1041,6 +1041,30 @@ def _print_unknown_model_help(name: str, *, full_path_example: str) -> None:
     print(f"  or pass a full path like: {full_path_example}")
 
 
+def _print_tag_suffix_help(name: str, *, file=None) -> bool:
+    """Explain a ``name:tag`` reference; return False when ``name`` has no tag."""
+    from rapid_mlx.model_aliases import list_aliases, suggest_similar
+    from rapid_mlx.model_reference import tag_suffix_candidate
+
+    candidate = tag_suffix_candidate(name)
+    if candidate is None:
+        return False
+    print(
+        f"\n  Error: '{name}' has a ':tag' suffix. "
+        "Rapid-MLX model names do not use one.",
+        file=file,
+    )
+    if "/" in candidate:
+        print(f"  Use: {candidate}", file=file)
+        return True
+    known = list_aliases()
+    exact = [a for a in (candidate, f"{candidate}-4bit") if a in known]
+    suggestions = exact + [s for s in suggest_similar(candidate) if s not in exact]
+    if suggestions:
+        print(f"  Did you mean: {', '.join(suggestions)}?", file=file)
+    return True
+
+
 def _print_model_load_error(args: argparse.Namespace, exc: BaseException) -> None:
     """Render local, Hub-not-found, and generic load failures consistently."""
     from huggingface_hub.utils import RepositoryNotFoundError
@@ -1051,6 +1075,8 @@ def _print_model_load_error(args: argparse.Namespace, exc: BaseException) -> Non
     )
 
     model_ref = getattr(args, "_original_alias", None) or args.model
+    if _print_tag_suffix_help(model_ref, file=sys.stderr):
+        return
     local_message = local_model_failure_message(
         model_ref, exc, include_supplied_path=True
     )
@@ -18052,6 +18078,8 @@ def main(*, _supervise=False):
                 emit_model_serve_failed(
                     exc, alias_or_path=resolved, failure_stage="resolve"
                 )
+            if _print_tag_suffix_help(supplied_model, file=sys.stderr):
+                raise SystemExit(1) from exc
             if getattr(args, "command", None) == "serve":
                 from rapid_mlx import log_file
 
@@ -18163,13 +18191,15 @@ def main(*, _supervise=False):
                 # local directory, not an audio alias — fail fast with
                 # suggestions instead of letting the request hit
                 # HuggingFace and 404 with a 30-line stack trace.
-                print(
-                    f"\n  Error: '{args.model}' is not a known alias or HuggingFace path.",
-                    file=sys.stderr if args.command == "pull" else sys.stdout,
-                )
-                _print_unknown_model_help(
-                    args.model, full_path_example="mlx-community/Qwen3.5-9B-4bit"
-                )
+                out = sys.stderr if args.command == "pull" else sys.stdout
+                if not _print_tag_suffix_help(args.model, file=out):
+                    print(
+                        f"\n  Error: '{args.model}' is not a known alias or HuggingFace path.",
+                        file=out,
+                    )
+                    _print_unknown_model_help(
+                        args.model, full_path_example="mlx-community/Qwen3.5-9B-4bit"
+                    )
                 from huggingface_hub.errors import HFValidationError
 
                 _serve_usage_exit(1, cause=HFValidationError("Unknown model alias"))
