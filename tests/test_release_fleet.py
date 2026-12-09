@@ -33,6 +33,9 @@ def test_release_scope_covers_routinely_feasible_families(fleet):
         "qwen3.6-27b-4bit",
         "gemma-4-12b-4bit",
         "deepseek-r1-32b-4bit",
+        # Qwen4 with its MTP head: the 1.1.6 mid-answer 503s (#6139) shipped
+        # because no fleet family exercised this decode path.
+        "qwen4-35b",
         "gpt-oss-20b-mxfp4-q8",
     )
 
