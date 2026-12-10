@@ -6427,7 +6427,7 @@ class Scheduler:
                         try:
                             # Replace containers, never mutate shared cache layers:
                             # valid prefix entries may still own those layers.
-                            for field in (
+                            for attr_name in (
                                 "prompt_cache",
                                 "tokens",
                                 "uids",
@@ -6441,11 +6441,11 @@ class Scheduler:
                                 "_num_tokens",
                                 "_matcher_states",
                             ):
-                                _replace_attr(batch, field, [])
-                            for field in ("_current_tokens", "_next_tokens"):
-                                _replace_attr(batch, field, None)
-                            for field in ("_step", "next", "filter"):
-                                _take_attr(batch, field)
+                                _replace_attr(batch, attr_name, [])
+                            for attr_name in ("_current_tokens", "_next_tokens"):
+                                _replace_attr(batch, attr_name, None)
+                            for attr_name in ("_step", "next", "filter"):
+                                _take_attr(batch, attr_name)
                         except Exception as exc:
                             logger.debug(
                                 "Error clearing retired generator batch: %s", exc
