@@ -438,3 +438,49 @@ def test_checkpoint_integrity_io_failures(tmp_path, monkeypatch, operation):
 
         monkeypatch.setattr(Path, "open", unavailable)
         assert "unreadable" in incomplete_checkpoint_reason(tmp_path)
+
+
+def _option_refusals():
+    from rapid_mlx.errors import PagedCacheUnsupportedLayoutError
+
+    kv = type("KVCacheQuantizationUnsupportedError", (ValueError,), {})
+    kv.__module__ = "rapid_mlx.kv_cache_dtype"
+    stream = type("UnsupportedModelTypeError", (ValueError,), {})
+    stream.__module__ = "rapid_mlx.disk_stream_patch"
+    return [
+        (kv("private"), "--kv-cache-dtype"),
+        (PagedCacheUnsupportedLayoutError("private"), "--use-paged-cache"),
+        (stream("private"), "--disk-stream"),
+    ]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_unsupported_option_names_the_flag_to_remove(wrapped):
+    for failure, flag in _option_refusals():
+        if wrapped:
+            try:
+                raise RuntimeError("relay") from failure
+            except RuntimeError as outer:
+                failure = outer
+        lines = startup_error_lines(failure, "qwen4-35b-a3b-4bit")
+        assert lines is not None
+        assert "This model cannot" in lines[0]
+        assert f"Remove `{flag}`" in lines[1]
+        assert "private" not in "".join(lines)
+
+
+def test_plain_value_error_gets_no_option_lines():
+    assert startup_error_lines(ValueError("bad value"), "qwen4-35b-a3b-4bit") is None
+
+
+def test_diagnosed_start_skips_the_generic_doctor_step(monkeypatch, capsys):
+    from rapid_mlx import cli, local_serve_diagnostics
+    from rapid_mlx.telemetry import server_start
+
+    monkeypatch.setattr(server_start, "startup_in_progress", lambda: True)
+    monkeypatch.setattr(local_serve_diagnostics, "_startup_lines_shown", False)
+    cli._print_unhandled_start_failure(SystemExit(3))
+    assert "rapid-mlx doctor" in capsys.readouterr().err
+    local_serve_diagnostics.note_startup_lines_shown()
+    cli._print_unhandled_start_failure(SystemExit(3))
+    assert capsys.readouterr().err == ""

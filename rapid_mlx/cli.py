@@ -17555,6 +17555,11 @@ def _print_unhandled_start_failure(exc: BaseException) -> None:
         and exc.__cause__ is None
         and exit_reason_for(exc) == "exception"
     ):
+        from rapid_mlx.local_serve_diagnostics import startup_lines_shown
+
+        if startup_lines_shown():
+            # The cause and its next step are already on screen.
+            return
         print(
             f"\n  Error: Server startup exited before listening (exit {exc.code}).",
             file=sys.stderr,
