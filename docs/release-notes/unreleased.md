@@ -6,3 +6,4 @@
 - Anonymous usage counts now say what kind of software called the local API when the caller does not name a product: a browser, an Electron app, a native Apple app, the Vercel AI SDK, or the Bun, Deno or Dart runtime. Before, all of these were counted as "other". Still only one label from a fixed list; the User-Agent text itself never leaves the Mac.
 - Telemetry: a failed start whose `failure_subtype` is a startup step (such as `cache_setup`) also reports `failure_exception`, the exception type from the same fixed list. No message, path or model name is read.
 - A model alias typed in a different letter case (for example `Qwen4-35B`) now resolves to the alias (`qwen4-35b`) with a one-line note, where it used to stop with an unknown-alias error.
+- A memory-floor refusal (for example `qwen4-35b` on a 16 GB Mac) now names a curated model that fits this Mac instead of only pointing at `rapid-mlx models`.

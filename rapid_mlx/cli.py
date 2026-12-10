@@ -2237,6 +2237,16 @@ def _resolve_mtp_depth_for_model(
     return requested
 
 
+def _smaller_alias_for_this_mac(user_typed: str, total_ram_gb: float) -> str | None:
+    """Name a curated alias that fits this Mac, for a memory-floor refusal."""
+    try:
+        from .recommendations import memory_tier_recommendation
+
+        return memory_tier_recommendation(total_ram_gb, exclude=user_typed)
+    except Exception:
+        return None
+
+
 def _check_alias_min_memory(user_typed: str, *, stream=None) -> None:
     """Apply the alias-level unified-memory warning or hard admission floor.
 
@@ -2301,6 +2311,11 @@ def _check_alias_min_memory(user_typed: str, *, stream=None) -> None:
         )
         if hint := ssd_offload_hint(raw_profile, user_typed, total_ram_bytes):
             print(hint, file=sys.stderr)
+        # The curated picks are text models, so only offer one for a text alias.
+        is_text = getattr(raw_profile, "modality", "text") == "text"
+        fitting = _smaller_alias_for_this_mac(user_typed, total_ram_gb)
+        if is_text and fitting:
+            print(f"  A smaller model that fits this Mac: {fitting}", file=sys.stderr)
         print("  Pick a smaller model: rapid-mlx models", file=sys.stderr)
         from .memory_budget import MetalPreflightError
         from .telemetry.server_start import set_exit_reason
