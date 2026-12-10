@@ -446,13 +446,16 @@ def _option_refusals():
     # The real classes, so a rename or move breaks this test. Both modules
     # need MLX, which the Linux CI lane does not install.
     pytest.importorskip("mlx.core")
-    from rapid_mlx.disk_stream_patch import UnsupportedModelTypeError as stream
-    from rapid_mlx.kv_cache_dtype import KVCacheQuantizationUnsupportedError as kv
+    from rapid_mlx.disk_stream_patch import UnsupportedModelTypeError
+    from rapid_mlx.kv_cache_dtype import KVCacheQuantizationUnsupportedError
 
+    kv = KVCacheQuantizationUnsupportedError(
+        requested="int8", model_name="private", family_reason="private"
+    )
     return [
-        (kv("private"), "--kv-cache-dtype"),
+        (kv, "--kv-cache-dtype"),
         (PagedCacheUnsupportedLayoutError("private"), "--use-paged-cache"),
-        (stream("private"), "--disk-stream"),
+        (UnsupportedModelTypeError("private"), "--disk-stream"),
     ]
 
 
