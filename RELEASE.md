@@ -263,7 +263,7 @@ immediately pre-tag. Full ordering and the break-glass path:
 
 `scripts/build_release_notes.sh` builds the GitHub Release body. It reads
 **`docs/release-notes/vX.Y.Z.md` out of the commit being tagged**; if that file
-exists it becomes the top of the notes verbatim (prose, `## Highlights`,
+exists it becomes the top of the notes verbatim (prose, the `## Engine & Agents` and `## Desktop` sections,
 benchmark tables, caveats) and the auto commit list is appended below it under a
 collapsed `<details>`. If it's absent the release publishes exactly as before —
 a flat commit list. **A release is never blocked on prose.**
