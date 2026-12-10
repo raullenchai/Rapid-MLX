@@ -210,11 +210,33 @@ class TextModel(PipelineMixin, nn.Module):
         passes_used = [harmonic.total_passes] * batch_size
 
         if harmonic.adaptive and harmonic.tau3 is not None:
-            s3 = compute_orbit1_boundary_residual(
-                h_orb1[:, -1:, :], h_p2[:, -1:, :]
-            ).reshape(-1).tolist()
+            if seq_len == 1:
+                s3_row = (
+                    compute_orbit1_boundary_residual(h_orb1, h_p2)
+                    .reshape(-1)
+                    .tolist()
+                )
+            else:
+                # Multi-token prefill / chunked prefill: only skip Orbit 2 for a row
+                # if EVERY valid token in that row already converged within tau3
+                # (never skip a prompt because its trailing delimiter or right-pad had low s3).
+                s3_seq = compute_orbit1_boundary_residual(h_orb1, h_p2)
+                pre_lengths = None
+                if (
+                    orbit2_start < len(cache)
+                    and isinstance(cache[orbit2_start], CacheList)
+                    and isinstance(cache[orbit2_start][1], ArraysCache)
+                ):
+                    pre_lengths = cache[orbit2_start][1].lengths
+                if pre_lengths is not None:
+                    col_idx = mx.arange(seq_len)[None, :]
+                    valid_mask = col_idx < pre_lengths[:, None]
+                    s3_masked = mx.where(valid_mask, s3_seq, -1.0)
+                    s3_row = mx.max(s3_masked, axis=1).tolist()
+                else:
+                    s3_row = mx.max(s3_seq, axis=1).tolist()
             for r_i in range(batch_size):
-                if s3[r_i] <= harmonic.tau3:
+                if s3_row[r_i] <= harmonic.tau3:
                     active_rows[r_i] = False
                     passes_used[r_i] = harmonic.base_passes
 
@@ -428,8 +450,10 @@ class Model(nn.Module):
     def quant_predicate(self) -> Callable[[str, nn.Module], bool]:
 
         def predicate(path: str, module: nn.Module) -> bool:
-            return not path.startswith("model.vision_tower.") and (
-                "_message_gate." not in path
+            return (
+                not path.startswith("model.vision_tower.")
+                and "_message_gate." not in path
+                and "harmonic_loop" not in path
             )
 
         return predicate
@@ -438,7 +462,7 @@ class Model(nn.Module):
     def cast_predicate(self) -> Callable[[str], bool]:
 
         def predicate(k: str) -> bool:
-            return not k.endswith(
+            return "harmonic_loop." not in k and not k.endswith(
                 (
                     ".query",
                     ".mlp.gate.weight",

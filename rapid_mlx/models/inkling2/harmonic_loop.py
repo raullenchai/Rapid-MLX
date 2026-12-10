@@ -9,10 +9,11 @@ Harmonic Orbit 2 (`T = 6`, 84 layers) with:
   off-harmonic depths `1, 2, 4, 5`) gated by the zero-parameter Orbit-1 pass-2
   to pass-3 residual `||h^(3) - h^(2)||_2 / (||h^(2)||_2 + 1e-6)` (`1.000`
   `lm_head`/tok).
-- Zero-FLOP Harmonic Twin Cache Copy: when a token halts at `T_t = 3`, its
-  single-token KV slice and 4-slot short-conv states are copied from Orbit-1
-  harmonic twins `(Pass 1, 2, 3)` into `(Pass 4, 5, 6)` with zero matrix
-  multiplies, preserving aligned cache offsets for subsequent `T_t = 6` tokens.
+- Zero-FLOP Harmonic Fixed-Point Continuation: when a step halts at `T_t = 3`,
+  its latest KV slice and 4-slot short-conv states continue from converged
+  Pass 3 (`loop_pass = 2`) into Orbit 2 `(Pass 4, 5, 6)` with causal lag
+  shifting and zero matrix multiplies, preserving aligned cache offsets and
+  prior `T = 6` conv history for subsequent `T_t = 6` tokens.
 """
 
 from __future__ import annotations
@@ -47,6 +48,13 @@ def compute_orbit1_boundary_residual(
     return num / den
 
 
+def _slice_kv_tensor_or_quant(buf: Any, kv: Any, start: int, end: int) -> mx.array:
+    if isinstance(buf, tuple):
+        q_slice = tuple(x[..., start:end, :] for x in buf)
+        return mx.dequantize(*q_slice, group_size=kv.group_size, bits=kv.bits)
+    return buf[..., start:end, :]
+
+
 def _extract_recent_kv(kv: Any, n_tokens: int) -> tuple[mx.array, mx.array]:
     """Extract the most recently written ``n_tokens`` slice from an MLX KV cache."""
     keys, values = kv.keys, kv.values
@@ -58,24 +66,27 @@ def _extract_recent_kv(kv: Any, n_tokens: int) -> tuple[mx.array, mx.array]:
         max_size = int(kv.max_size)
         if idx >= n_tokens:
             return (
-                keys[..., idx - n_tokens : idx, :],
-                values[..., idx - n_tokens : idx, :],
+                _slice_kv_tensor_or_quant(keys, kv, idx - n_tokens, idx),
+                _slice_kv_tensor_or_quant(values, kv, idx - n_tokens, idx),
             )
         # Wrapped across the circular boundary of RotatingKVCache / BatchRotatingKVCache.
         rem = n_tokens - idx
-        k_tail = keys[..., max_size - rem : max_size, :]
-        v_tail = values[..., max_size - rem : max_size, :]
+        k_tail = _slice_kv_tensor_or_quant(keys, kv, max_size - rem, max_size)
+        v_tail = _slice_kv_tensor_or_quant(values, kv, max_size - rem, max_size)
         if idx == 0:
             return k_tail, v_tail
         return (
-            mx.concatenate([k_tail, keys[..., :idx, :]], axis=2),
-            mx.concatenate([v_tail, values[..., :idx, :]], axis=2),
+            mx.concatenate([k_tail, _slice_kv_tensor_or_quant(keys, kv, 0, idx)], axis=2),
+            mx.concatenate([v_tail, _slice_kv_tensor_or_quant(values, kv, 0, idx)], axis=2),
         )
 
-    # BatchKVCache / BatchRotatingKVCache use `_idx` as physical cursor; KVCache uses `offset`.
+    # BatchKVCache / BatchRotatingKVCache use `_idx` as physical cursor; KVCache / QuantizedKVCache use `offset`.
     end = int(getattr(kv, "_idx", kv.offset))
     start = end - n_tokens
-    return keys[..., start:end, :], values[..., start:end, :]
+    return (
+        _slice_kv_tensor_or_quant(keys, kv, start, end),
+        _slice_kv_tensor_or_quant(values, kv, start, end),
+    )
 
 
 def copy_harmonic_twin_cache(
@@ -83,7 +94,7 @@ def copy_harmonic_twin_cache(
     orbit2_caches: list[Any],
     n_tokens: int,
 ) -> None:
-    """Zero-FLOP copy of the latest ``n_tokens`` KV + conv states from Orbit 1 to Orbit 2."""
+    """Zero-FLOP fixed-point continuation of the latest ``n_tokens`` KV + conv states into Orbit 2."""
     if len(orbit1_caches) != len(orbit2_caches):
         raise ValueError("Orbit-1 and Orbit-2 cache lists must have equal length")
 
@@ -97,10 +108,28 @@ def copy_harmonic_twin_cache(
                 k_new, v_new = _extract_recent_kv(src_kv, n_tokens)
                 dst_kv.update_and_fetch(k_new, v_new)
             if isinstance(src_conv, ArraysCache) and isinstance(dst_conv, ArraysCache):
+                # `dst_conv` has not called `.advance(n_tokens)` yet, so `dst_conv.lengths`
+                # (or `src_conv.lengths + n_tokens`) holds each row's pre-step valid count.
+                pre_lengths = dst_conv.lengths
+                if pre_lengths is None and src_conv.lengths is not None:
+                    pre_lengths = src_conv.lengths + n_tokens
                 new_conv_cache = []
                 for sc, dc in zip(src_conv.cache, dst_conv.cache):
                     if sc is None:
                         new_conv_cache.append(None)
+                    elif (
+                        dc is not None
+                        and dc.ndim == 3
+                        and sc.ndim == 3
+                        and dc.shape == sc.shape
+                        and pre_lengths is not None
+                    ):
+                        n_lags = int(dc.shape[1])
+                        m = mx.clip(pre_lengths, 0, min(n_lags, n_tokens))[:, None]
+                        j = mx.arange(n_lags)[None, :]
+                        pos = mx.where(j < (n_lags - m), j + m, n_lags + j)[..., None]
+                        both = mx.concatenate([dc, sc], axis=1)
+                        new_conv_cache.append(mx.take_along_axis(both, pos, axis=1))
                     elif (
                         dc is not None
                         and dc.ndim == 3
@@ -119,8 +148,8 @@ def copy_harmonic_twin_cache(
                     dst_conv.left_padding = mx.array(src_conv.left_padding)
                 if src_conv.lengths is not None:
                     dst_conv.lengths = mx.array(src_conv.lengths)
-        elif isinstance(src, (KVCache, RotatingKVCache)):
-            if src.keys is not None:
+        elif hasattr(src, "update_and_fetch") and hasattr(dst, "update_and_fetch"):
+            if getattr(src, "keys", None) is not None:
                 k_new, v_new = _extract_recent_kv(src, n_tokens)
                 dst.update_and_fetch(k_new, v_new)
 
@@ -159,6 +188,8 @@ class Orbit2HarmonicLoop(nn.Module):
         self.gate_rank = gate_rank
         self.base_passes = 3
         self.total_passes = 6
+        self.core_layer_count = int(loop_cfg["core_end"]) - int(loop_cfg["core_start"])
+        self.non_core_layer_count = int(text_args.num_hidden_layers) - self.core_layer_count
         self.alpha_scale = float(meta.get("alpha_scale", 2.0))
 
         mode = mode_override if mode_override is not None else meta.get("mode", "adaptive_fast")
@@ -239,7 +270,11 @@ class Orbit2HarmonicLoop(nn.Module):
             "tau3": self.tau3,
             "decode_tokens": toks,
             "mean_passes": mean_r,
-            "mean_layers": (12.0 + 12.0 * mean_r) if toks else 0.0,
+            "mean_layers": (
+                float(self.non_core_layer_count) + float(self.core_layer_count) * mean_r
+            )
+            if toks
+            else 0.0,
             "pass_counts": dict(self._pass_counts),
             "pass_histogram": (
                 {k: v / toks for k, v in sorted(self._pass_counts.items())}

@@ -137,7 +137,7 @@ _NUMERICAL_CORE_SHA256 = {
     "prefill_norm.py": "24e79ebf2c260a5d94caa879fd1e962f0cc273cef06ebb68bd096aec22c4f50f",
     "layers.py": "55d86e523014e0504769ddb3d223dca80074298bbd88dc2dda2b3e8552ec8573",
     "kernels.py": "c5f71900455d0e028b852fcae903ac26727a4c119ba7551b383a8c710d05c559",
-    "model.py": "53eb808e206e845abc1f382ae67a5b7a6ff6392d15af353ebce7358abe10b426",
+    "model.py": "77e35bb719a412d17f088daf1d0b11a61a2b1144d8bf287aea53f06ed8b61291",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
     "checkpoint.py": "7ba19519e069ce47319641f473a696dd3cfa82c246f2eec40949268a6bd2935f",
     "nvfp4_decode.py": "354f4bc5c0879c3883ee7b566dcb427564e31d713240c653e76bee5f666ac372",

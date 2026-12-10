@@ -306,3 +306,105 @@ def test_fixed_point_continuation_preserves_prior_t6_conv_lags(tmp_path):
     np.testing.assert_array_equal(np.array(p4_conv[:, :-1, :]), np.array(prev_p4_conv[:, 1:, :]))
     np.testing.assert_array_equal(np.array(p4_conv[:, -1:, :]), np.array(p3_conv[:, -1:, :]))
 
+
+def test_prefill_does_not_skip_orbit2_when_earlier_token_exceeds_tau3(tmp_path, monkeypatch):
+    """Multi-token prefill must run Orbit 2 if ANY valid token exceeds tau3, even when final token <= tau3."""
+    import rapid_mlx.models.inkling2.harmonic_loop as hl_mod
+
+    meta, w = _make_adapter(zero_init=False, adaptive=False)
+    _write_adapter(tmp_path, meta, w)
+    m_fix = _tiny_model()
+    load_inkling2_harmonic_adapter(m_fix, tmp_path)
+
+    m_adapt = _tiny_model()
+    loop = load_inkling2_harmonic_adapter(m_adapt, tmp_path, adaptive=True, tau3=1e9)
+
+    captured = []
+    orig_fn = hl_mod.compute_orbit1_boundary_residual
+
+    def spy_s3(h3, h2, eps=1e-6):
+        res = orig_fn(h3, h2, eps=eps)
+        captured.append(np.array(res))
+        return res
+
+    monkeypatch.setattr(hl_mod, "compute_orbit1_boundary_residual", spy_s3)
+
+    chosen_prompt = None
+    chosen_tau = None
+    for cand in ([1, 7, 13, 19, 2], [2, 19, 13, 7, 1], [3, 11, 5, 17, 4], [4, 17, 5, 11, 3]):
+        captured.clear()
+        arr = mx.array([cand])
+        mx.eval(m_adapt(arr, cache=m_adapt.make_cache()))
+        s3_seq = captured[-1][0]
+        if float(s3_seq[-1]) < float(np.max(s3_seq[:-1])) - 1e-5:
+            chosen_prompt = arr
+            chosen_tau = 0.5 * (float(s3_seq[-1]) + float(np.max(s3_seq[:-1])))
+            break
+
+    assert chosen_prompt is not None and chosen_tau is not None
+    loop.tau3 = chosen_tau
+    cf = m_fix.make_cache()
+    ca = m_adapt.make_cache()
+    out_fix = m_fix(chosen_prompt, cache=cf)
+    out_adapt = m_adapt(chosen_prompt, cache=ca)
+    mx.eval(out_fix, out_adapt)
+    np.testing.assert_array_equal(np.array(out_adapt), np.array(out_fix))
+
+
+def test_chunked_prefill_preserves_finished_row_conv_lags_and_quantized_kv():
+    """copy_harmonic_twin_cache must preserve conv lags on finished rows (pre_lengths <= 0) and support QuantizedKVCache."""
+    from mlx_lm.models.cache import ArraysCache, CacheList, QuantizedKVCache
+    from rapid_mlx.models.inkling2.harmonic_loop import copy_harmonic_twin_cache
+
+    # 1. Finished row 0 (pre_lengths = [0, 2] before advance -> src.lengths = [-2, 0], dst.lengths = [0, 2])
+    src_conv = ArraysCache(1)
+    dst_conv = ArraysCache(1)
+    sentinel_row0 = mx.array([[[99.0, 99.0], [88.0, 88.0], [77.0, 77.0]]], dtype=mx.float32)
+    init_row1 = mx.array([[[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]]], dtype=mx.float32)
+    dst_conv.cache[0] = mx.concatenate([sentinel_row0, init_row1], axis=0)
+    src_conv.cache[0] = mx.array(
+        [
+            [[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+            [[10.0, 10.0], [20.0, 20.0], [30.0, 30.0]],
+        ],
+        dtype=mx.float32,
+    )
+    dst_conv.lengths = mx.array([0, 2], dtype=mx.int32)
+    src_conv.lengths = mx.array([-2, 0], dtype=mx.int32)
+
+    src_qkv = QuantizedKVCache(group_size=64, bits=8)
+    dst_qkv = QuantizedKVCache(group_size=64, bits=8)
+    k_step = mx.ones((2, 2, 2, 64), dtype=mx.float16)
+    v_step = mx.full((2, 2, 2, 64), 0.5, dtype=mx.float16)
+    src_qkv.update_and_fetch(k_step, v_step)
+
+    copy_harmonic_twin_cache([CacheList(src_qkv, src_conv)], [CacheList(dst_qkv, dst_conv)], n_tokens=2)
+    mx.eval(dst_conv.cache[0])
+
+    # Row 0 processed 0 valid tokens -> must preserve sentinel [99, 88, 77] untouched!
+    np.testing.assert_array_equal(np.array(dst_conv.cache[0][0]), np.array(sentinel_row0[0]))
+    # Row 1 processed 2 valid tokens -> shifts by 2: [init_row1[-1], sc[1, -2], sc[1, -1]] = [3, 20, 30]!
+    np.testing.assert_array_equal(
+        np.array(dst_conv.cache[0][1]),
+        np.array([[3.0, 3.0], [20.0, 20.0], [30.0, 30.0]], dtype=np.float32),
+    )
+    assert dst_qkv.offset == 2
+
+
+def test_cast_and_quant_predicates_exclude_harmonic_loop_and_geometry_telemetry(tmp_path):
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=1e9)
+    _write_adapter(tmp_path, meta, w)
+    m = _tiny_model()
+    loop = load_inkling2_harmonic_adapter(m, tmp_path)
+
+    assert m.cast_predicate("model.language_model.harmonic_loop.gate_h_down_t") is False
+    assert m.quant_predicate("model.language_model.harmonic_loop", loop) is False
+
+    c = m.make_cache()
+    mx.eval(m(mx.array([[1, 2, 3]]), cache=c))
+    mx.eval(m(mx.array([[4]]), cache=c))
+    # Tiny model has 8 layers total, 3 core layers (5 non-core + 3 * 3 = 14 visits at T=3).
+    assert loop.telemetry["mean_passes"] == 3.0
+    assert loop.telemetry["mean_layers"] == 14.0
+
+
