@@ -29,6 +29,16 @@ rapid-mlx launch codex
 
 For other tools, use `rapid-mlx agents <tool> --setup`, for example `rapid-mlx agents cline --setup`.
 
+**Two ways to use Rapid-MLX**
+
+| | Engine & Agents | Rapid-MLX Desktop |
+|---|---|---|
+| **For** | Developers running coding agents, SDK apps or any OpenAI- or Anthropic-compatible client | People who want to chat with a local model on their Mac |
+| **Start** | The one-line installer above, then `rapid-mlx launch <agent>` or `rapid-mlx serve <model>` | [Download the app](https://rapidmlx.com/desktop); no terminal needed |
+| **Read** | [CLI](https://rapidmlx.com/docs/cli) · [Agents](https://rapidmlx.com/docs/agents/) · [API](https://rapidmlx.com/docs/api) | [Desktop](#desktop--macos-apple-silicon) |
+
+Both run the same engine. Most of this README covers the engine, the CLI and the API.
+
 <p align="center">
   <strong>Rapid-MLX is an open-source (Apache 2.0) OpenAI- and Anthropic-compatible LLM inference server for Apple Silicon, built on MLX, focused on reliable tool calling for coding agents.</strong>
   <br>
@@ -110,7 +120,7 @@ print("".join(b.text for b in msg.content if b.type == "text"))
     <a href="https://rapidmlx.com"><b>rapidmlx.com</b></a> ·
     <a href="https://rapidmlx.com/docs/">Docs</a> ·
     <a href="https://models.rapidmlx.com/">Model mirror</a> ·
-    <a href="https://rapidmlx.com/desktop">Desktop app</a> ·
+    <a href="https://rapidmlx.com/desktop">Rapid-MLX Desktop</a> ·
     <a href="https://discord.gg/nZcXkUjY5R">Discord</a>
   </sub>
 </p>
@@ -184,26 +194,6 @@ for the provider definition.
 
 ## Install
 
-### Desktop — macOS (Apple Silicon)
-
-The easiest way to chat locally, manage models, and use vision, files, voice,
-and image generation from one app.
-
-- [Download Rapid-MLX Desktop](https://rapidmlx.com/desktop)
-- [Browse signed Desktop releases](https://github.com/raullenchai/Rapid-MLX/releases?q=rapid-mac-v)
-- Requires an M-series Mac; Windows and Linux desktop builds are not available yet
-- [Share Compute setup and credit ledger](https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/share-compute.md)
-
-In **Settings → Performance**, inspect system memory, engine Metal allocations,
-prefix-cache usage, running and waiting requests, and a recent memory trend.
-Engine allocations overlap system totals; do not add them together. Missing
-measurements appear as a dash.
-
-After a chat reply, expand **Generation details** for saved execution facts and
-timing. Model recommendations, `rapid-mlx models`, and `rapid-mlx doctor` show
-measured speed references when a matching chip, RAM, and configuration are
-available. These references describe measured workloads, not guaranteed speed.
-
 ### CLI and server — macOS (Apple Silicon)
 
 ```bash
@@ -223,6 +213,26 @@ it fits the RAM tier. Otherwise its quick first-chat download is
 `lfm2.5-2.6b-4bit` at 8 GB or above, with `lfm2.5-1b-4bit` for smaller or
 unknown RAM. Larger quality picks remain available through `rapid-mlx recipe`
 and the model picker.
+
+### Desktop — macOS (Apple Silicon)
+
+The easiest way to chat locally, manage models, and use vision, files, voice,
+and image generation from one app.
+
+- [Download Rapid-MLX Desktop](https://rapidmlx.com/desktop)
+- [Browse signed Desktop releases](https://github.com/raullenchai/Rapid-MLX/releases?q=rapid-mac-v)
+- Requires an M-series Mac; Windows and Linux desktop builds are not available yet
+- [Share Compute setup and credit ledger](https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/share-compute.md)
+
+In **Settings → Performance**, inspect system memory, engine Metal allocations,
+prefix-cache usage, running and waiting requests, and a recent memory trend.
+Engine allocations overlap system totals; do not add them together. Missing
+measurements appear as a dash.
+
+After a chat reply, expand **Generation details** for saved execution facts and
+timing. Model recommendations, `rapid-mlx models`, and `rapid-mlx doctor` show
+measured speed references when a matching chip, RAM, and configuration are
+available. These references describe measured workloads, not guaranteed speed.
 
 ---
 
