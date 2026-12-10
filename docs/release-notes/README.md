@@ -60,7 +60,7 @@ Model these on how a reader decides whether to upgrade.
 - **A short framing paragraph.** What is this release *about*? One or two
   sentences. No single PR knows this; only a human looking at the whole range
   does.
-- **A `## Highlights` section.** A handful of bolded, named items — not one per
+- **Highlights, not a list.** A handful of bolded, named items — not one per
   PR, one per *thing a user would notice*. Each gets a paragraph explaining what
   changed and why it matters, with the PR link inline. Three good ones beat
   fifteen restated commit subjects.
@@ -76,6 +76,14 @@ Model these on how a reader decides whether to upgrade.
   Write the caveat in the same breath as the win, in the same paragraph or as a
   row in the same table.
 - **Anything genuinely breaking, first**, before the wins.
+- **Two audiences, two sections.** Put `## Engine & Agents` first and
+  `## Desktop` second. The first is for developers: the engine, the CLI, the
+  API, agent and SDK integrations, models, performance, telemetry, and the
+  Desktop menu bar, which drives the same local server. The second is for people
+  who chat in the app: the chat window, onboarding, updates, and app settings.
+  A reader should be able to skip the half that is not theirs. Use `###`
+  subheadings inside a section when a release is large, and delete a section
+  that has nothing in it.
 
 ## Template
 
@@ -87,7 +95,7 @@ Copy this into a fresh `unreleased.md` after each release.
 
 <!-- One or two sentences: what is this release about? -->
 
-## Highlights
+## Engine & Agents
 
 **<Named thing>** — what changed, and why a user should care. Include the
 numbers if there are numbers, and the caveat if there is a caveat. ([#1234](https://github.com/raullenchai/Rapid-MLX/pull/1234))
@@ -101,4 +109,8 @@ numbers if there are numbers, and the caveat if there is a caveat. ([#1234](http
 | -------- | --: | -: | -----: | ---------: |
 | Code     |     |    |        |            |
 | Prose    |     |    |        |            |
+
+## Desktop
+
+**<Named thing>** — what a person using the app will see change. ([#1234](https://github.com/raullenchai/Rapid-MLX/pull/1234))
 ```
