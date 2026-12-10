@@ -219,9 +219,11 @@ class TextModel(PipelineMixin, nn.Module):
                     passes_used[r_i] = harmonic.base_passes
 
         if not any(active_rows):
-            # Zero-FLOP Harmonic Twin Cache Copy (Orbit 1 -> Orbit 2).
+            # Zero-FLOP Harmonic Fixed-Point Continuation (converged Pass 3 -> Pass 4, 5, 6):
+            p3_off = orbit1_start + (harmonic.base_passes - 1) * core_len
+            p3_caches = cache[p3_off : p3_off + core_len]
             copy_harmonic_twin_cache(
-                cache[orbit1_start : orbit1_start + orbit1_len],
+                p3_caches * harmonic.base_passes,
                 cache[orbit2_start : orbit2_start + orbit1_len],
                 seq_len,
             )

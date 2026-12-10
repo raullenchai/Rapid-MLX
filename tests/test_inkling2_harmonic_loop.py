@@ -278,3 +278,31 @@ def test_metal_message_mix_large_gate_no_nan():
     if out2 is not None:
         mx.eval(out2)
         assert not mx.any(mx.isnan(out2)).item()
+
+
+def test_fixed_point_continuation_preserves_prior_t6_conv_lags(tmp_path):
+    """When a decode step halts at T=3 after a T=6 step, Orbit-2 conv buffers retain prior T=6 lags and append Pass-3."""
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=-1.0)
+    _write_adapter(tmp_path, meta, w)
+    m = _tiny_model(sliding_window=8)
+    loop = load_inkling2_harmonic_adapter(m, tmp_path)
+    cache = m.make_cache()
+
+    # Prefill + one T=6 decode step (tau3 = -1.0 forces T=6)
+    mx.eval(m(mx.array([[1, 2, 3, 4]]), cache=cache))
+    mx.eval(m(mx.array([[5]]), cache=cache))
+    # Snapshot Pass-4 (index 12) conv buffer before a T=3 skipped step
+    prev_p4_conv = mx.array(cache[12][1].cache[0])
+    mx.eval(prev_p4_conv)
+
+    # Now halt at T=3 (tau3 = 1e9 forces T=3 skip + fixed-point continuation from Pass-3 index 9)
+    loop.tau3 = 1e9
+    mx.eval(m(mx.array([[6]]), cache=cache))
+    p3_conv = cache[9][1].cache[0]
+    p4_conv = cache[12][1].cache[0]
+    mx.eval(p3_conv, p4_conv)
+
+    # Older lags of Pass-4 must equal prev_p4_conv[:, 1:, :], while newest lag equals Pass-3's newest lag!
+    np.testing.assert_array_equal(np.array(p4_conv[:, :-1, :]), np.array(prev_p4_conv[:, 1:, :]))
+    np.testing.assert_array_equal(np.array(p4_conv[:, -1:, :]), np.array(p3_conv[:, -1:, :]))
+

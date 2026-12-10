@@ -97,9 +97,24 @@ def copy_harmonic_twin_cache(
                 k_new, v_new = _extract_recent_kv(src_kv, n_tokens)
                 dst_kv.update_and_fetch(k_new, v_new)
             if isinstance(src_conv, ArraysCache) and isinstance(dst_conv, ArraysCache):
-                dst_conv.cache = [
-                    None if x is None else mx.array(x) for x in src_conv.cache
-                ]
+                new_conv_cache = []
+                for sc, dc in zip(src_conv.cache, dst_conv.cache):
+                    if sc is None:
+                        new_conv_cache.append(None)
+                    elif (
+                        dc is not None
+                        and dc.ndim == 3
+                        and sc.ndim == 3
+                        and 0 < n_tokens < dc.shape[1]
+                        and sc.shape[1] >= n_tokens
+                    ):
+                        # Causal fixed-point shift: preserve prior T=6 conv lags and append only the latest n_tokens!
+                        new_conv_cache.append(
+                            mx.concatenate([dc[:, n_tokens:, :], sc[:, -n_tokens:, :]], axis=1)
+                        )
+                    else:
+                        new_conv_cache.append(mx.array(sc))
+                dst_conv.cache = new_conv_cache
                 if src_conv.left_padding is not None:
                     dst_conv.left_padding = mx.array(src_conv.left_padding)
                 if src_conv.lengths is not None:
