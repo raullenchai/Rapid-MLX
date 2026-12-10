@@ -443,10 +443,12 @@ def test_checkpoint_integrity_io_failures(tmp_path, monkeypatch, operation):
 def _option_refusals():
     from rapid_mlx.errors import PagedCacheUnsupportedLayoutError
 
-    kv = type("KVCacheQuantizationUnsupportedError", (ValueError,), {})
-    kv.__module__ = "rapid_mlx.kv_cache_dtype"
-    stream = type("UnsupportedModelTypeError", (ValueError,), {})
-    stream.__module__ = "rapid_mlx.disk_stream_patch"
+    # The real classes, so a rename or move breaks this test. Both modules
+    # need MLX, which the Linux CI lane does not install.
+    pytest.importorskip("mlx.core")
+    from rapid_mlx.disk_stream_patch import UnsupportedModelTypeError as stream
+    from rapid_mlx.kv_cache_dtype import KVCacheQuantizationUnsupportedError as kv
+
     return [
         (kv("private"), "--kv-cache-dtype"),
         (PagedCacheUnsupportedLayoutError("private"), "--use-paged-cache"),
@@ -464,7 +466,7 @@ def test_unsupported_option_names_the_flag_to_remove(wrapped):
                 failure = outer
         lines = startup_error_lines(failure, "qwen4-35b-a3b-4bit")
         assert lines is not None
-        assert "This model cannot" in lines[0]
+        assert "not available for this model" in lines[0]
         assert f"Remove `{flag}`" in lines[1]
         assert "private" not in "".join(lines)
 

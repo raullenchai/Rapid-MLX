@@ -459,17 +459,16 @@ def _weights_class_fallback(
 # not import the MLX-only modules that define the errors.
 _OPTION_REFUSALS: dict[tuple[str, str], tuple[str, str]] = {
     ("rapid_mlx.kv_cache_dtype", "KVCacheQuantizationUnsupportedError"): (
-        "This model cannot use a quantized KV cache.",
+        "A quantized KV cache is not available for this model as loaded.",
         "Remove `--kv-cache-dtype` / `--kv-cache-quantization` and start again; "
         "the default cache works with every model.",
     ),
     ("rapid_mlx.errors", "PagedCacheUnsupportedLayoutError"): (
-        "This model cannot use the paged KV cache.",
-        "Remove `--use-paged-cache` and start again; the default prefix cache "
-        "works with this model.",
+        "The paged KV cache is not available for this model as loaded.",
+        "Remove `--use-paged-cache` and start again.",
     ),
     ("rapid_mlx.disk_stream_patch", "UnsupportedModelTypeError"): (
-        "This model cannot stream its weights from disk.",
+        "Disk streaming of weights is not available for this model.",
         "Remove `--disk-stream` and start again.",
     ),
 }
