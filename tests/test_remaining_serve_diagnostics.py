@@ -440,9 +440,7 @@ def test_checkpoint_integrity_io_failures(tmp_path, monkeypatch, operation):
         assert "unreadable" in incomplete_checkpoint_reason(tmp_path)
 
 
-def _option_refusals():
-    from rapid_mlx.errors import PagedCacheUnsupportedLayoutError
-
+def _mlx_option_refusals():
     # The real classes, so a rename or move breaks this test. Both modules
     # need MLX, which the Linux CI lane does not install.
     pytest.importorskip("mlx.core")
@@ -454,24 +452,36 @@ def _option_refusals():
     )
     return [
         (kv, "--kv-cache-dtype"),
-        (PagedCacheUnsupportedLayoutError("private"), "--use-paged-cache"),
         (UnsupportedModelTypeError("private"), "--disk-stream"),
     ]
 
 
+def _assert_names_flag(failure, flag, wrapped):
+    if wrapped:
+        try:
+            raise RuntimeError("relay") from failure
+        except RuntimeError as outer:
+            failure = outer
+    lines = startup_error_lines(failure, "qwen4-35b-a3b-4bit")
+    assert lines is not None
+    assert "not available for this model" in lines[0]
+    assert f"Remove `{flag}`" in lines[1]
+    assert "private" not in "".join(lines)
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
-def test_unsupported_option_names_the_flag_to_remove(wrapped):
-    for failure, flag in _option_refusals():
-        if wrapped:
-            try:
-                raise RuntimeError("relay") from failure
-            except RuntimeError as outer:
-                failure = outer
-        lines = startup_error_lines(failure, "qwen4-35b-a3b-4bit")
-        assert lines is not None
-        assert "not available for this model" in lines[0]
-        assert f"Remove `{flag}`" in lines[1]
-        assert "private" not in "".join(lines)
+def test_unsupported_paged_cache_names_the_flag_to_remove(wrapped):
+    from rapid_mlx.errors import PagedCacheUnsupportedLayoutError
+
+    _assert_names_flag(
+        PagedCacheUnsupportedLayoutError("private"), "--use-paged-cache", wrapped
+    )
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_unsupported_mlx_option_names_the_flag_to_remove(wrapped):
+    for failure, flag in _mlx_option_refusals():
+        _assert_names_flag(failure, flag, wrapped)
 
 
 def test_plain_value_error_gets_no_option_lines():
