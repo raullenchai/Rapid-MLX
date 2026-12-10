@@ -303,7 +303,8 @@ with (
 
     buf = io.StringIO()
     try:
-        with contextlib.redirect_stdout(buf):
+        # Load errors go to stderr; capture both so the checks see them.
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             cli.main()
     except (_Stop, SystemExit):
         pass
