@@ -438,3 +438,64 @@ def test_checkpoint_integrity_io_failures(tmp_path, monkeypatch, operation):
 
         monkeypatch.setattr(Path, "open", unavailable)
         assert "unreadable" in incomplete_checkpoint_reason(tmp_path)
+
+
+def _mlx_option_refusals():
+    # The real classes, so a rename or move breaks this test. Both modules
+    # need MLX, which the Linux CI lane does not install.
+    pytest.importorskip("mlx.core")
+    from rapid_mlx.disk_stream_patch import UnsupportedModelTypeError
+    from rapid_mlx.kv_cache_dtype import KVCacheQuantizationUnsupportedError
+
+    kv = KVCacheQuantizationUnsupportedError(
+        requested="int8", model_name="private", family_reason="private"
+    )
+    return [
+        (kv, "--kv-cache-dtype"),
+        (UnsupportedModelTypeError("private"), "--disk-stream"),
+    ]
+
+
+def _assert_names_flag(failure, flag, wrapped):
+    if wrapped:
+        try:
+            raise RuntimeError("relay") from failure
+        except RuntimeError as outer:
+            failure = outer
+    lines = startup_error_lines(failure, "qwen4-35b-a3b-4bit")
+    assert lines is not None
+    assert "not available for this model" in lines[0]
+    assert f"Remove `{flag}`" in lines[1]
+    assert "private" not in "".join(lines)
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_unsupported_paged_cache_names_the_flag_to_remove(wrapped):
+    from rapid_mlx.errors import PagedCacheUnsupportedLayoutError
+
+    _assert_names_flag(
+        PagedCacheUnsupportedLayoutError("private"), "--use-paged-cache", wrapped
+    )
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_unsupported_mlx_option_names_the_flag_to_remove(wrapped):
+    for failure, flag in _mlx_option_refusals():
+        _assert_names_flag(failure, flag, wrapped)
+
+
+def test_plain_value_error_gets_no_option_lines():
+    assert startup_error_lines(ValueError("bad value"), "qwen4-35b-a3b-4bit") is None
+
+
+def test_diagnosed_start_skips_the_generic_doctor_step(monkeypatch, capsys):
+    from rapid_mlx import cli, local_serve_diagnostics
+    from rapid_mlx.telemetry import server_start
+
+    monkeypatch.setattr(server_start, "startup_in_progress", lambda: True)
+    monkeypatch.setattr(local_serve_diagnostics, "_startup_lines_shown", False)
+    cli._print_unhandled_start_failure(SystemExit(3))
+    assert "rapid-mlx doctor" in capsys.readouterr().err
+    local_serve_diagnostics.note_startup_lines_shown()
+    cli._print_unhandled_start_failure(SystemExit(3))
+    assert capsys.readouterr().err == ""
