@@ -159,7 +159,10 @@ jobs:
           python -m pip install --upgrade pip
           # pyyaml: check_gha_pinning.py parses workflow YAML (so quoted
           # `uses` forms cannot bypass the SHA-pin gate).
-          pip install ruff pyyaml
+          # ruff is pinned: an unpinned linter turned every open PR red the
+          # day 0.17.7 added a finding (#6150). Bump it in its own PR, and
+          # keep pr-validate.yml on the same version.
+          pip install ruff==0.17.7 pyyaml
 
       - name: Run ruff lint
         run: ruff check .
