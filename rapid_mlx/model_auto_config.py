@@ -1637,6 +1637,24 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
             f"supports_spec_decode={resolved.supports_spec_decode}",
         )
         return resolved
+    catalog_parsers = _catalog_parsers_for_checkpoint(model_path)
+    if catalog_parsers is not None and (
+        metadata_cfg is None
+        or not (metadata_cfg.tool_call_parser or metadata_cfg.reasoning_parser)
+    ):
+        # No name family and no metadata parser: a local directory whose
+        # config.json names a catalog architecture gets the parsers every
+        # catalog alias of that architecture already shares (#6117).
+        tool_parser, reasoning_parser = catalog_parsers
+        metadata_cfg = (
+            ModelConfig(tool_call_parser=tool_parser, reasoning_parser=reasoning_parser)
+            if metadata_cfg is None
+            else replace(
+                metadata_cfg,
+                tool_call_parser=tool_parser,
+                reasoning_parser=reasoning_parser,
+            )
+        )
     if metadata_cfg is not None:
         _log_resolution_once(
             model_path,
@@ -1646,6 +1664,35 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
             f"is_hybrid={metadata_cfg.is_hybrid}",
         )
     return metadata_cfg
+
+
+def _catalog_parsers_by_model_type() -> dict[str, tuple[str | None, str | None]]:
+    """``model_type`` -> (tool, reasoning) parsers, only where every catalog
+    alias recording that ``model_type`` agrees and at least one parser is set."""
+    from .model_aliases import _load
+
+    seen: dict[str, set[tuple[str | None, str | None]]] = {}
+    for profile in _load().values():
+        if profile.model_type:
+            seen.setdefault(profile.model_type.lower(), set()).add(
+                (profile.tool_call_parser, profile.reasoning_parser)
+            )
+    return {
+        model_type: next(iter(pairs))
+        for model_type, pairs in seen.items()
+        if len(pairs) == 1 and any(next(iter(pairs)))
+    }
+
+
+def _catalog_parsers_for_checkpoint(
+    model_path: str,
+) -> tuple[str | None, str | None] | None:
+    """Catalog parsers for a local checkpoint's top-level ``model_type``."""
+    metadata = read_model_metadata(model_path)
+    model_type = (metadata.config or {}).get("model_type") if metadata else None
+    if not isinstance(model_type, str):
+        return None
+    return _catalog_parsers_by_model_type().get(model_type.lower())
 
 
 # DeepSeek V3-template wire-shape parsers, by the sub-family each one
