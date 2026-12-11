@@ -162,9 +162,12 @@ class ServerEndpoints:
 
 # The agent launcher starts its own private server. The Python row connects to
 # this running server and therefore carries its actual OpenAI endpoint.
-_CONNECT_ROWS: list[tuple[str, str, bool]] = [
-    ("Coding agent", "rapid-mlx launch codex", False),
-    ("Python", "rapid-mlx connect openai-python", True),
+# The chat row comes first: it is the one way to send a first message that
+# needs nothing installed and no code, from a second terminal.
+_CONNECT_ROWS: list[tuple[str, str, str | None]] = [
+    ("Chat", "rapid-mlx chat", "base"),
+    ("Coding agent", "rapid-mlx launch codex", None),
+    ("Python", "rapid-mlx connect openai-python", "openai"),
 ]
 
 
@@ -229,13 +232,15 @@ def render_banner(
         rows = (
             _CONNECT_ROWS
             if chat
-            else [(label, cmd, False) for label, cmd in (lane_rows or [])]
+            else [(label, cmd, None) for label, cmd in (lane_rows or [])]
         )
         width = max((len(a) for a, _, _ in rows), default=0)
-        for app, cmd, needs_endpoint in rows:
+        for app, cmd, endpoint in rows:
             rendered = cmd
-            if needs_endpoint:
+            if endpoint == "openai":
                 rendered += f" --base-url {shlex.quote(ep.openai_url)}"
+            elif endpoint == "base":
+                rendered += f" --base-url {shlex.quote(ep.base_url)}"
             lines.append(f"    {app:<{width}}  {rendered}")
 
     return "\n".join(lines) + "\n"
