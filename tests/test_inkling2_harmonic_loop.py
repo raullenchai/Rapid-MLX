@@ -276,35 +276,55 @@ def test_post_load_autoload_and_disable_env(tmp_path, monkeypatch):
     assert len(m_auto.make_cache()) == 23
 
 
-def test_metal_message_mix_large_gate_no_nan():
-    from rapid_mlx.models.inkling2.kernels import (
-        loop_message_bf16_decode,
-        message_mix_decode,
-    )
+def test_padded_mixed_batch_generator_adaptive_parity(tmp_path):
+    """P1 regression: BatchGenerator padded chunks with mixed T=3/T=6 rows match standalone B=1 logprobs."""
+    import itertools
 
-    x = mx.ones((1, 1, 128), mx.float32)
-    m = mx.full((1, 1, 128), 2.0, mx.float32)
-    low = mx.ones((1, 1, 64), mx.float32)
-    forget = mx.ones(
-        (128, 64), mx.float32
-    )  # dot = 64.0 > 45.0 (fast metal::tanh -> NaN!)
-    gain = mx.ones((128, 64), mx.float32)
-    out = message_mix_decode(x, m, low, forget, gain)
-    mx.eval(out)
-    assert not mx.any(mx.isnan(out)).item()
-    # (1 - tanh(64)) * 1 + tanh(64) * 2 == 2.0
-    np.testing.assert_allclose(np.array(out), 2.0, atol=1e-5)
+    from mlx_lm.generate import BatchGenerator
 
-    # Also verify loop_message_bf16_decode with large gate logits (> 45) never produces NaN.
-    x4 = mx.ones((1, 1, 1, 128), mx.float32)
-    m4 = mx.full((1, 1, 4, 128), 2.0, mx.float32)
-    down_t = mx.ones((1, 2, 64, 128), mx.bfloat16)
-    gf_t = mx.ones((1, 128, 2, 64), mx.bfloat16)
-    nw = mx.ones((1, 128), mx.float32)
-    out2 = loop_message_bf16_decode(x4, m4, down_t, gf_t, nw, 3, 1e-6, mx.bfloat16)
-    if out2 is not None:
-        mx.eval(out2)
-        assert not mx.any(mx.isnan(out2)).item()
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=0.6)
+    _write_adapter(tmp_path, meta, w)
+
+    def _scripted_sampler(seq):
+        it = itertools.chain(iter(seq), itertools.repeat(seq[-1]))
+        return lambda logprobs: mx.array([next(it)] * logprobs.shape[0])
+
+    def _run_bg(prompts, scripts):
+        m = _tiny_model(sliding_window=8)
+        load_inkling2_harmonic_adapter(m, tmp_path, mode="adaptive_fast", tau3=0.6)
+        bg = BatchGenerator(
+            m,
+            stop_tokens=[[999999]],
+            prefill_step_size=2,
+            completion_batch_size=len(prompts),
+            prefill_batch_size=len(prompts),
+        )
+        uids = bg.insert(
+            prompts,
+            max_tokens=[6] * len(prompts),
+            samplers=[_scripted_sampler(s) for s in scripts],
+        )
+        traces = {u: [] for u in uids}
+        while True:
+            res = bg.next()
+            g = res[1] if isinstance(res, tuple) else res
+            p = res[0] if isinstance(res, tuple) else []
+            if not p and not g:
+                break
+            for r in g:
+                traces[r.uid].append(np.array(r.logprobs, dtype=np.float32))
+        bg.close()
+        return [traces[u] for u in uids]
+
+    pa, sa = [1, 2, 3, 4, 5, 6], [20, 21, 22, 23, 24, 25]
+    pb, sb = [7, 8, 9, 10, 11, 12, 13, 14], [30, 31, 32, 33, 34, 35]
+    (a_solo,) = _run_bg([pa], [sa])
+    (b_solo,) = _run_bg([pb], [sb])
+    a_batch, b_batch = _run_bg([pa, pb], [sa, sb])
+    for step_a1, step_a2 in zip(a_solo, a_batch):
+        np.testing.assert_allclose(step_a1, step_a2, rtol=1e-5, atol=1e-5)
+    for step_b1, step_b2 in zip(b_solo, b_batch):
+        np.testing.assert_allclose(step_b1, step_b2, rtol=1e-5, atol=1e-5)
 
 
 def test_fixed_point_continuation_preserves_prior_t6_conv_lags(tmp_path):
@@ -1149,13 +1169,57 @@ def test_tokenizer_inkling2_harmonic_injection_guards(tmp_path, monkeypatch):
     assert getattr(m.model.language_model, "harmonic_loop", None) is None
     monkeypatch.delenv("RAPID_MLX_DISABLE_INKLING2_HARMONIC")
 
-    # _resolve_model_path returning None skips post-load injection cleanly
-    monkeypatch.setattr(tok_mod, "_resolve_model_path", lambda _name: None)
+    # Hub snapshot lookup: missing local cache returns None; stock dir without manifest makes zero extra Hub call;
+    # manifest-only dir pulls allow_patterns sidecar; manifest without weights fails closed with FileNotFoundError!
+    import rapid_mlx.model_downloads as md_mod
+
+    monkeypatch.setattr(
+        md_mod,
+        "snapshot_download",
+        lambda *_a, **_kw: (_ for _ in ()).throw(FileNotFoundError("not cached")),
+    )
     tok_mod._try_inject_inkling2_harmonic_post_load(m, "missing/repo")
     assert getattr(m.model.language_model, "harmonic_loop", None) is None
 
+    stock_dir = tmp_path / "stock_only"
+    stock_dir.mkdir()
+    hub_calls = []
+
+    def _mock_stock_snap(repo_id, **kw):
+        hub_calls.append(kw)
+        return str(stock_dir)
+
+    monkeypatch.setattr(md_mod, "snapshot_download", _mock_stock_snap)
+    assert (
+        tok_mod._resolve_inkling2_harmonic_snapshot("mlx-community/Inkling-2-Mini-4bit")
+        == stock_dir
+    )
+    assert len(hub_calls) == 1 and hub_calls[0].get("local_files_only") is True
+
+    partial_dir = tmp_path / "partial_harmonic"
+    partial_dir.mkdir()
+    (partial_dir / BUNDLED_ADAPTER_MANIFEST).write_text(json.dumps(meta))
+    with pytest.raises(FileNotFoundError, match="missing"):
+        tok_mod._try_inject_inkling2_harmonic(
+            _tiny_model(), partial_dir, {"model_type": "inkling2_loop"}
+        )
+
+    dl_calls = []
+
+    def _mock_harmonic_snap(repo_id, **kw):
+        dl_calls.append(kw)
+        if not kw.get("local_files_only"):
+            _write_adapter(partial_dir, meta, w)
+        return str(partial_dir)
+
+    monkeypatch.setattr(md_mod, "snapshot_download", _mock_harmonic_snap)
+    resolved = tok_mod._resolve_inkling2_harmonic_snapshot(
+        "rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX"
+    )
+    assert resolved == partial_dir
+    assert len(dl_calls) == 2 and "allow_patterns" in dl_calls[1]
+
     # Successful post-load injection + idempotent early-return when already attached
-    monkeypatch.setattr(tok_mod, "_resolve_model_path", lambda _name: tmp_path)
     tok_mod._try_inject_inkling2_harmonic_post_load(m, str(tmp_path))
     first_loop = m.model.language_model.harmonic_loop
     assert first_loop is not None

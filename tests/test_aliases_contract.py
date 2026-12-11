@@ -2452,8 +2452,8 @@ def test_adaptive_harmonic_inkling_2_mini_alias_pins_the_moe_text_chat_contract(
     assert profile.is_text_only is True
     assert profile.experimental is True
     assert profile.min_memory_gb == 24.0
-    assert profile.ssd_offload_min_memory_gb == 16.0
-    assert profile.ssd_offload_resident_memory_gb == 12.0
+    assert profile.ssd_offload_min_memory_gb is None
+    assert profile.ssd_offload_resident_memory_gb is None
     assert profile.enforce_min_memory is True
     assert profile.tool_call_parser == "inkling"
     assert profile.reasoning_parser == "inkling"

@@ -2334,11 +2334,21 @@ def _try_inject_inkling2_harmonic(model, model_path, config):
     if lm is not None and getattr(lm, "harmonic_loop", None) is not None:
         return
     from ..models.inkling2.harmonic_loop import (
+        BUNDLED_ADAPTER_MANIFEST,
+        BUNDLED_ADAPTER_WEIGHTS,
         has_bundled_inkling2_harmonic,
         load_inkling2_harmonic_adapter,
     )
 
-    if has_bundled_inkling2_harmonic(model_path):
+    root = Path(model_path).expanduser()
+    if (root / BUNDLED_ADAPTER_MANIFEST).is_file() and not (
+        root / BUNDLED_ADAPTER_WEIGHTS
+    ).is_file():
+        raise FileNotFoundError(
+            f"Inkling-2 harmonic manifest {BUNDLED_ADAPTER_MANIFEST} is present in {root}, "
+            f"but weights {BUNDLED_ADAPTER_WEIGHTS} are missing"
+        )
+    if has_bundled_inkling2_harmonic(root):
         raw_mode = (
             os.environ.get("RAPID_MLX_INKLING2_HARMONIC_MODE", "").strip().lower()
         )
@@ -2358,7 +2368,7 @@ def _try_inject_inkling2_harmonic(model, model_path, config):
                 ) from exc
         loop = load_inkling2_harmonic_adapter(
             model,
-            model_path,
+            root,
             mode=mode_override,
             tau3=tau3_override,
         )
@@ -2367,8 +2377,36 @@ def _try_inject_inkling2_harmonic(model, model_path, config):
             loop.mode,
             loop.adaptive,
             loop.tau3,
-            model_path,
+            root,
         )
+
+
+def _resolve_inkling2_harmonic_snapshot(model_name: str) -> Path | None:
+    """Resolve local snapshot without extra Hub calls for stock Inkling-2; pull sidecar weights only when manifest exists."""
+    from ..models.inkling2.harmonic_loop import (
+        BUNDLED_ADAPTER_MANIFEST,
+        BUNDLED_ADAPTER_WEIGHTS,
+    )
+
+    local = Path(model_name).expanduser()
+    if local.is_dir():
+        return local
+    from rapid_mlx.model_downloads import snapshot_download
+
+    try:
+        cached_dir = Path(snapshot_download(model_name, local_files_only=True))
+    except Exception:
+        return None
+    if not (cached_dir / BUNDLED_ADAPTER_MANIFEST).is_file():
+        return cached_dir
+    if not (cached_dir / BUNDLED_ADAPTER_WEIGHTS).is_file():
+        cached_dir = Path(
+            snapshot_download(
+                model_name,
+                allow_patterns=[BUNDLED_ADAPTER_MANIFEST, BUNDLED_ADAPTER_WEIGHTS],
+            )
+        )
+    return cached_dir
 
 
 def _try_inject_inkling2_harmonic_post_load(model, model_name):
@@ -2384,7 +2422,7 @@ def _try_inject_inkling2_harmonic_post_load(model, model_name):
     lm = getattr(getattr(model, "model", None), "language_model", None)
     if lm is not None and getattr(lm, "harmonic_loop", None) is not None:
         return
-    model_path = _resolve_model_path(model_name)
+    model_path = _resolve_inkling2_harmonic_snapshot(str(model_name))
     if model_path is None:
         return
     _try_inject_inkling2_harmonic(model, model_path, {"model_type": "inkling2_loop"})

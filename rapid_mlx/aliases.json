@@ -27,8 +27,6 @@
     "tool_call_parser": "inkling",
     "reasoning_parser": "inkling",
     "min_memory_gb": 24,
-    "ssd_offload_min_memory_gb": 16,
-    "ssd_offload_resident_memory_gb": 12,
     "enforce_min_memory": true,
     "total_params_b": 26,
     "active_params_b": 5,

@@ -283,10 +283,37 @@ def splice_inactive_orbit2_rows(
             and prev_dcs is not None
         ):
             src_conv, dst_conv = src[1], dst[1]
+            # Both `src_conv` and `dst_conv` have already executed `.advance(n_tokens)` during
+            # the forward pass, so adding `n_tokens` recovers each row's pre-step valid token count.
+            pre_lengths = (
+                dst_conv.lengths + n_tokens
+                if dst_conv.lengths is not None
+                else (
+                    src_conv.lengths + n_tokens
+                    if src_conv.lengths is not None
+                    else None
+                )
+            )
             spliced_conv: list[mx.array | None] = []
             for sc, cur_dc, prev_dc in zip(src_conv.cache, dst_conv.cache, prev_dcs):
                 if cur_dc is None or sc is None:
                     spliced_conv.append(cur_dc)
+                elif (
+                    prev_dc is not None
+                    and prev_dc.ndim == 3
+                    and sc.ndim == 3
+                    and prev_dc.shape == sc.shape
+                    and pre_lengths is not None
+                ):
+                    n_lags = int(prev_dc.shape[1])
+                    m = mx.clip(pre_lengths, 0, min(n_lags, n_tokens))[:, None]
+                    j = mx.arange(n_lags)[None, :]
+                    pos = mx.where(j < (n_lags - m), j + m, n_lags + j)[..., None]
+                    both = mx.concatenate([prev_dc, sc], axis=1)
+                    fixed_dc = mx.take_along_axis(both, pos, axis=1)
+                    spliced_conv.append(
+                        mx.where(act_cv, cur_dc, fixed_dc.astype(cur_dc.dtype))
+                    )
                 elif (
                     prev_dc is not None
                     and prev_dc.ndim == 3
