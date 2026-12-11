@@ -14,6 +14,18 @@ enum ConnectToolIdentity {
         }
     }
 
+    /// Agents whose logo ships with the app as `agent-logo-<id>.png`.
+    /// `scripts/build.sh` (`AGENT_LOGOS`) and `Package.swift` list the same files.
+    static let logoAgents: Set<String> = [
+        "aider", "claude-code", "cline", "codex",
+        "continue-dev", "crush", "cursor", "goose",
+        "hermes", "opencode", "pi", "qwen-code"
+    ]
+
+    static func logoResourceName(for id: String) -> String? {
+        logoAgents.contains(id) ? "agent-logo-\(id)" : nil
+    }
+
     static func monogram(for id: String, name: String) -> String {
         switch id {
         case "claude-code": return "CC"
@@ -76,13 +88,37 @@ enum ConnectToolIdentity {
 @MainActor
 enum ConnectToolIcon {
     case app(NSImage)
+    case logo(NSImage)
     case monogram(String)
 
-    static func resolve(id: String, name: String, lookup: (String) -> NSImage?) -> Self {
+    /// The installed application's own icon wins, then the logo that ships
+    /// with Rapid-MLX Desktop, then a letter badge for agents with neither.
+    static func resolve(
+        id: String, name: String,
+        lookup: (String) -> NSImage?,
+        logo: ((String) -> NSImage?)? = nil
+    ) -> Self {
         for bundleID in ConnectToolIdentity.bundleIdentifiers(for: id) {
             if let image = lookup(bundleID) { return .app(image) }
         }
+        if let resource = ConnectToolIdentity.logoResourceName(for: id),
+           let image = logo?(resource) ?? (logo == nil ? ConnectToolLogoCache.image(for: resource) : nil) {
+            return .logo(image)
+        }
         return .monogram(ConnectToolIdentity.monogram(for: id, name: name))
+    }
+}
+
+/// Decodes each bundled logo once; a missing file is remembered as missing.
+@MainActor
+enum ConnectToolLogoCache {
+    private static var results: [String: NSImage?] = [:]
+
+    static func image(for resource: String) -> NSImage? {
+        if let cached = results[resource] { return cached }
+        let image = CommunityContributorAvatar.loadResource(named: resource, extension: "png")
+        results[resource] = image
+        return image
     }
 }
 
@@ -129,6 +165,19 @@ struct ConnectToolBadge: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
+            case .logo(let image):
+                // Logos come with their own tile colour or none at all; a white
+                // tile keeps the transparent ones readable in dark mode.
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(RapidTheme.hairline, lineWidth: 0.5)
+                    }
             case .monogram(let initials):
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.16))

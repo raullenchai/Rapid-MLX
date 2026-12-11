@@ -380,6 +380,20 @@ for plate in "${COMMUNITY_AVATAR_PLATES[@]}"; do
     fi
 done
 
+# Agent logos for the Connect an agent page (same Bundle.main story). The list
+# mirrors `ConnectToolIdentity.logoAgents`; a missing file would silently put a
+# letter badge back, so it is a hard error.
+AGENT_LOGOS=(aider claude-code cline codex continue-dev crush cursor goose hermes opencode pi qwen-code)
+for agent in "${AGENT_LOGOS[@]}"; do
+    asset="agent-logo-${agent}.png"
+    if [[ -f "$ROOT/Sources/Rapid/Resources/$asset" ]]; then
+        cp "$ROOT/Sources/Rapid/Resources/$asset" "$CONTENTS/Resources/$asset"
+    else
+        echo "ERR: Sources/Rapid/Resources/$asset missing — the agent would show a letter badge instead of its logo" >&2
+        exit 1
+    fi
+done
+
 for asset in cheetah-invite-wave.png cheetah-run.png; do
     if [[ -f "$ROOT/Sources/Rapid/Resources/$asset" ]]; then
         cp "$ROOT/Sources/Rapid/Resources/$asset" "$CONTENTS/Resources/$asset"
