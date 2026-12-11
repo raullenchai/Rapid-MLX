@@ -1733,7 +1733,6 @@ def load_model_with_fallback(
                 eos_token_ids=config.get("eos_token_id"),
             )
             _try_inject_mtp_post_load(model, model_name)
-            _try_inject_inkling2_harmonic_post_load(model, model_name)
             if not getattr(tokenizer, "chat_template", None):
                 _apply_chat_template_sidecar(Path(model_name), tokenizer)
             augment_eos_token_ids_from_generation_config(tokenizer, model_name)

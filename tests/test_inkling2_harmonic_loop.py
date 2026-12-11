@@ -942,3 +942,236 @@ def test_cache_length_mismatch_and_mixed_batch_b1_transition_parity(tmp_path):
     np.testing.assert_allclose(
         np.array(out_b2_s4[1]), np.array(out_b1_s4[0]), rtol=1e-5, atol=1e-5
     )
+
+
+def test_harmonic_kv_conv_helpers_and_manifest_validation_edges(tmp_path, monkeypatch):
+    """Exercise RotatingKVCache circular wraparound, helper guards, manifest fallbacks, and default cascade stream."""
+    from types import SimpleNamespace
+
+    from mlx_lm.models.cache import ArraysCache, CacheList, KVCache, RotatingKVCache
+
+    from rapid_mlx.models.inkling2.harmonic_loop import (
+        _extract_recent_kv,
+        copy_harmonic_twin_cache,
+        generate_with_harmonic_cascade,
+        has_bundled_inkling2_harmonic,
+        splice_inactive_orbit2_rows,
+    )
+
+    # 1. Empty KV guard + RotatingKVCache circular boundary wraparound (idx == 0 and 0 < idx < n_tokens)
+    empty_kv = KVCache()
+    with pytest.raises(ValueError, match="empty"):
+        _extract_recent_kv(empty_kv, 1)
+
+    rot = RotatingKVCache(max_size=4, keep=0)
+    k4 = mx.arange(4, dtype=mx.float32).reshape(1, 1, 4, 1)
+    rot.update_and_fetch(k4, k4)  # _idx wraps or reaches 4; next 2-token update wraps!
+    k2 = mx.array([10.0, 11.0], dtype=mx.float32).reshape(1, 1, 2, 1)
+    rot.update_and_fetch(k2, k2)
+    # Force exact circular wrap states idx == 0 (rem=2) and idx == 1 (rem=2 -> tail + head concat)
+    rot._idx = 0
+    k_wrap0, _ = _extract_recent_kv(rot, 2)
+    assert k_wrap0.shape == (1, 1, 2, 1)
+    rot._idx = 1
+    k_wrap1, _ = _extract_recent_kv(rot, 2)
+    assert k_wrap1.shape == (1, 1, 2, 1)
+
+    # 2. copy_harmonic_twin_cache & splice_inactive_orbit2_rows edge branches
+    with pytest.raises(ValueError, match="equal length"):
+        copy_harmonic_twin_cache([None], [None, None], 1)
+
+    src_bare = KVCache()
+    dst_bare = KVCache()
+    src_bare.update_and_fetch(k2, k2)
+    src_ac = ArraysCache(2)
+    dst_ac = ArraysCache(2)
+    src_ac[0] = None
+    src_ac[1] = mx.ones((1, 3, 2), dtype=mx.float32)
+    dst_ac[0] = None
+    dst_ac[1] = mx.zeros((1, 3, 2), dtype=mx.float32)
+    src_ac.lengths = mx.array([1], dtype=mx.int32)
+    dst_ac.lengths = None
+    copy_harmonic_twin_cache(
+        [None, CacheList(KVCache(), src_ac), src_bare],
+        [None, CacheList(KVCache(), dst_ac), dst_bare],
+        1,
+    )
+    assert dst_ac[0] is None
+    assert dst_bare.offset == 1
+
+    splice_inactive_orbit2_rows([None], [None], [None], [True], 1)
+    s_ac = ArraysCache(2)
+    d_ac = ArraysCache(2)
+    s_ac[0] = None
+    s_ac[1] = mx.ones((2, 3, 2), dtype=mx.float32)
+    d_ac[0] = None
+    d_ac[1] = mx.zeros((2, 3, 2), dtype=mx.float32)
+    splice_inactive_orbit2_rows(
+        [None, CacheList(KVCache(), s_ac)],
+        [None, CacheList(KVCache(), d_ac)],
+        [None, [None, None]],
+        [True, False],
+        1,
+    )
+    assert d_ac[0] is None
+    np.testing.assert_allclose(np.array(d_ac[1][1]), 1.0)
+
+    # 3. Manifest & geometry validation errors + tau3 fallbacks + zero extra tensor skip
+    t_args = _tiny_model().args.text
+    meta, w_np = _make_adapter(zero_init=True)
+    w = {k: mx.array(v) for k, v in w_np.items()}
+
+    with pytest.raises(ValueError, match="format must be"):
+        Orbit2HarmonicLoop(t_args, {"format": "wrong"}, w)
+
+    no_loop_args = copy.deepcopy(t_args)
+    no_loop_args.loop_config = None
+    with pytest.raises(ValueError, match="native T=3"):
+        Orbit2HarmonicLoop(no_loop_args, meta, w)
+
+    bad_alpha = dict(meta, alpha_scale=float("nan"))
+    with pytest.raises(ValueError, match="alpha_scale"):
+        Orbit2HarmonicLoop(t_args, bad_alpha, w)
+
+    # Fallback chains for tau3 in phase_latch and adaptive_fast
+    m_pl_bal = dict(
+        meta,
+        mode="phase_latch",
+        phase_latch={"enabled": True},
+        adaptive_early_exit={"tau3_bal": 0.25},
+    )
+    assert Orbit2HarmonicLoop(t_args, m_pl_bal, w).tau3 == pytest.approx(0.25)
+    m_pl_tau = dict(
+        meta,
+        mode="phase_latch",
+        phase_latch={"enabled": True},
+        adaptive_early_exit={"tau3": 0.3},
+    )
+    assert Orbit2HarmonicLoop(t_args, m_pl_tau, w).tau3 == pytest.approx(0.3)
+    m_pl_def = dict(
+        meta, mode="phase_latch", phase_latch={"enabled": True}, adaptive_early_exit={}
+    )
+    assert Orbit2HarmonicLoop(t_args, m_pl_def, w).tau3 > 0.0
+    m_af_tau = dict(
+        meta, mode="adaptive_fast", adaptive_early_exit={"enabled": True, "tau3": 0.35}
+    )
+    assert Orbit2HarmonicLoop(t_args, m_af_tau, w).tau3 == pytest.approx(0.35)
+    m_af_missing = dict(
+        meta, mode="adaptive_fast", adaptive_early_exit={"enabled": True}
+    )
+    with pytest.raises(ValueError, match="finite tau3"):
+        Orbit2HarmonicLoop(t_args, m_af_missing, w)
+
+    bad_ema = dict(meta, phase_latch={"ema_alpha": 0.0})
+    with pytest.raises(ValueError, match="ema_alpha"):
+        Orbit2HarmonicLoop(t_args, bad_ema, w)
+
+    w_missing = dict(w)
+    del w_missing["g_h"]
+    with pytest.raises(ValueError, match="missing tensor"):
+        Orbit2HarmonicLoop(t_args, meta, w_missing)
+
+    w_shape = dict(w)
+    w_shape["g_h"] = mx.zeros((5,), dtype=mx.float32)
+    with pytest.raises(ValueError, match="geometry"):
+        Orbit2HarmonicLoop(t_args, meta, w_shape)
+
+    w_extra_zero = dict(w, unused_zero=mx.zeros((2,), dtype=mx.float32))
+    loop_ok = Orbit2HarmonicLoop(t_args, meta, w_extra_zero)
+    st = loop_ok.init_phase_state_prefill(1, None, None, is_continuation=False)
+    assert st.in_thinking == [False]
+
+    w_extra_nz = dict(w, unused_nz=mx.ones((2,), dtype=mx.float32))
+    with pytest.raises(ValueError, match="unsupported tensor"):
+        Orbit2HarmonicLoop(t_args, meta, w_extra_nz)
+
+    assert has_bundled_inkling2_harmonic(None) is False
+
+    # 4. generate_with_harmonic_cascade guards, default mlx_lm.stream_generate, and fixed_t6 / tau3=None escalation
+    m_unpatched = _tiny_model()
+    with pytest.raises(ValueError, match="requires an attached"):
+        generate_with_harmonic_cascade(m_unpatched, None, "hi")
+
+    _write_adapter(tmp_path, meta, w_np)
+    m_patched = _tiny_model()
+    loop = load_inkling2_harmonic_adapter(m_patched, tmp_path, mode="fixed_t6")
+    with pytest.raises(ValueError, match="Unsupported stage2_mode"):
+        generate_with_harmonic_cascade(
+            m_patched, None, "hi", stage2_mode="invalid_mode"
+        )
+
+    import mlx_lm
+
+    calls = []
+
+    def _fake_stream(model_arg, tok_arg, prompt, max_tokens, **kw):
+        calls.append(len(calls))
+        if len(calls) == 1:
+            yield SimpleNamespace(text="trunc", finish_reason="length")
+        else:
+            yield SimpleNamespace(text="solved", finish_reason="stop")
+
+    monkeypatch.setattr(mlx_lm, "stream_generate", _fake_stream)
+    out_fixed = generate_with_harmonic_cascade(
+        m_patched, None, "hi", max_tokens=4, stage2_mode="fixed_t6"
+    )
+    assert out_fixed == "solved"
+
+    calls.clear()
+    loop.tau3 = None
+    out_pl = generate_with_harmonic_cascade(
+        m_patched, None, "hi", max_tokens=4, stage2_mode="phase_latch"
+    )
+    assert out_pl == "solved"
+
+
+def test_tokenizer_inkling2_harmonic_injection_guards(tmp_path, monkeypatch):
+    """Exercise all guard branches in _try_inject_inkling2_harmonic and _try_inject_inkling2_harmonic_post_load."""
+    from rapid_mlx.utils import tokenizer as tok_mod
+
+    meta, w = _make_adapter(zero_init=True)
+    _write_adapter(tmp_path, meta, w)
+
+    # Non-inkling2 model_type returns immediately
+    m = _tiny_model()
+    tok_mod._try_inject_inkling2_harmonic(m, tmp_path, {"model_type": "qwen3"})
+    assert getattr(m.model.language_model, "harmonic_loop", None) is None
+
+    monkeypatch.setattr(m, "model_type", "qwen3", raising=False)
+    tok_mod._try_inject_inkling2_harmonic_post_load(m, str(tmp_path))
+    assert getattr(m.model.language_model, "harmonic_loop", None) is None
+
+    # RAPID_MLX_DISABLE_INKLING2_HARMONIC=1 disables both hooks
+    monkeypatch.setenv("RAPID_MLX_DISABLE_INKLING2_HARMONIC", "true")
+    tok_mod._try_inject_inkling2_harmonic(m, tmp_path, {"model_type": "inkling2_loop"})
+    monkeypatch.setattr(m, "model_type", "inkling2_loop", raising=False)
+    tok_mod._try_inject_inkling2_harmonic_post_load(m, str(tmp_path))
+    assert getattr(m.model.language_model, "harmonic_loop", None) is None
+    monkeypatch.delenv("RAPID_MLX_DISABLE_INKLING2_HARMONIC")
+
+    # _resolve_model_path returning None skips post-load injection cleanly
+    monkeypatch.setattr(tok_mod, "_resolve_model_path", lambda _name: None)
+    tok_mod._try_inject_inkling2_harmonic_post_load(m, "missing/repo")
+    assert getattr(m.model.language_model, "harmonic_loop", None) is None
+
+    # Successful post-load injection + idempotent early-return when already attached
+    monkeypatch.setattr(tok_mod, "_resolve_model_path", lambda _name: tmp_path)
+    tok_mod._try_inject_inkling2_harmonic_post_load(m, str(tmp_path))
+    first_loop = m.model.language_model.harmonic_loop
+    assert first_loop is not None
+    tok_mod._try_inject_inkling2_harmonic(m, tmp_path, {"model_type": "inkling2_loop"})
+    tok_mod._try_inject_inkling2_harmonic_post_load(m, str(tmp_path))
+    assert m.model.language_model.harmonic_loop is first_loop
+
+    # Top-level load_model_with_fallback dispatches _try_inject_inkling2_harmonic_post_load
+    from types import SimpleNamespace
+
+    m_fb = _tiny_model()
+    monkeypatch.setattr(m_fb, "model_type", "inkling2_loop", raising=False)
+    monkeypatch.setattr(
+        tok_mod,
+        "_load_model_with_fallback_impl",
+        lambda *_a, **_kw: (m_fb, SimpleNamespace(chat_template="x")),
+    )
+    loaded_m, _ = tok_mod.load_model_with_fallback(str(tmp_path))
+    assert getattr(loaded_m.model.language_model, "harmonic_loop", None) is not None

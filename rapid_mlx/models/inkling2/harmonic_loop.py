@@ -25,6 +25,11 @@ from typing import Any
 
 import mlx.core as mx
 import mlx.nn as nn
+
+from ... import _mlx_compat as _mlx_compat
+
+_mlx_compat.install()
+
 from mlx_lm.models.cache import ArraysCache, CacheList, RotatingKVCache
 
 FORMAT = "rapid_mlx_inkling2_harmonic_v1"
@@ -184,7 +189,7 @@ def copy_harmonic_twin_cache(
                 pre_lengths = dst_conv.lengths
                 if pre_lengths is None and src_conv.lengths is not None:
                     pre_lengths = src_conv.lengths + n_tokens
-                new_conv_cache = []
+                new_conv_cache: list[Any] = []
                 for sc, dc in zip(src_conv.cache, dst_conv.cache):
                     if sc is None:
                         new_conv_cache.append(None)
@@ -698,14 +703,18 @@ def generate_with_harmonic_cascade(
         )
 
     if step_generate_fn is None:
-        from mlx_lm import stream_generate as step_generate_fn
+        from mlx_lm import stream_generate as _default_stream_generate
+
+        runner = _default_stream_generate
+    else:
+        runner = step_generate_fn
 
     def _run_stage() -> tuple[str, int, str]:
         pieces: list[str] = []
         n_tok = 0
         finish = "stop"
         last_resp = None
-        for resp in step_generate_fn(
+        for resp in runner(
             model,
             tokenizer,
             prompt=prompt,
