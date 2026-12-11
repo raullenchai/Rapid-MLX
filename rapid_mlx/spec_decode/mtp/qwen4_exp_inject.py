@@ -83,7 +83,28 @@ def _sanitize_mtp_weights(raw: dict[str, Any]) -> dict[str, Any]:
     return sanitized
 
 
-def _build_mtp(inner: Any):
+def _sidecar_quantization(path: str, module: Any, weights: dict[str, Any]) -> Any:
+    """Quantize a head module exactly as the sidecar checkpoint stores it.
+
+    The head layout is read back from the packed tensors: a module is quantized
+    only when the sidecar carries ``<path>.scales``; its group size and bit width
+    follow from the scales and packed-weight shapes. Anything inconsistent stays
+    unquantized so the tensor-contract check below refuses the attachment.
+    """
+
+    scales = weights.get(f"{path}.scales")
+    weight = weights.get(f"{path}.weight")
+    if scales is None or weight is None:
+        return False
+    in_dim = int(module.weight.shape[-1])
+    group_size, group_rem = divmod(in_dim, int(scales.shape[-1]))
+    bits, bits_rem = divmod(int(weight.shape[-1]) * 32, in_dim)
+    if group_rem or bits_rem:
+        return False
+    return {"group_size": group_size, "bits": bits}
+
+
+def _build_mtp(inner: Any, sidecar_weights: dict[str, Any] | None = None):
     import mlx.nn as nn
 
     from rapid_mlx.models.qwen4_exp import (
@@ -172,6 +193,8 @@ def _build_mtp(inner: Any):
     def predicate(path: str, module: Any):
         if not hasattr(module, "to_quantized"):
             return False
+        if sidecar_weights is not None:
+            return _sidecar_quantization(path, module, sidecar_weights)
         return inner.quant_predicate(path, module)
 
     nn.quantize(
@@ -226,12 +249,12 @@ def inject_qwen4_exp_mtp_support(
         return False
 
     try:
-        mtp = _build_mtp(inner)
         weights: dict[str, Any] = {}
         if mtp_sidecar is not None:
             for file in _mtp_weight_files(mtp_sidecar):
                 weights.update(_sanitize_mtp_weights(mx.load(str(file))))
-
+        mtp = _build_mtp(inner, weights if mtp_sidecar is not None else None)
+        if mtp_sidecar is not None:
             expected = dict(tree_flatten(mtp.parameters()))
             missing = set(expected) - set(weights)
             unexpected = set(weights) - set(expected)
