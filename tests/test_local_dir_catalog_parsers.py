@@ -54,3 +54,25 @@ def test_catalog_table_skips_disagreeing_architectures():
     table = mac._catalog_parsers_by_model_type()
     assert table["minicpm5_moe"] == ("minicpm", "qwen3")
     assert "qwen3_5" not in table and "gemma3n" not in table
+
+
+def test_model_type_match_ignores_letter_case(tmp_path):
+    path = _model_dir(tmp_path, "MyWeights", {"model_type": "MiniCPM5_MoE"})
+    assert _parsers(path) == ("minicpm", "qwen3")
+
+
+def test_non_string_model_type_changes_nothing(tmp_path):
+    path = _model_dir(tmp_path, "MyWeights", {"model_type": 5})
+    assert mac._catalog_parsers_for_checkpoint(path) is None
+
+
+def test_metadata_fields_survive_when_parsers_are_inherited(tmp_path, monkeypatch):
+    path = _model_dir(tmp_path, "MyWeights", {"model_type": "minicpm5_moe"})
+    monkeypatch.setattr(
+        mac,
+        "_detect_metadata_config",
+        lambda *a, **k: mac.ModelConfig(is_hybrid=True, is_hybrid_explicit=True),
+    )
+    cfg = detect_model_config(path)
+    assert (cfg.tool_call_parser, cfg.reasoning_parser) == ("minicpm", "qwen3")
+    assert cfg.is_hybrid and cfg.is_hybrid_explicit
