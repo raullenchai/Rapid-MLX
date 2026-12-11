@@ -1443,6 +1443,27 @@ def _probe_extension_video(path: Path) -> tuple[int, int, int]:
     return width, height, frames
 
 
+def _emit_video_completed(engine) -> None:
+    """Count a finished video as a successful request, like every other lane.
+
+    Without it a Mac that only generates video never records an active day.
+    The job outlives its HTTP request, so no caller headers are available.
+    """
+    try:
+        from rapid_mlx.telemetry import inference as _telemetry_inference
+        from rapid_mlx.telemetry.model_id import engine_telemetry_id
+
+        _telemetry_inference.emit_completed_request(
+            model=engine_telemetry_id(engine),
+            endpoint="/v1/videos",
+            caller_agent=None,
+            caller_client=None,
+            result="ok",
+        )
+    except Exception:  # noqa: BLE001 - telemetry must never fail a finished job
+        logger.debug("video completion telemetry failed", exc_info=True)
+
+
 async def _run_job(
     job: _VideoJob,
     *,
@@ -1569,6 +1590,7 @@ async def _run_job(
             job.output_path = completed_job.output_path
             job.generation_finished = completed_job.generation_finished
         generation_completed = True
+        _emit_video_completed(engine)
         if _jobs_are_persistent:
             try:
                 await _persist_completed_job_in_daemon_thread(completed_job)
