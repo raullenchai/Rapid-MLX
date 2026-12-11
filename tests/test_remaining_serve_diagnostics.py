@@ -499,3 +499,18 @@ def test_diagnosed_start_skips_the_generic_doctor_step(monkeypatch, capsys):
     local_serve_diagnostics.note_startup_lines_shown()
     cli._print_unhandled_start_failure(SystemExit(3))
     assert capsys.readouterr().err == ""
+
+
+def test_startup_lines_flag_is_clear_at_test_start_and_can_be_left_set():
+    from rapid_mlx import local_serve_diagnostics
+
+    # Leaves the flag set on purpose; the conftest fixture restores it, so the
+    # next test (below) must still see it cleared.
+    assert local_serve_diagnostics.startup_lines_shown() is False
+    local_serve_diagnostics.note_startup_lines_shown()
+
+
+def test_startup_lines_flag_does_not_leak_from_the_previous_test():
+    from rapid_mlx import local_serve_diagnostics
+
+    assert local_serve_diagnostics.startup_lines_shown() is False
