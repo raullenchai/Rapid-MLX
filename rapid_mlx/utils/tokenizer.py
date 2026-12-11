@@ -2343,11 +2343,20 @@ def _try_inject_inkling2_harmonic(model, model_path, config):
         raw_mode = (
             os.environ.get("RAPID_MLX_INKLING2_HARMONIC_MODE", "").strip().lower()
         )
+        if raw_mode in ("stock_t3", "off", "disabled", "none", "0", "false"):
+            return
         mode_override: str | None = None
         if raw_mode:
             mode_override = "adaptive_fast" if raw_mode == "adaptive" else raw_mode
         raw_tau3 = os.environ.get("RAPID_MLX_INKLING2_HARMONIC_TAU3", "").strip()
-        tau3_override = float(raw_tau3) if raw_tau3 else None
+        tau3_override: float | None = None
+        if raw_tau3:
+            try:
+                tau3_override = float(raw_tau3)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid RAPID_MLX_INKLING2_HARMONIC_TAU3={raw_tau3!r}; expected finite float"
+                ) from exc
         loop = load_inkling2_harmonic_adapter(
             model,
             model_path,

@@ -30,6 +30,9 @@ from mlx_lm.models.cache import ArraysCache, CacheList, RotatingKVCache
 FORMAT = "rapid_mlx_inkling2_harmonic_v1"
 BUNDLED_ADAPTER_MANIFEST = "inkling2_harmonic_adapter.json"
 BUNDLED_ADAPTER_WEIGHTS = "inkling2_harmonic_adapter.safetensors"
+VALID_HARMONIC_MODES = frozenset(
+    ("phase_latch", "fixed_t6", "adaptive_fast", "adaptive_bal")
+)
 
 THINK_ENTER_TOKEN_ID = 200008
 THINK_EXIT_TOKEN_IDS = frozenset((200004, 200024, 200049, 200057, 200006, 200010))
@@ -224,6 +227,81 @@ def copy_harmonic_twin_cache(
                 dst.update_and_fetch(k_new, v_new)
 
 
+def splice_inactive_orbit2_rows(
+    orbit1_caches: list[Any],
+    orbit2_caches: list[Any],
+    prev_orbit2_convs: list[list[mx.array | None] | None],
+    active_rows: list[bool],
+    n_tokens: int,
+) -> None:
+    """Restore Pass-3 fixed-point KV & conv continuation on inactive (`T=3`) rows in mixed batches."""
+    if all(active_rows) or n_tokens <= 0:
+        return
+    act_kv = mx.array(active_rows, dtype=mx.bool_)[:, None, None, None]
+    act_cv = mx.array(active_rows, dtype=mx.bool_)[:, None, None]
+
+    for src, dst, prev_dcs in zip(orbit1_caches, orbit2_caches, prev_orbit2_convs):
+        if src is None or dst is None:
+            continue
+        src_kv = src[0] if isinstance(src, CacheList) else src
+        dst_kv = dst[0] if isinstance(dst, CacheList) else dst
+        if (
+            src_kv is not None
+            and dst_kv is not None
+            and getattr(src_kv, "keys", None) is not None
+            and getattr(dst_kv, "keys", None) is not None
+            and not isinstance(dst_kv.keys, tuple)
+        ):
+            raw_end = getattr(dst_kv, "_idx", getattr(dst_kv, "offset", 0))
+            end = (
+                int(mx.max(raw_end).item())
+                if isinstance(raw_end, mx.array)
+                else int(raw_end)
+            )
+            start = end - n_tokens
+            if start >= 0 and end <= dst_kv.keys.shape[2]:
+                k_p3, v_p3 = _extract_recent_kv(src_kv, n_tokens)
+                k_cur = dst_kv.keys[..., start:end, :]
+                v_cur = dst_kv.values[..., start:end, :]
+                dst_kv.keys[..., start:end, :] = mx.where(
+                    act_kv, k_cur, k_p3.astype(k_cur.dtype)
+                )
+                dst_kv.values[..., start:end, :] = mx.where(
+                    act_kv, v_cur, v_p3.astype(v_cur.dtype)
+                )
+
+        if (
+            isinstance(src, CacheList)
+            and isinstance(dst, CacheList)
+            and isinstance(src[1], ArraysCache)
+            and isinstance(dst[1], ArraysCache)
+            and prev_dcs is not None
+        ):
+            src_conv, dst_conv = src[1], dst[1]
+            spliced_conv: list[mx.array | None] = []
+            for sc, cur_dc, prev_dc in zip(src_conv.cache, dst_conv.cache, prev_dcs):
+                if cur_dc is None or sc is None:
+                    spliced_conv.append(cur_dc)
+                elif (
+                    prev_dc is not None
+                    and prev_dc.ndim == 3
+                    and sc.ndim == 3
+                    and 0 < n_tokens < prev_dc.shape[1]
+                    and sc.shape[1] >= n_tokens
+                ):
+                    fixed_dc = mx.concatenate(
+                        [prev_dc[:, n_tokens:, :], sc[:, -n_tokens:, :]], axis=1
+                    )
+                    spliced_conv.append(
+                        mx.where(act_cv, cur_dc, fixed_dc.astype(cur_dc.dtype))
+                    )
+                else:
+                    spliced_conv.append(
+                        mx.where(act_cv, cur_dc, sc.astype(cur_dc.dtype))
+                    )
+            dst_conv.cache = spliced_conv
+
+
 class Orbit2HarmonicLoop(nn.Module):
     """Orbit-2 (`T = 6`) 0-LoRA harmonic sidecar with Period-3 boundary halting."""
 
@@ -270,12 +348,19 @@ class Orbit2HarmonicLoop(nn.Module):
             int(text_args.num_hidden_layers) - self.core_layer_count
         )
         self.alpha_scale = float(meta.get("alpha_scale", 2.0))
+        if not math.isfinite(self.alpha_scale):
+            raise ValueError("Inkling-2 harmonic adapter alpha_scale must be finite")
 
-        mode = str(
+        raw_mode = str(
             mode_override
             if mode_override is not None
             else meta.get("mode", "adaptive_fast")
-        )
+        ).strip()
+        mode = "adaptive_fast" if raw_mode == "adaptive" else raw_mode
+        if mode not in VALID_HARMONIC_MODES:
+            raise ValueError(
+                f"Unsupported Inkling-2 harmonic mode {raw_mode!r}; expected one of {sorted(VALID_HARMONIC_MODES)}"
+            )
         self.mode = mode
         self.phase_latch = mode == "phase_latch"
         adapt_meta = meta.get("adaptive_early_exit") or {}
@@ -284,7 +369,11 @@ class Orbit2HarmonicLoop(nn.Module):
             adaptive = adaptive_override
         elif mode == "fixed_t6":
             adaptive = False
-        elif self.phase_latch:
+        elif self.phase_latch or mode_override in (
+            "adaptive",
+            "adaptive_fast",
+            "adaptive_bal",
+        ):
             adaptive = True
         else:
             adaptive = bool(adapt_meta.get("enabled", True))
@@ -310,7 +399,7 @@ class Orbit2HarmonicLoop(nn.Module):
                 tau3 = float(adapt_meta["tau3_fast"])
             elif "tau3" in adapt_meta:
                 tau3 = float(adapt_meta["tau3"])
-            if tau3 is None or math.isnan(tau3):
+            if tau3 is None or not math.isfinite(tau3):
                 raise ValueError(
                     "Inkling-2 adaptive Period-3 halting requires finite tau3"
                 )
@@ -327,6 +416,8 @@ class Orbit2HarmonicLoop(nn.Module):
             if ema_alpha_override is not None
             else pl_meta.get("ema_alpha", DEFAULT_PHASE_LATCH_EMA_ALPHA)
         )
+        if not math.isfinite(self.ema_alpha) or not (0.0 < self.ema_alpha <= 1.0):
+            raise ValueError("Inkling-2 phase_latch ema_alpha must lie in (0, 1]")
         self.hard_latch_steps = int(
             hard_latch_steps_override
             if hard_latch_steps_override is not None
@@ -344,7 +435,12 @@ class Orbit2HarmonicLoop(nn.Module):
                 raise ValueError(
                     f"Inkling-2 harmonic adapter geometry: {key} has shape {val.shape}, expected {expected_shape}"
                 )
-            return val.astype(mx.float32)
+            val_f = val.astype(mx.float32)
+            if not mx.all(mx.isfinite(val_f)).item():
+                raise ValueError(
+                    f"Inkling-2 harmonic adapter tensor {key} contains non-finite values"
+                )
+            return val_f
 
         self.g_h = req("g_h", (1,))
         self.g_b = req("g_b", (1,))
@@ -589,6 +685,16 @@ def generate_with_harmonic_cascade(
     if loop is None:
         raise ValueError(
             "generate_with_harmonic_cascade requires an attached Orbit2HarmonicLoop sidecar"
+        )
+    norm_stage2 = "adaptive_fast" if stage2_mode == "adaptive" else stage2_mode
+    if norm_stage2 not in VALID_HARMONIC_MODES:
+        raise ValueError(
+            f"Unsupported stage2_mode {stage2_mode!r}; expected one of {sorted(VALID_HARMONIC_MODES)}"
+        )
+    stage2_mode = norm_stage2
+    if "prompt_cache" in generate_kwargs:
+        raise ValueError(
+            "generate_with_harmonic_cascade manages Stage-1 and Stage-2 caches internally and does not accept prompt_cache"
         )
 
     if step_generate_fn is None:

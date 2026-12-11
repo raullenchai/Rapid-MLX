@@ -793,3 +793,152 @@ def test_autoload_env_mode_and_tau3_override(tmp_path, monkeypatch):
     assert loop.phase_latch is False
     assert loop.adaptive is True
     assert abs(loop.tau3 - 1.234) < 1e-6
+
+
+def test_batch_generator_and_save_prompt_cache_in_non_phase_latch_modes(tmp_path):
+    """P0 regression: adaptive_fast / fixed_t6 and fresh phase_latch caches support extract() and save_prompt_cache."""
+    from mlx_lm.generate import BatchGenerator
+    from mlx_lm.models.cache import save_prompt_cache
+
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=0.5)
+    meta["mode"] = "adaptive_fast"
+    _write_adapter(tmp_path, meta, w)
+
+    for mode in ("adaptive_fast", "fixed_t6", "phase_latch"):
+        m = _tiny_model(sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100)
+        load_inkling2_harmonic_adapter(m, tmp_path, mode=mode)
+        fresh = m.make_cache()
+        if len(fresh[0].caches) >= 3:
+            _ = fresh[0][2].extract(0)
+        mx.eval(m(mx.array([[1, 200008, 5]]), cache=fresh))
+        merged0 = type(fresh[0]).merge([fresh[0], fresh[0]])
+        _ = merged0.extract(0)
+        cache_file = tmp_path / f"prompt_cache_{mode}.safetensors"
+        save_prompt_cache(str(cache_file), fresh)
+        assert cache_file.is_file()
+
+        gen = BatchGenerator(m, stop_tokens={999999})
+        uids = gen.insert([[1, 2, 3], [4, 200008, 6, 7]], max_tokens=[2, 2])
+        seen = {}
+        while True:
+            p_resp, g_resp = gen.next()
+            if not p_resp and not g_resp:
+                break
+            for r in g_resp:
+                seen.setdefault(r.uid, []).append(r.token)
+        assert set(seen) == set(uids)
+        assert all(len(v) == 2 for v in seen.values())
+
+
+def test_mode_validation_stock_t3_noop_and_nan_rejection(tmp_path, monkeypatch):
+    """P1 & Nit regressions: stock_t3 skips attach; adaptive override beats fixed_t6 manifest; NaNs/invalid modes rejected."""
+    from rapid_mlx.models.inkling2.harmonic_loop import generate_with_harmonic_cascade
+    from rapid_mlx.utils.tokenizer import _try_inject_inkling2_harmonic
+
+    meta, w = _make_adapter(zero_init=False, adaptive=False, tau3=1.52)
+    meta["mode"] = "fixed_t6"
+    meta["adaptive_early_exit"] = {
+        "enabled": False,
+        "tau3_fast": 1.52,
+        "tau3_bal": 1.45,
+    }
+    _write_adapter(tmp_path, meta, w)
+
+    # 1. stock_t3 env is a clean no-op
+    m1 = _tiny_model()
+    monkeypatch.setenv("RAPID_MLX_INKLING2_HARMONIC_MODE", "stock_t3")
+    _try_inject_inkling2_harmonic(m1, tmp_path, {"model_type": "inkling2_loop"})
+    assert m1.model.language_model.harmonic_loop is None
+
+    # 2. adaptive override on a fixed_t6 (enabled=False) manifest enables adaptive halting
+    m2 = _tiny_model()
+    monkeypatch.setenv("RAPID_MLX_INKLING2_HARMONIC_MODE", "adaptive_bal")
+    _try_inject_inkling2_harmonic(m2, tmp_path, {"model_type": "inkling2_loop"})
+    loop2 = m2.model.language_model.harmonic_loop
+    assert (
+        loop2 is not None and loop2.adaptive is True and abs(loop2.tau3 - 1.45) < 1e-6
+    )
+
+    # 3. Unknown mode and non-numeric TAU3 raise crisp ValueErrors
+    with pytest.raises(ValueError, match="Unsupported Inkling-2 harmonic mode"):
+        load_inkling2_harmonic_adapter(_tiny_model(), tmp_path, mode="bogus_mode")
+
+    monkeypatch.setenv("RAPID_MLX_INKLING2_HARMONIC_MODE", "phase_latch")
+    monkeypatch.setenv("RAPID_MLX_INKLING2_HARMONIC_TAU3", "not_a_float")
+    with pytest.raises(ValueError, match="Invalid RAPID_MLX_INKLING2_HARMONIC_TAU3"):
+        _try_inject_inkling2_harmonic(
+            _tiny_model(), tmp_path, {"model_type": "inkling2_loop"}
+        )
+
+    # 4. NaN weight tensor and prompt_cache in cascade are rejected
+    bad_w = dict(w)
+    bad_w["g_h"] = mx.array([float("nan")], dtype=mx.float32)
+    with pytest.raises(ValueError, match="non-finite"):
+        Orbit2HarmonicLoop(_tiny_model().args.text, meta, bad_w)
+
+    with pytest.raises(ValueError, match="prompt_cache"):
+        generate_with_harmonic_cascade(m2, None, "hi", prompt_cache=[])
+
+
+def test_cache_length_mismatch_and_mixed_batch_b1_transition_parity(tmp_path):
+    """P2 regressions: cache length mismatch raises ValueError; inactive row in mixed B=2 matches standalone B=1 after latching."""
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=-1.0)
+    meta["mode"] = "phase_latch"
+    meta["phase_latch"] = {
+        "enabled": True,
+        "latch_warmup_tokens": 2,
+        "ema_alpha": 0.5,
+        "hard_latch_steps": 0,
+        "tau3_latch": -1.0,
+    }
+    _write_adapter(tmp_path, meta, w)
+
+    m_stock = _tiny_model(
+        sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100
+    )
+    m_pl = _tiny_model(sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100)
+    load_inkling2_harmonic_adapter(m_pl, tmp_path)
+
+    with pytest.raises(ValueError, match="cache length mismatch"):
+        m_pl(mx.array([[1, 2]]), cache=m_stock.make_cache())
+
+    # Row 0 is already in thinking (latches earlier); Row 1 enters thinking on decode step 1 and latches later!
+    # Compare Row 1's B=2 logits after latching against a standalone B=1 execution of Row 1's exact token sequence!
+    c_b2 = m_pl.make_cache()
+    c_b1 = m_pl.make_cache()
+
+    mx.eval(m_pl(mx.array([[1, 200008], [2, 3]]), cache=c_b2))
+    mx.eval(m_pl(mx.array([[2, 3]]), cache=c_b1))
+
+    # Step 1: Row 0 think_step=1 (T=3), Row 1 gets 200008 -> think_step=1 (T=3)
+    mx.eval(m_pl(mx.array([[10], [200008]]), cache=c_b2))
+    mx.eval(m_pl(mx.array([[200008]]), cache=c_b1))
+
+    # Step 2: Row 0 think_step=2 >= 2 (ACTIVE T=6!), Row 1 gets exit->re-enter or stays T=3?
+    # Let's send 200004 to Row 1 on step 1 instead so Row 0 is T=6 while Row 1 is T=3, then Row 1 enters 200008 and latches!
+    c_b2 = m_pl.make_cache()
+    c_b1 = m_pl.make_cache()
+    mx.eval(m_pl(mx.array([[1, 200008], [2, 200004]]), cache=c_b2))
+    mx.eval(m_pl(mx.array([[2, 200004]]), cache=c_b1))
+
+    # Decode 1: both T=3
+    mx.eval(m_pl(mx.array([[10], [30]]), cache=c_b2))
+    mx.eval(m_pl(mx.array([[30]]), cache=c_b1))
+
+    # Decode 2: Row 0 latches to T=6, Row 1 is STILL inactive T=3 (mixed batch! splice_inactive_orbit2_rows runs!)
+    out_b2_s2 = m_pl(mx.array([[11], [31]]), cache=c_b2)
+    out_b1_s2 = m_pl(mx.array([[31]]), cache=c_b1)
+    mx.eval(out_b2_s2, out_b1_s2)
+    np.testing.assert_allclose(
+        np.array(out_b2_s2[1]), np.array(out_b1_s2[0]), rtol=1e-5, atol=1e-5
+    )
+
+    # Decode 3 & 4: Row 1 enters 200008 (step=1, T=3) then step=2 -> Row 1 LATCHES TO T=6!
+    mx.eval(m_pl(mx.array([[12], [200008]]), cache=c_b2))
+    mx.eval(m_pl(mx.array([[200008]]), cache=c_b1))
+    out_b2_s4 = m_pl(mx.array([[13], [32]]), cache=c_b2)
+    out_b1_s4 = m_pl(mx.array([[32]]), cache=c_b1)
+    mx.eval(out_b2_s4, out_b1_s4)
+    np.testing.assert_allclose(
+        np.array(out_b2_s4[1]), np.array(out_b1_s4[0]), rtol=1e-5, atol=1e-5
+    )

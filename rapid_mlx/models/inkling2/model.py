@@ -89,6 +89,11 @@ class TextModel(PipelineMixin, nn.Module):
         inputs: mx.array | None = None,
     ) -> tuple[mx.array, mx.array | None]:
         assert self.args.loop_config is not None
+        expected_visits = len(self.layer_visits)
+        if len(cache) != expected_visits:
+            raise ValueError(
+                f"Inkling-2 cache length mismatch: got {len(cache)} slots, expected {expected_visits}"
+            )
         core = self.args.loop_core
         caches = iter(cache)
         dispatch_early = hidden_states.shape[1] == 1
@@ -144,6 +149,7 @@ class TextModel(PipelineMixin, nn.Module):
             PhaseLatchState,
             compute_orbit1_boundary_residual,
             copy_harmonic_twin_cache,
+            splice_inactive_orbit2_rows,
         )
 
         core_len = len(core)
@@ -181,10 +187,13 @@ class TextModel(PipelineMixin, nn.Module):
         left_padding: list[int] | None = None
         state_holder: Any = None
         phase_arr_cache: ArraysCache | None = None
+        in_prefill_batch = False
         if cache and cache[0] is not None:
             state_holder = cache[0]
             if isinstance(cache[0], CacheList):
                 kv0 = cache[0][0]
+                if len(cache[0].caches) >= 2 and isinstance(cache[0][1], ArraysCache):
+                    in_prefill_batch = cache[0][1].lengths is not None
                 if len(cache[0].caches) >= 3 and isinstance(cache[0][2], ArraysCache):
                     phase_arr_cache = cache[0][2]
             else:
@@ -232,9 +241,23 @@ class TextModel(PipelineMixin, nn.Module):
 
         batch_size = int(h_orb1.shape[0])
         seq_len = int(h_orb1.shape[1])
-        is_decode = seq_len == 1 and state_holder is not None and pre_step_offset > 0
+        is_decode = (
+            seq_len == 1
+            and not in_prefill_batch
+            and (state_holder is None or pre_step_offset > 0)
+        )
         active_rows = [True] * batch_size
         passes_used = [harmonic.total_passes] * batch_size
+
+        if (
+            phase_arr_cache is not None
+            and not harmonic.phase_latch
+            and (
+                phase_arr_cache[0] is None
+                or int(phase_arr_cache[0].shape[0]) != batch_size
+            )
+        ):
+            phase_arr_cache[0] = mx.zeros((batch_size, 4), dtype=mx.float32)
 
         if harmonic.phase_latch:
             phase_state: PhaseLatchState | None = None
@@ -311,10 +334,10 @@ class TextModel(PipelineMixin, nn.Module):
                     active_rows[r_i] = False
                     passes_used[r_i] = harmonic.base_passes
 
+        p3_off = orbit1_start + (harmonic.base_passes - 1) * core_len
+        p3_caches = cache[p3_off : p3_off + core_len]
         if not any(active_rows):
             # Zero-FLOP Harmonic Fixed-Point Continuation (converged Pass 3 -> Pass 4, 5, 6):
-            p3_off = orbit1_start + (harmonic.base_passes - 1) * core_len
-            p3_caches = cache[p3_off : p3_off + core_len]
             copy_harmonic_twin_cache(
                 p3_caches * harmonic.base_passes,
                 cache[orbit2_start : orbit2_start + orbit1_len],
@@ -322,6 +345,14 @@ class TextModel(PipelineMixin, nn.Module):
             )
             h_final, bs_final = h_orb1, bs_orb1
         else:
+            prev_o2_convs: list[list[mx.array | None] | None] | None = None
+            if not all(active_rows):
+                prev_o2_convs = [
+                    list(c[1].cache)
+                    if isinstance(c, CacheList) and isinstance(c[1], ArraysCache)
+                    else None
+                    for c in cache[orbit2_start : orbit2_start + orbit1_len]
+                ]
             # Orbit 2 (passes 3, 4, 5)
             h_orb2, bs_orb2 = h_orb1, bs_orb1
             for extra_pass in range(harmonic.base_passes):
@@ -342,6 +373,14 @@ class TextModel(PipelineMixin, nn.Module):
             assert bs_orb2 is not None
             h_mixed, bs_mixed = harmonic.mix_orbit2(h_orb1, bs_orb1, h_orb2, bs_orb2)
             if not all(active_rows):
+                if prev_o2_convs is not None:
+                    splice_inactive_orbit2_rows(
+                        p3_caches * harmonic.base_passes,
+                        cache[orbit2_start : orbit2_start + orbit1_len],
+                        prev_o2_convs,
+                        active_rows,
+                        seq_len,
+                    )
                 mask_h = mx.array(active_rows, dtype=mx.bool_)[:, None, None]
                 mask_bs = mx.array(active_rows, dtype=mx.bool_)[None, :, None, None]
                 h_final = mx.where(mask_h, h_mixed, h_orb1)
@@ -349,7 +388,7 @@ class TextModel(PipelineMixin, nn.Module):
             else:
                 h_final, bs_final = h_mixed, bs_mixed
 
-        if is_decode or (seq_len == 1 and not harmonic.phase_latch):
+        if is_decode:
             harmonic.record_decode_passes(passes_used)
 
         return run_indexed(
@@ -551,9 +590,8 @@ class Model(nn.Module):
 
     def make_cache(self) -> list[CacheList]:
         window = self.args.text.sliding_window_size
-        has_harmonic = (
-            getattr(self.model.language_model, "harmonic_loop", None) is not None
-        )
+        harmonic = getattr(self.model.language_model, "harmonic_loop", None)
+        use_phase_slot = bool(getattr(harmonic, "phase_latch", False))
         caches: list[CacheList] = []
         for visit_idx, layer in enumerate(self.model.language_model.layer_visits):
             kv = (
@@ -561,8 +599,10 @@ class Model(nn.Module):
                 if isinstance(layer, SlidingDecoderLayer)
                 else KVCache()
             )
-            if has_harmonic and visit_idx == 0:
-                caches.append(CacheList(kv, ArraysCache(4), ArraysCache(1)))
+            if use_phase_slot and visit_idx == 0:
+                phase_arr = ArraysCache(1)
+                phase_arr[0] = mx.zeros((1, 4), dtype=mx.float32)
+                caches.append(CacheList(kv, ArraysCache(4), phase_arr))
             else:
                 caches.append(CacheList(kv, ArraysCache(4)))
         return caches
