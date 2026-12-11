@@ -1820,6 +1820,7 @@ def load_model_with_fallback(
         # and run to max_tokens instead, the same checkpoint stopping
         # correctly without the flag.
         _try_inject_mtp_post_load(model, model_name)
+        _try_inject_inkling2_harmonic_post_load(model, model_name)
         if not getattr(tokenizer, "chat_template", None):
             mp = _resolve_model_path(model_name)
             if mp is not None:
@@ -1861,6 +1862,7 @@ def load_model_with_fallback(
         # Preserve the historical two-argument call shape for downstream
         # wrappers and tests that instrument this internal dispatch boundary.
         result = _load_model_with_fallback_impl(model_name, tokenizer_config)
+    _try_inject_inkling2_harmonic_post_load(result[0], model_name)
     _resolve_loaded_template(result)
     # Defect 4: evict UBC mirror of safetensors shards on Darwin so
     # the (mmap mirror + materialised weights) burst does not double
@@ -2175,6 +2177,7 @@ def _load_model_with_fallback_impl(
         # layers and the model came back without a .mtp attribute;
         # if so, re-inject from the safetensors on disk.
         _try_inject_mtp_post_load(model, model_name)
+        _try_inject_inkling2_harmonic_post_load(model, model_name)
         # Sidecar chat-template recovery: AutoTokenizer doesn't merge
         # ``chat_template.json`` on transformers ≤5.6, leaving
         # ``tokenizer.chat_template`` None for newer mlx-community repos
@@ -2310,10 +2313,119 @@ def _load_strict_false(
     )
     # Inject MTP support if model has MTP config + weights
     _try_inject_mtp(model, model_path, config)
+    _try_inject_inkling2_harmonic(model, model_path, config)
     _apply_chat_template_sidecar(model_path, tokenizer)
     augment_eos_token_ids_from_generation_config(tokenizer, str(model_path))
     repair_byte_level_decoder(tokenizer)
     return model, tokenizer
+
+
+def _try_inject_inkling2_harmonic(model, model_path, config):
+    """Auto-load bundled Orbit-2 harmonic sidecar for Inkling-2 looped repos."""
+    if config.get("model_type") != "inkling2_loop":
+        return
+    if os.environ.get("RAPID_MLX_DISABLE_INKLING2_HARMONIC", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return
+    lm = getattr(getattr(model, "model", None), "language_model", None)
+    if lm is not None and getattr(lm, "harmonic_loop", None) is not None:
+        return
+    from ..models.inkling2.harmonic_loop import (
+        BUNDLED_ADAPTER_MANIFEST,
+        BUNDLED_ADAPTER_WEIGHTS,
+        has_bundled_inkling2_harmonic,
+        load_inkling2_harmonic_adapter,
+    )
+
+    root = Path(model_path).expanduser()
+    if (root / BUNDLED_ADAPTER_MANIFEST).is_file() and not (
+        root / BUNDLED_ADAPTER_WEIGHTS
+    ).is_file():
+        raise FileNotFoundError(
+            f"Inkling-2 harmonic manifest {BUNDLED_ADAPTER_MANIFEST} is present in {root}, "
+            f"but weights {BUNDLED_ADAPTER_WEIGHTS} are missing"
+        )
+    if has_bundled_inkling2_harmonic(root):
+        raw_mode = (
+            os.environ.get("RAPID_MLX_INKLING2_HARMONIC_MODE", "").strip().lower()
+        )
+        if raw_mode in ("stock_t3", "off", "disabled", "none", "0", "false"):
+            return
+        mode_override: str | None = None
+        if raw_mode:
+            mode_override = "adaptive_fast" if raw_mode == "adaptive" else raw_mode
+        raw_tau3 = os.environ.get("RAPID_MLX_INKLING2_HARMONIC_TAU3", "").strip()
+        tau3_override: float | None = None
+        if raw_tau3:
+            try:
+                tau3_override = float(raw_tau3)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid RAPID_MLX_INKLING2_HARMONIC_TAU3={raw_tau3!r}; expected finite float"
+                ) from exc
+        loop = load_inkling2_harmonic_adapter(
+            model,
+            root,
+            mode=mode_override,
+            tau3=tau3_override,
+        )
+        logger.info(
+            "[inkling2] Auto-loaded bundled Orbit-2 harmonic sidecar (mode=%s, adaptive=%s, tau3=%s) from %s",
+            loop.mode,
+            loop.adaptive,
+            loop.tau3,
+            root,
+        )
+
+
+def _resolve_inkling2_harmonic_snapshot(model_name: str) -> Path | None:
+    """Resolve local snapshot without extra Hub calls for stock Inkling-2; pull sidecar weights only when manifest exists."""
+    from ..models.inkling2.harmonic_loop import (
+        BUNDLED_ADAPTER_MANIFEST,
+        BUNDLED_ADAPTER_WEIGHTS,
+    )
+
+    local = Path(model_name).expanduser()
+    if local.is_dir():
+        return local
+    from rapid_mlx.model_downloads import snapshot_download
+
+    try:
+        cached_dir = Path(snapshot_download(model_name, local_files_only=True))
+    except Exception:
+        return None
+    if not (cached_dir / BUNDLED_ADAPTER_MANIFEST).is_file():
+        return cached_dir
+    if not (cached_dir / BUNDLED_ADAPTER_WEIGHTS).is_file():
+        cached_dir = Path(
+            snapshot_download(
+                model_name,
+                allow_patterns=[BUNDLED_ADAPTER_MANIFEST, BUNDLED_ADAPTER_WEIGHTS],
+            )
+        )
+    return cached_dir
+
+
+def _try_inject_inkling2_harmonic_post_load(model, model_name):
+    """Auto-load bundled Orbit-2 harmonic sidecar after mlx_lm.load() returns."""
+    if getattr(model, "model_type", None) != "inkling2_loop":
+        return
+    if os.environ.get("RAPID_MLX_DISABLE_INKLING2_HARMONIC", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return
+    lm = getattr(getattr(model, "model", None), "language_model", None)
+    if lm is not None and getattr(lm, "harmonic_loop", None) is not None:
+        return
+    model_path = _resolve_inkling2_harmonic_snapshot(str(model_name))
+    if model_path is None:
+        return
+    _try_inject_inkling2_harmonic(model, model_path, {"model_type": "inkling2_loop"})
 
 
 def _try_inject_mtp(model, model_path, config):

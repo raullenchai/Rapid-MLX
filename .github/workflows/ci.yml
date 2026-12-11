@@ -806,6 +806,7 @@ jobs:
             tests/test_system_one_decider.py \
             tests/test_system_one_openjev.py \
             tests/test_system_one_convert_clm.py \
+            tests/test_inkling2_harmonic_loop.py \
             tests/test_inkling2_model.py \
             tests/test_inkling2_moe_prefill_fused.py \
             tests/test_inkling2_relative_attention_nax.py \

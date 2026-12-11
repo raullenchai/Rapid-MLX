@@ -2435,3 +2435,36 @@ def test_adaptive_looped_qwen4_35b_alias_pins_the_moe_text_chat_contract() -> No
     assert detect_model_config(alias) == profile
     assert detect_model_config(profile.hf_path) == profile
     assert alias not in POPULAR_ALIASES
+
+
+def test_adaptive_harmonic_inkling_2_mini_alias_pins_the_moe_text_chat_contract() -> (
+    None
+):
+    """Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX ships as an experimental text-only looped MoE."""
+
+    alias = "adaptive-harmonic-inkling-2-mini-4bit"
+    profile = _execution_profiles()[alias]
+
+    assert profile.hf_path == "rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX"
+    assert profile.revision == "821718a25040a1ff0225a665af62cb28609a4b20"
+    assert profile.model_type == "inkling2_loop"
+    assert profile.modality == "text"
+    assert profile.is_text_only is True
+    assert profile.experimental is True
+    assert profile.min_memory_gb == 24.0
+    assert profile.ssd_offload_min_memory_gb is None
+    assert profile.ssd_offload_resident_memory_gb is None
+    assert profile.enforce_min_memory is True
+    assert profile.tool_call_parser == "inkling"
+    assert profile.reasoning_parser == "inkling"
+    assert profile.is_hybrid is True
+    assert profile.is_hybrid_explicit is True
+    assert profile.is_moe is True
+    assert profile.supports_spec_decode is False
+    assert profile.supports_native_mtp is False
+    assert profile.mtp_default_enabled is False
+    assert profile.total_params_b == 26
+    assert profile.active_params_b == 5
+    assert detect_model_config(alias) == profile
+    assert detect_model_config(profile.hf_path) == profile
+    assert alias not in POPULAR_ALIASES
