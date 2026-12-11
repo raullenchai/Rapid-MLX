@@ -105,6 +105,20 @@ let package = Package(
                 // Context-specific mascot plates: invite-wave for the Ready
                 // invitation and the publication celebration, run for a
                 // benchmark in progress.
+                // Agent logos for the Connect an agent page. The file
+                // names are `ConnectToolIdentity.logoResourceName`.
+                .copy("Resources/agent-logo-aider.png"),
+                .copy("Resources/agent-logo-claude-code.png"),
+                .copy("Resources/agent-logo-cline.png"),
+                .copy("Resources/agent-logo-codex.png"),
+                .copy("Resources/agent-logo-continue-dev.png"),
+                .copy("Resources/agent-logo-crush.png"),
+                .copy("Resources/agent-logo-cursor.png"),
+                .copy("Resources/agent-logo-goose.png"),
+                .copy("Resources/agent-logo-hermes.png"),
+                .copy("Resources/agent-logo-opencode.png"),
+                .copy("Resources/agent-logo-pi.png"),
+                .copy("Resources/agent-logo-qwen-code.png"),
                 .copy("Resources/cheetah-invite-wave.png"),
                 .copy("Resources/cheetah-run.png")
             ]
