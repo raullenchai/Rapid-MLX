@@ -7,6 +7,7 @@
 - `rapid-mlx chat --think` now turns thinking on. Before, the flag had no effect and the model answered without thinking.
 - When a model cannot use an optional mode you asked for (`--kv-cache-dtype`, `--use-paged-cache` or `--disk-stream`), the failed start now ends with the cause and the flag to remove, instead of a traceback followed by a `rapid-mlx doctor` suggestion.
 - The `Connect:` list printed when `rapid-mlx serve` is ready now starts with `rapid-mlx chat --base-url …`, so you can send a first message to the running server from a second terminal without installing an SDK or an agent.
+- Serving a model from a plain local folder now picks the right tool-call and thinking parsers when the folder's `config.json` names a model architecture from the catalog (for example MiniCPM5 MoE), instead of leaving them off. Flags you pass still win, and architectures whose catalog entries disagree are left alone.
 - Telemetry: a finished video generation now counts as a successful request (endpoint `/v1/videos`), like chat, image and transcription requests already do. Before, an install that only generated video never recorded an active day. No new fields.
 
 ## Desktop
