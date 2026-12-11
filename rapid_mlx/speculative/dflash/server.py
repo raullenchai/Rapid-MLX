@@ -41,7 +41,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1079,12 +1079,27 @@ def _build_app(
     ):
         if not request.messages:
             raise HTTPException(status_code=400, detail="messages must not be empty")
-        caller_agent: str | None = None
-        caller_client: str | None = None
-        if telemetry_model is not None:
-            from rapid_mlx.telemetry.inference import request_caller_headers
+        from rapid_mlx.telemetry.inference import request_caller_headers
 
-            caller_agent, caller_client = request_caller_headers(http_request)
+        caller_agent, caller_client = request_caller_headers(http_request)
+
+        def _emit_completed() -> None:
+            # Count a successful request toward active-day telemetry, like the
+            # main server. Telemetry must never fail a request.
+            try:
+                from rapid_mlx.telemetry import inference as _telemetry_inference
+                from rapid_mlx.telemetry.model_id import telemetry_model_id
+
+                _telemetry_inference.emit_completed_request(
+                    model=telemetry_model or telemetry_model_id(served_model_name),
+                    endpoint="/v1/chat/completions",
+                    caller_agent=caller_agent,
+                    caller_client=caller_client,
+                    result="ok",
+                )
+            except Exception:  # noqa: BLE001 - telemetry must never fail a request
+                logger.debug("completed-request telemetry failed", exc_info=True)
+
         if validate_request_fn is not None:
             if telemetry_model is None:
                 validate_request_fn(request)
@@ -1453,6 +1468,7 @@ def _build_app(
                         backend_name=backend_name,
                         strict_openai_streaming=strict_openai_streaming,
                         execution_policy=execution_policy,
+                        on_success=_emit_completed,
                     ),
                     reservation,
                 ),
@@ -1468,7 +1484,7 @@ def _build_app(
         # under the still-running worker.
         reservation.claim()
         try:
-            return await _non_stream_completion(
+            response = await _non_stream_completion(
                 prompt=prompt,
                 request=request,
                 served_model_name=served_model_name,
@@ -1485,6 +1501,8 @@ def _build_app(
                 backend_name=backend_name,
                 execution_policy=execution_policy,
             )
+            _emit_completed()
+            return response
         finally:
             reservation.release()
 
@@ -1651,6 +1669,7 @@ async def _stream_completion(
     backend_name: str = "DFlash",
     strict_openai_streaming: bool = False,
     execution_policy: BackendExecutionPolicy | None = None,
+    on_success: Callable[[], None] | None = None,
 ) -> AsyncIterator[bytes]:
     """Stream OpenAI-format chunks. Generation happens under the serial
     lock; chunks are forwarded as ``data: ...\\n\\n`` SSE events.
@@ -2244,6 +2263,11 @@ async def _stream_completion(
         try:
             await _produce()
             outcome = "succeeded"
+            # Normal finish only: a timeout notice, error frame or backpressure
+            # abort all set ``error_message``. Synchronous (no await) so it
+            # cannot disturb terminal-frame ordering or slot release.
+            if on_success is not None and error_message is None:
+                on_success()
         except asyncio.CancelledError:
             outcome = "cancelled"
             raise

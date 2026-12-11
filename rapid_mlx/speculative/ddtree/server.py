@@ -187,7 +187,9 @@ def _build_app(
     install_unsupported_completions(app)
 
     @app.post("/v1/chat/completions")
-    async def create_chat_completion(request: ChatCompletionRequest):
+    async def create_chat_completion(
+        request: ChatCompletionRequest, http_request: Request
+    ):
         _validate_request(request)
         _validate_model_name(request.model, served_model_name=served_model_name)
         ready_runtime = get_ready_runtime()
@@ -205,13 +207,31 @@ def _build_app(
         )
         temperature = request.temperature if request.temperature is not None else 0.0
 
-        return await _non_stream_completion(
+        response = await _non_stream_completion(
             runtime=ready_runtime,
             prompt=prompt,
             served_model_name=served_model_name,
             max_tokens=max_tokens,
             temperature=temperature,
         )
+        # Count a successful request toward active-day telemetry, like the main
+        # server. Telemetry must never fail a request.
+        try:
+            from rapid_mlx.telemetry import inference as _telemetry_inference
+            from rapid_mlx.telemetry.inference import request_caller_headers
+            from rapid_mlx.telemetry.model_id import telemetry_model_id
+
+            caller_agent, caller_client = request_caller_headers(http_request)
+            _telemetry_inference.emit_completed_request(
+                model=telemetry_model_id(served_model_name),
+                endpoint="/v1/chat/completions",
+                caller_agent=caller_agent,
+                caller_client=caller_client,
+                result="ok",
+            )
+        except Exception:  # noqa: BLE001 - telemetry must never fail a request
+            logger.debug("completed-request telemetry failed", exc_info=True)
+        return response
 
     return app
 
