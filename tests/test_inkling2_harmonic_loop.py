@@ -17,23 +17,30 @@ from rapid_mlx.models.inkling2.harmonic_loop import (
     BUNDLED_ADAPTER_WEIGHTS,
     FORMAT,
     Orbit2HarmonicLoop,
-    compute_orbit1_boundary_residual,
     load_inkling2_harmonic_adapter,
 )
 from rapid_mlx.models.inkling2.model import Model
 from tests.test_inkling2_model import CONFIG
 
 
-def _tiny_model(sliding_window: int = 8) -> Model:
+def _tiny_model(
+    sliding_window: int = 8,
+    vocab_size: int = 128,
+    unpadded_vocab_size: int = 120,
+) -> Model:
     mx.random.seed(0)
     cfg = copy.deepcopy(CONFIG)
     cfg["text_config"]["sliding_window_size"] = sliding_window
+    cfg["text_config"]["vocab_size"] = vocab_size
+    cfg["text_config"]["unpadded_vocab_size"] = unpadded_vocab_size
     m = Model(ModelArgs.from_dict(cfg))
     m.eval()
     return m
 
 
-def _make_adapter(*, zero_init: bool = False, adaptive: bool = False, tau3: float = 1.45):
+def _make_adapter(
+    *, zero_init: bool = False, adaptive: bool = False, tau3: float = 1.45
+):
     h, r = 64, 8
     meta = {
         "format": FORMAT,
@@ -45,8 +52,12 @@ def _make_adapter(*, zero_init: bool = False, adaptive: bool = False, tau3: floa
     }
     rng = np.random.default_rng(77)
     w = {
-        "g_h": np.zeros((1,), np.float32) if zero_init else np.array([0.25], np.float32),
-        "g_b": np.zeros((1,), np.float32) if zero_init else np.array([0.35], np.float32),
+        "g_h": np.zeros((1,), np.float32)
+        if zero_init
+        else np.array([0.25], np.float32),
+        "g_b": np.zeros((1,), np.float32)
+        if zero_init
+        else np.array([0.35], np.float32),
         "gate_h_down.weight": rng.uniform(-0.1, 0.1, (r, 2 * h)).astype(np.float32),
         "gate_h_up.weight": rng.uniform(-0.1, 0.1, (h, r)).astype(np.float32),
         "gate_h_up.bias": rng.uniform(-0.05, 0.05, (h,)).astype(np.float32),
@@ -80,9 +91,7 @@ def _write_adapter(path, meta, w):
 def test_orbit2_sidecar_mix_matches_numpy():
     m = _tiny_model()
     meta, w = _make_adapter()
-    loop = Orbit2HarmonicLoop(
-        m.args.text, meta, {k: mx.array(v) for k, v in w.items()}
-    )
+    loop = Orbit2HarmonicLoop(m.args.text, meta, {k: mx.array(v) for k, v in w.items()})
     rng = np.random.default_rng(11)
     h1, h2 = rng.standard_normal((2, 1, 3, 64)).astype(np.float32)
     bs1, bs2 = rng.standard_normal((2, 3, 1, 3, 64)).astype(np.float32)
@@ -102,14 +111,22 @@ def test_orbit2_sidecar_mix_matches_numpy():
     f3 = np.concatenate([u1, udh, udb], axis=-1)
     fgh = np.concatenate([u1, udh], axis=-1)
     fgb = np.concatenate([ub1, udb], axis=-1)
-    ah = 2.0 * sig(silu(fgh @ w["gate_h_down.weight"].T) @ w["gate_h_up.weight"].T + w["gate_h_up.bias"])
-    ab = 2.0 * sig(silu(fgb @ w["gate_b_down.weight"].T) @ w["gate_b_up.weight"].T + w["gate_b_up.bias"])
+    ah = 2.0 * sig(
+        silu(fgh @ w["gate_h_down.weight"].T) @ w["gate_h_up.weight"].T
+        + w["gate_h_up.bias"]
+    )
+    ab = 2.0 * sig(
+        silu(fgb @ w["gate_b_down.weight"].T) @ w["gate_b_up.weight"].T
+        + w["gate_b_up.bias"]
+    )
     lh = silu(f3 @ w["lora_h_down.weight"].T) @ w["lora_h_up.weight"].T
     lb = silu(f3 @ w["lora_b_down.weight"].T) @ w["lora_b_up.weight"].T
     exp_h = h1 + np.tanh(w["g_h"]) * (ah * dh) + lh
     exp_b12 = b1 + np.tanh(w["g_b"]) * (ab * db) + lb
 
-    got_h, got_bs = loop.mix_orbit2(mx.array(h1), mx.array(bs1), mx.array(h2), mx.array(bs2))
+    got_h, got_bs = loop.mix_orbit2(
+        mx.array(h1), mx.array(bs1), mx.array(h2), mx.array(bs2)
+    )
     np.testing.assert_allclose(got_h, exp_h, atol=1e-5, rtol=0)
     np.testing.assert_allclose(got_bs[-1], exp_b12, atol=1e-5, rtol=0)
     np.testing.assert_array_equal(got_bs[:-1], bs1[:-1])
@@ -139,12 +156,20 @@ def test_adaptive_boundary_parities_and_wrapped_twin_cache(tmp_path):
     _write_adapter(d_fix, meta, w)
     _write_adapter(
         d_inf,
-        {**meta, "mode": "adaptive_fast", "adaptive_early_exit": {"enabled": True, "tau3_fast": 1e9}},
+        {
+            **meta,
+            "mode": "adaptive_fast",
+            "adaptive_early_exit": {"enabled": True, "tau3_fast": 1e9},
+        },
         w,
     )
     _write_adapter(
         d_neg,
-        {**meta, "mode": "adaptive_fast", "adaptive_early_exit": {"enabled": True, "tau3_fast": -1.0}},
+        {
+            **meta,
+            "mode": "adaptive_fast",
+            "adaptive_early_exit": {"enabled": True, "tau3_fast": -1.0},
+        },
         w,
     )
 
@@ -260,7 +285,9 @@ def test_metal_message_mix_large_gate_no_nan():
     x = mx.ones((1, 1, 128), mx.float32)
     m = mx.full((1, 1, 128), 2.0, mx.float32)
     low = mx.ones((1, 1, 64), mx.float32)
-    forget = mx.ones((128, 64), mx.float32)  # dot = 64.0 > 45.0 (fast metal::tanh -> NaN!)
+    forget = mx.ones(
+        (128, 64), mx.float32
+    )  # dot = 64.0 > 45.0 (fast metal::tanh -> NaN!)
     gain = mx.ones((128, 64), mx.float32)
     out = message_mix_decode(x, m, low, forget, gain)
     mx.eval(out)
@@ -303,11 +330,17 @@ def test_fixed_point_continuation_preserves_prior_t6_conv_lags(tmp_path):
     mx.eval(p3_conv, p4_conv)
 
     # Older lags of Pass-4 must equal prev_p4_conv[:, 1:, :], while newest lag equals Pass-3's newest lag!
-    np.testing.assert_array_equal(np.array(p4_conv[:, :-1, :]), np.array(prev_p4_conv[:, 1:, :]))
-    np.testing.assert_array_equal(np.array(p4_conv[:, -1:, :]), np.array(p3_conv[:, -1:, :]))
+    np.testing.assert_array_equal(
+        np.array(p4_conv[:, :-1, :]), np.array(prev_p4_conv[:, 1:, :])
+    )
+    np.testing.assert_array_equal(
+        np.array(p4_conv[:, -1:, :]), np.array(p3_conv[:, -1:, :])
+    )
 
 
-def test_prefill_does_not_skip_orbit2_when_earlier_token_exceeds_tau3(tmp_path, monkeypatch):
+def test_prefill_does_not_skip_orbit2_when_earlier_token_exceeds_tau3(
+    tmp_path, monkeypatch
+):
     """Multi-token prefill must run Orbit 2 if ANY valid token exceeds tau3, even when final token <= tau3."""
     import rapid_mlx.models.inkling2.harmonic_loop as hl_mod
 
@@ -331,7 +364,12 @@ def test_prefill_does_not_skip_orbit2_when_earlier_token_exceeds_tau3(tmp_path, 
 
     chosen_prompt = None
     chosen_tau = None
-    for cand in ([1, 7, 13, 19, 2], [2, 19, 13, 7, 1], [3, 11, 5, 17, 4], [4, 17, 5, 11, 3]):
+    for cand in (
+        [1, 7, 13, 19, 2],
+        [2, 19, 13, 7, 1],
+        [3, 11, 5, 17, 4],
+        [4, 17, 5, 11, 3],
+    ):
         captured.clear()
         arr = mx.array([cand])
         mx.eval(m_adapt(arr, cache=m_adapt.make_cache()))
@@ -354,12 +392,15 @@ def test_prefill_does_not_skip_orbit2_when_earlier_token_exceeds_tau3(tmp_path, 
 def test_chunked_prefill_preserves_finished_row_conv_lags_and_quantized_kv():
     """copy_harmonic_twin_cache must preserve conv lags on finished rows (pre_lengths <= 0) and support QuantizedKVCache."""
     from mlx_lm.models.cache import ArraysCache, CacheList, QuantizedKVCache
+
     from rapid_mlx.models.inkling2.harmonic_loop import copy_harmonic_twin_cache
 
     # 1. Finished row 0 (pre_lengths = [0, 2] before advance -> src.lengths = [-2, 0], dst.lengths = [0, 2])
     src_conv = ArraysCache(1)
     dst_conv = ArraysCache(1)
-    sentinel_row0 = mx.array([[[99.0, 99.0], [88.0, 88.0], [77.0, 77.0]]], dtype=mx.float32)
+    sentinel_row0 = mx.array(
+        [[[99.0, 99.0], [88.0, 88.0], [77.0, 77.0]]], dtype=mx.float32
+    )
     init_row1 = mx.array([[[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]]], dtype=mx.float32)
     dst_conv.cache[0] = mx.concatenate([sentinel_row0, init_row1], axis=0)
     src_conv.cache[0] = mx.array(
@@ -378,11 +419,15 @@ def test_chunked_prefill_preserves_finished_row_conv_lags_and_quantized_kv():
     v_step = mx.full((2, 2, 2, 64), 0.5, dtype=mx.float16)
     src_qkv.update_and_fetch(k_step, v_step)
 
-    copy_harmonic_twin_cache([CacheList(src_qkv, src_conv)], [CacheList(dst_qkv, dst_conv)], n_tokens=2)
+    copy_harmonic_twin_cache(
+        [CacheList(src_qkv, src_conv)], [CacheList(dst_qkv, dst_conv)], n_tokens=2
+    )
     mx.eval(dst_conv.cache[0])
 
     # Row 0 processed 0 valid tokens -> must preserve sentinel [99, 88, 77] untouched!
-    np.testing.assert_array_equal(np.array(dst_conv.cache[0][0]), np.array(sentinel_row0[0]))
+    np.testing.assert_array_equal(
+        np.array(dst_conv.cache[0][0]), np.array(sentinel_row0[0])
+    )
     # Row 1 processed 2 valid tokens -> shifts by 2: [init_row1[-1], sc[1, -2], sc[1, -1]] = [3, 20, 30]!
     np.testing.assert_array_equal(
         np.array(dst_conv.cache[0][1]),
@@ -391,7 +436,9 @@ def test_chunked_prefill_preserves_finished_row_conv_lags_and_quantized_kv():
     assert dst_qkv.offset == 2
 
 
-def test_cast_and_quant_predicates_exclude_harmonic_loop_and_geometry_telemetry(tmp_path):
+def test_cast_and_quant_predicates_exclude_harmonic_loop_and_geometry_telemetry(
+    tmp_path,
+):
     meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=1e9)
     _write_adapter(tmp_path, meta, w)
     m = _tiny_model()
@@ -408,3 +455,341 @@ def test_cast_and_quant_predicates_exclude_harmonic_loop_and_geometry_telemetry(
     assert loop.telemetry["mean_layers"] == 14.0
 
 
+def test_phase_latch_prefill_warmup_latch_monotonic_and_exit_parity(tmp_path):
+    """Verify phase_latch: prefill + warmup match stock_t3 bit-for-bit, EMA latches monotonically, and 200004 drops back to T=3."""
+    from rapid_mlx.models.inkling2.harmonic_loop import THINK_ENTER_TOKEN_ID
+
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=-1.0)
+    meta["mode"] = "phase_latch"
+    meta["phase_latch"] = {
+        "enabled": True,
+        "latch_warmup_tokens": 3,
+        "ema_alpha": 0.5,
+        "hard_latch_steps": 0,
+        "tau3_latch": -1.0,
+    }
+    _write_adapter(tmp_path, meta, w)
+
+    m_stock = _tiny_model(
+        sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100
+    )
+    m_pl = _tiny_model(sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100)
+    loop = load_inkling2_harmonic_adapter(m_pl, tmp_path)
+    assert loop.phase_latch is True
+    assert loop.latch_warmup_tokens == 3
+
+    cs = m_stock.make_cache()
+    cp = m_pl.make_cache()
+
+    # Prefill ending with <|content_thinking|> (200008): 0.0 drift vs stock T=3 even with tau3=-1.0.
+    prompt = mx.array([[1, 2, 3, THINK_ENTER_TOKEN_ID]])
+    out_s = m_stock(prompt, cache=cs)
+    out_p = m_pl(prompt, cache=cp)
+    mx.eval(out_s, out_p)
+    np.testing.assert_array_equal(np.array(out_p), np.array(out_s))
+    assert loop.telemetry["decode_tokens"] == 0
+    assert cp[0][0].offset == cp[12][0].offset == 4
+
+    # Warmup steps 1 and 2 (< 3): must remain bit-identical to stock T=3.
+    for tok in (10, 11):
+        ls = m_stock(mx.array([[tok]]), cache=cs)
+        lp = m_pl(mx.array([[tok]]), cache=cp)
+        mx.eval(ls, lp)
+        np.testing.assert_array_equal(np.array(lp), np.array(ls))
+
+    assert loop.telemetry["pass_counts"] == {3: 2, 6: 0}
+    assert loop.telemetry["latched_requests"] == 0
+
+    # Step 3 (>= warmup 3, ema_s3 > -1.0): latches to Orbit-2 (T=6).
+    ls3 = m_stock(mx.array([[12]]), cache=cs)
+    lp3 = m_pl(mx.array([[12]]), cache=cp)
+    mx.eval(ls3, lp3)
+    assert not np.array_equal(np.array(lp3), np.array(ls3))
+    assert loop.telemetry["pass_counts"] == {3: 2, 6: 1}
+    assert loop.telemetry["latched_requests"] == 1
+
+    # Step 4 with tau3 raised to 1e9: must STAY latched monotonically inside <|content_thinking|>!
+    loop.tau3 = 1e9
+    lp4 = m_pl(mx.array([[13]]), cache=cp)
+    mx.eval(lp4)
+    assert loop.telemetry["pass_counts"] == {3: 2, 6: 2}
+
+    # Exit token 200004 (<|content_text|>) drops immediately back to T=3 even if tau3=-1.0!
+    loop.tau3 = -1.0
+    lp_exit = m_pl(mx.array([[200004]]), cache=cp)
+    lp_after = m_pl(mx.array([[14]]), cache=cp)
+    mx.eval(lp_exit, lp_after)
+    assert loop.telemetry["pass_counts"] == {3: 4, 6: 2}
+
+    # Re-entering 200008 resets think_steps=0 & runs warmup at T=3 again before latching at step 3.
+    for tok in (200008, 15):  # steps 1, 2 (< 3)
+        mx.eval(m_pl(mx.array([[tok]]), cache=cp))
+    assert loop.telemetry["pass_counts"] == {3: 6, 6: 2}
+    mx.eval(m_pl(mx.array([[16]]), cache=cp))  # step 3 -> re-latches!
+    assert loop.telemetry["pass_counts"] == {3: 6, 6: 3}
+    assert loop.telemetry["latched_requests"] == 2
+    for j in range(9):
+        assert cp[3 + j][0].offset == cp[12 + j][0].offset == 13
+
+
+def test_phase_latch_all_exit_tokens_and_hard_step_trigger(tmp_path):
+    """All 6 Inkling exit tokens drop out of thinking; hard_latch_steps triggers even when tau3=1e9."""
+    from rapid_mlx.models.inkling2.harmonic_loop import THINK_EXIT_TOKEN_IDS
+
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=1e9)
+    meta["mode"] = "phase_latch"
+    meta["phase_latch"] = {
+        "enabled": True,
+        "latch_warmup_tokens": 2,
+        "ema_alpha": 0.08,
+        "hard_latch_steps": 4,
+        "tau3_latch": 1e9,
+    }
+    _write_adapter(tmp_path, meta, w)
+
+    m = _tiny_model(sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100)
+    loop = load_inkling2_harmonic_adapter(m, tmp_path)
+    cache = m.make_cache()
+
+    mx.eval(m(mx.array([[1, 200008]]), cache=cache))
+    # Steps 1, 2, 3 stay at T=3; step 4 hits hard_latch_steps=4 -> latches to T=6.
+    for tok in (10, 11, 12):
+        mx.eval(m(mx.array([[tok]]), cache=cache))
+    assert loop.telemetry["pass_counts"] == {3: 3, 6: 0}
+    mx.eval(m(mx.array([[13]]), cache=cache))
+    assert loop.telemetry["pass_counts"] == {3: 3, 6: 1}
+    assert loop.telemetry["latched_requests"] == 1
+
+    # Verify every exit token drops out of thinking immediately and stays at T=3 afterwards.
+    for exit_tok in sorted(THINK_EXIT_TOKEN_IDS):
+        mx.eval(m(mx.array([[200008, 20, 21, 22, 23]]), cache=m.make_cache()))
+        c_row = m.make_cache()
+        mx.eval(m(mx.array([[1, 200008]]), cache=c_row))
+        for t in (10, 11, 12, 13):  # latch at step 4
+            mx.eval(m(mx.array([[t]]), cache=c_row))
+        before_t3 = loop.telemetry["pass_counts"][3]
+        mx.eval(m(mx.array([[exit_tok]]), cache=c_row))
+        mx.eval(m(mx.array([[30]]), cache=c_row))
+        assert loop.telemetry["pass_counts"][3] == before_t3 + 2
+
+
+def test_phase_latch_batched_row_independence(tmp_path):
+    """Batched rows keep independent phase_latch states (one latched T=6 while sibling runs T=3)."""
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=-1.0)
+    meta["mode"] = "phase_latch"
+    meta["phase_latch"] = {
+        "enabled": True,
+        "latch_warmup_tokens": 2,
+        "ema_alpha": 0.2,
+        "hard_latch_steps": 0,
+        "tau3_latch": -1.0,
+    }
+    _write_adapter(tmp_path, meta, w)
+
+    m_stock = _tiny_model(
+        sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100
+    )
+    m_pl = _tiny_model(sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100)
+    loop = load_inkling2_harmonic_adapter(m_pl, tmp_path)
+
+    cs = m_stock.make_cache()
+    cp = m_pl.make_cache()
+
+    # Row 0 ends in 200008 (in_thinking=True); Row 1 ends in 200004 (in_thinking=False).
+    prompt = mx.array([[1, 2, 3, 200008], [200008, 5, 200004, 6]])
+    ps = m_stock(prompt, cache=cs)
+    pp = m_pl(prompt, cache=cp)
+    mx.eval(ps, pp)
+    np.testing.assert_array_equal(np.array(pp), np.array(ps))
+
+    # Decode step 1 (warmup step 1 < 2): both rows run T=3 -> bit-identical to stock.
+    d1s = m_stock(mx.array([[10], [20]]), cache=cs)
+    d1p = m_pl(mx.array([[10], [20]]), cache=cp)
+    mx.eval(d1s, d1p)
+    np.testing.assert_array_equal(np.array(d1p), np.array(d1s))
+    assert loop.telemetry["pass_counts"] == {3: 2, 6: 0}
+
+    # Decode step 2 (warmup step 2 >= 2): Row 0 latches to T=6, Row 1 remains T=3!
+    d2s = m_stock(mx.array([[11], [21]]), cache=cs)
+    d2p = m_pl(mx.array([[11], [21]]), cache=cp)
+    mx.eval(d2s, d2p)
+    assert not np.array_equal(np.array(d2p[0]), np.array(d2s[0]))
+    assert not mx.any(mx.isnan(d2p)).item()
+    assert loop.telemetry["pass_counts"] == {3: 3, 6: 1}
+    assert loop.telemetry["latched_requests"] == 1
+
+    # Decode step 3: Row 0 gets exit token 200024 (<|content_xml|>), drops back to T=3 -> both T=3!
+    d3p = m_pl(mx.array([[200024], [22]]), cache=cp)
+    mx.eval(d3p)
+    assert loop.telemetry["pass_counts"] == {3: 5, 6: 1}
+    for j in range(9):
+        assert cp[3 + j][0].offset == cp[12 + j][0].offset == 7
+
+
+def test_phase_latch_chunked_prefill_preserves_phase(tmp_path):
+    """Chunked prefill preserves prior 200008 thinking state when second chunk has no delimiters."""
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=-1.0)
+    meta["mode"] = "phase_latch"
+    meta["phase_latch"] = {
+        "enabled": True,
+        "latch_warmup_tokens": 1,
+        "ema_alpha": 0.5,
+        "hard_latch_steps": 0,
+        "tau3_latch": -1.0,
+    }
+    _write_adapter(tmp_path, meta, w)
+
+    m_stock = _tiny_model(
+        sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100
+    )
+    m_pl = _tiny_model(sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100)
+    loop = load_inkling2_harmonic_adapter(m_pl, tmp_path)
+
+    cs = m_stock.make_cache()
+    cp = m_pl.make_cache()
+
+    # Chunk 1 ends in 200008, Chunk 2 continues with normal tokens [15, 16]: both must run T=3!
+    p1_s = m_stock(mx.array([[1, 200008]]), cache=cs)
+    p1_p = m_pl(mx.array([[1, 200008]]), cache=cp)
+    mx.eval(p1_s, p1_p)
+    np.testing.assert_array_equal(np.array(p1_p), np.array(p1_s))
+
+    p2_s = m_stock(mx.array([[15, 16]]), cache=cs)
+    p2_p = m_pl(mx.array([[15, 16]]), cache=cp)
+    mx.eval(p2_s, p2_p)
+    np.testing.assert_array_equal(np.array(p2_p), np.array(p2_s))
+
+    # First decode step after chunked prefill: in_thinking was preserved from chunk 1, warmup=1 -> latches!
+    d1 = m_pl(mx.array([[17]]), cache=cp)
+    mx.eval(d1)
+    assert loop.telemetry["pass_counts"] == {3: 0, 6: 1}
+    assert loop.telemetry["latched_requests"] == 1
+
+
+def test_phase_latch_survives_cache_filter_extend_and_extract(tmp_path):
+    """Continuous-batching CacheList filter/extend/extract preserves per-row PhaseLatchState."""
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=-1.0)
+    meta["mode"] = "phase_latch"
+    meta["phase_latch"] = {
+        "enabled": True,
+        "latch_warmup_tokens": 1,
+        "ema_alpha": 0.5,
+        "hard_latch_steps": 0,
+        "tau3_latch": -1.0,
+    }
+    _write_adapter(tmp_path, meta, w)
+
+    m_pl = _tiny_model(sliding_window=8, vocab_size=200128, unpadded_vocab_size=200100)
+    loop = load_inkling2_harmonic_adapter(m_pl, tmp_path)
+
+    # Request A enters thinking (200008); Request B is in final text (200004).
+    cache_a = m_pl.make_cache()
+    cache_b = m_pl.make_cache()
+    mx.eval(m_pl(mx.array([[1, 200008]]), cache=cache_a))
+    mx.eval(m_pl(mx.array([[2, 200004]]), cache=cache_b))
+
+    # Request A decode step 1 -> latches to T=6; Request B decode step 1 -> stays T=3.
+    mx.eval(m_pl(mx.array([[10]]), cache=cache_a))
+    mx.eval(m_pl(mx.array([[20]]), cache=cache_b))
+    assert loop.telemetry["pass_counts"] == {3: 1, 6: 1}
+
+    # Merge [Request B, Request A] via CacheList.merge and verify row-1 remains latched while row-0 stays T=3!
+    merged = [type(ca).merge([cb, ca]) for cb, ca in zip(cache_b, cache_a)]
+    mx.eval(m_pl(mx.array([[21], [11]]), cache=merged))
+    assert loop.telemetry["pass_counts"] == {3: 2, 6: 2}
+
+    # Filter out Request B (keep index [1] = Request A) and extract/decode -> must STILL stay latched (T=6)!
+    for c in merged:
+        c.filter([1])
+    mx.eval(m_pl(mx.array([[12]]), cache=merged))
+    assert loop.telemetry["pass_counts"] == {3: 2, 6: 3}
+
+
+def test_generate_with_harmonic_cascade_stop_and_escalation(tmp_path):
+    """Zero-label cascade returns Stage-1 on stop and escalates strictly on length truncation."""
+    from types import SimpleNamespace
+
+    from rapid_mlx.models.inkling2.harmonic_loop import generate_with_harmonic_cascade
+
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=1.45)
+    meta["mode"] = "phase_latch"
+    _write_adapter(tmp_path, meta, w)
+    model = _tiny_model()
+    loop = load_inkling2_harmonic_adapter(model, tmp_path)
+
+    calls = []
+
+    def fake_stream_stop(m, tok, *, prompt, max_tokens, **kw):
+        calls.append(("stage", m.model.language_model.harmonic_loop is not None))
+        yield SimpleNamespace(text="ans1", finish_reason="stop")
+
+    out1, info1 = generate_with_harmonic_cascade(
+        model,
+        tokenizer=None,
+        prompt="q1",
+        max_tokens=4,
+        return_cascade_info=True,
+        step_generate_fn=fake_stream_stop,
+    )
+    assert out1 == "ans1"
+    assert info1 == {
+        "escalated": False,
+        "stage": 1,
+        "tokens": 1,
+        "finish_reason": "stop",
+    }
+    assert calls == [("stage", False)]
+    assert model.model.language_model.harmonic_loop is loop
+    assert loop.mode == "phase_latch"
+
+    calls.clear()
+
+    def fake_stream_trunc(m, tok, *, prompt, max_tokens, **kw):
+        has_loop = m.model.language_model.harmonic_loop is not None
+        calls.append(
+            (
+                "stage",
+                has_loop,
+                getattr(m.model.language_model.harmonic_loop, "mode", None),
+            )
+        )
+        if not has_loop:
+            for _ in range(max_tokens):
+                yield SimpleNamespace(text="t", finish_reason="length")
+        else:
+            yield SimpleNamespace(text="rescued", finish_reason="stop")
+
+    out2, info2 = generate_with_harmonic_cascade(
+        model,
+        tokenizer=None,
+        prompt="q2",
+        max_tokens=3,
+        stage2_mode="fixed_t6",
+        return_cascade_info=True,
+        step_generate_fn=fake_stream_trunc,
+    )
+    assert out2 == "rescued"
+    assert info2["escalated"] is True and info2["stage"] == 2
+    assert calls == [("stage", False, None), ("stage", True, "fixed_t6")]
+    # Restores original loop configuration cleanly
+    assert loop.mode == "phase_latch" and loop.phase_latch is True
+
+
+def test_autoload_env_mode_and_tau3_override(tmp_path, monkeypatch):
+    """_try_inject_inkling2_harmonic honors RAPID_MLX_INKLING2_HARMONIC_MODE and TAU3."""
+    from rapid_mlx.utils.tokenizer import _try_inject_inkling2_harmonic
+
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=1.52)
+    meta["mode"] = "phase_latch"
+    _write_adapter(tmp_path, meta, w)
+
+    model = _tiny_model()
+    monkeypatch.setenv("RAPID_MLX_INKLING2_HARMONIC_MODE", "adaptive")
+    monkeypatch.setenv("RAPID_MLX_INKLING2_HARMONIC_TAU3", "1.234")
+    _try_inject_inkling2_harmonic(model, tmp_path, {"model_type": "inkling2_loop"})
+    loop = model.model.language_model.harmonic_loop
+    assert loop is not None
+    assert loop.mode == "adaptive_fast"
+    assert loop.phase_latch is False
+    assert loop.adaptive is True
+    assert abs(loop.tau3 - 1.234) < 1e-6

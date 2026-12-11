@@ -86,6 +86,7 @@ class TextModel(PipelineMixin, nn.Module):
         hidden_states: mx.array,
         cache: list[Any],
         conv_mask: mx.array | None,
+        inputs: mx.array | None = None,
     ) -> tuple[mx.array, mx.array | None]:
         assert self.args.loop_config is not None
         core = self.args.loop_core
@@ -132,11 +133,15 @@ class TextModel(PipelineMixin, nn.Module):
                     )
                     hidden_states, block_states = prelude
                 hidden_states, block_states = run(
-                    self.layers[core.start : core.stop], hidden_states, block_states, bank
+                    self.layers[core.start : core.stop],
+                    hidden_states,
+                    block_states,
+                    bank,
                 )
             return run(self.layers[core.stop :], hidden_states, block_states)
 
         from rapid_mlx.models.inkling2.harmonic_loop import (
+            PhaseLatchState,
             compute_orbit1_boundary_residual,
             copy_harmonic_twin_cache,
         )
@@ -172,6 +177,27 @@ class TextModel(PipelineMixin, nn.Module):
                     mx.async_eval(h_cur)
             return h_cur, bs_cur
 
+        pre_step_offset = 0
+        left_padding: list[int] | None = None
+        state_holder: Any = None
+        phase_arr_cache: ArraysCache | None = None
+        if cache and cache[0] is not None:
+            state_holder = cache[0]
+            if isinstance(cache[0], CacheList):
+                kv0 = cache[0][0]
+                if len(cache[0].caches) >= 3 and isinstance(cache[0][2], ArraysCache):
+                    phase_arr_cache = cache[0][2]
+            else:
+                kv0 = cache[0]
+            raw_off = getattr(kv0, "_idx", getattr(kv0, "offset", 0))
+            if isinstance(raw_off, mx.array):
+                pre_step_offset = int(mx.max(raw_off).item()) if raw_off.size else 0
+            else:
+                pre_step_offset = int(raw_off or 0)
+            lp_arr = getattr(kv0, "left_padding", None)
+            if lp_arr is not None:
+                left_padding = [int(x) for x in lp_arr.tolist()]
+
         core_layers = self.layers[core.start : core.stop]
         prelude = run_indexed(
             self.layers[: core.start], cache[:prelude_len], hidden_states, None
@@ -206,15 +232,60 @@ class TextModel(PipelineMixin, nn.Module):
 
         batch_size = int(h_orb1.shape[0])
         seq_len = int(h_orb1.shape[1])
+        is_decode = seq_len == 1 and state_holder is not None and pre_step_offset > 0
         active_rows = [True] * batch_size
         passes_used = [harmonic.total_passes] * batch_size
 
-        if harmonic.adaptive and harmonic.tau3 is not None:
+        if harmonic.phase_latch:
+            phase_state: PhaseLatchState | None = None
+            if phase_arr_cache is not None and phase_arr_cache[0] is not None:
+                phase_state = PhaseLatchState.from_array(phase_arr_cache[0])
+            elif state_holder is not None:
+                phase_state = state_holder.__dict__.get("_harmonic_phase_state")
+
+            def _save_phase_state(st: PhaseLatchState) -> None:
+                if phase_arr_cache is not None:
+                    phase_arr_cache[0] = st.to_array()
+                if state_holder is not None:
+                    state_holder.__dict__["_harmonic_phase_state"] = st
+
+            if not is_decode:
+                is_cont = state_holder is not None and pre_step_offset > 0
+                phase_state = harmonic.init_phase_state_prefill(
+                    batch_size,
+                    inputs,
+                    phase_state,
+                    is_continuation=is_cont,
+                    left_padding=left_padding,
+                )
+                _save_phase_state(phase_state)
+                active_rows = [False] * batch_size
+                passes_used = [harmonic.base_passes] * batch_size
+            else:
+                if phase_state is None or len(phase_state.in_thinking) != batch_size:
+                    phase_state = harmonic.init_phase_state_prefill(
+                        batch_size, None, None, is_continuation=False
+                    )
+                s3_row = (
+                    compute_orbit1_boundary_residual(h_orb1, h_p2).reshape(-1).tolist()
+                )
+                tok_ids: list[int | None] = (
+                    [int(x) for x in inputs[:, -1].tolist()]
+                    if inputs is not None
+                    else [None] * batch_size
+                )
+                active_rows = harmonic.step_phase_latch_decode(
+                    phase_state, tok_ids, s3_row
+                )
+                _save_phase_state(phase_state)
+                passes_used = [
+                    harmonic.total_passes if act else harmonic.base_passes
+                    for act in active_rows
+                ]
+        elif harmonic.adaptive and harmonic.tau3 is not None:
             if seq_len == 1:
                 s3_row = (
-                    compute_orbit1_boundary_residual(h_orb1, h_p2)
-                    .reshape(-1)
-                    .tolist()
+                    compute_orbit1_boundary_residual(h_orb1, h_p2).reshape(-1).tolist()
                 )
             else:
                 # Multi-token prefill / chunked prefill: only skip Orbit 2 for a row
@@ -278,7 +349,7 @@ class TextModel(PipelineMixin, nn.Module):
             else:
                 h_final, bs_final = h_mixed, bs_mixed
 
-        if seq_len == 1:
+        if is_decode or (seq_len == 1 and not harmonic.phase_latch):
             harmonic.record_decode_passes(passes_used)
 
         return run_indexed(
@@ -318,7 +389,7 @@ class TextModel(PipelineMixin, nn.Module):
                 )
         else:
             hidden_states, block_states = self._run_loop(
-                hidden_states, cache, conv_mask
+                hidden_states, cache, conv_mask, inputs=inputs
             )
 
         assert block_states is not None
@@ -480,14 +551,18 @@ class Model(nn.Module):
 
     def make_cache(self) -> list[CacheList]:
         window = self.args.text.sliding_window_size
-        return [
-            CacheList(
-                (
-                    RotatingKVCache(max_size=window)
-                    if isinstance(layer, SlidingDecoderLayer)
-                    else KVCache()
-                ),
-                ArraysCache(4),
+        has_harmonic = (
+            getattr(self.model.language_model, "harmonic_loop", None) is not None
+        )
+        caches: list[CacheList] = []
+        for visit_idx, layer in enumerate(self.model.language_model.layer_visits):
+            kv = (
+                RotatingKVCache(max_size=window)
+                if isinstance(layer, SlidingDecoderLayer)
+                else KVCache()
             )
-            for layer in self.model.language_model.layer_visits
-        ]
+            if has_harmonic and visit_idx == 0:
+                caches.append(CacheList(kv, ArraysCache(4), ArraysCache(1)))
+            else:
+                caches.append(CacheList(kv, ArraysCache(4)))
+        return caches

@@ -2340,9 +2340,23 @@ def _try_inject_inkling2_harmonic(model, model_path, config):
     )
 
     if has_bundled_inkling2_harmonic(model_path):
-        loop = load_inkling2_harmonic_adapter(model, model_path)
+        raw_mode = (
+            os.environ.get("RAPID_MLX_INKLING2_HARMONIC_MODE", "").strip().lower()
+        )
+        mode_override: str | None = None
+        if raw_mode:
+            mode_override = "adaptive_fast" if raw_mode == "adaptive" else raw_mode
+        raw_tau3 = os.environ.get("RAPID_MLX_INKLING2_HARMONIC_TAU3", "").strip()
+        tau3_override = float(raw_tau3) if raw_tau3 else None
+        loop = load_inkling2_harmonic_adapter(
+            model,
+            model_path,
+            mode=mode_override,
+            tau3=tau3_override,
+        )
         logger.info(
-            "[inkling2] Auto-loaded bundled Orbit-2 harmonic sidecar (adaptive=%s, tau3=%s) from %s",
+            "[inkling2] Auto-loaded bundled Orbit-2 harmonic sidecar (mode=%s, adaptive=%s, tau3=%s) from %s",
+            loop.mode,
             loop.adaptive,
             loop.tau3,
             model_path,
