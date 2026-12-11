@@ -10,6 +10,8 @@
 - The `Connect:` list printed when `rapid-mlx serve` is ready now starts with `rapid-mlx chat --base-url …`, so you can send a first message to the running server from a second terminal without installing an SDK or an agent.
 - Serving a model from a plain local folder now picks the right tool-call and thinking parsers when the folder's `config.json` names a model architecture from the catalog (for example MiniCPM5 MoE), instead of leaving them off. Flags you pass still win, and architectures whose catalog entries disagree are left alone.
 - Telemetry: a finished video generation now counts as a successful request (endpoint `/v1/videos`), like chat, image and transcription requests already do. Before, an install that only generated video never recorded an active day. No new fields.
+- With telemetry turned off, a start that already explained its own failure (for example a port that is in use) no longer ends with an extra generic "run `rapid-mlx doctor`" line.
+- `rapid-mlx chat --base-url …` (or `--port …`) without a model no longer prints an `Alias:` line for the starter model; it only reports the model the running server serves.
 
 ## Desktop
 

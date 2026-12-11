@@ -18201,7 +18201,17 @@ def main(*, _supervise=False):
                     f"  Note: ./{args.model} is not a model folder; using the "
                     f"catalog alias (pass ./{args.model} to force the local path)."
                 )
-            print(f"  Alias: {args.model} → {resolved}")
+            # ``chat --base-url``/``--port`` without a model talks to whatever
+            # the running server serves; naming the starter alias here would
+            # announce a model that this session never uses.
+            attaches_with_default_model = getattr(
+                args, "_model_was_explicit", True
+            ) is False and bool(
+                getattr(args, "base_url", None)
+                or getattr(args, "port", None) is not None
+            )
+            if not attaches_with_default_model:
+                print(f"  Alias: {args.model} → {resolved}")
             args._original_alias = args.model
             args.model = resolved
         elif "/" not in args.model and not os.path.exists(args.model):
