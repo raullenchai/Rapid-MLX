@@ -167,6 +167,19 @@ def _disable_catalog_memory_preflight(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_startup_lines_shown(monkeypatch):
+    """Start every test with the "cause already printed" flag cleared.
+
+    The flag is process-wide by design (one server start per process). A test
+    that drives a diagnosed startup failure sets it, and a later test in the
+    same worker would then see the generic exit message suppressed.
+    """
+    from rapid_mlx import local_serve_diagnostics
+
+    monkeypatch.setattr(local_serve_diagnostics, "_startup_lines_shown", False)
+
+
+@pytest.fixture(autouse=True)
 def _benchmark_host_memory(request, monkeypatch):
     if "bench" in request.node.path.name:
         from rapid_mlx.community_bench import local_runner
