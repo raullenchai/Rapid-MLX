@@ -139,7 +139,7 @@ def test_dflash_telemetry_failure_never_fails_request(monkeypatch) -> None:
     assert response.status_code == 200, response.text
 
 
-def _ddtree_client() -> TestClient:
+def _ddtree_client(monkeypatch) -> TestClient:
     from rapid_mlx.speculative.ddtree.runtime import DDTreeRuntime
     from rapid_mlx.speculative.ddtree.server import _build_app
 
@@ -150,13 +150,18 @@ def _ddtree_client() -> TestClient:
     target.tokenizer = tokenizer
     generator = MagicMock()
     generator.target = target
-    generator.generate_from_tokens.return_value = SimpleNamespace(
+    result = SimpleNamespace(
         text="four",
         prompt_tokens=3,
         generation_tokens=2,
         output_tokens=[1, 2],
         num_input_tokens=3,
         num_output_tokens=2,
+    )
+    # The real helper builds an MLX array; stub it so this runs without MLX.
+    monkeypatch.setattr(
+        "rapid_mlx.speculative.ddtree.server._run_generate",
+        lambda runtime, **kwargs: result,
     )
     runtime = DDTreeRuntime(
         generator=generator,
@@ -174,8 +179,8 @@ def _ddtree_client() -> TestClient:
     return TestClient(app, base_url="http://127.0.0.1")
 
 
-def test_ddtree_non_stream_success_emits_once(emitted) -> None:
-    response = _ddtree_client().post(
+def test_ddtree_non_stream_success_emits_once(emitted, monkeypatch) -> None:
+    response = _ddtree_client(monkeypatch).post(
         "/v1/chat/completions",
         json=_BODY,
         headers={"User-Agent": "agent/1", "X-Rapid-Client": "desk"},
@@ -191,5 +196,5 @@ def test_ddtree_telemetry_failure_never_fails_request(monkeypatch) -> None:
         raise RuntimeError("telemetry down")
 
     monkeypatch.setattr("rapid_mlx.telemetry.inference.emit_completed_request", boom)
-    response = _ddtree_client().post("/v1/chat/completions", json=_BODY)
+    response = _ddtree_client(monkeypatch).post("/v1/chat/completions", json=_BODY)
     assert response.status_code == 200, response.text
