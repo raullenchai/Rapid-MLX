@@ -18,6 +18,14 @@ can actually understand.
 ## [Unreleased]
 
 
+
+## [1.1.8] — 2026-12-10
+
+The bundled engine is 1.1.8. A failed start now ends with the cause and the next step, a memory refusal names a model that fits this Mac, `rapid-mlx chat --think` turns thinking on, and models served from a plain local folder get the right tool-call and thinking parsers.
+
+**Rapid-MLX Desktop** itself is unchanged in this release.
+
+
 ## [1.1.7] — 2026-12-09
 
 The bundled engine is 1.1.7. It adds `adaptive-looped-qwen4-35b-4bit`, native 1x-memory looped Qwen4-35B-A3B serving with adaptive hyper-connection early exit and `--no-loop-adaptive` max-depth control, and fixes for `rapid-mlx background stop` and `name:tag` model errors.
@@ -4817,7 +4825,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...HEAD
+[1.1.8]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...rapid-mac-v1.1.8
 [1.1.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...rapid-mac-v1.1.7
 [1.1.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...rapid-mac-v1.1.6
 [1.1.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...rapid-mac-v1.1.5
