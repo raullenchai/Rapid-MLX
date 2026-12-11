@@ -2103,6 +2103,22 @@ def _detect_native_tool_support() -> bool:
         return False
 
 
+def _apply_native_tool_format(engine) -> bool:
+    """Set ``engine.preserve_native_tool_format`` from the active tool parser.
+
+    Shared by primary startup (``load_model``) and runtime residency loads
+    (``_load_dynamic_resident_model``). Without it an engine keeps the
+    ``BaseEngine`` default (False) and ``role="tool"`` / ``tool_calls`` history
+    is flattened to ``[Calling tool: ...]`` text, which the model then imitates
+    instead of emitting its native tool-call wire format (#225).
+
+    Returns:
+        True if native tool format is preserved for this engine.
+    """
+    engine.preserve_native_tool_format = _detect_native_tool_support()
+    return engine.preserve_native_tool_format
+
+
 def load_embedding_model(
     model_name: str | None,
     *,
@@ -3459,8 +3475,7 @@ def load_model(
             pass
 
     # Set native tool format support on the engine (thread-safe via instance property)
-    _engine.preserve_native_tool_format = _detect_native_tool_support()
-    if _engine.preserve_native_tool_format:
+    if _apply_native_tool_format(_engine):
         logger.info(f"Native tool format enabled for parser: {_tool_call_parser}")
 
     # Set up tool logits bias processor factory (jump-forward decoding)
@@ -3688,6 +3703,11 @@ async def _load_dynamic_resident_model(
             scheduler_config=SchedulerConfig(**scheduler_kwargs),
         )
         await engine.start()
+        # Same as primary startup: without this the engine keeps the
+        # ``BaseEngine`` default (False) and tool history is flattened to
+        # ``[Calling tool: ...]`` text that the model then imitates.
+        if _apply_native_tool_format(engine):
+            logger.info("Native tool format enabled for resident model %s", model_name)
         try:
             with startup_failure_boundary("warmup"):
                 engine.generate_warmup()
