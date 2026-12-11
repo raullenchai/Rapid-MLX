@@ -18,6 +18,18 @@ can actually understand.
 ## [Unreleased]
 
 
+
+## [1.1.8] — 2026-12-11
+
+The bundled engine is 1.1.8. It adds `adaptive-harmonic-inkling-2-mini-4bit` with turnkey Orbit-2 harmonic test-time latent looping (`48 -> 84` effective layers across `T in {3, 6}`, `1x` KV/short-conv cache, and Period-3 phase-latched adaptive routing via `RAPID_MLX_INKLING2_HARMONIC_MODE`), fixes `rapid-mlx chat --think`, puts `rapid-mlx chat --base-url …` first in the ready banner, inherits catalog parsers for local model folders, and improves refusal messages and telemetry coverage.
+
+In **Rapid-MLX Desktop**, each coding agent on the **Connect an agent** page now shows its own bundled logo when its desktop app is not installed.
+
+### Added
+
+- **Agent logos on Connect an agent**: each supported coding agent on the **Connect an agent** page now displays its own bundled logo when no installed desktop app icon is found, keeping the letter badge only as a fallback for unbundled tools ([#6161](https://github.com/raullenchai/Rapid-MLX/pull/6161)).
+
+
 ## [1.1.7] — 2026-12-09
 
 The bundled engine is 1.1.7. It adds `adaptive-looped-qwen4-35b-4bit`, native 1x-memory looped Qwen4-35B-A3B serving with adaptive hyper-connection early exit and `--no-loop-adaptive` max-depth control, and fixes for `rapid-mlx background stop` and `name:tag` model errors.
@@ -4817,7 +4829,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...HEAD
+[1.1.8]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...rapid-mac-v1.1.8
 [1.1.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...rapid-mac-v1.1.7
 [1.1.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...rapid-mac-v1.1.6
 [1.1.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...rapid-mac-v1.1.5
