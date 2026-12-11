@@ -611,6 +611,10 @@ def failed(
         if _terminal:
             return
         if not (_attempted_emitted or _attempted_deferred):
+            # Nothing to send (telemetry is off), but the start has still
+            # reached its end: the caller already told the user why. Without
+            # this the CLI adds a generic "run doctor" line after that cause.
+            _terminal = True
             _remove_inflight_marker()
             return
         deferred = _attempted_deferred

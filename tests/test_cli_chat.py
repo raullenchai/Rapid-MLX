@@ -187,6 +187,30 @@ def test_chat_no_model_defaults_to_first_run_starter(hub_online_env):
     assert args._model_was_explicit is False
 
 
+@pytest.mark.parametrize(
+    ("argv", "alias_line_expected"),
+    [
+        (["rapid-mlx", "chat", "--base-url", "http://127.0.0.1:18711"], False),
+        (["rapid-mlx", "chat", "--port", "18711"], False),
+        (["rapid-mlx", "chat"], True),
+        (
+            ["rapid-mlx", "chat", "smollm3-3b-4bit", "--port", "18711"],
+            True,
+        ),
+    ],
+)
+def test_attach_without_model_does_not_announce_starter_alias(
+    argv, alias_line_expected, capsys
+):
+    """Attaching to a running server must not name a model it never uses."""
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(cli, "chat_command"),
+    ):
+        cli.main()
+    assert ("Alias: " in capsys.readouterr().out) is alias_line_expected
+
+
 def test_chat_with_alias_overrides_default():
     """`rapid-mlx chat <alias>` uses the user-supplied alias, not the default."""
     captured: list = []
