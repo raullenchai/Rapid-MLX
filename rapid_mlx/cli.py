@@ -1767,9 +1767,14 @@ def _missing_download_bytes(
     revision_override: str | None = None,
     allow_patterns: list[str] | None = None,
 ) -> int:
-    """Estimate uncached selected bytes; return zero when size is unavailable."""
+    """Estimate uncached selected bytes; return zero when no download is needed."""
     # Skip if model is a local path that already exists.
     if os.path.exists(model_name):
+        return 0
+
+    from rapid_mlx import model_downloads
+
+    if model_downloads.disabled() or _cache_runnability(model_name) is True:
         return 0
 
     from rapid_mlx.model_aliases import resolve_hub_model, resolve_revision
@@ -1827,6 +1832,10 @@ def _missing_download_bytes(
     try:
         from huggingface_hub import model_info, try_to_load_from_cache
 
+        from rapid_mlx._download_gate import (
+            _HF_API_TIMEOUT_SECONDS,
+            call_with_deadline,
+        )
         from rapid_mlx._mirror import _packaged_digest_info
         from rapid_mlx.model_aliases import subfolder_allow_patterns
 
@@ -1841,10 +1850,14 @@ def _missing_download_bytes(
             else None
         )
         if info is None:
-            info = (
-                model_info(model_name, revision=revision_override, files_metadata=True)
-                if revision_override is not None
-                else model_info(model_name, files_metadata=True)
+            metadata_kwargs: dict[str, object] = {"files_metadata": True}
+            if revision_override is not None:
+                metadata_kwargs["revision"] = revision_override
+            info = call_with_deadline(
+                model_info,
+                _HF_API_TIMEOUT_SECONDS,
+                model_name,
+                **metadata_kwargs,
             )
         revision = getattr(info, "sha", None)
         if selection is not None:
