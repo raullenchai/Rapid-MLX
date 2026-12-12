@@ -9,6 +9,7 @@ and respect HF_HOME via huggingface_hub.constants.HF_HUB_CACHE.
 from __future__ import annotations
 
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -172,16 +173,18 @@ class TestDiskSpaceCheck:
             release.wait(5)
             return SimpleNamespace(sha=None, siblings=[])
 
-        with (
-            patch("rapid_mlx._download_gate._HF_API_TIMEOUT_SECONDS", 0.01),
-            patch("huggingface_hub.try_to_load_from_cache", return_value=None),
-            patch("huggingface_hub.model_info", side_effect=blocked_metadata),
-        ):
-            _check_disk_space("mlx-community/Some-Model")
-            returned_while_probe_was_blocked = not release.is_set()
-        release.set()
+        started = time.monotonic()
+        try:
+            with (
+                patch("rapid_mlx._download_gate._HF_API_TIMEOUT_SECONDS", 0.01),
+                patch("huggingface_hub.try_to_load_from_cache", return_value=None),
+                patch("huggingface_hub.model_info", side_effect=blocked_metadata),
+            ):
+                _check_disk_space("mlx-community/Some-Model")
+        finally:
+            release.set()
 
-        assert returned_while_probe_was_blocked
+        assert time.monotonic() - started < 2.0
 
     def test_complete_mflux_cache_without_root_config_skips_gate(self, tmp_path):
         """A component-layout mflux repo has no root config.json.
