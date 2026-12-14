@@ -20,6 +20,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from email.message import Message
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any
 
@@ -793,6 +794,33 @@ def test_probe_size_fallback_timestamps_and_etags(monkeypatch):
     assert not drift._recent_timestamp("invalid", now)
     assert drift._etag_sha256(f'W/"{"a" * 64}"') == "a" * 64
     assert drift._etag_sha256('"not-a-sha"') is None
+
+
+class _StalledBody(Response):
+    def __init__(self, error: Exception):
+        super().__init__(200)
+        self.error = error
+
+    def read(self, amount: int | None = None) -> bytes:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [TimeoutError("The read operation timed out"), IncompleteRead(b"{")]
+)
+def test_stalled_body_read_is_requested_again(monkeypatch, error):
+    """A body that stalls after the headers arrived is transient, not drift."""
+    body = b"{}"
+    item = drift.HfFile("config.json", len(body), None, "x" * 40)
+    responses = [_StalledBody(error), Response(200, body)]
+    monkeypatch.setattr(drift, "_request", lambda *_a, **_k: responses.pop(0))
+    probe = drift._public_probe("org/repo", item)
+    assert (probe.size, probe.blob_oid) == (len(body), drift._git_blob_oid(body))
+    assert responses == []
+
+    monkeypatch.setattr(drift, "_request", lambda *_a, **_k: _StalledBody(error))
+    with pytest.raises(type(error)):
+        drift._public_probe("org/repo", item)
 
 
 def test_catalog_shapes(monkeypatch):
