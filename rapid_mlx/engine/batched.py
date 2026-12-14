@@ -2610,18 +2610,19 @@ class BatchedEngine(BaseEngine):
         # ServerConfig and concurrent cache load/save tasks can observe it.
         # This is deliberately outside the eager branch so disk-stream engines
         # receive the same single, immutable namespace.
-        from ..runtime.cache import pin_prefix_cache_identity
+        from ..runtime.cache import inkling2_gear_law, pin_prefix_cache_identity
 
         kv_dtype = str(
             getattr(self._scheduler_config, "kv_cache_dtype", None) or "bf16"
         )
         lane = getattr(self, "_lane_matmul_receipt", None)
+        laws = [lane["law_id"] if lane else None, inkling2_gear_law(self._model)]
         pin_prefix_cache_identity(
             self,
             raw_model_name=self.model_name,
             checkpoint_source=checkpoint_source,
             kv_dtype=kv_dtype,
-            numerical_law=lane["law_id"] if lane else None,
+            numerical_law="+".join(law for law in laws if law) or None,
         )
 
         # 0.9.13 PR-A: new-arch MTP inject dispatcher (Gemma 4 external
