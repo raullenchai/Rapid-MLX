@@ -230,7 +230,7 @@ Engine allocations overlap system totals; do not add them together. Missing
 measurements appear as a dash.
 
 After a chat reply, expand **Generation details** for saved execution facts and
-timing. Model recommendations, `rapid-mlx models`, and `rapid-mlx doctor` show
+timing. Model recommendations, `rapid-mlx models --all`, and `rapid-mlx doctor` show
 measured speed references when a matching chip, RAM, and configuration are
 available. These references describe measured workloads, not guaranteed speed.
 

@@ -15,7 +15,7 @@ and validation steps.
   server starts and returns a response.
 
 Run `rapid-mlx bench --help` for the current benchmark options. Model aliases
-are listed by `rapid-mlx models` and defined in
+are listed by `rapid-mlx models --all` and defined in
 [`aliases.json`](../../rapid_mlx/aliases.json).
 
 For code structure, see [Architecture](architecture.md). For release work,
