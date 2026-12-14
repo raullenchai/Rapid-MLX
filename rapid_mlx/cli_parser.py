@@ -2519,7 +2519,7 @@ def _add_models_parser(
         choices=("text", "video-gen", "image-gen", "audio"),
         default=None,
         help="Show only models of this modality (text, audio, video-gen, "
-        "image-gen). Omit the flag to show the full catalog: the text chat "
+        "image-gen). With --all and no --modality, the full catalog: the text chat "
         "table plus every tagged section. Applies to the human "
         "available-models table; cannot be combined with --json or --cached.",
     )

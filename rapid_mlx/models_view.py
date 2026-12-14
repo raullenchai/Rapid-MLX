@@ -30,17 +30,19 @@ def short_view_lines(ram_gb: float, *, chip: str | None = None) -> list[str] | N
     from rapid_mlx.model_aliases import resolve_profile
     from rapid_mlx.model_sizes import format_size
     from rapid_mlx.recommendations import (
-        recommendation_footprint_gb,
+        load_recommendation_tiers,
         starter_model_candidates,
     )
 
-    if ram_gb <= 0:
+    tiers = load_recommendation_tiers(validate_catalog=False)
+    if not ram_gb >= tiers[0].floor_gb:  # also false for NaN and unknown RAM
         return None
+    footprints = {p.alias: p.footprint_gb for tier in tiers for p in tier.picks}
     rows: list = []
     for alias in starter_model_candidates(ram_gb, validate_catalog=False, chip=chip):
         profile = resolve_profile(alias)
-        footprint = recommendation_footprint_gb(alias)
-        if profile is None or footprint is None:
+        footprint = footprints.get(alias)
+        if profile is None or footprint is None or footprint > ram_gb:
             continue
         rows.append((footprint, alias, format_size(profile.hf_path)))
     if not rows:

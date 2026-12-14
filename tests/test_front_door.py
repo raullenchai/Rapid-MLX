@@ -256,7 +256,7 @@ def test_picker_lists_policy_picks_then_downloaded_with_fit_marks(monkeypatch):
     assert entries[2][1] == "downloaded · too big for this Mac"
     text = fd.render_picker(entries)
     assert "  3  qwen3.8-27b-4bit" in text
-    assert "More models: rapid-mlx models" in text
+    assert "More models: rapid-mlx models --all" in text
 
 
 def test_picker_caps_entries_and_tolerates_fit_errors(monkeypatch):

@@ -9788,7 +9788,7 @@ def _run_submit_flow(
         print(
             f"  Error: --submit requires the canonical alias key "
             f"(e.g. 'qwen3.5-9b-4bit'), not the resolved HF path "
-            f"'{user_typed}'. Run `rapid-mlx models` for the whitelist."
+            f"'{user_typed}'. Run `rapid-mlx models --all` for the whitelist."
         )
         return 2
     profile = resolve_profile(user_typed)
@@ -9798,7 +9798,7 @@ def _run_submit_flow(
             f"Only models listed in rapid_mlx/aliases.json can be submitted "
             f"(this keeps the comparison apples-to-apples)."
         )
-        print("  Run `rapid-mlx models` to see the full whitelist.")
+        print("  Run `rapid-mlx models --all` to see the full whitelist.")
         return 2
     alias = user_typed
     hf_path = profile.hf_path
@@ -11840,6 +11840,13 @@ def models_command(args):
 
     # JSON mode emits ONLY the payload on stdout — no staleness banner, no
     # table — so a caller can pipe it straight into a parser.
+    if getattr(args, "all", False) and getattr(args, "cached", False):
+        print(
+            "rapid-mlx models: --all lists the catalog and cannot be combined "
+            "with --cached",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     if getattr(args, "json", False):
         import json as _json
 

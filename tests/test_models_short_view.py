@@ -32,6 +32,24 @@ def _run(args, out, monkeypatch, ram=36.0):
     return out.getvalue()
 
 
+def test_short_view_for_a_16gb_mac_names_the_expected_models():
+    text = "\n".join(mv.short_view_lines(16))
+    assert text.index("qwen3.5-4b-4bit") < text.index("lfm2.5-2.6b-4bit")
+    assert "Start one:   rapid-mlx chat qwen3.5-4b-4bit" in text
+    assert "qwen3.8-27b-4bit" not in text  # needs more memory than this Mac has
+
+
+@pytest.mark.parametrize("ram", [0, 1, 4, float("nan")])
+def test_below_the_smallest_tier_there_is_no_short_view(ram):
+    assert mv.short_view_lines(ram) is None
+
+
+def test_all_cannot_be_combined_with_cached(monkeypatch):
+    with pytest.raises(SystemExit) as exc:
+        _run(_args(all=True, cached=True), _Terminal(), monkeypatch)
+    assert exc.value.code == 2
+
+
 @pytest.mark.parametrize("ram", [8, 16, 24, 36, 64, 128])
 def test_short_view_lists_exactly_the_curated_picks_for_this_ram(ram):
     lines = mv.short_view_lines(ram)
@@ -67,7 +85,6 @@ def test_piped_output_keeps_the_full_table(monkeypatch):
 
 
 def test_unknown_ram_or_policy_error_falls_back_to_the_full_table(monkeypatch):
-    assert mv.short_view_lines(0) is None
     monkeypatch.setattr(
         mv, "short_view_lines", lambda *_a, **_kw: (_ for _ in ()).throw(ValueError)
     )
