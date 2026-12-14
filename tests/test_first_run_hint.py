@@ -55,7 +55,6 @@ def test_has_started_a_model_false_on_fresh_state_dir(monkeypatch, tmp_path):
     "marker",
     [
         "first_serve_success",
-        "last_chat_model",
         "serve_next_tip_shown",
         "chat_agent_tip_shown",
     ],
@@ -74,13 +73,6 @@ def test_has_started_a_model_after_record_serve_success(monkeypatch, tmp_path):
     monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(tmp_path / "state"))
     assert fr.has_started_a_model() is False
     onboarding.record_serve_success()
-    assert fr.has_started_a_model() is True
-
-
-def test_has_started_a_model_after_record_last_model(monkeypatch, tmp_path):
-    monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(tmp_path / "state"))
-    assert fr.has_started_a_model() is False
-    fr.record_last_model(fr.FIRST_RUN_MODEL)
     assert fr.has_started_a_model() is True
 
 
@@ -372,7 +364,7 @@ def test_pull_text_chat_alias_ends_with_next_chat(
         onboarding.record_serve_success()
     _stub_pull_io(monkeypatch)
 
-    out = io.StringIO()
+    out = _Terminal()
     with patch.object(sys, "stdout", out):
         cli.pull_command(SimpleNamespace(**args_kwargs))
     assert out.getvalue().rstrip().endswith(f"Next: rapid-mlx chat {expected_alias}")
@@ -383,8 +375,8 @@ def test_pull_text_chat_alias_ends_with_next_chat(
     [
         "embeddinggemma-300m-8bit",
         "minimax-h3-image",
-        "kokoro",
-        "qwen3.5-4b-mtp-4bit",
+        "mlx-community/Qwen3.5-4B-MLX-4bit",  # bare repo, not a catalog alias
+        "some-org/unknown-embedding-model",
     ],
 )
 def test_pull_non_chat_models_do_not_print_next_chat(
@@ -393,7 +385,26 @@ def test_pull_non_chat_models_do_not_print_next_chat(
     monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(tmp_path / "state"))
     _stub_pull_io(monkeypatch)
 
-    out = io.StringIO()
+    out = _Terminal()
     with patch.object(sys, "stdout", out):
         cli.pull_command(SimpleNamespace(model=model_alias))
     assert "Next: rapid-mlx chat" not in out.getvalue()
+
+
+def test_pull_next_chat_is_not_written_to_piped_output(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(tmp_path / "state"))
+    _stub_pull_io(monkeypatch)
+
+    out = io.StringIO()
+    with patch.object(sys, "stdout", out):
+        cli.pull_command(SimpleNamespace(model="qwen3.5-4b-4bit"))
+    assert "Next: rapid-mlx chat" not in out.getvalue()
+
+
+def test_cancelled_first_chat_does_not_hide_the_hint(monkeypatch, tmp_path):
+    """``last_chat_model`` is written before the model boots, so it proves nothing."""
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "last_chat_model").write_text("lfm2.5-2.6b-4bit")
+    monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(state))
+    assert fr.has_started_a_model() is False

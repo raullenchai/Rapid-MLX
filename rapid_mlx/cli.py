@@ -13581,21 +13581,27 @@ def pull_command(args):
 
 
 def _print_pull_next_step(primary_args, primary_repo: str, profile) -> None:
-    """Print the single follow-up chat command after pulling a chat-capable model."""
-    from rapid_mlx.audio.registry import is_audio_name
-    from rapid_mlx.model_aliases import draft_only_conflict, resolve_profile
+    """Print the one follow-up command after pulling a catalog chat model.
 
-    if draft_only_conflict(primary_repo):
-        return
-    display_name = getattr(primary_args, "_original_alias", None) or primary_repo
-    if is_audio_name(display_name) or is_audio_name(primary_repo):
-        return
-    resolved_profile = profile or resolve_profile(display_name)
-    if resolved_profile is None:
-        return
-    if (getattr(resolved_profile, "modality", "text") or "text") != "text":
-        return
-    if draft_only_conflict(resolved_profile.hf_path):
+    Only built-in text aliases qualify: a user alias or bare repo can point
+    at an embedding, audio, or draft model that ``chat`` cannot run.
+    """
+    try:
+        if not sys.stdout.isatty():
+            return
+        from rapid_mlx.model_aliases import draft_only_conflict, list_profiles
+
+        display_name = getattr(primary_args, "_original_alias", None) or primary_repo
+        catalog_profile = list_profiles().get(display_name)
+        if catalog_profile is None:
+            return
+        if (getattr(catalog_profile, "modality", "text") or "text") != "text":
+            return
+        if draft_only_conflict(primary_repo) or draft_only_conflict(
+            catalog_profile.hf_path
+        ):
+            return
+    except Exception:
         return
     print(f"\nNext: rapid-mlx chat {display_name}")
 
@@ -15257,9 +15263,16 @@ def chat_command(args):
         except (RuntimeError, TimeoutError) as e:
             print(f"\n  {RED}Failed to start server:{RESET} {e}")
             sys.exit(1)
-        from rapid_mlx.onboarding import record_serve_success
+        try:
+            from rapid_mlx.onboarding import record_serve_success
+            from rapid_mlx.runtime.optional_runtime import (
+                _running_in_desktop_sidecar,
+            )
 
-        record_serve_success()
+            if not _running_in_desktop_sidecar():
+                record_serve_success()
+        except Exception:
+            pass  # the first-run hint marker must never break a chat
         print(f"  {GREEN}✓ Ready.{RESET}\n")
 
     # When attaching without an explicit model, trust the server's advertised

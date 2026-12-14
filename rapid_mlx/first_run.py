@@ -277,7 +277,6 @@ def chat_agent_tip_text() -> str:
 # --------------------------------------------------------------------------
 _STARTED_MODEL_MARKERS = (
     "first_serve_success",
-    "last_chat_model",
     "serve_next_tip_shown",
     "chat_agent_tip_shown",
 )
