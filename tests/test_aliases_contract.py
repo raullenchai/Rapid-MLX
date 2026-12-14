@@ -2451,7 +2451,10 @@ def test_adaptive_harmonic_inkling_2_mini_alias_pins_the_moe_text_chat_contract(
     assert profile.modality == "text"
     assert profile.is_text_only is True
     assert profile.experimental is True
-    assert profile.min_memory_gb == 24.0
+    # Issue #6178: a 24 GiB Mac passed the old 24 GB floor and then ran out of
+    # GPU memory at an 8k prompt (weights 16.7 GB, ~20 GiB measured run peak,
+    # bf16 KV only). The floor must leave room for real context.
+    assert profile.min_memory_gb == 32.0
     assert profile.ssd_offload_min_memory_gb is None
     assert profile.ssd_offload_resident_memory_gb is None
     assert profile.enforce_min_memory is True
