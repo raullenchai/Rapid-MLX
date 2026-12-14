@@ -711,6 +711,28 @@ def test_alias_without_resident_footprint_keeps_payload_verdict(cache, monkeypat
     assert _chat_row(monkeypatch, 16) == ("big", True, "tight")
 
 
+def test_external_copy_of_ssd_resident_alias_keeps_payload_verdict(
+    cache, tmp_path, monkeypatch
+):
+    """An external copy is served by path, where serve sizes it by payload."""
+    from rapid_mlx.model_profile import ModelProfile
+
+    root = tmp_path / "external"
+    directory = write_model(root / "org/chat")
+    (directory / "model.safetensors").write_bytes(b"x" * (6 << 20))
+    profile = ModelProfile(
+        hf_path="org/chat",
+        enforce_min_memory=True,
+        min_memory_gb=3 * _MIB_AS_GIB,
+        resident_memory_gb=2 * _MIB_AS_GIB,
+    )
+    monkeypatch.setattr(ma, "list_profiles", lambda: {"big": profile})
+    monkeypatch.setattr(ma, "DEFAULT_EXTERNAL_MODEL_ROOTS", (str(root),))
+    assert lm.discover_runnable_chat_models(ram_bytes=4 << 20) == []
+    (found,) = lm.discover_runnable_chat_models(ram_bytes=64 << 20)
+    assert found.external
+
+
 def test_fit_uses_selected_checkpoint_not_whole_repo(cache):
     directory = snapshot(cache, "org/chat")
     # An old revision of the same repo makes the repo directory much larger

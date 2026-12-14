@@ -243,9 +243,10 @@ def _judge_checkpoint(
     # the whole repo directory (old revisions etc.). A failure (proven
     # unsupported architecture or oversize) excludes cataloged checkpoints too.
     # A catalog alias that keeps part of its weights on SSD is sized by its
-    # qualified resident footprint, the same contract serve admits it on.
+    # qualified resident footprint, the same contract serve admits it on. An
+    # external copy is served by path, which serve still sizes by payload.
     sized = resident_inspection(
-        list_profiles().get(alias) if alias is not None else None,
+        list_profiles().get(alias) if alias is not None and not external else None,
         inspection,
         ram_bytes,
     )
