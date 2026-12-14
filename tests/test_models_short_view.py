@@ -96,3 +96,17 @@ def test_json_output_is_unchanged_by_all_flag(monkeypatch):
     plain = _run(_args(json=True), _Terminal(), monkeypatch)
     with_all = _run(_args(json=True, all=True), _Terminal(), monkeypatch)
     assert plain == with_all and plain.lstrip().startswith("{")
+
+
+def test_install_that_never_ran_a_model_gets_the_starter_command(monkeypatch, tmp_path):
+    from rapid_mlx import onboarding
+
+    monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(tmp_path / "state"))
+    out = _run(_args(), _Terminal(), monkeypatch)
+    assert "New here? Start with:  rapid-mlx chat\n" in out
+    assert "Start one:" not in out
+
+    onboarding.record_serve_success()
+    out = _run(_args(), _Terminal(), monkeypatch)
+    assert "New here?" not in out
+    assert "Start one:   rapid-mlx chat qwen3.8-27b-4bit" in out

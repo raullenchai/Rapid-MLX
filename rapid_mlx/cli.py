@@ -11865,7 +11865,11 @@ def models_command(args):
         from rapid_mlx.recommendations import physical_ram_gb
 
         try:
-            short = short_view_lines(physical_ram_gb(), chip=detected_chip())
+            from rapid_mlx.first_run import start_here_hint
+
+            short = short_view_lines(
+                physical_ram_gb(), chip=detected_chip(), start_hint=start_here_hint()
+            )
         except Exception:
             short = None  # any policy problem falls back to the full table
         if short is not None:

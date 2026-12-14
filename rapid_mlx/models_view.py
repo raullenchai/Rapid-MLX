@@ -25,8 +25,14 @@ def wants_short_view(args) -> bool:
         return False
 
 
-def short_view_lines(ram_gb: float, *, chip: str | None = None) -> list[str] | None:
-    """Return the short view for ``ram_gb``, or ``None`` to fall back to the table."""
+def short_view_lines(
+    ram_gb: float, *, chip: str | None = None, start_hint: str | None = None
+) -> list[str] | None:
+    """Return the short view for ``ram_gb``, or ``None`` to fall back to the table.
+
+    ``start_hint`` is the first-run "start here" text for an install that has
+    never run a model; it replaces the start line so there is one next command.
+    """
     from rapid_mlx.model_aliases import resolve_profile
     from rapid_mlx.model_sizes import format_size
     from rapid_mlx.recommendations import (
@@ -67,7 +73,7 @@ def short_view_lines(ram_gb: float, *, chip: str | None = None) -> list[str] | N
         )
     lines += [
         "",
-        f"  Start one:   rapid-mlx chat {rows[0][0]}",
+        start_hint or f"  Start one:   rapid-mlx chat {rows[0][0]}",
         "  All models:  rapid-mlx models --all    (or --search TERM)",
     ]
     return lines
