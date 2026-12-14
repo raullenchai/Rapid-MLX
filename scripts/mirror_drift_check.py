@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import signal
@@ -81,6 +82,7 @@ MAX_WORKERS = 32
 HF_MAX_WORKERS = 8
 DEFAULT_DEADLINE_SECONDS = 1500.0
 MAX_RETRY_AFTER_SECONDS = 300.0
+BODY_READ_ATTEMPTS = 3
 PROGRESS_INTERVAL_SECONDS = 30.0
 PROGRESS_REPO_INTERVAL = 10
 PROGRESS_PROBE_INTERVAL = 100
@@ -753,24 +755,35 @@ def _public_probe(repo_id: str, item: HfFile) -> MirrorProbe:
         _profile_counts[f"mirror_{method}_calls"] += 1
     _REQUEST_CONTEXT.kind = "mirror"
     try:
-        response = _request(_mirror_url(repo_id, item.path), method=method.upper())
-        with response:
-            status = int(getattr(response, "status", response.getcode()))
-            raw_size = response.headers.get("Content-Length")
-            size = int(raw_size) if raw_size and raw_size.isdigit() else None
-            body = (
-                response.read(SMALL_NON_LFS_MAX_BYTES + 1)
-                if fetch_body and 200 <= status < 300
-                else None
-            )
-            if body is not None and size is None:
-                size = len(body)
-            return MirrorProbe(
-                status=status,
-                size=size,
-                etag=response.headers.get("ETag"),
-                blob_oid=_git_blob_oid(body) if body is not None else None,
-            )
+        for attempt in range(BODY_READ_ATTEMPTS):
+            response = _request(_mirror_url(repo_id, item.path), method=method.upper())
+            try:
+                with response:
+                    status = int(getattr(response, "status", response.getcode()))
+                    raw_size = response.headers.get("Content-Length")
+                    body = (
+                        response.read(SMALL_NON_LFS_MAX_BYTES + 1)
+                        if fetch_body and 200 <= status < 300
+                        else None
+                    )
+                    headers = response.headers
+            except (OSError, http.client.HTTPException):
+                # The request retries cover connecting and headers only; a body
+                # that stalls mid-read is just as transient, so ask again.
+                if attempt == BODY_READ_ATTEMPTS - 1:
+                    raise
+                _record_mirror_retry("body_read", 0.0, None)
+                continue
+            break
+        size = int(raw_size) if raw_size and raw_size.isdigit() else None
+        if body is not None and size is None:
+            size = len(body)
+        return MirrorProbe(
+            status=status,
+            size=size,
+            etag=headers.get("ETag"),
+            blob_oid=_git_blob_oid(body) if body is not None else None,
+        )
     finally:
         _REQUEST_CONTEXT.kind = None
         with _COUNT_LOCK:
