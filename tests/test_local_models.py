@@ -650,6 +650,67 @@ def test_packed_quantization_is_not_offered(cache, method):
     assert lm.discover_runnable_chat_models() == []
 
 
+_MIB_AS_GIB = 1 / 1024
+
+
+def _catalog_alias(cache, monkeypatch, payload_mib, **memory_mib):
+    """Cache alias ``big`` with a payload and catalog memory figures in MiB."""
+    from rapid_mlx.model_profile import ModelProfile
+
+    directory = snapshot(cache, "org/chat")
+    (directory / "model.safetensors").write_bytes(b"x" * (payload_mib << 20))
+    profile = ModelProfile(
+        hf_path="org/chat",
+        enforce_min_memory=True,
+        **{key: value * _MIB_AS_GIB for key, value in memory_mib.items()},
+    )
+    monkeypatch.setattr(ma, "list_profiles", lambda: {"big": profile})
+    monkeypatch.setattr(cli, "_cached_catalog_profiles", lambda: {"big": profile})
+
+
+def _chat_row(monkeypatch, ram_mib):
+    monkeypatch.setattr(pf, "physical_ram_bytes", lambda: ram_mib << 20)
+    (row,) = cli._cached_models_json_payload()["cached"]
+    return row["alias"], row["chat_ready"], row["chat_fit"]
+
+
+def test_ssd_resident_weights_do_not_count_against_memory(cache, monkeypatch):
+    """Tables a catalog alias keeps on SSD are not part of its memory verdict."""
+    _catalog_alias(cache, monkeypatch, 6, min_memory_gb=3, resident_memory_gb=2)
+    # Payload 6 MiB exceeds 4 MiB of RAM; the 2 MiB resident set fits.
+    (found,) = lm.discover_runnable_chat_models(ram_bytes=4 << 20)
+    assert (found.alias, found.fit, found.size_bytes) == ("big", "tight", 6 << 20)
+    assert _chat_row(monkeypatch, 4) == ("big", True, "tight")
+    # RAM above the resident set but below the enforced floor, and RAM below
+    # the resident set itself, genuinely do not fit.
+    assert lm.discover_runnable_chat_models(ram_bytes=5 << 19) == []
+    assert lm.discover_runnable_chat_models(ram_bytes=1 << 20) == []
+    assert _chat_row(monkeypatch, 1) == ("big", False, None)
+
+
+@pytest.mark.parametrize("opted_in", [False, True])
+def test_opt_in_ssd_mode_counts_only_when_requested(cache, monkeypatch, opted_in):
+    """An alias whose SSD mode is opt-in keeps its payload verdict by default."""
+    _catalog_alias(
+        cache,
+        monkeypatch,
+        6,
+        min_memory_gb=5,
+        ssd_offload_min_memory_gb=3,
+        ssd_offload_resident_memory_gb=2,
+    )
+    monkeypatch.setattr(pf, "ssd_offload_requested", lambda: opted_in)
+    found = lm.discover_runnable_chat_models(ram_bytes=4 << 20)
+    assert [m.alias for m in found] == (["big"] if opted_in else [])
+
+
+def test_alias_without_resident_footprint_keeps_payload_verdict(cache, monkeypatch):
+    _catalog_alias(cache, monkeypatch, 6, min_memory_gb=3)
+    assert lm.discover_runnable_chat_models(ram_bytes=4 << 20) == []
+    assert _chat_row(monkeypatch, 4) == ("big", False, None)
+    assert _chat_row(monkeypatch, 16) == ("big", True, "tight")
+
+
 def test_fit_uses_selected_checkpoint_not_whole_repo(cache):
     directory = snapshot(cache, "org/chat")
     # An old revision of the same repo makes the repo directory much larger

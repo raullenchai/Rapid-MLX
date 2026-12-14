@@ -196,10 +196,11 @@ def _judge_checkpoint(
     rejection: list[str] | None = None,
 ) -> LocalModel | None:
     """The checkpoint as a runnable local chat model, or ``None``."""
-    from rapid_mlx.byom.preflight import evaluate, inspect_local
+    from rapid_mlx.byom.preflight import evaluate, inspect_local, resident_inspection
     from rapid_mlx.first_run import _is_chat_alias
     from rapid_mlx.model_aliases import (
         cached_repository_collides,
+        list_profiles,
         raise_if_draft_only_model,
     )
 
@@ -241,13 +242,24 @@ def _judge_checkpoint(
     # Memory fit uses the preflight rule on this checkpoint's own weights, not
     # the whole repo directory (old revisions etc.). A failure (proven
     # unsupported architecture or oversize) excludes cataloged checkpoints too.
-    verdict = evaluate(
+    # A catalog alias that keeps part of its weights on SSD is sized by its
+    # qualified resident footprint, the same contract serve admits it on.
+    sized = resident_inspection(
+        list_profiles().get(alias) if alias is not None else None,
         inspection,
-        refuse_oversize=True,
-        supported=supported,
-        ram_bytes=ram_bytes,
+        ram_bytes,
     )
-    if verdict.failure is not None or verdict.fit == "no":
+    verdict = (
+        evaluate(
+            sized,
+            refuse_oversize=True,
+            supported=supported,
+            ram_bytes=ram_bytes,
+        )
+        if sized is not None
+        else None
+    )
+    if verdict is None or verdict.failure is not None or verdict.fit == "no":
         if rejection is not None:
             rejection.append("unsupported_or_oversize")
         return None
