@@ -2630,6 +2630,77 @@ def test_issue4824_non_fused_softcapped_attention_is_not_under_counted():
     assert sched._prefill_workspace_bytes(row) >= 544_300_000
 
 
+def _issue6167_scheduler():
+    # The reported headroom: 17.9 GB between resident memory and the cap.
+    sched = _workspace_scheduler(kv_bytes=25_000)
+    sched._resolve_metal_cap_bytes = lambda: 42_900_000_000
+    # A cold 2k prompt's full chunk really costs 1.5 GB of workspace.
+    _workspace_sample(sched, 2048, 2048, 1_500_000_000)
+    return sched
+
+
+def _issue6167_fits(sched, peers=1, tokens=2048):
+    """Whether one more cold prompt may join ``peers`` not-yet-stepped rows."""
+    rows = [_make_request(f"row-{i}", tokens) for i in range(peers)]
+    for uid, row in enumerate(rows, 200):
+        row.batch_uid = uid
+    bg = sched.batch_generator
+    bg._prompt_batch.uids, bg._currently_processing = [], []
+    bg._unprocessed_sequences = [(r.batch_uid, [r.prompt_token_ids]) for r in rows]
+    sched.running = {r.request_id: r for r in rows}
+    return sched._prefill_cohort_fits(_make_request("new", tokens))
+
+
+def test_issue6167_short_chunk_at_long_context_does_not_reprice_small_prompts():
+    sched = _issue6167_scheduler()
+    small = _make_request("small", 2048)
+    fair = sched._prefill_workspace_bytes(small)
+    assert fair == int(1_500_000_000 * 1.25)
+    # Long-uptime sequence: 256-token chunks (prompt tails, suffixes after a
+    # prefix hit, pressure-shrunk chunks) deep in a 43k context each cost
+    # 2.6 GB that belongs to the context. Per chunk token that is 8x a full
+    # chunk's rate, and used to price every later 2048-token chunk at 26 GB.
+    for _ in range(3):
+        _workspace_sample(sched, 43008, 256, 2_600_000_000)
+    for _ in range(50):
+        _workspace_sample(sched, 2048, 2048, 1_500_000_000)
+    workspace = sched._prefill_workspace_bytes(small)
+    assert workspace == int(2_600_000_000 * 1.25)  # one such forward, not 8
+    assert workspace < 3 * fair
+    assert _issue6167_fits(sched, peers=3)  # four 2k prompts share a cohort
+    # The protection stays: a short suffix on a long resident context is
+    # reserved the measured cost of that forward, not its share by length.
+    suffix = _make_request("suffix", 43008)
+    suffix.cached_tokens = 43008 - 256
+    assert sched._prefill_workspace_bytes(suffix) >= 2_600_000_000
+    # And a cohort that really does not fit is still deferred.
+    assert not _issue6167_fits(sched, peers=6)
+    sched._current_metal_active_bytes = lambda: 41_000_000_000
+    assert not _issue6167_fits(sched)
+
+
+def test_issue6167_unrepresentative_sample_ages_out_of_the_estimate():
+    sched = _issue6167_scheduler()
+    small = _make_request("small", 2048)
+    fair = sched._prefill_workspace_bytes(small)
+    # An allocation made elsewhere in the process lands in one sample window.
+    _workspace_sample(sched, 2048, 2048, 20_000_000_000)
+    assert sched._prefill_workspace_bytes(small) == int(20_000_000_000 * 1.25)
+    assert not _issue6167_fits(sched)  # believed while it is recent
+    for _ in range(511):
+        _workspace_sample(sched, 2048, 2048, 1_500_000_000)
+    assert sched._prefill_workspace_bytes(small) > fair  # still in the window
+    _workspace_sample(sched, 2048, 2048, 1_500_000_000)
+    assert sched._prefill_workspace_bytes(small) == fair
+    assert _issue6167_fits(sched, peers=3)
+    # Contexts beyond the samples still in the window are extrapolated upward
+    # again, so forgetting never under-reserves a long prompt.
+    assert sched._prefill_workspace_max_context == 2048
+    long = _make_request("long", 43008)
+    assert sched._prefill_workspace_bytes(long) > 20 * fair
+    assert not _issue6167_fits(sched, tokens=43008)
+
+
 @pytest.mark.parametrize(
     "active,projected,never_fits,per_token,ceiling",
     [
