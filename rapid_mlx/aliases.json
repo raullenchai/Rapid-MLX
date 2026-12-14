@@ -26,7 +26,7 @@
     "mtp_default_enabled": false,
     "tool_call_parser": "inkling",
     "reasoning_parser": "inkling",
-    "min_memory_gb": 24,
+    "min_memory_gb": 32,
     "enforce_min_memory": true,
     "total_params_b": 26,
     "active_params_b": 5,
