@@ -13593,12 +13593,10 @@ def _print_pull_next_step(primary_args, primary_repo: str, profile) -> None:
 
         display_name = getattr(primary_args, "_original_alias", None) or primary_repo
         catalog_profile = list_profiles().get(display_name)
-        if catalog_profile is None:
-            return
-        if (getattr(catalog_profile, "modality", "text") or "text") != "text":
-            return
-        if draft_only_conflict(primary_repo) or draft_only_conflict(
-            catalog_profile.hf_path
+        if (
+            catalog_profile is None
+            or (getattr(catalog_profile, "modality", "text") or "text") != "text"
+            or draft_only_conflict(primary_repo)
         ):
             return
     except Exception:
@@ -15263,7 +15261,10 @@ def chat_command(args):
         except (RuntimeError, TimeoutError) as e:
             print(f"\n  {RED}Failed to start server:{RESET} {e}")
             sys.exit(1)
-        try:
+        import contextlib
+
+        # The first-run hint marker must never break a chat.
+        with contextlib.suppress(Exception):
             from rapid_mlx.onboarding import record_serve_success
             from rapid_mlx.runtime.optional_runtime import (
                 _running_in_desktop_sidecar,
@@ -15271,8 +15272,6 @@ def chat_command(args):
 
             if not _running_in_desktop_sidecar():
                 record_serve_success()
-        except Exception:
-            pass  # the first-run hint marker must never break a chat
         print(f"  {GREEN}✓ Ready.{RESET}\n")
 
     # When attaching without an explicit model, trust the server's advertised

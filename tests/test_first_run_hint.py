@@ -299,6 +299,13 @@ def test_top_level_help_hint_and_suppression(monkeypatch, tmp_path):
     assert text.index("Community:") < text.index(EXPECTED_HINT)
     assert text.rstrip().endswith(EXPECTED_HINT)
 
+    # The ``help`` subcommand carries the same hint.
+    monkeypatch.setattr(sys, "argv", ["rapid-mlx", "help"])
+    stream = _Terminal()
+    monkeypatch.setattr(sys, "stdout", stream)
+    cli.main()
+    assert stream.getvalue().rstrip().endswith(EXPECTED_HINT)
+
     # Non-TTY top-level --help: suppressed.
     text = _run_main(["--help"], io.StringIO())
     assert EXPECTED_HINT not in text
@@ -408,3 +415,17 @@ def test_cancelled_first_chat_does_not_hide_the_hint(monkeypatch, tmp_path):
     (state / "last_chat_model").write_text("lfm2.5-2.6b-4bit")
     monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(state))
     assert fr.has_started_a_model() is False
+
+
+def test_pull_next_chat_never_breaks_a_finished_download(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(tmp_path / "state"))
+    _stub_pull_io(monkeypatch)
+
+    def _boom():
+        raise ValueError("catalog unreadable")
+
+    monkeypatch.setattr("rapid_mlx.model_aliases.list_profiles", _boom)
+    out = _Terminal()
+    with patch.object(sys, "stdout", out):
+        cli._print_pull_next_step(SimpleNamespace(), "qwen3.5-4b-4bit", None)
+    assert out.getvalue() == ""
