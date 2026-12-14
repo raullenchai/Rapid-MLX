@@ -30,18 +30,20 @@ MAC_JOBS = {
 HEAVY_JOBS = {"ci.yml": {"test-matrix"}}
 
 
-def runner_expression(variable: str) -> str:
+def runner_expression(variable: str, hosted: str = "ubuntu-latest") -> str:
     return (
         f"${{{{ fromJSON((vars.{variable} != '' && (!github.event.pull_request || "
         "github.event.pull_request.head.repo.full_name == github.repository) && "
         "(!github.event.workflow_run || "
         "github.event.workflow_run.head_repository.full_name == github.repository)) && "
-        f"""vars.{variable} || '"ubuntu-latest"') }}}}"""
+        f"""vars.{variable} || '"{hosted}"') }}}}"""
     )
 
 
 HEAVY_EXPRESSION = runner_expression("CI_LINUX_RUNNER")
 LIGHT_EXPRESSION = runner_expression("CI_LINUX_LIGHT_RUNNER")
+# Engine Mac jobs can leave the scarce hosted pool; fork heads never do.
+MAC_EXPRESSION = runner_expression("CI_MAC_RUNNER", "macos-15")
 
 
 @pytest.mark.parametrize("filename", ROUTED)
@@ -52,7 +54,9 @@ def test_every_linux_job_uses_exact_fork_safe_runner_expression(filename):
     assert mac_jobs <= jobs.keys()
     for name, job in jobs.items():
         if name in mac_jobs:
-            if filename == "ci.yml" or name == "release-toolchain-build":
+            if filename == "ci.yml":
+                assert job["runs-on"] == MAC_EXPRESSION, name
+            elif name == "release-toolchain-build":
                 assert job["runs-on"] == "macos-15"
             else:
                 assert job["runs-on"] == (
