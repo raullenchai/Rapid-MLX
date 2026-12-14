@@ -11851,6 +11851,20 @@ def models_command(args):
 
     print_staleness_warning_if_any()
 
+    from rapid_mlx.models_view import short_view_lines, wants_short_view
+
+    if wants_short_view(args):
+        from rapid_mlx.decode_expectations import detected_chip
+        from rapid_mlx.recommendations import physical_ram_gb
+
+        try:
+            short = short_view_lines(physical_ram_gb(), chip=detected_chip())
+        except Exception:
+            short = None  # any policy problem falls back to the full table
+        if short is not None:
+            print("\n".join(short))
+            return
+
     if getattr(args, "cached", False):
         _print_cached_models()
         from rapid_mlx.byom.imports import print_imports_section
