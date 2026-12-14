@@ -23,6 +23,7 @@ Design constraints (mirror ``rapid_mlx/telemetry/consent.py``):
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 # The starter model for a cold-cache first run. Deliberately NOT RAM-tiered:
@@ -268,4 +269,52 @@ def chat_agent_tip_text() -> str:
         )
     return (
         "Tip: start a stable server with rapid-mlx serve <model>; then rapid-mlx agents"
+    )
+
+
+# --------------------------------------------------------------------------
+# "Start here" hint for installs that have never started a model locally
+# --------------------------------------------------------------------------
+_STARTED_MODEL_MARKERS = (
+    "first_serve_success",
+    "last_chat_model",
+    "serve_next_tip_shown",
+    "chat_agent_tip_shown",
+)
+
+
+def has_started_a_model() -> bool:
+    """Whether this install has ever started a model locally.
+
+    Checks durable local state under :func:`_state_dir` written when a local
+    ``serve``, ``chat``, or ``run`` session becomes ready. Fail-safe: any error
+    reading state is treated as started so callers stay silent.
+    """
+    try:
+        state_dir = _state_dir()
+        return any((state_dir / name).exists() for name in _STARTED_MODEL_MARKERS)
+    except Exception:
+        return True
+
+
+def start_here_hint(*, machine_readable: bool = False) -> str | None:
+    """Return the two-line first-run hint, or ``None`` when suppressed.
+
+    Suppressed when output is machine-readable, when stdout is not a terminal,
+    when :func:`has_started_a_model` is true, or on any error probing stdout or
+    local state.
+    """
+    if machine_readable:
+        return None
+    try:
+        if not sys.stdout.isatty():
+            return None
+    except Exception:
+        return None
+    if has_started_a_model():
+        return None
+    return (
+        "  New here? Start with:  rapid-mlx chat\n"
+        f"  It downloads a small starter model ({FIRST_RUN_MODEL_SIZE}) "
+        "and opens a chat."
     )
