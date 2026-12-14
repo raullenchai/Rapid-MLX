@@ -4541,9 +4541,9 @@ class MLLMBatchGenerator:
             and is_text_only
             and cache is not None
             and prompt_length > 1
-            and request.cache_persist
             and getattr(self, "_prefix_cache", None) is not None
             and getattr(self, "_prefix_cache_mode", None) == "exact"
+            and request.cache_persist
             and len(request.full_prompt_token_ids)
             == request.cached_tokens + prompt_length
             and _cache_has_non_trimmable(cache)
