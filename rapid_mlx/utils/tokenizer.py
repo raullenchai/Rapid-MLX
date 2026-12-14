@@ -2642,8 +2642,37 @@ def _load_with_tokenizer_fallback(
         _apply_chat_template_sidecar(model_path, tokenizer)
         augment_eos_token_ids_from_generation_config(tokenizer, str(model_path))
     else:
-        raise ValueError(f"No tokenizer.json found in {model_path}")
+        raise ValueError(_missing_tokenizer_json_message(model_path, trust_remote_code))
     return model, tokenizer
+
+
+def _missing_tokenizer_json_message(
+    model_path: Path, trust_remote_code: bool | None
+) -> str:
+    """Say why a checkpoint without ``tokenizer.json`` cannot load, and what to do.
+
+    Some conversions define their tokenizer in repository Python (declared via
+    ``auto_map``) over a raw vocabulary file instead of shipping
+    ``tokenizer.json``. Repository code is not run without consent, so the bare
+    "not found" message left users with no cause and no next step (#6132).
+    """
+    message = f"No tokenizer.json found in {model_path}"
+    try:
+        tok_cfg = _read_tokenizer_config_json(str(model_path)) or {}
+    except Exception:  # noqa: BLE001 — the hint must never mask the real error
+        tok_cfg = {}
+    custom_code = isinstance(tok_cfg, dict) and bool(tok_cfg.get("auto_map"))
+    if not custom_code or remote_code_enabled(trust_remote_code):
+        return message
+    return (
+        f"{message}. Cause: this checkpoint's tokenizer is implemented by Python "
+        "code in the model repository instead of a tokenizer.json, and "
+        "repository code is not run unless you opt in. Next step: add "
+        "tokenizer.json, tokenizer_config.json and the chat template from a "
+        "conversion of the same model that ships them, or review the "
+        "repository's tokenizer code and start again with "
+        "RAPID_MLX_TRUST_REMOTE_CODE=1."
+    )
 
 
 def _qwen4_quantization_override(config: dict) -> dict | None:
