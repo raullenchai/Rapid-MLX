@@ -277,6 +277,11 @@ class Request:
     # prompt state this one is held for, and whether it already waited once.
     prefix_wait_leader: str | None = None
     prefix_wait_done: bool = False
+    # Admission decided this request takes its cached prefix entry over
+    # instead of copying it; cleared when the hand-over is attempted.
+    take_prefix_entry: bool = False
+    # Tokens of prefix state this request holds from such a hand-over.
+    taken_prefix_tokens: int = 0
 
     # Multimodal content (images, video) - raw inputs
     images: list[Any] | None = None

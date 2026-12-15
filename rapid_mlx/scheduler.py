@@ -7918,6 +7918,60 @@ class Scheduler:
             total += self._estimate_request_kv_bytes(req)
         return int(total)
 
+    def _plan_prefix_takeover(
+        self, request: Request, active: int, cap: int, projected_kv: int
+    ) -> bool:
+        """Admit an over-projection request by moving its cached prefix to it.
+
+        The projection charges the whole prompt as new KV on top of ``active``,
+        which already holds the stored prefix. A normal hit clones that entry,
+        so the prefix would exist twice. When the request instead takes the
+        entry over, the matched tokens allocate nothing new and only the
+        uncached suffix and the output grow, which is what is checked against
+        the cap here. The fixed and sliding terms stay charged in full. The
+        entry is re-stored when the request stores its own state.
+
+        Only planned for a request that is alone and goes straight to the
+        normal prefix lookup. With other work queued or running, an entry
+        pinned on a waiting request could no longer yield to it, and a request
+        that skips the lookup (prompt logprobs, prompt compression) would
+        leave the entry resident next to a full prefill.
+
+        The match is advisory: if the entry is gone by fetch time the request
+        prefills in full under the prefill cohort gate.
+        """
+        cache = self.memory_aware_cache
+        tokens = request.prompt_token_ids
+        if cache is None or not tokens or active >= cap:
+            return False
+        if (
+            self.has_requests()
+            or request.sampling_params.prompt_logprobs is not None
+            or self.config.pflash_config.mode != "off"
+        ):
+            return False
+        try:
+            probe = cache.probe(list(tokens))
+        except Exception:
+            logger.debug("[D-METAL-CAP] prefix probe failed", exc_info=True)
+            return False
+        matched = getattr(probe, "matched_tokens", 0)
+        if getattr(probe, "takeable", False) is not True or not isinstance(
+            matched, int
+        ):
+            return False
+        covered = self._resolve_kv_bytes_per_token() * min(matched, len(tokens))
+        if covered <= 0 or active + max(0, projected_kv - covered) >= cap:
+            return False
+        request.take_prefix_entry = True
+        logger.info(
+            "[D-METAL-CAP-takeover] request=%s resumes from its cached prefix "
+            "(%d tokens) without a copy instead of evicting it",
+            str(getattr(request, "request_id", ""))[:12],
+            matched,
+        )
+        return True
+
     def _enforce_metal_cap_at_admission(self, request: Request) -> None:
         """D-METAL-CAP: reject the request if Metal active exceeds the cap.
 
@@ -7996,6 +8050,13 @@ class Scheduler:
             if active < cap and (active + reserved_kv + projected_kv) < cap:
                 self.observe_idle_resident_floor(active)
                 return
+
+        # Before evicting: the entry this request would resume from is often
+        # the LRU victim, and dropping it turns a seconds-long cache hit into
+        # a full re-prefill of the same tokens. Hand it to the request instead.
+        if self._plan_prefix_takeover(request, active, cap, projected_kv):
+            self.observe_idle_resident_floor(active)
+            return
 
         # The memory-aware prefix cache holds finished requests' KV in Metal
         # memory. It is reclaimable by definition, so it must yield to a live
@@ -8993,9 +9054,25 @@ class Scheduler:
         prompt: list[int] = request.prompt_token_ids or []
         if prefetched is None:
             _fetch_t0 = _time.monotonic()
-            cache, remaining = store.fetch(prompt)
+            taken = None
+            if getattr(request, "take_prefix_entry", False) is True:
+                # One hand-over per request: a later lookup for the same
+                # request must not move a second entry out of the cache.
+                request.take_prefix_entry = False
+                taken = store.take(prompt)
+            if taken is not None:
+                cache, remaining, match_type = taken
+                request.taken_prefix_tokens = len(prompt) - len(remaining)
+            elif self._keeps_taken_prefix(request, store, prompt):
+                # The entry this request took over is no longer in the cache
+                # to be found again; it already holds that state.
+                self._reclaim_prefix_cache_for_prefill(request)
+                return
+            else:
+                request.taken_prefix_tokens = 0
+                cache, remaining = store.fetch(prompt)
+                match_type = store._last_match_type
             _fetch_dt = _time.monotonic() - _fetch_t0
-            match_type = store._last_match_type
         else:
             cache, remaining, _fetch_dt, match_type = prefetched
         request.cache_hit_type = match_type
@@ -9020,6 +9097,15 @@ class Scheduler:
                 f"time={_fetch_dt:.3f}s entries={len(store._entries)}"
             )
         self._reclaim_prefix_cache_for_prefill(request)
+
+    @staticmethod
+    def _keeps_taken_prefix(request: Request, store: Any, prompt: list[int]) -> bool:
+        """True when a repeated lookup has nothing longer than the prefix the
+        request already took over. Decided from a probe, so no copy is made."""
+        owned = getattr(request, "taken_prefix_tokens", 0)
+        if not isinstance(owned, int) or owned <= 0 or request.prompt_cache is None:
+            return False
+        return bool(store.probe(prompt).matched_tokens <= owned)
 
     def _commit_request(self, request: Request) -> None:
         """Atomically publish a request to lifecycle truth and the run queue."""
