@@ -525,7 +525,9 @@ def test_packed_layer_trimmed_before_insertion_drops_the_tail():
 
     stored = _stored_layer(10, 1)
     packed = _PackedKVCache.adopt(stored)
+    assert packed.size() == 10
     assert packed.is_trimmable() and packed.trim(1) == 1
+    assert packed.size() == 9
 
     merged = _PackedKVCache.merge([packed])
 
