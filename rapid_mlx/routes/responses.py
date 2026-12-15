@@ -570,6 +570,41 @@ def _resolved_responses_sampling_kwargs(
     return out
 
 
+async def _attach_json_object_grammar(
+    engine, cfg, openai_request, resolved_thinking, chat_kwargs: dict
+) -> None:
+    """Constrain ``text.format`` ``json_object`` to an object root (#6187).
+
+    Best effort, like chat completions: when the constraint cannot be built
+    the request generates unconstrained instead of failing. Tool turns stay
+    on the ordinary path.
+    """
+    rf = getattr(openai_request, "response_format", None)
+    rf_type = rf.get("type") if isinstance(rf, dict) else getattr(rf, "type", None)
+    if rf_type != "json_object" or openai_request.tools:
+        return
+    from ..api.guided import build_json_object_logits_processor
+
+    reasoning = cfg.reasoning_parser is not None and resolved_thinking is not False
+    try:
+        processor = await asyncio.to_thread(
+            build_json_object_logits_processor,
+            getattr(engine, "tokenizer", None),
+            reasoning_parser=cfg.reasoning_parser,
+            reasoning=reasoning,
+        )
+    except Exception:
+        logger.warning("json_object constraint unavailable", exc_info=True)
+        return
+    if processor is None:
+        return
+    chat_kwargs["grammar_logits_processor"] = processor
+    if not reasoning:
+        # With thinking disabled the grammar owns token zero; a reasoning
+        # budget would wait for a boundary the grammar never allows.
+        chat_kwargs.pop("reasoning_budget_logits_processor", None)
+
+
 def _attach_deepseek_no_think_suppression(
     engine: BaseEngine,
     cfg,
@@ -1731,6 +1766,9 @@ async def _non_stream(
         resolved_thinking,
         codex_surface,
         chat_kwargs,
+    )
+    await _attach_json_object_grammar(
+        engine, cfg, openai_request, resolved_thinking, chat_kwargs
     )
 
     start_time = time.perf_counter()
@@ -3363,6 +3401,9 @@ async def _stream_responses(
             resolved_thinking,
             codex_surface,
             chat_kwargs,
+        )
+        await _attach_json_object_grammar(
+            engine, cfg, openai_request, resolved_thinking, chat_kwargs
         )
         # C-01: thread the request_id holder so disconnect_guard can
         # force-call scheduler.abort_request on client RST.

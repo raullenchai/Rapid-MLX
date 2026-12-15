@@ -743,6 +743,26 @@ def build_json_schema_logits_processor(
         return None
 
 
+def build_json_object_logits_processor(
+    tokenizer, *, reasoning_parser=None, reasoning: bool = False
+):
+    """Best-effort object-root constraint for ``json_object`` output.
+
+    Returns a request-local processor that constrains the answer to a JSON
+    object, or ``None`` when the constraint cannot be applied: llguidance or
+    the tokenizer is unavailable, or the model reasons first and its
+    reasoning-end marker is not a single token the grammar can wait for.
+    Callers then generate unconstrained, as before.
+    """
+    kwargs = {}
+    if reasoning:
+        end_id = resolve_schema_reasoning_end_id(tokenizer, reasoning_parser)
+        if end_id is None:
+            return None
+        kwargs["reasoning_end_id"] = end_id
+    return build_json_schema_logits_processor(tokenizer, {"type": "object"}, **kwargs)
+
+
 def generate_with_schema(
     model,
     tokenizer,
