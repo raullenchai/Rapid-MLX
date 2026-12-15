@@ -1037,7 +1037,7 @@ def _print_unknown_model_help(name: str, *, full_path_example: str) -> None:
     # only contradict the first header a user lands on (dogfood #2126:
     # this line said "182 aliases" while ``models`` opened with "172").
     # Let ``models`` be the single source of truth for the counts.
-    print("  Run `rapid-mlx models` to see all available aliases,")
+    print("  Run `rapid-mlx models --all` to see all available aliases,")
     print(f"  or pass a full path like: {full_path_example}")
 
 

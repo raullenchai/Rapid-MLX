@@ -1574,7 +1574,7 @@ def _check_catalog_memory_fit(args: Any) -> None:
             pass
     elif label is not None and label != "text":
         print(f"  No {label} model in the catalog fits this Mac.", file=sys.stderr)
-        print("  See every model and its size: rapid-mlx models", file=sys.stderr)
+        print("  See every model and its size: rapid-mlx models --all", file=sys.stderr)
     else:
         print(
             "  Pick a smaller or more quantized build: rapid-mlx models",
