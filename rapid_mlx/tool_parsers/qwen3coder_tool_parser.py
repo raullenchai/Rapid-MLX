@@ -605,7 +605,16 @@ def _convert_param_value(
             suffix = wire[end:]
             if suffix.startswith('"'):
                 suffix = suffix[1:]
-            return prefix + suffix
+            # A value that opens with two quotes (a Python module docstring
+            # opens with three) is the one shape the stream never emits any
+            # decoded bytes for before the parameter closes, so there is no
+            # emitted prefix to stay in parity with. If text follows, it is raw
+            # payload whose quotes are content: return it exactly as sent.
+            # Gate on that shape, not on an empty decoded prefix: a quoted run
+            # with a raw control character also decodes to an empty prefix
+            # here, after earlier chunks have already streamed decoded text.
+            if not wire.startswith('""') or not suffix.strip():
+                return prefix + suffix
         return param_value
 
     if param_type.startswith(("int", "uint", "long", "short", "unsigned")):
