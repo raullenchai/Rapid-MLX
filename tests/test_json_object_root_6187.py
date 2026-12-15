@@ -273,12 +273,16 @@ def test_completions_without_json_object_is_not_constrained(built, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("failure", ["none", "raises"])
 def test_completions_json_object_still_succeeds_when_grammar_unavailable(
-    monkeypatch, stream
+    monkeypatch, stream, failure
 ):
-    monkeypatch.setattr(
-        guided, "build_json_schema_logits_processor", lambda *a, **k: None
-    )
+    def build(*args, **kwargs):
+        if failure == "raises":
+            raise RuntimeError("no llguidance")
+        return None
+
+    monkeypatch.setattr(guided, "build_json_object_logits_processor", build)
     engine = _CompletionEngine()
     client = _completions_client(engine)
 
