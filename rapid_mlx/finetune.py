@@ -571,7 +571,7 @@ def finetune_command(args):
             validate_repo_id(args.model)
             if "/" not in args.model:
                 raise ValueError(
-                    f"Unknown model alias {args.model!r}. Run rapid-mlx models to list aliases."
+                    f"Unknown model alias {args.model!r}. Run rapid-mlx models --all to list aliases."
                 )
         try:
             validate_adapter_runtime(args.model)
