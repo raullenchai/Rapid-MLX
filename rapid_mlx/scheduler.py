@@ -7945,7 +7945,7 @@ class Scheduler:
         if cache is None or not tokens or active >= cap:
             return False
         if (
-            self.requests
+            self.has_requests()
             or request.sampling_params.prompt_logprobs is not None
             or self.config.pflash_config.mode != "off"
         ):
@@ -9063,14 +9063,15 @@ class Scheduler:
             if taken is not None:
                 cache, remaining, match_type = taken
                 request._taken_prefix_tokens = len(prompt) - len(remaining)
+            elif self._keeps_taken_prefix(request, store, prompt):
+                # The entry this request took over is no longer in the cache
+                # to be found again; it already holds that state.
+                self._reclaim_prefix_cache_for_prefill(request)
+                return
             else:
+                request._taken_prefix_tokens = 0
                 cache, remaining = store.fetch(prompt)
                 match_type = store._last_match_type
-                owned = getattr(request, "_taken_prefix_tokens", 0)
-                if owned and (not cache or len(prompt) - len(remaining) <= owned):
-                    # The entry this request took over is no longer in the
-                    # cache to be found again; it already holds that state.
-                    return
             _fetch_dt = _time.monotonic() - _fetch_t0
         else:
             cache, remaining, _fetch_dt, match_type = prefetched
@@ -9096,6 +9097,15 @@ class Scheduler:
                 f"time={_fetch_dt:.3f}s entries={len(store._entries)}"
             )
         self._reclaim_prefix_cache_for_prefill(request)
+
+    @staticmethod
+    def _keeps_taken_prefix(request: Request, store: Any, prompt: list[int]) -> bool:
+        """True when a repeated lookup has nothing longer than the prefix the
+        request already took over. Decided from a probe, so no copy is made."""
+        owned = getattr(request, "_taken_prefix_tokens", 0)
+        if not owned or request.prompt_cache is None:
+            return False
+        return store.probe(prompt).matched_tokens <= owned
 
     def _commit_request(self, request: Request) -> None:
         """Atomically publish a request to lifecycle truth and the run queue."""

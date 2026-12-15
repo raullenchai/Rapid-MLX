@@ -330,7 +330,7 @@ class TestAdmissionTakeover:
         sched = _scheduler(monkeypatch, active=CAP - GB // 2)
         sched.memory_aware_cache.store(PREFIX, [_KV()])
         assert self._plan(sched, _request(FOLLOW_UP, rid="alone"))
-        sched.requests["other"] = _request(list(range(7000, 7010)), rid="other")
+        sched.waiting.append(_request(list(range(7000, 7010)), rid="other"))
 
         request = _request(FOLLOW_UP)
         assert not self._plan(sched, request)
@@ -404,6 +404,23 @@ class TestFetchTakeover:
         assert request.cached_tokens == len(PREFIX)
         assert request.remaining_tokens == FOLLOW_UP[len(PREFIX) :]
         assert cache._entries[tuple(PREFIX[:500])].cache is other
+        assert cache._stats.hits == 1  # decided from a probe: no second fetch
+
+    def test_discarded_taken_state_is_looked_up_again(self, monkeypatch):
+        # A failed resume drops the state; the cold retry must use the cache.
+        sched = _scheduler(monkeypatch, active=CAP - 4 * GB)
+        cache = sched.memory_aware_cache
+        cache.store(PREFIX, [_KV()])
+        request = _request(FOLLOW_UP)
+        request._take_prefix_entry = True
+        sched._fetch_memory_aware_prefix(request)
+        sched._discard_prefill_cache(request)
+        cache.store(PREFIX[:500], [_KV()])
+
+        sched._fetch_memory_aware_prefix(request)
+
+        assert request.cached_tokens == 500
+        assert request.prompt_cache is not None
 
     def test_second_lookup_adopts_a_longer_entry_as_a_copy(self, monkeypatch):
         sched = _scheduler(monkeypatch, active=CAP - 4 * GB)
