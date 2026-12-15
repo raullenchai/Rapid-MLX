@@ -9788,7 +9788,7 @@ def _run_submit_flow(
         print(
             f"  Error: --submit requires the canonical alias key "
             f"(e.g. 'qwen3.5-9b-4bit'), not the resolved HF path "
-            f"'{user_typed}'. Run `rapid-mlx models` for the whitelist."
+            f"'{user_typed}'. Run `rapid-mlx models --all` for the whitelist."
         )
         return 2
     profile = resolve_profile(user_typed)
@@ -11840,6 +11840,13 @@ def models_command(args):
 
     # JSON mode emits ONLY the payload on stdout — no staleness banner, no
     # table — so a caller can pipe it straight into a parser.
+    if getattr(args, "all", False) and getattr(args, "cached", False):
+        print(
+            "rapid-mlx models: --all lists the catalog and cannot be combined "
+            "with --cached",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     if getattr(args, "json", False):
         import json as _json
 
@@ -11850,6 +11857,24 @@ def models_command(args):
         return
 
     print_staleness_warning_if_any()
+
+    from rapid_mlx.models_view import short_view_lines, wants_short_view
+
+    if wants_short_view(args):
+        from rapid_mlx.decode_expectations import detected_chip
+        from rapid_mlx.recommendations import physical_ram_gb
+
+        try:
+            from rapid_mlx.first_run import start_here_hint
+
+            short = short_view_lines(
+                physical_ram_gb(), chip=detected_chip(), start_hint=start_here_hint()
+            )
+        except Exception:
+            short = None  # any policy problem falls back to the full table
+        if short is not None:
+            print("\n".join(short))
+            return
 
     if getattr(args, "cached", False):
         _print_cached_models()

@@ -4665,6 +4665,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "all",
+       "help": "Show the full catalog table. Without it, a terminal shows only the recommended models that fit this Mac; piped output always prints the full table.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--all"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "cached",
        "help": "Only list models that are downloaded to the local HuggingFace cache (alias, HF repo, size on disk, last modified).",
        "metavar": null,
@@ -4732,7 +4747,7 @@
        "const": null,
        "default": null,
        "dest": "modality",
-       "help": "Show only models of this modality (text, audio, video-gen, image-gen). Omit the flag to show the full catalog: the text chat table plus every tagged section. Applies to the human available-models table; cannot be combined with --json or --cached.",
+       "help": "Show only models of this modality (text, audio, video-gen, image-gen). With --all and no --modality, the full catalog: the text chat table plus every tagged section. Applies to the human available-models table; cannot be combined with --json or --cached.",
        "metavar": null,
        "nargs": null,
        "option_strings": [
@@ -4758,6 +4773,7 @@
        "description": null,
        "dests": [
         "help",
+        "all",
         "cached",
         "inspect_local",
         "json",

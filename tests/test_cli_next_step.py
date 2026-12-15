@@ -82,7 +82,8 @@ def test_models_and_ls_terminal_views_end_with_hint(cached, monkeypatch):
             "rapid_mlx.byom.imports.print_imports_section", lambda: None
         )
     with patch.object(sys, "stdout", out):
-        cli.models_command(SimpleNamespace(cached=cached, json=False))
+        # ``all=True``: a bare terminal ``models`` now prints the short view.
+        cli.models_command(SimpleNamespace(cached=cached, json=False, all=not cached))
     assert out.getvalue().rstrip().endswith("Next: rapid-mlx serve qwen3.5-4b-4bit")
 
 

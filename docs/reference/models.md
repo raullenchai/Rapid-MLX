@@ -91,7 +91,7 @@ The flag may be repeated for up to 32 directories and requires `--json`; it cann
 be combined with `--cached`, `--search` or `--modality`. Ordinary `models --json`
 and existing collection-root discovery retain their behavior.
 
-Run `rapid-mlx models` to browse current text and vision aliases. Start a recommended text model with `rapid-mlx chat` or `rapid-mlx serve <alias>`. For images in a request, follow the [multimodal guide](../guides/multimodal.md).
+Run `rapid-mlx models --all` to browse current text and vision aliases. Start a recommended text model with `rapid-mlx chat` or `rapid-mlx serve <alias>`. For images in a request, follow the [multimodal guide](../guides/multimodal.md).
 
 ## DeepSeek V4.1 Flash 1017
 

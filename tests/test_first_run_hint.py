@@ -136,7 +136,7 @@ def test_models_hint_top_and_bottom_and_suppression(monkeypatch, tmp_path):
     # Fresh + TTY: printed at the top (before table) and again at the bottom.
     out = _Terminal()
     with patch.object(sys, "stdout", out):
-        cli.models_command(SimpleNamespace(cached=False, json=False))
+        cli.models_command(SimpleNamespace(cached=False, json=False, all=True))
     text = out.getvalue()
     assert text.count(EXPECTED_HINT) == 2
     assert text.index(EXPECTED_HINT) < text.index("Available models")
@@ -145,7 +145,7 @@ def test_models_hint_top_and_bottom_and_suppression(monkeypatch, tmp_path):
     # Non-TTY: suppressed.
     out = io.StringIO()
     with patch.object(sys, "stdout", out):
-        cli.models_command(SimpleNamespace(cached=False, json=False))
+        cli.models_command(SimpleNamespace(cached=False, json=False, all=True))
     assert EXPECTED_HINT not in out.getvalue()
 
     # --json on TTY: valid JSON and suppressed.
