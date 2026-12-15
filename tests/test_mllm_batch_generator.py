@@ -3076,7 +3076,11 @@ def test_text_prefill_shared_prefix_position_alone_selects_the_chunked_path(
     gen._run_vision_encoding(request, cache=cache)
 
     assert [seqlen for seqlen, _ in model.calls] == [14, 15, 1]
-    assert {e.token_ids for e in _stored_entries(gen)} == {tuple(range(24))}
+    # No caller boundary, so the prompt's own N-1 snapshot is stored as well.
+    assert {e.token_ids for e in _stored_entries(gen)} == {
+        tuple(range(24)),
+        tuple(range(39)),
+    }
 
     same = _make_ids_request(40)
     same.full_prompt_token_ids = list(range(40))
@@ -3085,6 +3089,92 @@ def test_text_prefill_shared_prefix_position_alone_selects_the_chunked_path(
     model.calls.clear()
     gen._run_vision_encoding(same, cache=[ArraysCache(1)])
     assert [seqlen for seqlen, _ in model.calls] == [24, 15, 1]
+
+
+def _raw_prompt_prefill(gen, token_ids, *, hybrid=True, **fields):
+    """Run one request with no message boundary through lookup + prefill, the
+    way ``_process_prompts`` does, and return it with its forward shapes."""
+    from mlx_vlm.models.cache import ArraysCache, KVCache
+
+    request = _make_ids_request(len(token_ids))
+    request.input_ids = mx.array(list(token_ids), dtype=mx.int32)
+    for name, value in fields.items():
+        # Prefill consumes ``extra_kwargs``; never share one dict across runs.
+        setattr(request, name, dict(value) if isinstance(value, dict) else value)
+    cache = gen._lookup_exact_text_prefix(request)
+    if cache is None:
+        cache = [ArraysCache(1)] if hybrid else [KVCache()]
+    gen.model.calls.clear()
+    gen._run_vision_encoding(request, cache=cache)
+    return request, [seqlen for seqlen, _ in gen.model.calls]
+
+
+def _raw_prompt_generator(monkeypatch):
+    gen = _make_real_apc_generator(monkeypatch)
+    gen.model = _RecurrentRecordingModel()
+    gen.language_model = gen.model.language_model
+    gen.prefill_step_size = 512
+    return gen
+
+
+def test_raw_prompt_repeat_reuses_an_n_minus_one_snapshot(monkeypatch):
+    """#6115: a raw prompt carries no message boundary, so a non-trimmable
+    cache snapshots it at N-1; an identical repeat and an extension both hit."""
+    gen = _raw_prompt_generator(monkeypatch)
+    prompt = list(range(60))
+
+    first, shapes = _raw_prompt_prefill(gen, prompt)
+    assert (first.cached_tokens, shapes) == (0, [59, 1])
+    assert {e.token_ids for e in _stored_entries(gen)} == {tuple(range(59))}
+
+    # Identical repeat: only the last token is forwarded, nothing new stored.
+    repeat, shapes = _raw_prompt_prefill(gen, prompt)
+    assert (repeat.cached_tokens, shapes) == (59, [1])
+    assert len(_stored_entries(gen)) == 1
+
+    # An extension resumes there and leaves its own N-1 snapshot behind.
+    longer, shapes = _raw_prompt_prefill(gen, prompt + [900] * 20)
+    assert (longer.cached_tokens, shapes) == (59, [20, 1])
+    again, shapes = _raw_prompt_prefill(gen, prompt + [900] * 20)
+    assert (again.cached_tokens, shapes) == (79, [1])
+
+    # A prompt that merely shares a prefix is not an exact-prefix match.
+    other, _ = _raw_prompt_prefill(gen, prompt[:30] + [7] * 30)
+    assert other.cached_tokens == 0
+
+
+@pytest.mark.parametrize(
+    "hybrid,fields,stored",
+    [
+        # A caller-provided (chat) boundary is used as is.
+        (True, {"prefix_boundary": 40}, [40]),
+        (True, {"cache_persist": False}, []),
+        (True, {"extra_kwargs": {"token_type_ids": mx.zeros((1, 60))}}, []),
+        # Trimmable caches keep the single forward.
+        (False, {}, []),
+    ],
+)
+def test_raw_prompt_snapshot_keeps_existing_boundaries_and_opt_outs(
+    monkeypatch, hybrid, fields, stored
+):
+    gen = _raw_prompt_generator(monkeypatch)
+    for _ in range(2):
+        request, shapes = _raw_prompt_prefill(
+            gen, list(range(60)), hybrid=hybrid, **fields
+        )
+        assert sorted(len(e.token_ids) for e in _stored_entries(gen)) == stored
+    assert request.cached_tokens == (stored[0] if stored else 0)
+    assert shapes == ([20] if stored else [60])
+
+
+def test_raw_prompt_snapshot_never_covers_an_image_request(monkeypatch):
+    gen = _raw_prompt_generator(monkeypatch)
+    for _ in range(2):
+        request, shapes = _raw_prompt_prefill(
+            gen, list(range(60)), pixel_values=mx.zeros((1, 3, 4, 4))
+        )
+        assert (request.cached_tokens, shapes) == (0, [60])
+    assert _stored_entries(gen) == []
 
 
 @pytest.mark.parametrize("metadata_key", ["mm_token_type_ids", "token_type_ids"])
