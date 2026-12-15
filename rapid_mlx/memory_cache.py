@@ -2501,15 +2501,15 @@ class MemoryAwarePrefixCache:
         tokens_key = tuple(tokens)
         with self._lock:
             probe = self._probe_locked(tokens, tokens_key)
-            if not probe.takeable:
-                return None
-            exact = self._entries.get(tokens_key)
-            if probe.match_type == "exact":
-                entry = exact
-            else:
-                entry = self._match_candidates_locked(
-                    tokens_key, bool(exact is not None and exact.non_trimmable)
-                )[0]
+            entry = None
+            if probe.takeable:
+                exact = self._entries.get(tokens_key)
+                if probe.match_type == "exact":
+                    entry = exact
+                else:
+                    entry = self._match_candidates_locked(
+                        tokens_key, bool(exact is not None and exact.non_trimmable)
+                    )[0]
             if entry is None or len(entry.tokens) != probe.matched_tokens:
                 return None
             # A hand-over is a hit, not an eviction.

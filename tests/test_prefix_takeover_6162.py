@@ -350,6 +350,14 @@ class TestAdmissionTakeover:
         )
         assert not self._plan(sched, _request(FOLLOW_UP, rid="compressed"))
 
+    def test_failing_probe_falls_back_to_the_eviction_path(self, monkeypatch):
+        sched = _scheduler(monkeypatch, active=CAP - GB // 2)
+        cache = sched.memory_aware_cache
+        cache.store(PREFIX, [_KV()])
+        monkeypatch.setattr(cache, "probe", MagicMock(side_effect=RuntimeError))
+
+        assert not self._plan(sched, _request(FOLLOW_UP))
+
     def test_active_at_the_cap_never_plans_a_takeover(self, monkeypatch):
         sched = _scheduler(monkeypatch, active=CAP)
         sched.memory_aware_cache.store(PREFIX, [_KV()])
