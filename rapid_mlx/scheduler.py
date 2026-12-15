@@ -7918,6 +7918,48 @@ class Scheduler:
             total += self._estimate_request_kv_bytes(req)
         return int(total)
 
+    def _plan_prefix_takeover(
+        self, request: Request, active: int, cap: int, projected_kv: int
+    ) -> bool:
+        """Admit an over-projection request by moving its cached prefix to it.
+
+        The projection charges the whole prompt as new KV on top of ``active``,
+        which already holds the stored prefix. A normal hit clones that entry,
+        so the prefix would exist twice. When the request instead takes the
+        entry over, the matched tokens allocate nothing new and only the
+        uncached suffix and the output grow, which is what is checked against
+        the cap here. The fixed and sliding terms stay charged in full. The
+        entry is re-stored when the request stores its own state.
+
+        The match is advisory: if the entry is gone by fetch time the request
+        prefills in full under the prefill cohort gate.
+        """
+        cache = self.memory_aware_cache
+        tokens = request.prompt_token_ids
+        if cache is None or not tokens or active >= cap:
+            return False
+        try:
+            probe = cache.probe(list(tokens))
+        except Exception:
+            logger.debug("[D-METAL-CAP] prefix probe failed", exc_info=True)
+            return False
+        matched = getattr(probe, "matched_tokens", 0)
+        if getattr(probe, "takeable", False) is not True or not isinstance(
+            matched, int
+        ):
+            return False
+        covered = self._resolve_kv_bytes_per_token() * min(matched, len(tokens))
+        if covered <= 0 or active + max(0, projected_kv - covered) >= cap:
+            return False
+        request._take_prefix_entry = True
+        logger.info(
+            "[D-METAL-CAP-takeover] request=%s resumes from its cached prefix "
+            "(%d tokens) without a copy instead of evicting it",
+            str(getattr(request, "request_id", ""))[:12],
+            matched,
+        )
+        return True
+
     def _enforce_metal_cap_at_admission(self, request: Request) -> None:
         """D-METAL-CAP: reject the request if Metal active exceeds the cap.
 
@@ -7996,6 +8038,13 @@ class Scheduler:
             if active < cap and (active + reserved_kv + projected_kv) < cap:
                 self.observe_idle_resident_floor(active)
                 return
+
+        # Before evicting: the entry this request would resume from is often
+        # the LRU victim, and dropping it turns a seconds-long cache hit into
+        # a full re-prefill of the same tokens. Hand it to the request instead.
+        if self._plan_prefix_takeover(request, active, cap, projected_kv):
+            self.observe_idle_resident_floor(active)
+            return
 
         # The memory-aware prefix cache holds finished requests' KV in Metal
         # memory. It is reclaimable by definition, so it must yield to a live
@@ -8993,9 +9042,17 @@ class Scheduler:
         prompt: list[int] = request.prompt_token_ids or []
         if prefetched is None:
             _fetch_t0 = _time.monotonic()
-            cache, remaining = store.fetch(prompt)
+            taken = (
+                store.take(prompt)
+                if getattr(request, "_take_prefix_entry", False)
+                else None
+            )
+            if taken is not None:
+                cache, remaining, match_type = taken
+            else:
+                cache, remaining = store.fetch(prompt)
+                match_type = store._last_match_type
             _fetch_dt = _time.monotonic() - _fetch_t0
-            match_type = store._last_match_type
         else:
             cache, remaining, _fetch_dt, match_type = prefetched
         request.cache_hit_type = match_type
