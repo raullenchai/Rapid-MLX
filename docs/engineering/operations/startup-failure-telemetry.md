@@ -7,6 +7,14 @@ an exception type, scanning the bounded explicit cause chain. Implicit exception
 context is deliberately ignored. No messages, paths, model identifiers, or
 traceback frames are read by the subtype classifier.
 
+A boundary names the step that failed but not how. When the subtype is a
+boundary, `model_serve_failed` also carries `failure_exception`: the
+exception-type token the classifier would have returned without the boundary
+(`value_error`, `memory_error`, `runtime_error`, `cache_layout`, ...), from the
+same closed enum. It is absent when the subtype already is the exception type.
+Example: `cache_setup` + `value_error` is a rejected explicit cache option;
+`cache_setup` + `runtime_error` is the runtime failing while building the cache.
+
 The ten startup boundaries are fixed in `rapid_mlx/engine_startup_errors.py`:
 
 | Boundary | Owned operation |
@@ -21,6 +29,16 @@ The ten startup boundaries are fixed in `rapid_mlx/engine_startup_errors.py`:
 | `draft_attach` | Explicit MTP attachment dispatch on the model worker (existing boundary). |
 | `cache_setup` | Text and multimodal scheduler construction and the multimodal KV-cache compatibility probe. |
 | `warmup` | Dynamic residency warmup calls. Eager shader/grammar warmups already catch their errors and remain nonfatal; they do not create failed-serve events. |
+
+Two of these operations are optimizations and degrade instead of failing
+(#6098). A dispatch that finishes without attaching the MTP draft serves plain
+decode; only a timed-out dispatch, which may still be mutating the model, stays
+a `draft_attach` failure. A failed scheduler construction for the primary text
+engine is retried once without the retained prefix cache; explicit paged-cache
+and KV-quantization refusals, invalid cache settings, and a retry that also
+fails stay `cache_setup` failures. Each
+fallback logs one warning and sets the optional `model_served.startup_fallback`
+enum (`draft_attach` or `cache_setup`).
 
 Annotations keep the original exception object and preserve the innermost
 operation through worker futures. Read-only exceptions retain type fallback.

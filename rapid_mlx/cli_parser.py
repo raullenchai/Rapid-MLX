@@ -556,12 +556,18 @@ def _add_serve_parser(
     serve_parser.add_argument(
         "--loop",
         type=int,
-        default=1,
-        help="Qwen4-Exp core passes (1 disables looping). Disables speculative decoding and prefix reuse when active.",
+        default=None,
+        help="Qwen4-Exp core passes (1 disables looping, including any bundled loop adapter). Disables speculative decoding and prefix reuse when active.",
     )
     serve_parser.add_argument(
         "--loop-adapter",
         help="Loop adapter directory or HF repo[:subdir] (default: MLX pack for the selected pass count).",
+    )
+    serve_parser.add_argument(
+        "--loop-adaptive",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable 4-stream HC syndrome adaptive early-exit when serving a Qwen4 loop adapter (default: follow adapter manifest).",
     )
     serve_parser.add_argument(
         "--cua-only",
@@ -2470,6 +2476,14 @@ def _add_models_parser(
     # muscle-memory entry points, one underlying impl.
     models_parser = subparsers.add_parser("models", help="List available model aliases")
     models_parser.add_argument(
+        "--all",
+        action="store_true",
+        default=False,
+        help="Show the full catalog table. Without it, a terminal shows only "
+        "the recommended models that fit this Mac; piped output always "
+        "prints the full table.",
+    )
+    models_parser.add_argument(
         "--cached",
         action="store_true",
         default=False,
@@ -2505,7 +2519,7 @@ def _add_models_parser(
         choices=("text", "video-gen", "image-gen", "audio"),
         default=None,
         help="Show only models of this modality (text, audio, video-gen, "
-        "image-gen). Omit the flag to show the full catalog: the text chat "
+        "image-gen). With --all and no --modality, the full catalog: the text chat "
         "table plus every tagged section. Applies to the human "
         "available-models table; cannot be combined with --json or --cached.",
     )
@@ -3237,6 +3251,12 @@ def _add_background_parser(
     )
     background_subparsers.add_parser(
         "stop", help="Stop and remove the background LaunchAgent"
+    )
+    status_parser = background_subparsers.add_parser(
+        "status", help="Show whether the background service is installed and running"
+    )
+    status_parser.add_argument(
+        "--json", action="store_true", help="Print the status as JSON"
     )
 
 

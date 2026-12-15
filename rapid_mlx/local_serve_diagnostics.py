@@ -359,6 +359,19 @@ def local_serve_diagnostic(
     return None
 
 
+_startup_lines_shown = False
+
+
+def note_startup_lines_shown() -> None:
+    """Record that this start already printed its cause and next step."""
+    global _startup_lines_shown
+    _startup_lines_shown = True
+
+
+def startup_lines_shown() -> bool:
+    return _startup_lines_shown
+
+
 def startup_error_lines(
     exc: BaseException, model_ref: object
 ) -> tuple[str, str] | None:
@@ -440,6 +453,27 @@ def _weights_class_fallback(
     return None
 
 
+# An optional serving mode the loaded model cannot use. The model itself is
+# fine: the start succeeds once the option is dropped, so say that instead of
+# leaving the refusal inside a traceback. Matched by name so this module does
+# not import the MLX-only modules that define the errors.
+_OPTION_REFUSALS: dict[tuple[str, str], tuple[str, str]] = {
+    ("rapid_mlx.kv_cache_dtype", "KVCacheQuantizationUnsupportedError"): (
+        "A quantized KV cache is not available for this model as loaded.",
+        "Remove `--kv-cache-dtype` / `--kv-cache-quantization` and start again; "
+        "the default cache works with every model.",
+    ),
+    ("rapid_mlx.errors", "PagedCacheUnsupportedLayoutError"): (
+        "The paged KV cache is not available for this model as loaded.",
+        "Remove `--use-paged-cache` and start again.",
+    ),
+    ("rapid_mlx.disk_stream_patch", "UnsupportedModelTypeError"): (
+        "Disk streaming of weights is not available for this model.",
+        "Remove `--disk-stream` and start again.",
+    ),
+}
+
+
 def _startup_only_diagnostic(
     exc: BaseException, model_ref: object, error_class: str
 ) -> tuple[str, str, str] | None:
@@ -465,6 +499,12 @@ def _startup_only_diagnostic(
         incomplete = _incomplete_checkpoint_diagnostic(errors, model_ref, error_class)
         if incomplete is not None:
             return incomplete
+        if error_class == "other":
+            for error in errors:
+                for cls in type(error).__mro__:
+                    refusal = _OPTION_REFUSALS.get((cls.__module__, cls.__qualname__))
+                    if refusal is not None:
+                        return ("option_unsupported", *refusal)
         if error_class == "other" and any(
             isinstance(error, OSError) and error.errno == errno.ENOSPC
             for error in errors

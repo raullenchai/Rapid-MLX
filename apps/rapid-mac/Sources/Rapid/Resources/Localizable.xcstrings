@@ -2,6 +2,36 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "In memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存中"
+          }
+        }
+      }
+    },
+    "No models in memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存中没有模型"
+          }
+        }
+      }
+    },
+    "%@ RAM" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 内存"
+          }
+        }
+      }
+    },
     "Powered by %@" : {
       "comment" : "Image model attribution beside the model picker.",
       "localizations" : {
@@ -231,6 +261,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "可复用提示词缓存预算。它与引擎内存重叠，不计入 Mac 或 Metal 的内存总量。短横线表示当前缓存模式未报告用量或容量上限。"
+          }
+        }
+      }
+    },
+    "Keep this window open. Setup finishes on its own and opens coding agent setup as soon as the files land." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请保持此窗口打开。设置会自动完成，文件下载完毕后立即打开编码智能体设置。"
+          }
+        }
+      }
+    },
+    "Set up coding agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置编码智能体"
+          }
+        }
+      }
+    },
+    "Set up coding agents with %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 %@ 设置编码智能体"
           }
         }
       }
@@ -15908,6 +15968,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切换"
+          }
+        }
+      }
+    },
+    "Switch model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换模型"
           }
         }
       }

@@ -100,6 +100,26 @@ struct MenuBarStatusTests {
     }
 }
 
+@Suite("Menu-bar bottom grouping")
+struct MenuBarBottomGroupTests {
+    private func shape(hasUpdate: Bool) -> [String] {
+        MenuBarStatus.menuItems(state: .idle, hasUpdate: hasUpdate, updateVersion: "9.9", checking: false, baseURL: nil)
+            .suffix(hasUpdate ? 8 : 6).map {
+                switch $0 {
+                case .separator: "-"
+                case .button(let action, _, _, _): "\(action)"
+                default: "?"
+                }
+            }
+    }
+
+    @Test("Update checks and About share a group; one separator precedes Settings and Quit")
+    func updatesAndAboutGrouped() {
+        #expect(shape(hasUpdate: false) == ["-", "checkForUpdates", "about", "-", "settings", "quit"])
+        #expect(shape(hasUpdate: true) == ["-", "update", "-", "checkForUpdates", "about", "-", "settings", "quit"])
+    }
+}
+
 @Suite("Menu-bar connect-agent row")
 struct MenuBarConnectAgentTests {
     private func hasConnect(_ items: [MenuBarStatus.MenuBarItem]) -> Bool {
@@ -137,5 +157,81 @@ struct MenuBarConnectAgentTests {
         SidebarSectionRequest.request(.launch)
         #expect(SidebarSectionRequest.consume() == .launch)
         #expect(SidebarSectionRequest.consume() == nil)
+    }
+}
+
+@Suite("Tray Switch model submenu")
+@MainActor
+struct TrayModelSwitchTests {
+    private func switchRow(_ state: ServerState, cached: [String]) -> [MenuBarStatus.ModelChoice]? {
+        let items = MenuBarStatus.menuItems(
+            state: state, hasUpdate: false, updateVersion: "", checking: false,
+            baseURL: nil, cachedAliases: cached
+        )
+        for case .modelSwitch(_, let choices) in items { return choices }
+        return nil
+    }
+
+    @Test("Present only with cached models, hidden mid-start")
+    func visibility() {
+        #expect(switchRow(.idle, cached: ["a", "b"])?.map(\.alias) == ["a", "b"])
+        #expect(switchRow(.idle, cached: []) == nil)
+        #expect(switchRow(.starting(alias: "a"), cached: ["a", "b"]) == nil)
+    }
+
+    @Test("Current model is marked, listed first, list capped at 5")
+    func currentMarkedAndCapped() {
+        let choices = switchRow(.ready(alias: "c"), cached: ["a", "b", "c", "d", "e", "f", "g"])
+        #expect(choices?.count == 5)
+        #expect(choices?.first?.alias == "c")
+        #expect(choices?.filter(\.isCurrent).map(\.alias) == ["c"])
+    }
+
+    @Test("Existing action raw values are unchanged; new case is last")
+    func rawValues() {
+        #expect(MenuBarStatus.MenuBarAction.open.rawValue == 0)
+        #expect(MenuBarStatus.MenuBarAction.quit.rawValue == 7)
+        #expect(MenuBarStatus.MenuBarAction.connectAgent.rawValue == 8)
+        #expect(MenuBarStatus.MenuBarAction.switchModel.rawValue == 9)
+    }
+
+    @Test("consume clears the pending request")
+    func requestConsume() {
+        _ = ModelSwitchRequest.consume()
+        ModelSwitchRequest.request("a")
+        #expect(ModelSwitchRequest.consume() == "a")
+        #expect(ModelSwitchRequest.consume() == nil)
+    }
+
+    @Test("a stale request is dropped")
+    func staleRequest() {
+        let then = Date(timeIntervalSince1970: 1_000)
+        ModelSwitchRequest.request("a", now: then)
+        #expect(ModelSwitchRequest.consume(now: then.addingTimeInterval(ModelSwitchRequest.maxAge + 1)) == nil)
+        #expect(ModelSwitchRequest.consume(now: then) == nil)
+        ModelSwitchRequest.request("b", now: then)
+        #expect(ModelSwitchRequest.consume(now: then.addingTimeInterval(1)) == "b")
+    }
+
+    /// The tray must list downloaded chat models from any catalog load, not
+    /// only after the chat picker has appeared (first launch can end on the
+    /// Launch page).
+    @Test("publish keeps downloaded chat models only")
+    func publishFiltersCatalog() {
+        defer { TrayModelSource.cachedAliases = [] }
+        TrayModelSource.publish(catalog: [
+            ModelEntry(alias: "chat-a", hfRepo: "t/a", sizeOnDisk: nil, cached: true, taskTypes: [.textGeneration], operationModes: [.chat]),
+            ModelEntry(alias: "chat-b", hfRepo: "t/b", sizeOnDisk: nil, cached: false, taskTypes: [.textGeneration], operationModes: [.chat]),
+            ModelEntry(alias: "asr", hfRepo: "t/c", sizeOnDisk: nil, cached: true, taskTypes: [.speechRecognition]),
+        ])
+        #expect(TrayModelSource.cachedAliases == ["chat-a"])
+        let items = MenuBarStatus.menuItems(
+            state: .ready(alias: "chat-a"), hasUpdate: false, updateVersion: "",
+            checking: false, baseURL: nil, cachedAliases: TrayModelSource.cachedAliases
+        )
+        #expect(items.contains {
+            if case .modelSwitch(_, let choices) = $0 { return choices.map(\.alias) == ["chat-a"] }
+            return false
+        })
     }
 }

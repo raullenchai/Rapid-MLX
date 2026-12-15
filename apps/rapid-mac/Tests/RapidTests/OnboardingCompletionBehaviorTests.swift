@@ -540,7 +540,7 @@ final class OnboardingCompletionBehaviorTests {
                 "the completion action must be addressable by the golden-flow harness")
         #expect(!body.contains(#".accessibilityIdentifier("Quickstart.Ready")"#),
                 "a container identifier would overwrite the child button's AX identifier")
-        #expect(body.contains(#"Button("Startchatting"){completeOnboarding()}"#),
+        #expect(body.contains("Button(OnboardingIntent.load().readyButtonTitle){completeOnboarding()}"),
                 "the Ready screen must offer the Start chatting action")
         // The confirmation must run the coordinator transaction, not a
         // local shortcut that bypasses persistence.

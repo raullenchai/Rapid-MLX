@@ -311,3 +311,86 @@ def test_golden_set_is_all_deterministic_blocking() -> None:
         ids.add(c.id)
         assert c.expect, f"{c.id}: a deterministic case needs a non-empty expect"
         assert c.max_tokens > 0
+
+
+def _golden_answers(*args: object, **_kwargs: object) -> str:
+    return args[1].expect[0]  # type: ignore[attr-defined]
+
+
+def _run_gate_with_long_answers(
+    monkeypatch: pytest.MonkeyPatch, complete: object
+) -> int:
+    monkeypatch.setattr(coherence_gate, "_server_reachable", lambda _url: True)
+    monkeypatch.setattr(coherence_gate, "_generate", _golden_answers)
+    monkeypatch.setattr(coherence_gate, "_complete", complete)
+    monkeypatch.setattr(sys, "argv", ["coherence_gate.py"])
+    return coherence_gate.main()
+
+
+def test_gate_passes_when_every_long_answer_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[str, int]] = []
+
+    def complete(_url: str, prompt: str, max_tokens: int, **_kwargs: object) -> str:
+        asked.append((prompt, max_tokens))
+        return "A full paragraph."
+
+    assert _run_gate_with_long_answers(monkeypatch, complete) == 0
+    assert [prompt for prompt, _ in asked] == list(coherence_gate.SUSTAINED_PROMPTS)
+    assert {budget for _, budget in asked} == {256}
+
+
+def test_gate_fails_when_a_long_answer_is_cut_off_with_503(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The 1.1.6 Qwen4 MTP shape (#6139): golden answers pass, then the server
+    # aborts some long answers with 503 and stays up for the next request.
+    calls = 0
+
+    def complete(*_args: object, **_kwargs: object) -> str:
+        nonlocal calls
+        calls += 1
+        if calls % 2 == 0:
+            request = httpx.Request("POST", "http://test/v1/chat/completions")
+            raise httpx.HTTPStatusError(
+                "engine_aborted",
+                request=request,
+                response=httpx.Response(503, request=request),
+            )
+        return "A full paragraph."
+
+    assert _run_gate_with_long_answers(monkeypatch, complete) == 1
+    assert calls == len(coherence_gate.SUSTAINED_PROMPTS)
+    captured = capsys.readouterr()
+    assert "3/6 long answers completed" in captured.out
+    assert "HTTP 503" in captured.err
+
+
+def test_gate_fails_when_a_long_answer_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _run_gate_with_long_answers(monkeypatch, lambda *_a, **_k: " ") == 1
+
+
+def test_gate_returns_infrastructure_code_when_server_dies_in_long_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def complete(*_args: object, **_kwargs: object) -> str:
+        raise httpx.ConnectError("server stopped")
+
+    assert _run_gate_with_long_answers(monkeypatch, complete) == 2
+
+
+def test_long_answer_check_ignores_empty_text_for_reasoning_distill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A healthy reasoning-distill model can use its whole budget thinking.
+    monkeypatch.setattr(coherence_gate, "_complete", lambda *_a, **_k: "")
+    assert (
+        coherence_gate._sustained_failures("http://test", timeout=1.0, thinking=True)
+        == []
+    )
+    assert len(coherence_gate._sustained_failures("http://test", timeout=1.0)) == len(
+        coherence_gate.SUSTAINED_PROMPTS
+    )

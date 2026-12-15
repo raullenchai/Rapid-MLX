@@ -499,12 +499,7 @@ _STARTUP_EXCEPTION_SUBTYPES = {
 }
 
 
-def serve_failure_subtype(exc: BaseException) -> str:
-    """Classify an unclassified serve failure by boundary, then exception type.
-
-    Prefer an explicitly recorded startup boundary over the exception type.
-    Never inspect messages, filenames, model references, or traceback frames.
-    """
+def _explicit_cause_chain(exc: BaseException) -> list[BaseException]:
     chain: list[BaseException] = []
     current: BaseException | None = exc
     seen: set[int] = set()
@@ -517,13 +512,41 @@ def serve_failure_subtype(exc: BaseException) -> str:
             current = current.__cause__
         except BaseException:
             break
+    return chain
+
+
+def serve_failure_subtype(exc: BaseException) -> str:
+    """Classify an unclassified serve failure by boundary, then exception type.
+
+    Prefer an explicitly recorded startup boundary over the exception type.
+    Never inspect messages, filenames, model references, or traceback frames.
+    """
+    chain = _explicit_cause_chain(exc)
 
     from rapid_mlx.engine_startup_errors import startup_boundary_for
 
     for cause in chain:
         if boundary := startup_boundary_for(cause):
             return boundary
+    return _exception_subtype(chain)
 
+
+def serve_failure_exception(exc: BaseException) -> str | None:
+    """Exception-type token for a failure whose subtype is a startup boundary.
+
+    A boundary such as ``cache_setup`` names the step that failed but hides
+    whether it was a bad value, an unsupported cache layout or the runtime
+    giving up. Returns ``None`` when the subtype already is the exception type.
+    """
+    chain = _explicit_cause_chain(exc)
+    from rapid_mlx.engine_startup_errors import startup_boundary_for
+
+    if not any(startup_boundary_for(cause) for cause in chain):
+        return None
+    return _exception_subtype(chain)
+
+
+def _exception_subtype(chain: list[BaseException]) -> str:
     for cause in chain:
         for cls in type(cause).__mro__:
             subtype = _STARTUP_EXCEPTION_SUBTYPES.get(
@@ -721,7 +744,7 @@ def _serve_props(
 ) -> dict[str, object]:
     from rapid_mlx.telemetry.model_id import engine_telemetry_id, telemetry_model_id
 
-    return {
+    props = {
         "model": (
             engine_telemetry_id(engine)
             if engine is not None
@@ -732,6 +755,11 @@ def _serve_props(
         "quant": _quant_for_ref(alias_or_path),
         **_byom_props(alias_or_path, failed=False),
     }
+    # Closed note for an optional startup step the engine skipped (#6098).
+    fallback = getattr(engine, "startup_fallback", None)
+    if isinstance(fallback, str) and fallback in ("draft_attach", "cache_setup"):
+        props["startup_fallback"] = fallback
+    return props
 
 
 def _record_model_served(
@@ -1083,6 +1111,9 @@ def emit_model_serve_failed(
     props: dict[str, object] = {"error_class": error_class}
     if error_class == "other":
         props["failure_subtype"] = serve_failure_subtype(exc)
+        failure_exception = serve_failure_exception(exc)
+        if failure_exception is not None:
+            props["failure_exception"] = failure_exception
     stage = _closed_failure_stage(failure_stage)
     if stage is not None:
         props["failure_stage"] = stage

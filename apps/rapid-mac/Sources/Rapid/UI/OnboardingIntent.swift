@@ -34,3 +34,40 @@ enum OnboardingIntent: String, Equatable, CaseIterable {
         defaults.set(rawValue, forKey: Self.defaultsKey)
     }
 }
+
+extension OnboardingIntent {
+    /// The identifier-free first-run counter for this welcome-screen choice.
+    var funnelMilestone: DesktopFunnelReporter.Milestone {
+        switch self {
+        case .chat: return .intentChat
+        case .agents: return .intentAgents
+        }
+    }
+}
+
+/// Onboarding copy that names where setup lands. The chat strings are the
+/// original wording; only the agent path says "coding agent setup".
+extension OnboardingIntent {
+    var downloadLeavingFact: String {
+        switch self {
+        case .chat:
+            return String(localized: "Keep this window open. Setup finishes on its own and opens chat as soon as the files land.")
+        case .agents:
+            return String(localized: "Keep this window open. Setup finishes on its own and opens coding agent setup as soon as the files land.")
+        }
+    }
+
+    var readyButtonTitle: String {
+        switch self {
+        case .chat: return String(localized: "Start chatting")
+        case .agents: return String(localized: "Set up coding agents")
+        }
+    }
+
+    func readyAccessibilityLabel(displayName: String) -> String {
+        switch self {
+        case .chat: return String(localized: "Start chatting with \(displayName)")
+        case .agents: return String(localized: "Set up coding agents with \(displayName)")
+        }
+    }
+}

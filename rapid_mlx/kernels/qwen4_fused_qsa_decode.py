@@ -396,6 +396,10 @@ def fused_qsa_decode_forward(
         any(index_cache._pending_left_padding)
         or index_cache._valid_until is not None
         or len(index_cache._offsets) != 1
+        # This kernel writes the ring and offsets directly. A cache that
+        # journals every update (the MTP head's) would miss the step and then
+        # fail to trim back to the committed boundary.
+        or getattr(index_cache, "journals_every_update", False)
     ):
         return None, "index_cache"
     idx = attn.indexer

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from rapid_mlx import cli, front_door
+from rapid_mlx import cli, front_door, onboarding
 
 
 class Terminal(io.StringIO):
@@ -24,6 +24,9 @@ def fixed_ram(monkeypatch):
     monkeypatch.setattr(
         "rapid_mlx._version_check.print_staleness_warning_if_any", lambda: None
     )
+    # Returning-install state: fresh installs see ``start_here_hint`` on
+    # ``--help``, ``models``, and ``info`` instead of ``Next: rapid-mlx serve``.
+    onboarding.record_serve_success()
 
 
 @pytest.mark.parametrize("argv", [["--help"], ["help"]])
@@ -79,7 +82,8 @@ def test_models_and_ls_terminal_views_end_with_hint(cached, monkeypatch):
             "rapid_mlx.byom.imports.print_imports_section", lambda: None
         )
     with patch.object(sys, "stdout", out):
-        cli.models_command(SimpleNamespace(cached=cached, json=False))
+        # ``all=True``: a bare terminal ``models`` now prints the short view.
+        cli.models_command(SimpleNamespace(cached=cached, json=False, all=not cached))
     assert out.getvalue().rstrip().endswith("Next: rapid-mlx serve qwen3.5-4b-4bit")
 
 

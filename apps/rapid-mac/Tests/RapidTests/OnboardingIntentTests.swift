@@ -50,3 +50,22 @@ struct OnboardingIntentTests {
         #expect(OnboardingIntent.load(defaults: d) == .chat)
     }
 }
+
+@Suite("OnboardingIntent — onboarding copy follows the saved intent")
+struct OnboardingIntentCopyTests {
+    @Test("Chat path keeps the original wording")
+    func chatCopy() {
+        let i = OnboardingIntent.chat
+        #expect(i.downloadLeavingFact.hasSuffix("opens chat as soon as the files land."))
+        #expect(i.readyButtonTitle == "Start chatting")
+        #expect(i.readyAccessibilityLabel(displayName: "Qwen") == "Start chatting with Qwen")
+    }
+
+    @Test("Agent path promises coding agent setup, not chat")
+    func agentCopy() {
+        let i = OnboardingIntent.agents
+        #expect(i.downloadLeavingFact == "Keep this window open. Setup finishes on its own and opens coding agent setup as soon as the files land.")
+        #expect(i.readyButtonTitle == "Set up coding agents")
+        #expect(i.readyAccessibilityLabel(displayName: "Qwen") == "Set up coding agents with Qwen")
+    }
+}

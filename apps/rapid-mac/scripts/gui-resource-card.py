@@ -67,8 +67,20 @@ def validate(payload, state, physical_bytes):
     if state == "two":
         expected.add(PREFIX + "Model.fake-evictable-alias")
     assert rows == expected, f"wrong model rows: {rows}"
-    used = {"idle": "0.00", "one": "2.50", "two": "3.50"}[state]
-    memory = f"{used} GB / {physical_bytes / 1e9:.2f} GB"
+    physical = f"{physical_bytes / 1e9:.1f} GB"
+    if state == "idle":
+        # Nothing in memory collapses to one compact row: no meter, no
+        # activity label, no unload button.
+        for gone in ("Activity", "Meter", "UnloadAll"):
+            assert not any(e.get("identifier") == PREFIX + gone for e in elements), (
+                f"{gone} must be absent when nothing is in memory"
+            )
+        memory = text(PREFIX + "Memory")
+        assert "No models in memory" in memory, "empty copy missing"
+        assert f"{physical} RAM" in memory, "incorrect physical memory"
+        return
+    used = {"one": "2.5", "two": "3.5"}[state]
+    memory = f"{used} GB of {physical}"
     assert memory in text(PREFIX + "Memory"), "incorrect used/physical memory"
     action = "Unload model" if state == "one" else "Unload all models"
     assert f"{action} and free {used} GB" in text(PREFIX + "UnloadAll"), (
@@ -88,27 +100,15 @@ def validate(payload, state, physical_bytes):
     assert math.isclose(
         (value - minimum) / (maximum - minimum), expected_fraction, abs_tol=1e-6
     ), "incorrect meter memory"
-    if state == "idle":
-        assert "Idle" in text(PREFIX + "Activity"), "idle copy missing"
-        # The empty message has no identifier; scope it between the meter and
-        # whole-pool action, excluding unrelated status/sidebar text.
-        meter = elements.index(scope(PREFIX + "Meter")[0])
-        unload = elements.index(scope(PREFIX + "UnloadAll")[0])
-        assert any(
-            "Unloaded" in str(e.get(k, ""))
-            for e in elements[meter:unload]
-            for k in ("title", "description", "value")
-        )
-    else:
-        assert "Generating" in text(PREFIX + "Activity")
-        assert "42.5 tok/s" in text(PREFIX + "Activity")
-        assert "fake-alias" in text(PREFIX + "Model.fake-alias")
-        assert "2.50 GB" in text(PREFIX + "Model.fake-alias")
-        row_unload_enabled("fake-alias", False)
-        if state == "two":
-            assert "fake-evictable-alias" in text(PREFIX + "Model.fake-evictable-alias")
-            assert "1.00 GB" in text(PREFIX + "Model.fake-evictable-alias")
-            row_unload_enabled("fake-evictable-alias", True)
+    assert "Generating" in text(PREFIX + "Activity")
+    assert "42.5 tok/s" in text(PREFIX + "Activity")
+    assert "fake-alias" in text(PREFIX + "Model.fake-alias")
+    assert "2.5 GB" in text(PREFIX + "Model.fake-alias")
+    row_unload_enabled("fake-alias", False)
+    if state == "two":
+        assert "fake-evictable-alias" in text(PREFIX + "Model.fake-evictable-alias")
+        assert "1.0 GB" in text(PREFIX + "Model.fake-evictable-alias")
+        row_unload_enabled("fake-evictable-alias", True)
     enabled(PREFIX + "UnloadAll", False)
 
 

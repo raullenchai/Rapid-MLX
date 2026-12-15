@@ -2873,7 +2873,12 @@ class Qwen4ExpTextModel(nn.Module):
         hidden_states = mx.tile(hidden_states, (1, 1, self.args.hc_count))
         loop = getattr(self, "loop", None)
         if loop is not None:
-            count = len(self.layers) + loop.extra_passes * len(loop.core)
+            commit_p1 = getattr(loop, "cache_policy", "multi_pass") == "commit_p1"
+            count = (
+                len(self.layers)
+                if commit_p1
+                else len(self.layers) + loop.extra_passes * len(loop.core)
+            )
             if record_rollback or record_qsa_rollback:
                 raise ValueError(
                     "Qwen4 loop inference does not support speculative rollback"
@@ -2909,13 +2914,13 @@ class Qwen4ExpTextModel(nn.Module):
                 and 1 <= hidden_states.shape[1] <= 8
             )
 
-            def run_layer(i, states, cache_index):
+            def run_layer(i, states, layer_cache):
                 layer = self.layers[i]
                 states = layer(
                     states,
                     input_ids=inputs,
                     mask=linear_mask if layer.is_linear else attention_mask,
-                    cache=cache[cache_index],
+                    cache=layer_cache,
                     target_verify=return_hidden,
                 )
                 if eager:
@@ -2923,20 +2928,87 @@ class Qwen4ExpTextModel(nn.Module):
                 return states
 
             for i in range(loop.core.start):
-                hidden_states = run_layer(i, hidden_states, i)
+                hidden_states = run_layer(i, hidden_states, cache[i])
             anchor = hidden_states
-            for i in loop.core:
-                hidden_states = run_layer(i, hidden_states, i)
-            cache_index = len(self.layers)
-            for p in range(loop.extra_passes):
-                previous = hidden_states
-                hidden_states = loop.workspace_entry(anchor, previous, p)
+            if commit_p1:
+                from .qwen4_loop import make_shadow_core_cache, snapshot_core_cache
+
+                pre_snaps = {i: snapshot_core_cache(cache[i]) for i in loop.core}
                 for i in loop.core:
-                    hidden_states = loop.mix(hidden_states, previous, p, i)
-                    hidden_states = run_layer(i, hidden_states, cache_index)
-                    cache_index += 1
+                    hidden_states = run_layer(i, hidden_states, cache[i])
+
+                batch_size = int(hidden_states.shape[0])
+                seq_len = int(hidden_states.shape[1])
+                adaptive = bool(getattr(loop, "syndrome_early_exit", False))
+                taus = getattr(loop, "syndrome_taus", ())
+                active: mx.array | None = None
+                if adaptive:
+                    if isinstance(linear_mask, mx.array):
+                        active = linear_mask.astype(mx.bool_)
+                    elif (
+                        attention_index is not None
+                        and cache[attention_index] is not None
+                        and hasattr(cache[attention_index][1], "valid_spans")
+                    ):
+                        spans = cache[attention_index][1].valid_spans(seq_len)
+                        rows = []
+                        for start, count in spans:
+                            row = (
+                                [False] * start
+                                + [True] * count
+                                + [False] * max(0, seq_len - start - count)
+                            )
+                            rows.append(row[:seq_len])
+                        active = mx.array(rows, dtype=mx.bool_)
+                    else:
+                        active = mx.ones((batch_size, seq_len), dtype=mx.bool_)
+                passes_used = [1] * batch_size
+
+                for p in range(loop.extra_passes):
+                    if adaptive and active is not None:
+                        syndrome = loop.syndrome(hidden_states)
+                        active = active & (syndrome > taus[p])
+                        if not bool(mx.any(active).item()):
+                            break
+
+                    previous = hidden_states
+                    next_states = loop.workspace_entry(anchor, previous, p)
+                    for i in loop.core:
+                        next_states = loop.mix(next_states, previous, p, i)
+                        next_states = run_layer(
+                            i, next_states, make_shadow_core_cache(pre_snaps[i])
+                        )
+
+                    if adaptive and active is not None:
+                        hidden_states = mx.where(
+                            active[..., None], next_states, hidden_states
+                        )
+                        if seq_len == 1:
+                            active_list = active[:, 0].tolist()
+                            for row_idx in range(batch_size):
+                                if active_list[row_idx]:
+                                    passes_used[row_idx] = p + 2
+                    else:
+                        hidden_states = next_states
+                        if seq_len == 1:
+                            for row_idx in range(batch_size):
+                                passes_used[row_idx] = p + 2
+
+                if seq_len == 1 and hasattr(loop, "record_decode_passes"):
+                    loop.record_decode_passes(passes_used)
+            else:
+                for i in loop.core:
+                    hidden_states = run_layer(i, hidden_states, cache[i])
+                cache_index = len(self.layers)
+                for p in range(loop.extra_passes):
+                    previous = hidden_states
+                    hidden_states = loop.workspace_entry(anchor, previous, p)
+                    for i in loop.core:
+                        hidden_states = loop.mix(hidden_states, previous, p, i)
+                        hidden_states = run_layer(i, hidden_states, cache[cache_index])
+                        cache_index += 1
             for i in range(loop.core.stop, len(self.layers)):
-                hidden_states = run_layer(i, hidden_states, i)
+                hidden_states = run_layer(i, hidden_states, cache[i])
             output = self.hyper_connection_mixer(hidden_states)
             return (output, hidden_states) if return_hidden else output
 
@@ -3088,7 +3160,9 @@ class TextModel(nn.Module):
     def make_cache(self):
         caches = []
         layers = self.layers
-        if (loop := self.model.loop) is not None:
+        if (loop := self.model.loop) is not None and getattr(
+            loop, "cache_policy", "multi_pass"
+        ) != "commit_p1":
             layers = (
                 layers + layers[loop.core.start : loop.core.stop] * loop.extra_passes
             )

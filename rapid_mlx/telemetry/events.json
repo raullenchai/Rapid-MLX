@@ -112,6 +112,7 @@
         "/v1/messages",
         "/v1/images/generations",
         "/v1/responses",
+        "/v1/videos",
         "other"
       ]
     },
@@ -122,7 +123,10 @@
         "escape hatches returned by normalize_caller_agent(). X-Rapid-Client",
         "identifies which first-party Rapid surface drove the request; raw",
         "headers never leave the machine. 'pi' is a prefix label: its UA starts",
-        "with 'pi (' — a plain substring would also match 'api (...)' tokens."
+        "with 'pi (' — a plain substring would also match 'api (...)' tokens.",
+        "ai-sdk … browser are runtime families (redact.py _CALLER_RUNTIME_MARKERS",
+        "and the browser prefix): what kind of software calls when no product",
+        "names itself. They are checked last, so a named agent or SDK wins."
       ],
       "values": [
         "claude-code", "cursor", "aider", "cline", "continue",
@@ -132,6 +136,7 @@
         "python-httpx", "python-requests", "python-aiohttp", "node-fetch",
         "axios",
         "curl", "okhttp", "go-http",
+        "ai-sdk", "electron", "apple-app", "bun", "deno", "dart", "browser",
         "rapid-agents", "rapid-bench", "rapid-cli-chat", "rapid-desktop",
         "rapid-gradio",
         "unknown", "other"
@@ -266,6 +271,15 @@
         "template_error", "safetensors_error", "hub_error", "network_error",
         "cache_layout", "cancelled_error"
       ]
+    },
+    "serve_startup_fallback": {
+      "_about": [
+        "Optional startup step that failed and was skipped while the model",
+        "still came up: draft_attach serves without the speculative draft,",
+        "cache_setup serves with the model's default cache. No message, path,",
+        "or model name is inspected."
+      ],
+      "values": ["draft_attach", "cache_setup"]
     },
     "byom_preflight": {
       "_about": [
@@ -792,7 +806,10 @@
         "auto_selected": {"kind": "bool", "required": true},
         "quant": {"kind": "enum", "enum": "quant", "required": true},
         "preflight": {"kind": "enum", "enum": "byom_preflight", "required": false},
-        "via_suggestion": {"kind": "bool", "required": false}
+        "via_suggestion": {"kind": "bool", "required": false},
+        "startup_fallback": {
+          "kind": "enum", "enum": "serve_startup_fallback", "required": false
+        }
       }
     },
     "model_serve_failed": {
@@ -824,6 +841,13 @@
         "failure_subtype": {
           "kind": "enum", "enum": "serve_failure_subtype", "required": false,
           "only_when": {"error_class": ["other"]}
+        },
+        "failure_exception": {
+          "kind": "enum", "enum": "serve_failure_subtype", "required": false,
+          "only_when": {"error_class": ["other"]}
+        },
+        "startup_fallback": {
+          "kind": "enum", "enum": "serve_startup_fallback", "required": false
         },
         "failure_stage": {"kind": "enum", "enum": "failure_stage", "required": false},
         "extra": {

@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -100,18 +101,64 @@ def install(model: str | None, port: int, *, runner=subprocess.run) -> str:
     log_dir = home / ".rapid-mlx" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".plist.tmp")
-    tmp.write_bytes(build_plist(launcher, model, port, home, log_dir))
-    os.replace(tmp, path)
     domain = f"gui/{os.getuid()}"
-    runner(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
-    done = runner(["launchctl", "bootstrap", domain, str(path)], capture_output=True)
+    target = f"{domain}/{LABEL}"
+    body = build_plist(launcher, model, port, home, log_dir)
+    # Setting up another agent against the same service must not restart it:
+    # a restart drops the running server in the middle of that setup.
+    if path.exists() and path.read_bytes() == body and _running(target, runner):
+        return f"Background service already running: {model} on port {port}."
+    tmp = path.with_suffix(".plist.tmp")
+    tmp.write_bytes(body)
+    os.replace(tmp, path)
+    runner(["launchctl", "bootout", target], capture_output=True)
+    # A bootstrap issued before the old job is gone fails; retry once.
+    _wait_unloaded(target, runner)
+    bootstrap = ["launchctl", "bootstrap", domain, str(path)]
+    done = runner(bootstrap, capture_output=True)
+    if done.returncode != 0:
+        _sleep(1.0)
+        done = runner(bootstrap, capture_output=True)
     if done.returncode != 0:
         return (
             "Background service installed but not loaded "
             "(launchctl bootstrap failed); it starts at next login."
         )
-    return f"Background service installed: {model} on port {port} (loads on first use)."
+    return (
+        f"Background service installed: {model} on port {port} "
+        "(starts on the first request; no need to run `rapid-mlx serve`)."
+    )
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _running(target: str, runner) -> bool:
+    """Loaded and its process is up (a crash-looping job is not)."""
+    try:
+        done = runner(
+            ["launchctl", "print", target], capture_output=True, text=True, timeout=3
+        )
+    except Exception:
+        return False
+    return done.returncode == 0 and "state = running" in (done.stdout or "")
+
+
+def _wait_unloaded(target: str, runner) -> None:
+    """bootout returns before launchd finishes tearing the job down."""
+    for _ in range(20):
+        if not _loaded(target, runner):
+            break
+        _sleep(0.25)
+
+
+def _loaded(target: str, runner) -> bool:
+    try:
+        done = runner(["launchctl", "print", target], capture_output=True, timeout=3)
+    except Exception:
+        return False
+    return bool(done.returncode == 0)
 
 
 def stop(*, runner=subprocess.run) -> str:
@@ -120,10 +167,10 @@ def stop(*, runner=subprocess.run) -> str:
         return "Background service not installed."
     path = plist_path()
     if sys.platform == "darwin":
-        runner(
-            ["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"],
-            capture_output=True,
-        )
+        target = f"gui/{os.getuid()}/{LABEL}"
+        runner(["launchctl", "bootout", target], capture_output=True)
+        # Return only once launchd reports the job gone.
+        _wait_unloaded(target, runner)
     existed = path.exists()
     path.unlink(missing_ok=True)
     return (
@@ -131,6 +178,59 @@ def stop(*, runner=subprocess.run) -> str:
         if existed
         else "Background service not installed."
     )
+
+
+def _read_serve_args(path: Path) -> tuple[str | None, int | None]:
+    """Model and port from our plist's argv; (None, None) if unreadable."""
+    try:
+        argv = parse_plist(path.read_bytes())["ProgramArguments"]
+        return argv[argv.index("serve") + 1], int(argv[argv.index("--port") + 1])
+    except Exception:
+        return None, None
+
+
+def status(*, runner=subprocess.run) -> dict:
+    """Read-only service state; never raises."""
+    path = plist_path()
+    info: dict = {
+        "installed": path.exists(),
+        "model": None,
+        "port": None,
+        "loaded": False,
+        "listening": False,
+    }
+    if info["installed"]:
+        info["model"], info["port"] = _read_serve_args(path)
+    if info["installed"] and sys.platform == "darwin" and not _guarded():
+        try:
+            done = runner(
+                ["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
+                capture_output=True,
+                timeout=3,
+            )
+            info["loaded"] = done.returncode == 0
+        except Exception:
+            pass
+    if info["port"] is not None:
+        try:
+            info["listening"] = bool(_port_busy("127.0.0.1", info["port"]))
+        except Exception:
+            pass
+    return info
+
+
+def describe(info: dict) -> list[str]:
+    """Human lines for ``background status`` / doctor."""
+    if not info["installed"]:
+        return ["Background service: not installed"]
+    if not info["loaded"]:
+        return ["Background service: installed but not loaded", STOP_HINT]
+    what = f"{info['model'] or 'unknown model'} on port {info['port'] or '?'}"
+    return [
+        f"Background service: running — {what} "
+        f"(loads on first use, frees memory after {IDLE_UNLOAD_SECONDS // 60} idle min)",
+        STOP_HINT,
+    ]
 
 
 def after_setup(model: str | None, port: int, emit: Callable[[str], None]) -> None:

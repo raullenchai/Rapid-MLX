@@ -15,13 +15,22 @@ from rapid_mlx import background_agent as bg
 
 
 class FakeRunner:
-    def __init__(self, rc=0):
+    """rc for every call; optional per-verb queues (e.g. print=[0, 113])."""
+
+    def __init__(self, rc=0, stdout="\tstate = running\n", **queues):
         self.calls = []
         self.rc = rc
+        self.stdout = stdout
+        self.queues = {k: list(v) for k, v in queues.items()}
 
     def __call__(self, argv, **kw):
         self.calls.append(argv)
-        return SimpleNamespace(returncode=self.rc)
+        queue = self.queues.get(argv[1]) if len(argv) > 1 else None
+        rc = queue.pop(0) if queue else self.rc
+        return SimpleNamespace(returncode=rc, stdout=self.stdout)
+
+    def verbs(self):
+        return [argv[1] for argv in self.calls]
 
 
 @pytest.fixture
@@ -32,6 +41,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(bg, "_port_busy", lambda host, port: False)
     monkeypatch.setattr(bg, "_ALLOW_IN_TESTS", True)
     monkeypatch.setattr(bg.shutil, "which", lambda name: "/opt/bin/rapid-mlx")
+    monkeypatch.setattr(bg, "_sleep", lambda s: None)
     return tmp_path
 
 
@@ -68,18 +78,79 @@ def test_resolve_launcher(tmp_path, monkeypatch):
 
 
 def test_install_bootout_then_bootstrap(home):
-    runner = FakeRunner()
+    runner = FakeRunner(print=[113])
     msg = bg.install("qwen3.5-4b", 8000, runner=runner)
     domain = f"gui/{os.getuid()}"
     assert runner.calls[0] == ["launchctl", "bootout", f"{domain}/{bg.LABEL}"]
-    assert runner.calls[1][:3] == ["launchctl", "bootstrap", domain]
+    assert runner.verbs() == ["bootout", "print", "bootstrap"]
+    assert runner.calls[-1][:3] == ["launchctl", "bootstrap", domain]
     assert bg.plist_path(home).exists()
-    assert "installed" in msg
+    assert "installed" in msg and "no need to run `rapid-mlx serve`" in msg
+
+
+def test_install_waits_for_unload_before_bootstrap(home):
+    runner = FakeRunner(print=[0, 0, 113])
+    assert "installed:" in bg.install("m", 8000, runner=runner)
+    assert runner.verbs() == ["bootout", "print", "print", "print", "bootstrap"]
+
+
+def test_install_retries_bootstrap_once(home):
+    runner = FakeRunner(print=[113], bootstrap=[5, 0])
+    assert "installed:" in bg.install("m", 8000, runner=runner)
+    assert runner.verbs()[-2:] == ["bootstrap", "bootstrap"]
 
 
 def test_install_bootstrap_failure(home):
-    msg = bg.install("m", 8000, runner=FakeRunner(rc=5))
+    runner = FakeRunner(rc=5)
+    msg = bg.install("m", 8000, runner=runner)
     assert "installed but not loaded" in msg and "next login" in msg
+    assert runner.verbs().count("bootstrap") == 2
+
+
+def test_install_same_config_while_running_is_a_noop(home, monkeypatch):
+    bg.install("m", 8000, runner=FakeRunner(print=[113]))
+    monkeypatch.setattr(bg, "_port_busy", lambda host, port: True)
+    runner = FakeRunner()
+    msg = bg.install("m", 8000, runner=runner)
+    assert msg == "Background service already running: m on port 8000."
+    assert runner.verbs() == ["print"]
+
+
+def test_launchctl_probes_fail_closed_and_sleep():
+    def boom(argv, **kw):
+        raise OSError("launchctl hung")
+
+    assert bg._running("gui/1/x", boom) is False
+    assert bg._loaded("gui/1/x", boom) is False
+    bg._sleep(0)
+
+
+def test_install_same_config_crash_looping_restarts(home):
+    bg.install("m", 8000, runner=FakeRunner(print=[113]))
+    runner = FakeRunner(stdout="\tstate = not running\n", print=[0, 113])
+    assert "installed:" in bg.install("m", 8000, runner=runner)
+    assert runner.verbs() == ["print", "bootout", "print", "bootstrap"]
+
+
+def test_install_changed_model_restarts_running_service(home):
+    bg.install("a", 8000, runner=FakeRunner(print=[113]))
+    runner = FakeRunner(print=[113])
+    assert "installed: b" in bg.install("b", 8000, runner=runner)
+    assert runner.verbs() == ["bootout", "print", "bootstrap"]
+
+
+def test_install_bootstraps_after_unload_wait_caps(home):
+    runner = FakeRunner()
+    bg.install("m", 8000, runner=runner)
+    assert runner.verbs().count("print") == 20
+    assert runner.verbs()[-1] == "bootstrap"
+
+
+def test_install_same_config_not_loaded_reloads(home):
+    bg.install("m", 8000, runner=FakeRunner(print=[113]))
+    runner = FakeRunner(print=[113, 113])
+    assert "installed:" in bg.install("m", 8000, runner=runner)
+    assert runner.verbs() == ["print", "bootout", "print", "bootstrap"]
 
 
 def test_install_skips_without_launcher(home, monkeypatch):
@@ -131,6 +202,26 @@ def test_stop_idempotent(home):
     assert bg.stop(runner=runner) == "Background service not installed."
     assert not bg.plist_path(home).exists()
     assert runner.calls[0][:2] == ["launchctl", "bootout"]
+
+
+def test_stop_waits_for_unload(home):
+    runner = FakeRunner(print=[0, 0, 113])
+    bg.plist_path(home).parent.mkdir(parents=True)
+    bg.plist_path(home).write_bytes(b"x")
+    assert bg.stop(runner=runner) == "Background service stopped."
+    assert runner.verbs() == ["bootout", "print", "print", "print"]
+
+
+def test_stop_never_installed_polls_once(home):
+    runner = FakeRunner(print=[113])
+    assert bg.stop(runner=runner) == "Background service not installed."
+    assert runner.verbs() == ["bootout", "print"]
+
+
+def test_stop_unload_wait_is_capped(home):
+    runner = FakeRunner()  # print keeps succeeding: a job that never unloads
+    assert bg.stop(runner=runner) == "Background service not installed."
+    assert runner.verbs().count("print") == 20
 
 
 def test_stop_non_darwin_skips_launchctl(home, monkeypatch):
@@ -241,3 +332,157 @@ def test_first_class_setup_hook_runs(tmp_path, monkeypatch):
         )
     )
     assert seen == [("local-model", 18730)]
+
+
+def test_status_not_installed(home):
+    runner = FakeRunner(rc=1)
+    info = bg.status(runner=runner)
+    assert info == {
+        "installed": False,
+        "model": None,
+        "port": None,
+        "loaded": False,
+        "listening": False,
+    }
+    assert bg.describe(info) == ["Background service: not installed"]
+
+
+def test_status_running(home, monkeypatch):
+    bg.install("qwen3.5-4b", 8123, runner=FakeRunner())
+    monkeypatch.setattr(bg, "_port_busy", lambda host, port: port == 8123)
+    runner = FakeRunner()
+    info = bg.status(runner=runner)
+    assert info["installed"] and info["loaded"] and info["listening"]
+    assert (info["model"], info["port"]) == ("qwen3.5-4b", 8123)
+    assert runner.calls == [["launchctl", "print", f"gui/{os.getuid()}/{bg.LABEL}"]]
+    lines = bg.describe(info)
+    assert "running — qwen3.5-4b on port 8123" in lines[0]
+    assert "15 idle min" in lines[0] and lines[1] == bg.STOP_HINT
+
+
+def test_status_installed_not_loaded(home):
+    bg.install("m", 8000, runner=FakeRunner())
+    info = bg.status(runner=FakeRunner(rc=113))
+    assert info["installed"] and not info["loaded"]
+    assert bg.describe(info) == [
+        "Background service: installed but not loaded",
+        bg.STOP_HINT,
+    ]
+
+
+def test_status_corrupt_plist(home):
+    path = bg.plist_path(home)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"garbage")
+    info = bg.status(runner=FakeRunner())
+    assert info["installed"] and info["model"] is None and info["port"] is None
+    assert not info["listening"]
+    assert "unknown model on port ?" in bg.describe(info)[0]
+
+
+def test_status_never_raises_and_skips_off_darwin(home, monkeypatch):
+    def boom(argv, **kw):
+        raise OSError("no launchctl")
+
+    bg.install("m", 8000, runner=FakeRunner())
+    assert bg.status(runner=boom)["loaded"] is False
+    monkeypatch.setattr(sys, "platform", "linux")
+    runner = FakeRunner()
+    bg.status(runner=runner)
+    assert runner.calls == []
+
+
+def test_status_skips_launchctl_when_not_installed(home):
+    runner = FakeRunner()
+    assert bg.status(runner=runner)["installed"] is False
+    assert runner.calls == []
+
+
+def test_status_port_probe_failure_is_isolated(home, monkeypatch):
+    bg.install("m", 8000, runner=FakeRunner())
+
+    def broken(host, port):
+        raise OSError("probe")
+
+    monkeypatch.setattr(bg, "_port_busy", broken)
+    info = bg.status(runner=FakeRunner())
+    assert info["loaded"] is True and info["listening"] is False
+
+
+def test_status_guard_skips_launchctl(home, monkeypatch):
+    bg.install("m", 8000, runner=FakeRunner())
+    monkeypatch.setattr(bg, "_ALLOW_IN_TESTS", False)
+    runner = FakeRunner()
+    assert bg.status(runner=runner)["loaded"] is False
+    assert runner.calls == []
+
+
+def test_background_status_cli(monkeypatch, capsys):
+    import json
+
+    import rapid_mlx.cli as cli
+
+    info = {
+        "installed": True,
+        "model": "m",
+        "port": 8000,
+        "loaded": True,
+        "listening": False,
+    }
+    monkeypatch.setattr(bg, "status", lambda: info)
+    monkeypatch.setattr(sys, "argv", ["rapid-mlx", "background", "status"])
+    cli.main()
+    out = capsys.readouterr().out
+    assert "running — m on port 8000" in out and bg.STOP_HINT in out
+    monkeypatch.setattr(sys, "argv", ["rapid-mlx", "background", "status", "--json"])
+    cli.main()
+    assert json.loads(capsys.readouterr().out) == info
+
+
+def test_doctor_background_info_line(monkeypatch, capsys):
+    from rapid_mlx.doctor.cli import _print_background_info
+
+    monkeypatch.setattr(bg, "status", lambda: {"installed": False})
+    _print_background_info()
+    assert capsys.readouterr().out == ""
+
+    monkeypatch.setattr(
+        bg,
+        "status",
+        lambda: {"installed": True, "loaded": False, "model": "m", "port": 8000},
+    )
+    _print_background_info()
+    assert capsys.readouterr().out == "Background service: installed but not loaded\n"
+
+    def boom():
+        raise RuntimeError
+
+    monkeypatch.setattr(bg, "status", boom)
+    _print_background_info()
+    assert capsys.readouterr().out == ""
+
+
+def test_doctor_command_prints_background_line(monkeypatch, capsys):
+    from rapid_mlx.doctor import cli as dcli
+
+    class R:
+        exit_code = 0
+
+    monkeypatch.setattr(dcli, "run_all", lambda **kw: R())
+    monkeypatch.setattr(dcli, "render", lambda report, verbose=False: None)
+    monkeypatch.setattr(dcli, "_print_background_info", lambda: print("BGLINE"))
+    with pytest.raises(SystemExit):
+        dcli.doctor_command(SimpleNamespace())
+    assert "BGLINE" in capsys.readouterr().out
+
+
+def test_record_serve_success_noop_in_background(tmp_path, monkeypatch):
+    from rapid_mlx import onboarding
+
+    monkeypatch.setattr(onboarding, "_state_dir", lambda: tmp_path)
+    monkeypatch.setenv("RAPID_MLX_BACKGROUND", "1")
+    onboarding.record_serve_success()
+    assert not (tmp_path / "first_serve_success").exists()
+    monkeypatch.delenv("RAPID_MLX_BACKGROUND")
+    onboarding.record_serve_success()
+    assert (tmp_path / "first_serve_success").exists()

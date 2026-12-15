@@ -11,7 +11,7 @@ from mlx_lm.models.cache import KVCache, QuantizedKVCache
 
 from rapid_mlx.kernels import qwen4_fused_qsa_decode as fused
 from rapid_mlx.models import qwen4_exp as q4
-from rapid_mlx.models.qwen4_exp_cache import QSAIndexCache
+from rapid_mlx.models.qwen4_exp_cache import QSAIndexCache, Qwen4MTPIndexCache
 
 pytestmark = [
     pytest.mark.requires_mlx,
@@ -178,6 +178,7 @@ def test_sparse_decode_parity(monkeypatch, large, dtype, quantized, norm_dtype):
         ("quantized_cache", "cache"),
         ("padding", "index_cache"),
         ("valid_until", "index_cache"),
+        ("journaling", "index_cache"),
         ("geometry", "geometry"),
         ("training", "device_or_training"),
         ("kv_offset", "offset"),
@@ -235,6 +236,8 @@ def test_declines_without_cache_mutation(monkeypatch, case, reason):
         cache[1]._pending_left_padding[0] = 1
     elif case == "valid_until":
         cache[1]._valid_until = [8]
+    elif case == "journaling":
+        cache[1].journals_every_update = True
     elif case == "geometry":
         attn.rotary_dim = 32
     elif case == "training":
@@ -418,3 +421,23 @@ def test_first_compression_allocates_bank(monkeypatch):
             assert fast[1].compressed_keys is None
     assert attn.fused_qsa_decode_calls == 3
     compare_caches(stock, fast)
+
+
+def test_mtp_head_cache_stays_trimmable_across_decode_steps(monkeypatch):
+    """1.1.6 regression: the kernel bypassed the head's undo journal.
+
+    Each single-token step on the MTP head's index cache must go through
+    ``update`` so the cache can still trim back to the committed boundary.
+    """
+    monkeypatch.setenv(SWITCH, "1")
+    attn = attention()
+    cache = [KVCache(), Qwen4MTPIndexCache(4)]
+    mx.eval(attn(inputs(8), cache=cache))
+    for _ in range(6):
+        mx.eval(attn(inputs(), cache=cache))
+        assert cache[1].can_trim(1)
+    assert attn.fused_qsa_decode_calls == 0
+    assert attn.fused_qsa_decode_fallback_reasons == {"index_cache": 6}
+    before = cache[1]._offsets[0]
+    cache[1].trim(1)
+    assert cache[1]._offsets[0] == before - 1

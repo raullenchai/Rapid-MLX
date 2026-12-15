@@ -6,6 +6,7 @@ summary statistics, and limitations.
 
 ## Reports
 
+- [First-token latency after an idle unload (2026-12-09)](2026-12-09-idle-unload-reload-latency.md)
 - [Pika H3 Flex Ref2VA reference-video memory (2026-11-03)](2026-11-03-pika-ref2va-reference-video-memory.md)
 - [First-token prefill contention benchmark and findings (2026-10-12)](2026-10-12-first-token-prefill.md)
 
