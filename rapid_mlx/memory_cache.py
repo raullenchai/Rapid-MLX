@@ -2322,6 +2322,11 @@ class MemoryAwarePrefixCache:
         # Track the match type from the last fetch() call
         self._last_match_type: str | None = None
 
+        # ``(group_size, bits)`` of the scheduler's live quantized KV cache, or
+        # ``None`` when live KV is full precision. Set by the scheduler; decides
+        # whether a quantized entry can be handed over without expanding it.
+        self.live_quantization: tuple[int, int] | None = None
+
         # #1100 codex round 4 (#1/#3): authoritative outcome of the LAST
         # save_to_disk / load_from_disk call, recorded INSIDE the serialized
         # step-thread op (not inferred from a racy pre/post snapshot the
@@ -2483,8 +2488,19 @@ class MemoryAwarePrefixCache:
         return PrefixProbe(0, "miss")
 
     def _takeable(self, entry: _CacheEntry) -> bool:
-        compressed = self._config.kv_turboquant or self._config.kv_quantize
-        return not compressed and not entry.protected and not entry.from_disk
+        if entry.protected or entry.from_disk or self._config.kv_turboquant:
+            return False
+        if not self._config.kv_quantize:
+            return True
+        # A quantized entry is handed over as it is stored, which only the
+        # matching live format can consume. Expanding it for any other
+        # consumer would allocate the full-precision prefix after all.
+        live = self.live_quantization
+        if live is None:
+            return False
+        from .quantized_batch_cache import packed_handover_compatible
+
+        return packed_handover_compatible(entry.cache, live[0], live[1])
 
     def take(self, tokens: list[int]) -> tuple[list[Any], list[int], str] | None:
         """Move the entry ``fetch(tokens)`` would clone out of the cache.

@@ -489,6 +489,130 @@ def test_quantizable_kvcache_empty_merge():
     assert merged.empty()
 
 
+# --- packed hand-over (#6162) -------------------------------------------------
+
+
+def _stored_layer(n, seed, bits=4):
+    """A prefix-cache layer as ``_quantize_cache`` stores it."""
+    from mlx_lm.models.cache import KVCache
+
+    plain = KVCache()
+    plain.keys, plain.values = _kv(1, n, seed)
+    plain.offset = n
+    return plain.to_quantized(group_size=GS, bits=bits)
+
+
+def test_packed_layer_becomes_the_live_cache_without_requantizing():
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
+
+    stored = _stored_layer(10, 1)
+    merged = _PackedKVCache.merge([_PackedKVCache.adopt(stored)])
+
+    assert isinstance(merged, QuantizedBatchKVCache)
+    assert merged.size() == 10 and merged.offset.tolist() == [10]
+    assert (merged.group_size, merged.bits) == (GS, 4)
+    for live, kept in zip(merged.keys + merged.values, [*stored.keys, *stored.values]):
+        assert mx.array_equal(live, kept)
+
+    # The adopted prefix stays intact while the live cache grows past it.
+    keys, _ = merged.update_and_fetch(*_kv(1, 3, 2))
+    assert merged.size() == 13
+    assert mx.array_equal(keys[0][..., :10, :], stored.keys[0])
+
+
+def test_packed_layer_trimmed_before_insertion_drops_the_tail():
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
+
+    stored = _stored_layer(10, 1)
+    packed = _PackedKVCache.adopt(stored)
+    assert packed.size() == 10
+    assert packed.is_trimmable() and packed.trim(1) == 1
+    assert packed.size() == 9
+
+    merged = _PackedKVCache.merge([packed])
+
+    assert merged.size() == 9 and merged._capacity() == 9
+    assert mx.array_equal(merged.keys[0], stored.keys[0][..., :9, :])
+
+
+def _restored_row(n, seed, bits=4):
+    """A normal prefix hit: full precision, quantized when the batch merges."""
+    row = _QuantizableKVCache(GS, bits)
+    row.keys, row.values = _kv(1, n, seed)
+    row.offset = n
+    return row
+
+
+@pytest.mark.parametrize("packed_first", [True, False])
+@pytest.mark.parametrize("other", ["packed", "restored", "fresh"])
+def test_packed_row_sharing_a_batch_keeps_its_prefix(packed_first, other):
+    # The merge is driven by whichever row comes first, so a packed row has to
+    # survive next to every kind of row in either position.
+    from mlx_lm.generate import _merge_caches
+
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
+
+    stored = _stored_layer(6, 1)
+    packed = _PackedKVCache.adopt(stored)
+    companion = {
+        "packed": lambda: _PackedKVCache.adopt(_stored_layer(4, 2)),
+        "restored": lambda: _restored_row(4, 2),
+        "fresh": lambda: _QuantizableKVCache(GS, 4),
+    }[other]()
+    rows = [packed, companion] if packed_first else [companion, packed]
+
+    (merged,) = _merge_caches([[row] for row in rows])
+
+    assert isinstance(merged, QuantizedBatchKVCache)
+    assert merged.size() == 6 and merged.bits == 4
+    row = 0 if packed_first else 1
+    assert merged.left_padding.tolist()[row] == 0
+    kept = _dequantize([m[row : row + 1] for m in merged.keys], GS, 4)
+    assert _max_abs(kept, _dequantize(list(stored.keys), GS, 4)) < 0.2
+
+
+def test_empty_packed_row_merges_to_an_empty_batch():
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
+
+    empty = _PackedKVCache.merge([_PackedKVCache(GS, 4)])
+
+    assert isinstance(empty, QuantizedBatchKVCache) and empty.empty()
+
+
+def test_packed_handover_compatible_requires_the_live_format_on_every_layer():
+    from mlx_lm.models.cache import ArraysCache, KVCache, QuantizedKVCache
+
+    from rapid_mlx.quantized_batch_cache import packed_handover_compatible
+
+    recurrent = ArraysCache(size=2)
+    plain = KVCache()
+    plain.keys, plain.values = _kv(1, 4, 3)
+
+    assert packed_handover_compatible([_stored_layer(4, 1), recurrent], GS, 4)
+    assert not packed_handover_compatible([_stored_layer(4, 1)], GS, 8)
+    assert not packed_handover_compatible([_stored_layer(4, 1)], 32, 4)
+    assert not packed_handover_compatible([_stored_layer(4, 1), plain], GS, 4)
+    assert not packed_handover_compatible([QuantizedKVCache(GS, 4)], GS, 4)
+    # Nothing packed at all: there is no quantized state to hand over.
+    assert not packed_handover_compatible([recurrent], GS, 4)
+
+
+def test_normalize_adopts_matching_packed_layers_and_expands_the_rest():
+    from rapid_mlx.quantized_batch_cache import (
+        _PackedKVCache,
+        normalize_caches_for_quantization,
+    )
+
+    matching, other = _stored_layer(4, 1), _stored_layer(4, 2, bits=8)
+    out = normalize_caches_for_quantization([matching, other], GS, 4)
+
+    assert type(out[0]) is _PackedKVCache and out[0].keys is matching.keys
+    assert type(out[1]) is _QuantizableKVCache
+    assert (out[1].q_group_size, out[1].q_bits) == (GS, 4)
+    assert out[1].offset == 4 and out[1].keys.shape == (1, H, 4, D)
+    assert _max_abs(out[1].keys, _dequantize(list(other.keys), GS, 8)) == 0.0
+
+
 # --- install wiring ----------------------------------------------------------
 
 

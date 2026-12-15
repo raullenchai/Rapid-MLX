@@ -161,8 +161,9 @@ class TestTake:
 
     @pytest.mark.parametrize("flag", ["kv_quantize", "kv_turboquant"])
     def test_compressed_entries_are_not_taken(self, monkeypatch, flag):
-        # A compressed entry has to be expanded into new arrays anyway, so a
-        # hand-over would not be copy-free; it keeps going through ``fetch``.
+        # Without a live cache in the same packed format a compressed entry
+        # has to be expanded into new arrays, so a hand-over would not be
+        # copy-free; it keeps going through ``fetch``.
         cache = _cache()
         cache.store([1, 2, 3], [_KV()])
         monkeypatch.setattr(
@@ -172,6 +173,47 @@ class TestTake:
         assert cache.probe([1, 2, 3, 4]).takeable is False
         assert cache.take([1, 2, 3, 4]) is None
         assert list(cache._entries) == [(1, 2, 3)]
+
+    def test_quantized_entry_is_taken_packed_by_a_matching_live_cache(self):
+        import mlx.core as mx
+        from mlx_lm.models.cache import KVCache, QuantizedKVCache
+
+        layer = KVCache()
+        layer.keys = mx.ones((1, 2, 3, 64), dtype=mx.bfloat16)
+        layer.values = mx.ones((1, 2, 3, 64), dtype=mx.bfloat16)
+        layer.offset = 3
+        cache = _cache(kv_quantize=True, kv_bits=4, kv_min_quantize_tokens=0)
+        cache.store([1, 2, 3], [layer])
+        stored = cache._entries[(1, 2, 3)].cache
+        assert type(stored[0]) is QuantizedKVCache
+
+        # Live KV in full precision, or packed differently: not copy-free.
+        assert cache.probe([1, 2, 3, 4]).takeable is False
+        cache.live_quantization = (64, 8)
+        assert cache.probe([1, 2, 3, 4]).takeable is False
+        assert cache.take([1, 2, 3, 4]) is None
+
+        cache.live_quantization = (64, 4)
+        assert cache.probe([1, 2, 3, 4]).takeable is True
+        taken, remaining, _ = cache.take([1, 2, 3, 4])
+
+        assert taken is stored and type(taken[0]) is QuantizedKVCache
+        assert remaining == [4]
+        assert len(cache._entries) == 0
+
+    def test_turboquant_entry_is_not_taken_even_with_a_quantized_live_cache(
+        self, monkeypatch
+    ):
+        cache = _cache()
+        cache.store([1, 2, 3], [_KV()])
+        cache.live_quantization = (64, 4)
+        monkeypatch.setattr(
+            cache,
+            "_config",
+            dataclasses.replace(cache._config, kv_quantize=True, kv_turboquant=True),
+        )
+
+        assert cache.probe([1, 2, 3, 4]).takeable is False
 
     def test_disk_restored_entry_is_not_taken(self):
         # Restored arrays load lazily: they are not resident yet, so admitting
