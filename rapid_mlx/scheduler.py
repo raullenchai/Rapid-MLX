@@ -5619,6 +5619,11 @@ class Scheduler:
                     "Live continuous-batching cache stays bf16; upgrade mlx-lm "
                     "to quantize it."
                 )
+        # A quantized prefix entry can be handed to a request as its live cache
+        # only when both use the same packed format.
+        prefix_store = getattr(self, "memory_aware_cache", None)
+        if prefix_store is not None:
+            prefix_store.live_quantization = self._live_kv_quant
 
         # Server-side wiring for ``--speculative-config '{"method":"mtp"}'``.
         # This installs the vendored PR #990 ``mtp_generate_step`` hot

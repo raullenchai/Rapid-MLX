@@ -74,6 +74,7 @@ _mlx_compat.install()
 
 from mlx_lm.models.cache import (  # noqa: E402
     KVCache,
+    QuantizedKVCache,
     _BaseCache,
     create_causal_mask,
     dynamic_roll,
@@ -911,6 +912,76 @@ def resolve_kv_quantization(
     return gs, False
 
 
+class _PackedKVCache(QuantizedKVCache):
+    """Single-sequence cache that already holds live-format packed KV.
+
+    A stored prefix entry and the live batch cache both keep ``mx.quantize``
+    triples. When their group size and bit width agree, a prefix that is
+    handed over to one request can become that request's live cache as it is:
+    nothing is expanded to full precision and nothing is quantized again.
+    """
+
+    @classmethod
+    def adopt(cls, layer: QuantizedKVCache) -> _PackedKVCache:
+        packed = cls(group_size=layer.group_size, bits=layer.bits)
+        packed.keys, packed.values, packed.offset = (
+            layer.keys,
+            layer.values,
+            layer.offset,
+        )
+        return packed
+
+    def to_plain(self) -> KVCache:
+        """Full-precision copy, for the merges that cannot reuse the triples."""
+        plain = KVCache()
+        keys, values = self.state
+        plain.keys = _dequantize(list(keys), self.group_size, self.bits)
+        plain.values = _dequantize(list(values), self.group_size, self.bits)
+        plain.offset = self.offset
+        return plain
+
+    @classmethod
+    def merge(cls, caches):
+        first = caches[0]
+        if len(caches) != 1 or first.keys is None:
+            # More than one row needs padding to a common length, which is
+            # done in full precision by the shared merge.
+            return QuantizedBatchKVCache.merge(
+                [c.to_plain() if c.keys is not None else c for c in caches],
+                group_size=first.group_size,
+                bits=first.bits,
+            )
+        keys, values = first.state
+        batch = QuantizedBatchKVCache([0], first.group_size, first.bits)
+        # Contiguous triples only: see ``_dequantize`` for the strided-view
+        # defect. ``mx.contiguous`` does not copy an already contiguous array.
+        batch.keys = [mx.contiguous(x) for x in keys]
+        batch.values = [mx.contiguous(x) for x in values]
+        batch.offset += first.offset
+        batch._idx = first.offset
+        return batch
+
+
+def packed_handover_compatible(caches: list, group_size: int, bits: int) -> bool:
+    """True when ``caches`` can become a live quantized cache without a copy.
+
+    Every attention layer must already be packed with the live group size and
+    bit width. A full-precision attention layer would be quantized through a
+    full-precision merge, so an entry holding one is not compatible. Layers of
+    any other type are passed to the live cache unchanged either way.
+    """
+    plain_kv_types, _ = supported_kv_cache_types()
+    found = False
+    for c in caches:
+        if isinstance(c, QuantizedKVCache):
+            if c.keys is None or (c.group_size, c.bits) != (group_size, bits):
+                return False
+            found = True
+        elif type(c) in plain_kv_types:
+            return False
+    return found
+
+
 def normalize_caches_for_quantization(caches: list, group_size: int, bits: int) -> list:
     """Convert plain ``KVCache`` layers into :class:`_QuantizableKVCache`.
 
@@ -924,11 +995,21 @@ def normalize_caches_for_quantization(caches: list, group_size: int, bits: int) 
     :func:`install_quantized_batch_cache` exactly so the MISS and HIT paths agree:
     ``RotatingKVCache`` / hybrid / ``CacheList`` layers pass through untouched
     (see that function for why ``CacheList`` models stay bf16).
+
+    A packed layer (a prefix entry handed over still quantized) is adopted as
+    it is when it matches the live format, and expanded like a restored
+    ``KVCache`` when it does not.
     """
     plain_kv_types, _ = supported_kv_cache_types()
 
     out = []
     for c in caches:
+        if type(c) is QuantizedKVCache and c.keys is not None:
+            packed = _PackedKVCache.adopt(c)
+            if (c.group_size, c.bits) == (group_size, bits):
+                out.append(packed)
+                continue
+            c = packed.to_plain()
         if type(c) in plain_kv_types:
             q = _QuantizableKVCache(group_size, bits)
             q.keys, q.values, q.offset = c.keys, c.values, c.offset
