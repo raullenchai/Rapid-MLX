@@ -19,6 +19,16 @@ can actually understand.
 
 
 
+
+## [1.1.9] — 2026-12-14
+
+The bundled engine is 1.1.9. It fixes three problems with `adaptive-harmonic-inkling-2-mini-4bit` (the minimum memory is now 32 GB, switching its looping mode no longer breaks every request, and long answers in the default mode no longer turn into a run of `!` characters), makes `response_format: json_object` always return a JSON object, and corrects the chat-ready status of models that keep part of their weights on SSD.
+
+### Fixed
+
+- **Chat-ready status in the model picker**: a model that keeps part of its weights on SSD is no longer shown as lacking memory on a Mac where the engine can serve it.
+
+
 ## [1.1.8] — 2026-12-11
 
 The bundled engine is 1.1.8. It adds `adaptive-harmonic-inkling-2-mini-4bit` with turnkey Orbit-2 harmonic test-time latent looping (`48 -> 84` effective layers across `T in {3, 6}`, `1x` KV/short-conv cache, and Period-3 phase-latched adaptive routing via `RAPID_MLX_INKLING2_HARMONIC_MODE`), fixes `rapid-mlx chat --think`, puts `rapid-mlx chat --base-url …` first in the ready banner, inherits catalog parsers for local model folders, and improves refusal messages and telemetry coverage.
@@ -4829,7 +4839,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.9...HEAD
+[1.1.9]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...rapid-mac-v1.1.9
 [1.1.8]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...rapid-mac-v1.1.8
 [1.1.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...rapid-mac-v1.1.7
 [1.1.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...rapid-mac-v1.1.6
