@@ -7963,7 +7963,7 @@ class Scheduler:
         covered = self._resolve_kv_bytes_per_token() * min(matched, len(tokens))
         if covered <= 0 or active + max(0, projected_kv - covered) >= cap:
             return False
-        request._take_prefix_entry = True
+        request.take_prefix_entry = True
         logger.info(
             "[D-METAL-CAP-takeover] request=%s resumes from its cached prefix "
             "(%d tokens) without a copy instead of evicting it",
@@ -9055,21 +9055,21 @@ class Scheduler:
         if prefetched is None:
             _fetch_t0 = _time.monotonic()
             taken = None
-            if getattr(request, "_take_prefix_entry", False):
+            if getattr(request, "take_prefix_entry", False) is True:
                 # One hand-over per request: a later lookup for the same
                 # request must not move a second entry out of the cache.
-                request._take_prefix_entry = False
+                request.take_prefix_entry = False
                 taken = store.take(prompt)
             if taken is not None:
                 cache, remaining, match_type = taken
-                request._taken_prefix_tokens = len(prompt) - len(remaining)
+                request.taken_prefix_tokens = len(prompt) - len(remaining)
             elif self._keeps_taken_prefix(request, store, prompt):
                 # The entry this request took over is no longer in the cache
                 # to be found again; it already holds that state.
                 self._reclaim_prefix_cache_for_prefill(request)
                 return
             else:
-                request._taken_prefix_tokens = 0
+                request.taken_prefix_tokens = 0
                 cache, remaining = store.fetch(prompt)
                 match_type = store._last_match_type
             _fetch_dt = _time.monotonic() - _fetch_t0
@@ -9102,10 +9102,10 @@ class Scheduler:
     def _keeps_taken_prefix(request: Request, store: Any, prompt: list[int]) -> bool:
         """True when a repeated lookup has nothing longer than the prefix the
         request already took over. Decided from a probe, so no copy is made."""
-        owned = getattr(request, "_taken_prefix_tokens", 0)
-        if not owned or request.prompt_cache is None:
+        owned = getattr(request, "taken_prefix_tokens", 0)
+        if not isinstance(owned, int) or owned <= 0 or request.prompt_cache is None:
             return False
-        return store.probe(prompt).matched_tokens <= owned
+        return bool(store.probe(prompt).matched_tokens <= owned)
 
     def _commit_request(self, request: Request) -> None:
         """Atomically publish a request to lifecycle truth and the run queue."""

@@ -269,7 +269,7 @@ class TestAdmissionTakeover:
             sched._enforce_metal_cap_at_admission(request)
 
         assert list(cache._entries) == [tuple(PREFIX)]
-        assert request._take_prefix_entry is True
+        assert request.take_prefix_entry is True
         assert sched.num_prefix_cache_pressure_evictions == 0
         assert sched.num_metal_cap_violations == 0
         assert "[D-METAL-CAP-takeover]" in caplog.text
@@ -288,7 +288,7 @@ class TestAdmissionTakeover:
             sched._enforce_metal_cap_at_admission(request)
 
         assert not cache._entries
-        assert not getattr(request, "_take_prefix_entry", False)
+        assert not request.take_prefix_entry
 
     def test_unrelated_prompt_evicts_as_before(self, monkeypatch):
         sched = _scheduler(monkeypatch, active=CAP - GB // 2)
@@ -303,7 +303,7 @@ class TestAdmissionTakeover:
 
         assert not cache._entries
         assert sched.num_prefix_cache_pressure_evictions == 1
-        assert not getattr(request, "_take_prefix_entry", False)
+        assert not request.take_prefix_entry
 
     def test_request_that_fits_outright_is_not_marked(self, monkeypatch):
         sched = _scheduler(monkeypatch, active=CAP - 4 * GB)
@@ -316,7 +316,7 @@ class TestAdmissionTakeover:
 
         sched._enforce_metal_cap_at_admission(request)
 
-        assert not getattr(request, "_take_prefix_entry", False)
+        assert not request.take_prefix_entry
         assert list(cache._entries) == [tuple(PREFIX)]
 
     def _plan(self, sched, request) -> bool:
@@ -334,7 +334,7 @@ class TestAdmissionTakeover:
 
         request = _request(FOLLOW_UP)
         assert not self._plan(sched, request)
-        assert not getattr(request, "_take_prefix_entry", False)
+        assert not request.take_prefix_entry
 
     def test_not_planned_for_requests_that_skip_the_prefix_lookup(self, monkeypatch):
         sched = _scheduler(monkeypatch, active=CAP - GB // 2)
@@ -364,7 +364,7 @@ class TestAdmissionTakeover:
         request = _request(FOLLOW_UP)
 
         assert not sched._plan_prefix_takeover(request, CAP, CAP, 1040 * PER_TOKEN)
-        assert not getattr(request, "_take_prefix_entry", False)
+        assert not request.take_prefix_entry
 
 
 class TestFetchTakeover:
@@ -374,7 +374,7 @@ class TestFetchTakeover:
         stored = [_KV()]
         cache.store(PREFIX, stored)
         request = _request(FOLLOW_UP)
-        request._take_prefix_entry = True
+        request.take_prefix_entry = True
 
         sched._fetch_memory_aware_prefix(request)
 
@@ -393,7 +393,7 @@ class TestFetchTakeover:
         stored = [_KV()]
         cache.store(PREFIX, stored)
         request = _request(FOLLOW_UP)
-        request._take_prefix_entry = True
+        request.take_prefix_entry = True
         sched._fetch_memory_aware_prefix(request)
         other = [_KV()]
         cache.store(PREFIX[:500], other)
@@ -412,7 +412,7 @@ class TestFetchTakeover:
         cache = sched.memory_aware_cache
         cache.store(PREFIX, [_KV()])
         request = _request(FOLLOW_UP)
-        request._take_prefix_entry = True
+        request.take_prefix_entry = True
         sched._fetch_memory_aware_prefix(request)
         sched._discard_prefill_cache(request)
         cache.store(PREFIX[:500], [_KV()])
@@ -427,7 +427,7 @@ class TestFetchTakeover:
         cache = sched.memory_aware_cache
         cache.store(PREFIX, [_KV()])
         request = _request(FOLLOW_UP)
-        request._take_prefix_entry = True
+        request.take_prefix_entry = True
         sched._fetch_memory_aware_prefix(request)
         longer = [_KV()]
         cache.store(FOLLOW_UP[:1010], longer)
@@ -456,7 +456,7 @@ class TestFetchTakeover:
         cache = sched.memory_aware_cache
         cache.store(PREFIX, [_KV()])
         request = _request(FOLLOW_UP)
-        request._take_prefix_entry = True
+        request.take_prefix_entry = True
         cache.clear()
 
         sched._fetch_memory_aware_prefix(request)
