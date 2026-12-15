@@ -8,6 +8,7 @@
     ],
     "kwargs": {
      "adapter_path": null,
+     "allow_bundled_loop": true,
      "disk_stream_cache_gb": 1.0,
      "effective_runtime_config": {
       "fields": [
@@ -72,6 +73,7 @@
      "force_text": false,
      "gpu_memory_utilization": null,
      "loop": null,
+     "loop_adaptive": null,
      "max_tokens": 32768,
      "max_tokens_is_explicit": false,
      "no_hybrid": false,
@@ -269,6 +271,7 @@
     ],
     "kwargs": {
      "adapter_path": null,
+     "allow_bundled_loop": true,
      "disk_stream_cache_gb": 1.0,
      "effective_runtime_config": {
       "fields": [
@@ -335,6 +338,7 @@
      "force_text": false,
      "gpu_memory_utilization": null,
      "loop": null,
+     "loop_adaptive": null,
      "max_tokens": 32768,
      "max_tokens_is_explicit": false,
      "no_hybrid": false,
@@ -532,6 +536,7 @@
     ],
     "kwargs": {
      "adapter_path": null,
+     "allow_bundled_loop": true,
      "disk_stream_cache_gb": 1.0,
      "effective_runtime_config": {
       "fields": [
@@ -596,6 +601,7 @@
      "force_text": false,
      "gpu_memory_utilization": null,
      "loop": null,
+     "loop_adaptive": null,
      "max_tokens": 32768,
      "max_tokens_is_explicit": false,
      "no_hybrid": false,
@@ -794,6 +800,7 @@
     ],
     "kwargs": {
      "adapter_path": null,
+     "allow_bundled_loop": true,
      "disk_stream_cache_gb": 1.0,
      "effective_runtime_config": {
       "fields": [
@@ -858,6 +865,7 @@
      "force_text": false,
      "gpu_memory_utilization": null,
      "loop": null,
+     "loop_adaptive": null,
      "max_tokens": 32768,
      "max_tokens_is_explicit": false,
      "no_hybrid": false,
@@ -1055,6 +1063,7 @@
     ],
     "kwargs": {
      "adapter_path": null,
+     "allow_bundled_loop": true,
      "disk_stream_cache_gb": 1.0,
      "effective_runtime_config": {
       "fields": [
@@ -1120,6 +1129,7 @@
      "force_text": false,
      "gpu_memory_utilization": 0.8,
      "loop": null,
+     "loop_adaptive": null,
      "max_tokens": 32768,
      "max_tokens_is_explicit": false,
      "no_hybrid": false,
@@ -1321,6 +1331,7 @@
     ],
     "kwargs": {
      "adapter_path": null,
+     "allow_bundled_loop": true,
      "disk_stream_cache_gb": 1.0,
      "effective_runtime_config": {
       "fields": [
@@ -1385,6 +1396,7 @@
      "force_text": false,
      "gpu_memory_utilization": null,
      "loop": null,
+     "loop_adaptive": null,
      "max_tokens": 32768,
      "max_tokens_is_explicit": false,
      "no_hybrid": false,
@@ -1579,6 +1591,7 @@
     ],
     "kwargs": {
      "adapter_path": null,
+     "allow_bundled_loop": true,
      "disk_stream_cache_gb": 1.0,
      "effective_runtime_config": {
       "fields": [
@@ -1643,6 +1656,7 @@
      "force_text": false,
      "gpu_memory_utilization": null,
      "loop": null,
+     "loop_adaptive": null,
      "max_tokens": 512,
      "max_tokens_is_explicit": true,
      "no_hybrid": false,
@@ -1843,6 +1857,7 @@
     ],
     "kwargs": {
      "adapter_path": null,
+     "allow_bundled_loop": true,
      "disk_stream_cache_gb": 1.0,
      "effective_runtime_config": {
       "fields": [
@@ -1907,6 +1922,7 @@
      "force_text": false,
      "gpu_memory_utilization": null,
      "loop": null,
+     "loop_adaptive": null,
      "max_tokens": 32768,
      "max_tokens_is_explicit": false,
      "no_hybrid": false,

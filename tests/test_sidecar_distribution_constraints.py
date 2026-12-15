@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from packaging import markers
 
 SCRIPT = (
     Path(__file__).parents[1]
@@ -33,7 +35,7 @@ def test_emitted_constraints_are_stable_and_complete(constraints) -> None:
     emitted = constraints.emit_constraints().splitlines()
     assert emitted[0].startswith("# Release-tested versions")
     assert emitted[1:22] == [
-        "mlx==0.32.3",
+        "mlx==0.32.4",
         "tensorfold==0.6.6",
         "transformers==5.15.1",
         "mlx-vlm==0.7.2",
@@ -70,13 +72,20 @@ def test_emit_constraints_needs_only_the_python_standard_library() -> None:
 
 
 def _write_metadata(
-    root: Path, name: str, version: str, requires: tuple[str, ...] = ()
+    root: Path,
+    name: str,
+    version: str,
+    requires: tuple[str, ...] = (),
+    *,
+    direct_url: dict | None = None,
 ) -> None:
     dist_info = root / f"{name.replace('-', '_')}-{version}.dist-info"
     dist_info.mkdir()
     lines = ["Metadata-Version: 2.1", f"Name: {name}", f"Version: {version}"]
     lines.extend(f"Requires-Dist: {requirement}" for requirement in requires)
     (dist_info / "METADATA").write_text("\n".join(lines) + "\n")
+    if direct_url is not None:
+        (dist_info / "direct_url.json").write_text(json.dumps(direct_url))
 
 
 def test_find_errors_accepts_coherent_distribution_metadata(
@@ -110,28 +119,82 @@ def test_find_errors_rejects_empty_distribution_directory(
     ]
 
 
-def test_tensorfold_repair_matches_sidecar_and_running_python(monkeypatch):
+@pytest.mark.parametrize(
+    ("mlx_version", "upper_bound", "pinned", "allowed"),
+    [
+        ("0.32.4", "0.32.4", True, True),
+        ("0.32.5", "0.32.4", True, True),
+        ("0.32.4", "0.32.4", False, False),
+        ("0.32.6", "0.32.4", True, False),
+        ("0.32.4", "0.32.3", True, False),
+    ],
+)
+def test_find_errors_allows_only_qualified_tensorfold_conflict(
+    constraints,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mlx_version: str,
+    upper_bound: str,
+    pinned: bool,
+    allowed: bool,
+) -> None:
+    from rapid_mlx.speculative import tensorfold_runtime as policy
+
+    darwin = {**markers.default_environment(), "sys_platform": "darwin"}
+    monkeypatch.setattr(markers, "default_environment", lambda: darwin)
+    _write_metadata(tmp_path, "mlx", mlx_version)
+    _write_metadata(
+        tmp_path,
+        "tensorfold",
+        policy.SUPPORTED_VERSION,
+        (f'mlx<{upper_bound},>=0.32.2; sys_platform == "darwin"',),
+        direct_url={
+            "url": policy.SUPPORTED_RUNTIME_URL,
+            "vcs_info": {
+                "vcs": "git",
+                "commit_id": policy.SUPPORTED_REVISION if pinned else "0" * 40,
+                "requested_revision": policy.SUPPORTED_REVISION,
+            },
+        },
+    )
+    assert constraints.find_errors(tmp_path) == (
+        []
+        if allowed
+        else [
+            f'tensorfold requires mlx<{upper_bound},>=0.32.2; sys_platform == "darwin", '
+            f"but bundled mlx=={mlx_version}"
+        ]
+    )
+
+
+def test_tensorfold_repair_installs_pinned_source_without_dependencies(monkeypatch):
     import runpy
     import shlex
 
     from rapid_mlx.speculative import tensorfold_runtime as policy
 
     pins = (SCRIPT.parent / "sidecar-constraints.txt").read_text().splitlines()
-    assert f"mlx=={policy.SUPPORTED_MLX_VERSION}" in pins
+    assert "mlx==0.32.4" in pins
+    assert "mlx-metal==0.32.4" in pins
+    assert "0.32.4" in policy.SUPPORTED_MLX_VERSIONS
     assert f"mlx-audio=={policy.SUPPORTED_MLX_AUDIO_VERSION}" in pins
     # A launcher path containing shell syntax must remain a single argument.
     interpreter = "/tmp/Rapid user's $venv/bin/python"
     monkeypatch.setattr(sys, "executable", interpreter)
     loaded = runpy.run_path(policy.__file__)
-    command = shlex.split(loaded["INSTALL_HINT"].splitlines()[1])
-    assert command == [
-        interpreter,
-        "-m",
-        "pip",
-        "install",
-        f"mlx=={policy.SUPPORTED_MLX_VERSION}",
-        f"mlx-audio=={policy.SUPPORTED_MLX_AUDIO_VERSION}",
-        f"tensorfold @ git+{policy.SUPPORTED_RUNTIME_URL}@{policy.SUPPORTED_REVISION}",
+    commands = [shlex.split(line) for line in loaded["INSTALL_HINT"].splitlines()[1:]]
+    pip_install = [interpreter, "-m", "pip", "install"]
+    assert commands == [
+        [
+            *pip_install,
+            "mlx>=0.32.4,<=0.32.5",
+            f"mlx-audio=={policy.SUPPORTED_MLX_AUDIO_VERSION}",
+        ],
+        [
+            *pip_install,
+            "--no-deps",
+            f"tensorfold @ git+{policy.SUPPORTED_RUNTIME_URL}@{policy.SUPPORTED_REVISION}",
+        ],
     ]
 
 

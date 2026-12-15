@@ -35,6 +35,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "info",
             "upgrade",
             "doctor",
+            "background",
             "telemetry",
             "feedback",
             "version",

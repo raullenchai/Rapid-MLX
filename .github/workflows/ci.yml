@@ -33,6 +33,13 @@ env:
 #   control-plane work never queues behind test shards on a small pool.
 # Fork heads (pull_request, pull_request_target, workflow_run) always use ubuntu-latest.
 # Rollback: gh variable delete CI_LINUX_RUNNER (heavy); gh variable delete CI_LINUX_LIGHT_RUNNER (light)
+#
+# macOS runner routing (same JSON runner-spec form; unset uses hosted macos-15):
+# - CI_MAC_RUNNER routes test-apple-silicon, test-apple-silicon-mac-only and
+#   l1-smoke. Hosted macOS arm64 capacity is scarce: a job no hosted runner
+#   picks up is cancelled and fails `tests` with no code failure.
+# Fork heads always use hosted macos-15.
+# Rollback: gh variable delete CI_MAC_RUNNER
 
 jobs:
   changes:
@@ -159,7 +166,10 @@ jobs:
           python -m pip install --upgrade pip
           # pyyaml: check_gha_pinning.py parses workflow YAML (so quoted
           # `uses` forms cannot bypass the SHA-pin gate).
-          pip install ruff pyyaml
+          # ruff is pinned: an unpinned linter turned every open PR red the
+          # day 0.17.7 added a finding (#6150). Bump it in its own PR, and
+          # keep pr-validate.yml on the same version.
+          pip install ruff==0.17.7 pyyaml
 
       - name: Run ruff lint
         run: ruff check .
@@ -505,7 +515,7 @@ jobs:
       !cancelled() &&
       needs.changes.result == 'success' &&
       needs.changes.outputs.engine == 'true'
-    runs-on: macos-15
+    runs-on: ${{ fromJSON((vars.CI_MAC_RUNNER != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (!github.event.workflow_run || github.event.workflow_run.head_repository.full_name == github.repository)) && vars.CI_MAC_RUNNER || '"macos-15"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -585,6 +595,10 @@ jobs:
             tests/test_singleton_cache_fastpath.py \
             tests/test_qwen4_singleton_cache_fastpath.py \
             tests/test_qwen4_ple_offload.py \
+            tests/test_qwen4_ple_offload_prefetch.py \
+            tests/test_qwen4_moe_prefill_fused.py \
+            tests/test_moe_grouped_gemm.py \
+            tests/test_qwen4_native_gdn_prefill.py \
             tests/test_qwen4_ple_column_tables.py \
             tests/test_qwen4_ple_decode_fastpath.py \
             tests/test_mllm_media_prefix_cache.py \
@@ -653,6 +667,7 @@ jobs:
             tests/test_nemotron_h_super.py \
             tests/test_nemotron_super_vl_convert.py \
             tests/test_cohere2_moe_reference_parity.py \
+            tests/test_minicpm5_moe_model.py \
             tests/test_mtp_spec_decode.py \
             tests/test_metal_cap_enforcement.py \
             tests/test_projected_memory_max_context.py \
@@ -798,6 +813,10 @@ jobs:
             tests/test_system_one_decider.py \
             tests/test_system_one_openjev.py \
             tests/test_system_one_convert_clm.py \
+            tests/test_inkling2_harmonic_loop.py \
+            tests/test_inkling2_model.py \
+            tests/test_inkling2_moe_prefill_fused.py \
+            tests/test_inkling2_relative_attention_nax.py \
             tests/test_module_import_smoke.py \
             tests/test_dflash_integration.py \
             tests/test_alternate_model_load_security.py \
@@ -856,7 +875,7 @@ jobs:
       !cancelled() &&
       needs.changes.result == 'success' &&
       needs.changes.outputs.engine == 'true'
-    runs-on: macos-15
+    runs-on: ${{ fromJSON((vars.CI_MAC_RUNNER != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (!github.event.workflow_run || github.event.workflow_run.head_repository.full_name == github.repository)) && vars.CI_MAC_RUNNER || '"macos-15"') }}
     # One job, not a shard matrix: hosted macOS arm64 capacity is scarce and
     # queued jobs that are never acquired are cancelled, failing `tests`.
     # The whole selection runs in about 15-20 minutes on one runner.
@@ -972,7 +991,7 @@ jobs:
       needs.changes.result == 'success' &&
       needs.changes.outputs.engine == 'true' &&
       needs.changes.outputs.full_gate == 'true'
-    runs-on: macos-15
+    runs-on: ${{ fromJSON((vars.CI_MAC_RUNNER != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && (!github.event.workflow_run || github.event.workflow_run.head_repository.full_name == github.repository)) && vars.CI_MAC_RUNNER || '"macos-15"') }}
     timeout-minutes: 20
     strategy:
       # Don't cancel the other legs when one family fails — we want to see

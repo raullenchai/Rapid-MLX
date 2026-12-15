@@ -1,5 +1,6 @@
 import builtins
 import json
+from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -9,7 +10,9 @@ pytest.importorskip("mlx.core")
 pytestmark = pytest.mark.requires_mlx
 
 import mlx.core as mx  # noqa: E402
+import mlx.nn as nn  # noqa: E402
 from mlx.utils import tree_flatten  # noqa: E402
+from mlx_lm.utils import load_model  # noqa: E402
 
 from rapid_mlx.models.lfm3_vl import Model, ModelArgs, grid_positions  # noqa: E402
 from rapid_mlx.models.lfm3_vl_processor import (  # noqa: E402
@@ -319,6 +322,38 @@ def test_sanitize_quantization_and_dtype(model):
         model.sanitize(
             dict(weights, **{key: mx.zeros(weights[key].shape, dtype=mx.int32)})
         )
+
+
+def test_load_4bit_checkpoint_with_8bit_embedding(tmp_path):
+    args = tiny_args()
+    args.text_config.hidden_size = 64
+    embedding = "language_model.model.embed_tokens"
+    projection = "language_model.model.layers.0.conv.in_proj"
+    embedding_quantization = {"bits": 8, "group_size": 32, "mode": "affine"}
+    quantization = {"bits": 4, "group_size": 32, "mode": "affine"}
+    model = Model(args)
+    nn.quantize(
+        model,
+        **quantization,
+        class_predicate=lambda path, _: (
+            embedding_quantization if path == embedding else path == projection
+        ),
+    )
+    config = asdict(args)
+    config["quantization"] = {**quantization, embedding: embedding_quantization}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    mx.save_safetensors(
+        str(tmp_path / "model.safetensors"), dict(tree_flatten(model.parameters()))
+    )
+
+    loaded, _ = load_model(
+        tmp_path, get_model_classes=lambda config: (Model, ModelArgs)
+    )
+
+    assert loaded.language_model.model.embed_tokens.bits == 8
+    assert loaded.language_model.model.embed_tokens.group_size == 32
+    assert loaded.language_model.layers[0].conv.in_proj.bits == 4
+    assert loaded.language_model.layers[0].conv.in_proj.group_size == 32
 
 
 def test_native_dispatch_paths(tmp_path, monkeypatch):

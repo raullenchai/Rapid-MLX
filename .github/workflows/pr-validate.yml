@@ -81,7 +81,7 @@ jobs:
           # - rich: scorecard rendering
           # - mcp: MultiProtocolClient helpers in server-exercise steps
           # - tomli-w: RUNTIME dep (agents/adapter.py merges ~/.codex/config.toml).
-          pip install pip-audit ruff rich mcp tomli-w
+          pip install pip-audit ruff==0.17.7 rich mcp tomli-w
 
       - name: Resolve PR number
         id: prnum

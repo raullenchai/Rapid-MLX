@@ -26,7 +26,7 @@ def context():
         model=lattice.ModelProfile(
             "qwen3_5_moe_text", *lattice.QWEN35_AFFINE4, quant_mode="affine"
         ),
-        library_version="0.32.3",
+        library_version="0.32.4",
         macos="27.0.1",
         mode="mtp",
         has_mtp_head=True,
@@ -120,7 +120,7 @@ def test_other_or_unknown_hardware_remains_conservative(changes):
 @pytest.mark.parametrize(
     "changes",
     [
-        dict(mlx="0.32.4"),
+        dict(mlx="0.32.3"),
         dict(macos="26.5.2"),
         dict(mode="plain"),
         dict(batch=2),

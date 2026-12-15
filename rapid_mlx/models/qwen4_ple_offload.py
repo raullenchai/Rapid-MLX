@@ -6,8 +6,11 @@ from __future__ import annotations
 import json
 import logging
 import math
+import mmap
 import os
+import sys
 from collections import namedtuple
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import mlx.core as mx
@@ -20,6 +23,18 @@ PLE_OFFLOAD_ENV = "RAPID_MLX_QWEN4_PLE_OFFLOAD"
 _QWEN4_TYPES = frozenset({"qwen4_exp", "qwen4_moe", "qwen4_moe_text"})
 _DTYPES = {"U32": "<u4", "BF16": "<u2", "F16": "<f2", "F32": "<f4", "U8": "u1"}
 _PLE_META = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
+_GATHER_MIN_ROWS = 32
+_GATHER_CHUNK_ROWS = 256
+_GATHER_MAX_WORKERS = min(16, max(1, os.cpu_count() or 1))
+_RECENT_SINGLETON_ROWS = 64
+_WILLNEED = (
+    getattr(mmap, "MADV_WILLNEED", None)
+    if sys.platform.startswith(("darwin", "linux")) and hasattr(mmap.mmap, "madvise")
+    else None
+)
+if _WILLNEED is not None:
+    from resource import RUSAGE_SELF, getrusage
+
 _Seg = namedtuple("_Seg", "row_start row_end weight scales biases")
 logger = logging.getLogger(__name__)
 
@@ -40,10 +55,20 @@ def _to_mx(arr: np.ndarray) -> mx.array:
     return val.view(mx.bfloat16) if arr.dtype == np.dtype("<u2") else val
 
 
+def _copy_slice(
+    buf: np.ndarray, view: np.ndarray, start: int, end: int, local: np.ndarray
+) -> None:
+    buf[start:end] = view[local]
+
+
 class MemmapPLEEmbedding(nn.Module):
     def __init__(self, tensors, ranges, dims, mode=None):
         super().__init__()
         self.dims, self._mmaps, self._segments, self.offloaded_bytes = dims, {}, [], 0
+        self._pool: ThreadPoolExecutor | None = None
+        self._row_advice: list[tuple[tuple[mmap.mmap, int, int], ...]] = []
+        self._recent_singleton_rows: set[tuple[int, ...]] = set()
+        self._major_faults = -1
         sig = None
         try:
             expected = 0
@@ -55,6 +80,7 @@ class MemmapPLEEmbedding(nn.Module):
                 expected = end
             for prefix, start, end in ranges:
                 views = []
+                advice = []
                 for leaf in ("weight", "scales", "biases"):
                     info = tensors.get(f"{prefix}.{leaf}")
                     if info is None:
@@ -64,7 +90,10 @@ class MemmapPLEEmbedding(nn.Module):
                     mm = self._mmaps.setdefault(path, None)
                     if mm is None:
                         mm = self._mmaps[path] = np.memmap(path, np.uint8, mode="r")
+                        if hasattr(mmap, "MADV_RANDOM"):
+                            mm._mmap.madvise(mmap.MADV_RANDOM)
                     views.append(mm[off : off + size].view(dt).reshape(shape))
+                    advice.append((mm._mmap, off, size // (end - start)))
                     self.offloaded_bytes += size
                 if views[0] is None or any(
                     v is not None and v.shape[0] != end - start for v in views
@@ -77,6 +106,9 @@ class MemmapPLEEmbedding(nn.Module):
                     raise ValueError("PLE segments must share shape and dtype")
                 sig = cur
                 self._segments.append(_Seg(start, end, *views))
+                self._row_advice.append(tuple(advice))
+            self._row_starts = np.array([seg.row_start for seg in self._segments])
+            self._row_ends = np.array([seg.row_end for seg in self._segments])
             w, s, b = self._segments[0][2:]
             self.total_rows, self._quantized = ranges[-1][2], s is not None
             if self._quantized:
@@ -99,13 +131,71 @@ class MemmapPLEEmbedding(nn.Module):
             self.close()
             raise
 
-    def __call__(self, indices: mx.array) -> mx.array:
+    def _get_pool(self) -> ThreadPoolExecutor:
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(
+                max_workers=_GATHER_MAX_WORKERS, thread_name_prefix="ple-gather"
+            )
+        return self._pool
+
+    def _advise_rows(self, local: list[int], advice: int) -> None:
+        page = mmap.PAGESIZE
+        ranges = set()
+        for segment, row in zip(self._row_advice, local):
+            for mapping, offset, size in segment:
+                start = offset + row * size
+                left = start // page * page
+                right = (start + size + page - 1) // page * page
+                ranges.add((mapping, left, right))
+        for mapping, left, right in ranges:
+            try:
+                mapping.madvise(advice, left, min(right, len(mapping)) - left)
+            except (OSError, ValueError):
+                # Read-ahead is optional. The row copy still faults the pages in.
+                pass
+
+    def _gather_singleton(self, flat: np.ndarray):
+        if not np.all((self._row_starts <= flat) & (flat < self._row_ends)):
+            return None
+        local = (flat - self._row_starts).tolist()
+        cold_rows = None
+        if _WILLNEED is not None:
+            # A major fault is a conservative process-wide signal to resume
+            # hinting. This also catches a warm guess that faulted on its copy.
+            faults = getrusage(RUSAGE_SELF).ru_majflt
+            recent = self._recent_singleton_rows
+            if faults != self._major_faults:
+                recent.clear()
+                self._major_faults = faults
+            key = tuple(local)
+            if key not in recent:
+                if len(recent) >= _RECENT_SINGLETON_ROWS:
+                    recent.clear()
+                self._advise_rows(local, _WILLNEED)
+                cold_rows = key
+        bufs = [
+            None if view is None else np.empty((flat.size, view.shape[1]), view.dtype)
+            for view in self._segments[0][2:]
+        ]
+        for head, (seg, row) in enumerate(zip(self._segments, local)):
+            for buf, view in zip(bufs, seg[2:]):
+                if buf is not None:
+                    buf[head] = view[row]
+        if cold_rows is not None:
+            self._recent_singleton_rows.add(cold_rows)
+        return bufs
+
+    def prefetch(self, indices: mx.array):
         if not self._segments:
             raise RuntimeError("MemmapPLEEmbedding is closed")
         mx.eval(indices)
         flat = np.asarray(indices, dtype=np.int64).reshape(-1)
         if not flat.size:
-            return mx.zeros((*indices.shape, self.dims), dtype=self._output_dtype)
+            return (indices.shape, None, None, ())
+        if indices.shape == (1, 1, len(self._segments)):
+            bufs = self._gather_singleton(flat)
+            if bufs is not None:
+                return (indices.shape, bufs, None, ())
         uniq, inv = np.unique(flat, return_inverse=True)
         if uniq[0] < 0 or uniq[-1] >= self.total_rows:
             raise IndexError("PLE row index out of bounds")
@@ -113,27 +203,64 @@ class MemmapPLEEmbedding(nn.Module):
             None if v is None else np.empty((uniq.size, v.shape[1]), dtype=v.dtype)
             for v in self._segments[0][2:]
         ]
+        tasks = []
         for seg in self._segments:
             lo = int(np.searchsorted(uniq, seg.row_start, side="left"))
             hi = int(np.searchsorted(uniq, seg.row_end, side="left"))
             if lo == hi:
                 continue
             local = uniq[lo:hi] - seg.row_start
-            for buf, view in zip(bufs, seg[2:]):
-                if buf is not None:
-                    buf[lo:hi] = view[local]
+            count = hi - lo
+            step = (
+                max(32, min(_GATHER_CHUNK_ROWS, (count + 3) // 4))
+                if count > 32
+                else count
+            )
+            for s in range(lo, hi, step):
+                e = min(hi, s + step)
+                sub = local[s - lo : e - lo]
+                for buf, view in zip(bufs, seg[2:]):
+                    if buf is not None:
+                        tasks.append((buf, view, s, e, sub))
+        if uniq.size > _GATHER_MIN_ROWS and len(tasks) > 1:
+            pool = self._get_pool()
+            futures: tuple[Future[None], ...] = tuple(
+                pool.submit(_copy_slice, *t) for t in tasks
+            )
+        else:
+            for t in tasks:
+                _copy_slice(*t)
+            futures = ()
+        return (indices.shape, bufs, inv, futures)
+
+    def finish_prefetch(self, handle) -> mx.array:
+        shape, bufs, inv, futures = handle
+        for fut in futures:
+            fut.result()
+        if bufs is None:
+            return mx.zeros((*shape, self.dims), dtype=self._output_dtype)
         w_mx, s_mx, b_mx = [None if x is None else _to_mx(x) for x in bufs]
-        assert w_mx is not None  # weight rows are always present
+        assert w_mx is not None
         rows = w_mx
         if self._quantized:
             assert s_mx is not None
             rows = mx.dequantize(
                 w_mx, s_mx, b_mx, self.group_size, self.bits, mode=self.mode
             )
-        return rows[mx.array(inv.astype(np.uint32))].reshape(*indices.shape, self.dims)
+        if inv is not None:
+            rows = rows[mx.array(inv.astype(np.uint32))]
+        return rows.reshape(*shape, self.dims)
+
+    def __call__(self, indices: mx.array) -> mx.array:
+        return self.finish_prefetch(self.prefetch(indices))
 
     def close(self):
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
         self._segments.clear()
+        self._row_advice.clear()
+        self._recent_singleton_rows.clear()
         for mm in self._mmaps.values():
             if mm is not None:
                 mm._mmap.close()

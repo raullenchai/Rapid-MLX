@@ -1804,6 +1804,23 @@ def _letters_only_prefix(name: str) -> str:
     return "".join(out)
 
 
+def alias_ignoring_case(name: object) -> str | None:
+    """Return the one alias that equals ``name`` except for letter case.
+
+    Aliases are lowercase, but people type the casing they saw on a model card
+    (``Qwen4-35B``). ``None`` when ``name`` already is an alias, is a path or a
+    repository id, or matches no alias or more than one.
+    """
+    if not isinstance(name, str) or "/" in name or os.sep in name:
+        return None
+    aliases = list_aliases()
+    if name in aliases:
+        return None
+    folded = name.strip().casefold()
+    matches = [alias for alias in aliases if alias.casefold() == folded]
+    return matches[0] if len(matches) == 1 else None
+
+
 def suggest_similar(name: str, n: int = 3, cutoff: float = 0.5) -> list[str]:
     """Return up to ``n`` aliases similar to ``name`` for typo suggestions.
 

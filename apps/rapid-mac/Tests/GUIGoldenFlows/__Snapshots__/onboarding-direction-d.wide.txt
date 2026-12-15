@@ -9,6 +9,7 @@ AXApplication title="Rapid-MLX"
       AXStaticText value=text enabled=true
       AXStaticText value=text enabled=true
       AXButton id="Quickstart.GetStarted" desc="Get started — choose your first model" enabled=true
+      AXButton id="Quickstart.AgentIntent" desc="Set up for coding agents — choose your first model" enabled=true
       AXButton id="Quickstart.Skip" desc="Skip onboarding and go to the app" enabled=true
       AXStaticText id="Quickstart.Rail.ThisMac" value=text enabled=true
     AXButton subrole=AXCloseButton enabled=true

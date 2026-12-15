@@ -1170,6 +1170,7 @@ struct Step2ModelSelectionBehaviorTests {
             #".accessibilityIdentifier("Quickstart.BrowseAll")"#,
             #".accessibilityIdentifier("Quickstart.Skip")"#,
             #".accessibilityIdentifier("Quickstart.GetStarted")"#,
+            #".accessibilityIdentifier("Quickstart.AgentIntent")"#,
             #".accessibilityIdentifier("Quickstart.Ready.StartChatting")"#,
             #".accessibilityIdentifier("Quickstart.CachedModel."#,
             // New in 05.2.

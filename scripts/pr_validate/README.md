@@ -40,8 +40,7 @@ python3.12 -m scripts.pr_validate <PR#> --base <merge-base-sha>
 
 # Body-only: run ONLY the description-quality gate (fetch +
 # cl_description_quality) and reproduce its verdict locally — no tests,
-# no codex, no diff review. A fresh PR from the PR template should pass
-# with no edits.
+# no codex, no diff review. Fill in the PR template before running it.
 python3.12 -m scripts.pr_validate <PR#> --body-only
 
 # stdout = markdown scorecard (paste into PR comment)
@@ -110,7 +109,7 @@ an untrusted PR's execution environment.
 | admit | `supply_chain` | always | ~5s |
 | admit | `test_env_check` | always (auto-install opt-out: `PR_VALIDATE_NO_AUTO_INSTALL=1`) | <1s (≈10s if install runs) |
 | admit | `sdk_env_check` | gpu stage prerequisite | <1s |
-| review | `codex_review` | always (skip if codex CLI missing / not logged in) | 30–180s |
+| review | `codex_review` | non-empty diff, unless explicitly disabled | 30–180s |
 | checks | `lint` | when diff has .py | ~3s |
 | checks | `targeted_tests` | when diff has .py | 30s–3min |
 | checks | `mac_only_tests` | blast ≥ medium | varies |

@@ -19,7 +19,7 @@ all contributions: a worthwhile change, a focused diff, and evidence it works.
    the plan grows past the stated scope, or touches public APIs, defaults, or
    architecture, stop and ask a maintainer in the issue instead of expanding it.
 5. Reproduce bugs first; implement the smallest coherent fix, verify it, and
-   open a PR against `main` using the PR body skeleton at the end of this file.
+   open a PR against `main` using the [PR template](.github/PULL_REQUEST_TEMPLATE.md).
 
 ## Repository map
 
@@ -223,33 +223,7 @@ value over speculative cleanup. Useful recurring contributions include:
   requirement, behavior, evidence, and user impact instead. The only
   exception is attribution that a license requires for adapted code; keep
   those notices and dependency disclosures intact.
-- Use this PR body skeleton (it mirrors
-  [the PR template](.github/PULL_REQUEST_TEMPLATE.md)). Why, Non-goals, and AI
-  assistance disclosure are required; reviews wait until they are filled.
-
-  ```markdown
-  ## Why
-  Fixes #<issue> — <the user-visible problem or concrete maintenance value>.
-
-  ## Scope
-  <what changes: behavior, files, surfaces>
-
-  ## Non-goals
-  <what this PR deliberately does not do; "none" is fine for tiny changes>
-
-  ## Acceptance
-  <observable outcomes a reviewer can check>
-
-  ## Verification
-  - `<command>` → <result>
-  - Skipped: <check> (<reason, e.g. no Apple Silicon>)
-
-  ## Behaviour delta
-  <before → after for a changed default or policy; delete this section otherwise>
-
-  ## AI assistance disclosure
-  <which files AI touched, what it did, how you verified it; no transcripts>
-  ```
+- Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md) before review.
 - Paste commands and concise verification output/scorecards; identify failures,
   skipped checks, and environment limits instead of claiming unrun checks.
 - Review the final diff for regressions, secrets, generated churn, and unrelated

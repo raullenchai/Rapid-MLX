@@ -24,11 +24,81 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+
+class ConfigMergeError(ValueError):
+    """An actionable config error with a registry-approved telemetry class."""
+
+    def __init__(self, message: str, error_class: str = "config_invalid") -> None:
+        super().__init__(message)
+        self.error_class = error_class
+
+
+_JSON_STRING = r'"(?:\\.|[^"\\])*"'
+_JSONC_COMMENT = re.compile(rf"{_JSON_STRING}|//[^\r\n]*|/\*[\s\S]*?\*/")
+_JSONC_TRAILING_COMMA = re.compile(rf"{_JSON_STRING}|,(?=\s*[\]}}])")
+
+
+def parse_jsonc_object(raw: str, path: Path) -> dict[str, Any]:
+    """Read a JSON object with comments and trailing commas."""
+    # Mask comments without joining adjacent tokens or shifting error locations.
+    raw = _JSONC_COMMENT.sub(
+        lambda m: m[0] if m[0].startswith('"') else re.sub(r"[^\r\n]", " ", m[0]),
+        raw.removeprefix("\ufeff"),
+    )
+
+    def trailing_comma(match: re.Match[str]) -> str:
+        if match[0] != ",":
+            return match[0]
+        previous = match.start() - 1
+        while previous >= 0 and raw[previous] in " \t\r\n":
+            previous -= 1
+        if previous >= 0 and raw[previous] not in "{[,:":
+            return " "
+        return ","
+
+    try:
+        data = (
+            json.loads(_JSONC_TRAILING_COMMA.sub(trailing_comma, raw))
+            if raw.strip()
+            else {}
+        )
+    except (json.JSONDecodeError, RecursionError) as exc:
+        location = (
+            f" at line {exc.lineno}, column {exc.colno}"
+            if isinstance(exc, json.JSONDecodeError)
+            else " (nesting is too deep)"
+        )
+        raise ConfigMergeError(
+            f"{path} is not valid JSONC{location}. Fix the syntax and rerun setup."
+        ) from exc
+    if not isinstance(data, dict):
+        raise ConfigMergeError(
+            f"{path} must contain a JSON object. Fix it and rerun setup."
+        )
+    return data
+
+
+def read_config_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except UnicodeDecodeError as exc:
+        raise ConfigMergeError(
+            f"{path} must be saved as UTF-8. Fix it and rerun setup."
+        ) from exc
+    except OSError as exc:
+        raise ConfigMergeError(
+            f"Cannot read {path}. Ensure it is a readable file and rerun setup.",
+            "config_read_failed",
+        ) from exc
 
 
 def backup_existing(path: Path) -> Path | None:

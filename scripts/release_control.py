@@ -157,6 +157,12 @@ def validate_plan(plan: dict, version: str) -> None:
         or plan.get("version") != version
     ):
         raise OperatorError("release plan identity does not match this invocation")
+    # Legacy plans remain resumable; prepare requires the evidence digest.
+    if "dogfood_sha256" in plan and not (
+        isinstance(plan["dogfood_sha256"], str)
+        and re.fullmatch(r"[0-9a-f]{64}", plan["dogfood_sha256"])
+    ):
+        raise OperatorError("invalid dogfood_sha256 in release plan")
     sha(plan["source_sha"])
     sha(plan["bump_sha"])
     if plan["branch"] != f"release/prepare-{version}" or plan["base"] != "main":
@@ -387,14 +393,67 @@ def attach_preflight(plan: dict, gh: GitHub, status: dict) -> None:
             raise OperatorError("preflight evidence body readback mismatch")
 
 
+def validate_dogfood(path: Path, source: str, version: str) -> str:
+    message = "dogfood the candidate first: "
+    if not path.is_file():
+        raise OperatorError(message + "evidence file is missing")
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise OperatorError(message + "evidence must be UTF-8 JSON") from exc
+    if (
+        not isinstance(data, dict)
+        or not {"source_sha", "version", "checks", "recorded_at"} <= data.keys()
+    ):
+        raise OperatorError(message + "evidence is missing required keys")
+    if data["source_sha"] != source:
+        raise OperatorError(message + "source_sha does not match")
+    if data["version"] != version:
+        raise OperatorError(message + "version does not match")
+    recorded_at = data["recorded_at"]
+    parsed = None
+    if isinstance(recorded_at, str):
+        try:
+            parsed = dt.datetime.fromisoformat(recorded_at)
+        except ValueError:
+            pass
+    if parsed is None or parsed.tzinfo is None or parsed.utcoffset() != dt.timedelta(0):
+        raise OperatorError(message + "recorded_at must be an ISO8601 UTC timestamp")
+    checks = data["checks"]
+    if (
+        not isinstance(checks, list)
+        or not checks
+        or not all(
+            isinstance(check, dict)
+            and all(
+                isinstance(check.get(key), str) and check[key].strip()
+                for key in ("machine", "scenario")
+            )
+            and check.get("result") == "pass"
+            for check in checks
+        )
+    ):
+        raise OperatorError(
+            message + "checks must name a machine and scenario and pass"
+        )
+    return digest
+
+
 def prepare(args, path: Path, gh: GitHub, root: Path) -> dict:
     source = sha(args.source)
+    dogfood_digest = validate_dogfood(args.dogfood, source, args.version)
     notes, highlights = args.notes.read_text(), args.highlights.read_text()
     identity = hashlib.sha256(json.dumps([notes, highlights]).encode()).hexdigest()
     if path.exists():
         plan = json.loads(path.read_text())
         validate_plan(plan, args.version)
-        if plan["source_sha"] != source or plan["copy_sha256"] != identity:
+        if (
+            plan["source_sha"] != source
+            or plan["copy_sha256"] != identity
+            or plan.get("dogfood_sha256") != dogfood_digest
+        ):
             raise OperatorError("existing plan differs; no implicit replacement/rebase")
         return plan
     if gh.ref("main") != source:
@@ -486,6 +545,7 @@ def prepare(args, path: Path, gh: GitHub, root: Path) -> dict:
         "branch": branch,
         "worktree": str(worktree),
         "copy_sha256": identity,
+        "dogfood_sha256": dogfood_digest,
         "created_at": utcnow(),
         "dispatches": {},
         "previous_desktop_tag": latest["tag_name"],
@@ -567,6 +627,7 @@ def main(argv: list[str] | None = None) -> int:
     prep = sub.add_parser("prepare")
     prep.add_argument("--version", required=True)
     prep.add_argument("--source", required=True)
+    prep.add_argument("--dogfood", type=Path, required=True)
     prep.add_argument("--notes", type=Path, required=True)
     prep.add_argument("--highlights", type=Path, required=True)
     prep.add_argument("--worktree", type=Path, required=True)

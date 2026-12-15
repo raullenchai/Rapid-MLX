@@ -2279,8 +2279,10 @@ def _yielding_setup(monkeypatch, *, emissions=None, prompt_len=10):
         "req-7": SimpleNamespace(
             sampling_params=SimpleNamespace(temperature=0.0),
             prompt_token_ids=list(range(prompt_len)),
+            output_token_ids=[],
         )
     }
+    batch_gen.request = requests["req-7"]
     assert _install_mtp_vendored(
         batch_gen,
         model=_StubModel(),
@@ -2296,6 +2298,8 @@ def _emit(batch_gen, gb):
     """One mlx-lm cycle: generate, then count the emitted token."""
     batch_gen.next()
     gb._num_tokens[0] += 1
+    # The scheduler records every emitted token on the request.
+    batch_gen.request.output_token_ids.append(gb.tokens[0][-1])
 
 
 @pytest.mark.parametrize("waiting", ["queued", "prefilling"])
@@ -2426,6 +2430,48 @@ def test_singleton_yields_at_a_token_boundary_to_a_waiting_request(monkeypatch):
     assert batch_gen._unprocessed_sequences[1] == ("waiting",)
 
 
+def test_singleton_yields_again_after_a_resumed_row_restarts_its_count(monkeypatch):
+    """A resumed row counts its tokens and budget from zero, while the cache
+    and the request keep every token emitted since the original prompt."""
+    import mlx.core as mx
+
+    batch_gen, gb, requests, _fake = _yielding_setup(monkeypatch)
+    for _ in range(3):
+        _emit(batch_gen, gb)  # 500, draft 1001, round target 1002
+    batch_gen._unprocessed_sequences.append(("waiting",))
+    gb.cache = [SimpleNamespace(offset=10 + 3 - 1)]
+    batch_gen.next()  # first yield
+    resumed = batch_gen._unprocessed_sequences.popleft()
+    assert resumed[:3] == (7, [[1002]], 16 - 3)
+    batch_gen._unprocessed_sequences.clear()
+
+    # The resumed row: remaining budget, a zeroed count, the re-fed token back
+    # in its history, and alone again so it re-enters the singleton verifier.
+    gb.uids = [7]
+    gb.max_tokens = [resumed[2]]
+    gb._num_tokens = [0]
+    gb.tokens = [[*resumed[4], *resumed[1][0]]]
+    gb._next_tokens = mx.array([501], dtype=mx.uint32)
+    gb._next_logprobs = [mx.array([0.0])]
+    _emit(batch_gen, gb)  # primed token 501 (boundary); four emitted in total
+    assert batch_gen._mtp_vendored_admission_owner == 7
+    assert (gb._num_tokens, requests["req-7"].output_token_ids[-1]) == ([1], 501)
+
+    batch_gen._unprocessed_sequences.append(("waiting",))
+    # An offset that only covers the tokens since the resume is not the cache
+    # this request owns: refuse.
+    gb.cache = [SimpleNamespace(offset=10 + 1 - 1)]
+    assert batch_gen._mtp_vendored_requeue_owner() is False
+    gb.cache = [SimpleNamespace(offset=10 + 4 - 1)]
+    assert batch_gen._mtp_vendored_requeue_owner() is True
+
+    again = batch_gen._unprocessed_sequences[0]
+    # The budget keeps shrinking across yields: never more than 16 in total.
+    assert again[:3] == (7, [[501]], 16 - 4)
+    assert again[4] == [500, 1001, 1002]
+    assert batch_gen.removed == [(7,), (7,)]
+
+
 def test_parked_rounds_stop_running_ahead_while_a_request_waits(monkeypatch):
     """A parked round's run-ahead step would put the cache past the token
     boundary the yield above needs, so it is held while anyone waits."""
@@ -2464,6 +2510,8 @@ def test_singleton_yields_to_a_request_already_in_the_prompt_batch(monkeypatch):
         "remove_fails",
         "extract_fails",
         "no_prompt_ids",
+        "no_output_ids",
+        "output_ids_missing",
         "budget_exhausted",
         "matcher_mid_sequence",
         "matcher_other_state",
@@ -2495,6 +2543,10 @@ def test_singleton_yield_refusals_leave_the_owner_untouched(monkeypatch, case):
         gb.extract_cache = lambda _index: (_ for _ in ()).throw(RuntimeError("x"))
     if case == "no_prompt_ids":
         requests["req-7"].prompt_token_ids = []
+    if case == "no_output_ids":
+        requests["req-7"].output_token_ids = []
+    if case == "output_ids_missing":
+        del requests["req-7"].output_token_ids
     if case == "budget_exhausted":
         gb.max_tokens = [1]
     if case == "matcher_mid_sequence":
@@ -5226,3 +5278,91 @@ def test_scheduler_rejected_mtp_installer_is_ordinary_not_mixed(
     assert reference["status"] == "known"
     assert reference["method"] == "none"
     assert reference["config_key"] == "none"
+
+
+@pytest.mark.parametrize("cli_vetted_model_type", [None, "qwen3_5"])
+def test_start_llm_serves_plain_decode_when_draft_attach_is_rejected(
+    monkeypatch, caplog, cli_vetted_model_type
+):
+    """A rejected draft attach degrades to plain decode (#6098), for the
+    direct config and for the CLI-vetted (alias default or explicit) one."""
+    import asyncio
+
+    from rapid_mlx import dense_decode_fusion, engine_core, execution_reference
+    from rapid_mlx.engine import batched as _batched
+    from rapid_mlx.scheduler import SchedulerConfig
+    from rapid_mlx.utils import tokenizer as _tokenizer_mod
+
+    requested = SchedulerConfig(
+        spec_decode="mtp", mtp_model_type=cli_vetted_model_type, mtp_sidecar="org/draft"
+    )
+    engine = object.__new__(_batched.BatchedEngine)
+    engine._model_name = "org/model"
+    engine._scheduler_config = requested
+    engine._gpu_memory_utilization = 0.90
+    engine._stream_interval = 1
+    for name in ("_model", "_tokenizer", "_engine", "_model_load_executor"):
+        setattr(engine, name, None)
+    for name in ("_profile_name", "_tool_logits_processor_factory"):
+        setattr(engine, name, None)
+    for name in ("_trust_remote_code", "_is_mllm", "_loaded", "_engine_started"):
+        setattr(engine, name, False)
+    for name in (
+        "_force_hybrid",
+        "_no_hybrid",
+        "_force_spec_decode",
+        "_no_spec_decode",
+    ):
+        setattr(engine, name, False)
+    built = []
+
+    class _FakeAsyncEngineCore:
+        def __init__(self, *, model, tokenizer, config):
+            built.append(config.scheduler_config)
+            self.engine = SimpleNamespace(start=self._start, startup_fallback=None)
+
+        async def _start(self, *, executor):
+            return None
+
+    monkeypatch.setattr(
+        _tokenizer_mod,
+        "load_model_with_fallback",
+        lambda name, tokenizer_config=None, *, return_source=False: (
+            object(),
+            SimpleNamespace(eos_token_id=0),
+            "snapshot",
+        ),
+    )
+    monkeypatch.setattr(
+        dense_decode_fusion, "install_dense_decode_fusion", lambda model, **kw: None
+    )
+    monkeypatch.setattr(
+        _batched,
+        "_run_dispatch_mtp_inject",
+        lambda *a, **kw: _batched._DISPATCH_REJECTED,
+    )
+    monkeypatch.setattr(engine_core, "AsyncEngineCore", _FakeAsyncEngineCore)
+    monkeypatch.setattr(
+        execution_reference, "freeze_load_receipt", lambda *a, **kw: None
+    )
+    for name in ("_install_resolved_metal_budget", "_run_metal_admission_preflight"):
+        monkeypatch.setattr(_batched.BatchedEngine, name, lambda self: None)
+    monkeypatch.setattr(
+        _batched.BatchedEngine, "_bind_prompt_host_cache", lambda self, core: None
+    )
+    assert engine.startup_fallback is None
+    try:
+        with caplog.at_level("WARNING"):
+            asyncio.run(engine._start_llm())
+    finally:
+        engine._model_load_executor.shutdown(wait=True)
+
+    assert engine._engine_started is True
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "draft was not attached" in warnings[0].getMessage()
+    (served,) = built
+    assert served is engine._scheduler_config is not requested
+    assert (served.spec_decode, served.enable_mtp) == ("none", False)
+    assert requested.spec_decode == "mtp"
+    assert engine.startup_fallback == "draft_attach"

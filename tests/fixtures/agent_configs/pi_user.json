@@ -1,0 +1,19 @@
+{
+  // See the model registry docs for compatibility settings.
+  "$schema": "./pi-models.schema.json",
+  "providers": {
+    "office": {
+      "baseUrl": "https://gateway.example/v1",
+      "apiKey": "OFFICE_KEY",
+      "api": "openai-completions",
+      "models": [{"id": "office-chat", "name": "Office Chat"}],
+    },
+    "rapid-mlx": {
+      "baseUrl": "http://localhost:9000/v1",
+      "apiKey": "not-needed",
+      "api": "openai-completions",
+      "compat": {"supportsStore": false},
+      "models": [{"id": "other-local", "name": "Other Local"}],
+    },
+  },
+}

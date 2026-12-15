@@ -359,6 +359,19 @@ def local_serve_diagnostic(
     return None
 
 
+_startup_lines_shown = False
+
+
+def note_startup_lines_shown() -> None:
+    """Record that this start already printed its cause and next step."""
+    global _startup_lines_shown
+    _startup_lines_shown = True
+
+
+def startup_lines_shown() -> bool:
+    return _startup_lines_shown
+
+
 def startup_error_lines(
     exc: BaseException, model_ref: object
 ) -> tuple[str, str] | None:
@@ -372,6 +385,9 @@ def startup_error_lines(
     detail = local_serve_diagnostic(exc, model_ref)
     if detail is not None and detail[0] == error_class:
         return detail[1:]
+    fallback = _weights_class_fallback(exc, model_ref, error_class)
+    if fallback is not None:
+        return fallback
     if error_class == "insufficient_memory":
         from rapid_mlx.recommendations import memory_tier_recommendation
 
@@ -395,6 +411,67 @@ def startup_error_lines(
             "Run `rapid-mlx doctor`, then retry the model after resolving the reported runtime issue.",
         )
     return None
+
+
+def _weights_class_fallback(
+    exc: BaseException, model_ref: object, error_class: str
+) -> tuple[str, str] | None:
+    """Lines for stable mlx messages whose class has no local-file evidence."""
+    try:
+        errors = list(_chain(exc))
+        if error_class == "incompatible_weights" and any(
+            isinstance(error, RuntimeError)
+            and str(error).startswith("[safetensor] unsupported dtype ")
+            for error in errors
+        ):
+            return (
+                "A weight tensor uses a data type this MLX backend cannot load.",
+                "Use a bf16, fp16 or MLX-quantized export of the same model, then retry.",
+            )
+        if error_class == "quantization_mismatch" and any(
+            isinstance(error.__cause__, ValueError)
+            and str(error.__cause__).startswith("[quantize] ")
+            for error in errors
+        ):
+            return (
+                "The checkpoint's quantization (bits, group size or mode) does not fit its tensors.",
+                "Re-export with a group size and bits this model supports, or fix the "
+                "`quantization` block in config.json to match the weights.",
+            )
+        if error_class == "corrupt_weights" and any(
+            isinstance(error, RuntimeError)
+            and str(error).startswith("[load_safetensors] ")
+            and "Perhaps an incomplete download" in str(error)
+            for error in errors
+        ):
+            return (
+                "A model safetensors file is corrupt, incomplete or unreadable.",
+                _redownload_step(model_ref),
+            )
+    except BaseException:
+        return None
+    return None
+
+
+# An optional serving mode the loaded model cannot use. The model itself is
+# fine: the start succeeds once the option is dropped, so say that instead of
+# leaving the refusal inside a traceback. Matched by name so this module does
+# not import the MLX-only modules that define the errors.
+_OPTION_REFUSALS: dict[tuple[str, str], tuple[str, str]] = {
+    ("rapid_mlx.kv_cache_dtype", "KVCacheQuantizationUnsupportedError"): (
+        "A quantized KV cache is not available for this model as loaded.",
+        "Remove `--kv-cache-dtype` / `--kv-cache-quantization` and start again; "
+        "the default cache works with every model.",
+    ),
+    ("rapid_mlx.errors", "PagedCacheUnsupportedLayoutError"): (
+        "The paged KV cache is not available for this model as loaded.",
+        "Remove `--use-paged-cache` and start again.",
+    ),
+    ("rapid_mlx.disk_stream_patch", "UnsupportedModelTypeError"): (
+        "Disk streaming of weights is not available for this model.",
+        "Remove `--disk-stream` and start again.",
+    ),
+}
 
 
 def _startup_only_diagnostic(
@@ -422,6 +499,12 @@ def _startup_only_diagnostic(
         incomplete = _incomplete_checkpoint_diagnostic(errors, model_ref, error_class)
         if incomplete is not None:
             return incomplete
+        if error_class == "other":
+            for error in errors:
+                for cls in type(error).__mro__:
+                    refusal = _OPTION_REFUSALS.get((cls.__module__, cls.__qualname__))
+                    if refusal is not None:
+                        return ("option_unsupported", *refusal)
         if error_class == "other" and any(
             isinstance(error, OSError) and error.errno == errno.ENOSPC
             for error in errors

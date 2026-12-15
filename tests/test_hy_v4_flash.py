@@ -64,7 +64,7 @@ def cpu_model(monkeypatch):
     monkeypatch.setattr(compat, "install", lambda: None)
     rng = np.random.default_rng(17)
 
-    class Module:
+    class Module(dict):
         def __init__(self):
             pass
 
@@ -78,6 +78,22 @@ def cpu_model(monkeypatch):
         def __call__(self, x):
             y = x @ self.weight.T
             return y if self.bias is None else y + self.bias
+
+    def quantized_matmul(x, w, scales, biases, *, transpose, **kwargs):
+        weight = w * scales + (0 if biases is None else biases)
+        return x @ (np.swapaxes(weight, -2, -1) if transpose else weight)
+
+    class QuantizedLinear(Module):
+        def __init__(self, linear, affine):
+            self.weight = np.round(linear.weight * 64)
+            self.scales = np.full((self.weight.shape[0], 1), 1 / 64, np.float32)
+            self.biases = np.full_like(self.scales, 0.01) if affine else None
+            self.group_size, self.bits, self.mode = self.weight.shape[-1], 8, "affine"
+
+        def __call__(self, x):
+            return quantized_matmul(
+                x, self.weight, self.scales, self.biases, transpose=True
+            )
 
     class Embedding(Module):
         def __init__(self, rows, width):
@@ -158,10 +174,13 @@ def cpu_model(monkeypatch):
     mx.__dict__.update(
         {name: getattr(np, name) for name in dir(np) if not name.startswith("__")}
     )
+    mx.quantized_matmul = quantized_matmul
     mx.bfloat16 = np.float32
     mx.sigmoid = lambda x: ops.sigmoid(x, np)
     mx.async_eval = lambda *args: None
+    mx.compile = lambda fn: fn
     nn = ModuleType("mlx.nn")
+    nn.QuantizedLinear = QuantizedLinear
     nn.Module, nn.Linear, nn.Embedding, nn.RMSNorm = Module, Linear, Embedding, RMSNorm
     modules = {
         "mlx": ModuleType("mlx"),
@@ -349,7 +368,7 @@ def test_greedy_logits_match_legacy_auxiliary_writes(cpu_model, monkeypatch):
             legacy_keys[id(cache[1])] = x[:, None, :, :1]
         return attention(self, x, cache)
 
-    def legacy_decoder(self, hidden, inputs, cache):
+    def legacy_decoder(self, hidden, inputs, cache, **kwargs):
         legacy_keys[id(cache[2])] = inputs[:, None, :, None]
         return decoder(self, hidden, inputs, cache)
 
@@ -1544,3 +1563,160 @@ def test_fp8_conversion_rejects_duplicate_expert_aliases(fp8_conversion, tmp_pat
     with pytest.raises(ValueError, match="Duplicate Hy4 Flash weight: .*0.down_proj"):
         converter.convert_fp8(tmp_path, tmp_path / "out", 4, 32)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("length", [1, 7])
+@pytest.mark.parametrize("total", [7, 31, 1025, 4097])
+def test_swa_projects_only_window(cpu_model, monkeypatch, length, total):
+    args = tiny(sliding_window=16)
+    layer = cpu_model.Attention(args, 1)
+    rng = np.random.default_rng(93)
+    cache = [cpu_model.KVCache(), cpu_model.KVCache()]
+    cache[0].keys = rng.normal(size=(2, 1, total - length, 4)).astype(np.float32)
+    cache[0].values = rng.normal(size=(2, 1, total - length, 2)).astype(np.float32)
+    for c in cache:
+        c.offset = np.array([total - length, -2])
+    positions = cache[0].offset[:, None] + np.arange(length)
+    x = rng.normal(size=(2, length, args.hidden_size)).astype(np.float32)
+    project, attention = layer.kv_b_proj, ops.attention
+    projected, reference = [], []
+
+    def bounded_project(latent):
+        projected.append(latent.shape[1])
+        assert latent.shape[1] <= args.sliding_window + length - 1
+        return project(latent)
+
+    def full_reference(q, k, v, allowed, sink, xp, **kwargs):
+        expanded = project(cache[0].keys[:, 0]).reshape(2, total, 2, 6)
+        keys = np.concatenate(
+            (
+                expanded[..., :2],
+                np.broadcast_to(cache[0].values[:, 0, :, None], (2, total, 2, 2)),
+            ),
+            axis=-1,
+        )
+        kp = cache[0].offset[:, None] - total + np.arange(total)
+        mask = (
+            (kp[:, None] <= positions[..., None])
+            & (kp[:, None] > positions[..., None] - args.sliding_window)
+            & (kp[:, None] >= 0)
+        )
+        expected = attention(
+            q,
+            keys.transpose(0, 2, 1, 3),
+            expanded[..., 2:].transpose(0, 2, 1, 3),
+            mask,
+            sink,
+            xp,
+        )
+        reference.append(expected)
+        return attention(q, k, v, allowed, sink, xp, **kwargs)
+
+    monkeypatch.setattr(layer, "kv_b_proj", bounded_project)
+    monkeypatch.setattr(ops, "attention", full_reference)
+    actual = layer(x, cache)
+    expected = reference[0].transpose(0, 2, 1, 3).reshape(2, length, -1)
+    expected = layer.o_proj(expected * ops.sigmoid(layer.linear_gate(x), np))
+    if layer.post_proj_norm is not None:
+        expected = layer.post_proj_norm(expected)
+    np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-7)
+    assert projected == [min(total, args.sliding_window + length - 1)]
+    np.testing.assert_array_equal(cache[1].offset, cache[0].offset)
+
+
+@pytest.mark.parametrize("layer_idx", [0, 1])
+@pytest.mark.parametrize("projection", ["linear", "affine", "symmetric", "biased"])
+@pytest.mark.parametrize(
+    "budget,total,length", [(2, 3, 1), (2, 11, 1), (1, 11, 1), (2, 11, 4)]
+)
+def test_absorbed_decode_parity(
+    cpu_model, monkeypatch, layer_idx, projection, budget, total, length
+):
+    import copy
+
+    hy = cpu_model
+    monkeypatch.setenv(hy._COMPILED_DECODE_ENV, "0")
+    monkeypatch.delenv(hy._ABSORBED_MLA_ENV, raising=False)
+    a = tiny(compressed_indexer_group_topk=budget)
+    layer = hy.Attention(a, layer_idx)
+    if projection in ("affine", "symmetric"):
+        layer.kv_b_proj = hy.nn.QuantizedLinear(layer.kv_b_proj, projection == "affine")
+    elif projection == "biased":
+        layer.kv_b_proj.bias = np.full(layer.kv_b_proj.weight.shape[0], 0.1, np.float32)
+    rng = np.random.default_rng(29)
+    cache = [hy.KVCache(), hy.KVCache()]
+    for c, width, value_width in [
+        (cache[0], 4, 2),
+        (cache[1], 4 if layer_idx == 0 else 0, 0),
+    ]:
+        c.keys = rng.normal(size=(2, 1, total - length, width)).astype(np.float32)
+        c.values = np.zeros((2, 1, total - length, value_width), np.float32)
+        c.offset = np.array([total - length, total - length - 2])
+    reference = copy.deepcopy(cache)
+    x = rng.normal(size=(2, length, 8)).astype(np.float32)
+    calls = []
+    absorbed = layer._absorbed_attention
+    monkeypatch.setattr(
+        layer,
+        "_absorbed_attention",
+        lambda *args: (calls.append(args[1].shape[1]), absorbed(*args))[1],
+    )
+    actual = layer(x, cache)
+    assert bool(calls) == (length == 1 and projection != "biased")
+    if calls and layer_idx == 0 and total > budget * 2:
+        assert calls == [budget * 2]
+    monkeypatch.setenv(hy._ABSORBED_MLA_ENV, "0")
+    calls.clear()
+    expected = layer(x, reference)
+    assert not calls
+    np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-6)
+    if length > 1 or projection == "biased":
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("budget", [1, 2, 8])
+@pytest.mark.parametrize("offsets", [(10, 3), (0, -2), (10, 8)])
+def test_sparse_decode_selection_matches_mask(budget, offsets):
+    query = np.array(offsets)[:, None]
+    key = query - 10 + np.arange(11)
+    scores = np.random.default_rng(42).normal(size=(2, 1, 6)).astype(np.float32)
+    cols, valid = ops.sparse_decode_select(query, key, scores, 2, budget, np)
+    expected = ops.sparse_mask(query, key, scores, 2, budget, np)
+    for row in range(2):
+        np.testing.assert_array_equal(
+            cols[row, valid[row, 0]], np.flatnonzero(expected[row, 0])
+        )
+
+
+@pytest.mark.parametrize("batch", [1, 4, 32])
+def test_compiled_decode_parity(cpu_model, monkeypatch, batch):
+    import copy
+
+    hy = cpu_model
+    model = hy.Model(tiny())
+    engram = model.layers[1].engram_layer
+    if batch > 1:
+        engram.multi_head_embedding.embedding.prefetch = lambda ids: None
+    if batch == 4:
+        for layer in model.layers:
+            attn = layer.self_attn
+            attn.kv_b_proj = hy.nn.QuantizedLinear(attn.kv_b_proj, True)
+    cache = model.make_cache()
+    for slot in (slot for c in cache for slot in c):
+        slot.offset = np.arange(batch) * -1
+    for step in range(9):
+        tokens = np.full((batch, 2 if step == 0 else 1), step, np.int32)
+        reference = copy.deepcopy(cache)
+        monkeypatch.setenv(hy._COMPILED_DECODE_ENV, "1")
+        actual = model(tokens, cache)
+        monkeypatch.setenv(hy._COMPILED_DECODE_ENV, "0")
+        expected = model(tokens, reference)
+        np.testing.assert_allclose(actual, expected, atol=3e-6, rtol=3e-5)
+        if step == 6:
+            proj = model.layers[0].mlp.down_proj
+            proj.weight = proj.weight * 1.3
+            engram.lookup_table = engram.lookup_table[::-1].copy()
+    monkeypatch.setenv(hy._COMPILED_DECODE_ENV, "1")
+    assert not hy._use_compiled_decode(1, SimpleNamespace(training=True))
+    monkeypatch.setattr(hy.mx, "compile", None)
+    assert not hy._use_compiled_decode(1)

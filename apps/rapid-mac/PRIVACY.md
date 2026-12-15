@@ -149,6 +149,9 @@ service:
     no is `declined_download`. Failed-start events also carry the existing
     closed serve `error_class` and, for `other`, `failure_subtype`, so the cause
     is available without joining another event. They add no identifiers or text.
+  * When a failed serve's `failure_subtype` is a startup boundary, the event also
+    carries `failure_exception`: the exception type, drawn from the same closed
+    list. No message, path or model name is read.
   * A failed serve classified as `other` includes one closed startup boundary or exception type
     (`failure_subtype`): `config_parse`, `import_error`, `io_error`, `type_error`,
     `memory_error`, `key_error`, `attribute_error`, `assertion_error`,
@@ -208,6 +211,9 @@ service:
     SHA-256 digests of suggested model references and their timestamps on the
     device, written only while telemetry uploads are allowed; the file itself
     is never sent.
+  * For a served model, which optional startup step was skipped while the
+    model still came up (`startup_fallback`: `draft_attach` or `cache_setup`).
+    The cause, messages, paths, and model names are never sent.
   * For `rapid-mlx import`, the source model under the same model-identity
     rules as above (never the import's own name), the requested quantization
     width, and on failure one closed class (`invalid_ref`,
@@ -253,7 +259,8 @@ not retried. The milestones are:
 `onboarding_shown`, `model_download_started`, `model_download_completed`,
 `model_download_failed`, `engine_ready`, `engine_start_failed`,
 `first_chat_reply`, `setup_resumed`, `model_choice_shown`, `catalog_load_failed`,
-`download_review_shown`, and `onboarding_skipped`.
+`download_review_shown`, `onboarding_skipped`, `intent_chat`, and `intent_agents`
+(which welcome-screen button was pressed: chat or coding agents).
 These counters are sent only by installs whose first-run setup started on this
 version or later; existing installs never send them, including when setup is
 shown again. An already enrolled install can resume recording setup milestones

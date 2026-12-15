@@ -1200,7 +1200,7 @@ def test_default_cli_without_applicable_knobs_keeps_legacy_process(
         context = lattice.LatticeContext(
             lattice.HardwareProfile("applegpu_g15d", 15, "Ultra", 60, 274877906944),
             "0.32.4",
-            "26.5.2",
+            "26.4.1",  # not the affine8-qualified OS
             lattice.ModelProfile(),
             mode="compiled",
         )

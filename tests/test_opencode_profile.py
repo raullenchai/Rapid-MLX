@@ -154,20 +154,30 @@ def test_opencode_upgrade_keeps_legacy_models_and_options(tmp_path, monkeypatch)
     assert "new-model" in native["models"]
 
 
-def test_opencode_downgrade_reports_other_native_providers(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "provider_id,custom",
+    [
+        ("other", {"models": {"other-model": {}}}),
+        ("rapid-mlx", {"settings": {"timeout": 12000}}),
+    ],
+)
+def test_opencode_downgrade_reports_custom_native_settings(
+    tmp_path, monkeypatch, provider_id, custom
+):
     profile = get_profile("opencode")
     assert profile is not None
     monkeypatch.setenv("HOME", str(tmp_path))
     setup_agent_config(profile, model_id="local-model", agent_version="2.0.26")
     path = tmp_path / ".config/opencode/opencode.json"
     config = json.loads(path.read_text())
-    config["providers"]["other"] = {"models": {"other-model": {}}}
+    config["providers"].setdefault(provider_id, {}).update(custom)
     original = json.dumps(config)
     path.write_text(original)
     message = setup_agent_config(
         profile, model_id="local-model", agent_version="1.2.27"
     )
     assert "OpenCode 1.x cannot read" in message
+    assert str(path) in message
     assert path.read_text() == original
 
 

@@ -5,6 +5,8 @@ import math
 import os
 import threading
 from functools import partial, wraps
+from operator import attrgetter, eq, getitem, is_
+from types import SimpleNamespace
 from typing import Any, cast
 
 import mlx.core as mx
@@ -17,6 +19,7 @@ _mlx_compat.install()
 
 from mlx_lm.models.cache import BatchRotatingKVCache, RotatingKVCache
 
+from rapid_mlx.models.inkling2 import prefill_norm as pn
 from rapid_mlx.models.inkling2.compat import (
     SwitchLinear,
     _gather_sort,
@@ -31,12 +34,14 @@ from rapid_mlx.models.inkling2.kernels import (
     attention_mask_decode,
     depth_attention,
     expert_conv_residual_decode,
+    loop_message_bf16_decode,
     message_mix_decode,
     message_norm_decode,
     relative_attention,
     route_topk_decode,
     route_weights_decode,
     short_convolution_decode,
+    static_short_convolution_prefill,
 )
 from rapid_mlx.models.inkling2.visit_norm import visit_norm_decode
 
@@ -61,6 +66,62 @@ __all__ = [
     "TopKRouter",
     "unweighted_rms_norm",
 ]
+
+
+_PACK_ATTRS = (
+    "_decode_pack_query",
+    "_decode_pack_kv",
+    "_decode_pack_k",
+    "_decode_pack_v",
+)
+
+
+def _build_decode_watch(layer):
+    owners, keys, vals, containers, lens = [], [], [], [], []
+    seen = set()
+
+    def walk(obj):
+        if isinstance(obj, SimpleNamespace):
+            obj = vars(obj)
+        if not isinstance(obj, (dict, list, tuple)) or id(obj) in seen:
+            return
+        seen.add(id(obj))
+        containers.append(obj)
+        lens.append(len(obj))
+        items = obj.items() if isinstance(obj, dict) else enumerate(obj)
+        for key, value in items:
+            if isinstance(key, str) and key.startswith("_"):
+                continue
+            owners.append(obj)
+            keys.append(key)
+            vals.append(value)
+            walk(value)
+
+    walk(layer)
+    packs = tuple(getattr(layer.self_attn, a, None) for a in _PACK_ATTRS)
+    for pack in packs:
+        if isinstance(pack, tuple) and len(pack) >= 3 and isinstance(pack[2], dict):
+            walk(pack[2])
+    return (
+        tuple(owners),
+        tuple(keys),
+        tuple(vals),
+        tuple(containers),
+        tuple(lens),
+        packs,
+    )
+
+
+def _watch_unchanged(watch, attn) -> bool:
+    owners, keys, vals, containers, lens, packs = watch
+    try:
+        return (
+            all(map(is_, vals, map(getitem, owners, keys)))
+            and all(map(eq, lens, map(len, containers)))
+            and all(getattr(attn, a, None) is p for a, p in zip(_PACK_ATTRS, packs))
+        )
+    except (KeyError, IndexError, TypeError):
+        return False
 
 
 _DECODE_PACK_LOCK = threading.RLock()
@@ -302,7 +363,7 @@ def _conv_input(
 
 def _conv_state(window: mx.array, lengths: mx.array | None, n: int) -> mx.array:
     if window.shape[1] == n:
-        # Decode kernels already selected and copied the retained state,
+        # Fused kernels already selected and copied the retained state,
         # including rows with no valid input token.
         return window
     if lengths is None:
@@ -338,6 +399,18 @@ class ShortConvolution(nn.Module):
                 K,
                 lengths=lengths,
             )
+        if (
+            hidden_states.shape[1] > 1
+            and conv_mask is None
+            and lengths is None
+            and os.environ.get("RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "1") != "0"
+            and _use_kernels()
+        ):
+            fused = static_short_convolution_prefill(
+                hidden_states, conv_state, self.conv1d.weight, K
+            )
+            if fused is not None:
+                return fused
         residual = hidden_states.astype(mx.float32)
         window = _conv_input(hidden_states, conv_state, conv_mask, K)
         # As the reference, the conv runs in the weight dtype.
@@ -469,6 +542,30 @@ def _decode_attention_bias(position_bias, distance, visible, extent):
     return mx.where(visible, bias, -mx.inf)
 
 
+def _loop_owner_getter(sliding: bool):
+    gate_attrs = (
+        "q_message_gate",
+        "k_message_gate",
+        "v_message_gate",
+        "mlp_message_gate",
+    )
+    proj_attrs = tuple(
+        f"{g}.{f}"
+        for g in gate_attrs
+        for f in ("down_proj", "forget_gate_proj", "message_gate_proj")
+    )
+    norm_attrs = (
+        ("input_layernorm",)
+        if sliding
+        else ("q_input_layernorm", "k_input_layernorm", "v_input_layernorm")
+    )
+    return attrgetter(*gate_attrs, *proj_attrs, *norm_attrs, "post_attention_layernorm")
+
+
+_LOOP_OWNERS = (_loop_owner_getter(False), _loop_owner_getter(True))
+_LOOP_WEIGHT = attrgetter("weight")
+
+
 def _packed_quantized_projections(owner, name, projections, x):
     """Pack once after loading; parameter slices share the packed allocation.
 
@@ -478,6 +575,8 @@ def _packed_quantized_projections(owner, name, projections, x):
     stock quantized matmul on concatenated weights and return lazy outputs;
     invocation and later evaluation failures propagate without runtime fallback.
     """
+    projs = tuple(projections)
+    projections = projs
     if any(type(p) is not nn.QuantizedLinear or "bias" in p for p in projections):
         return None
     first = projections[0]
@@ -503,7 +602,10 @@ def _packed_quantized_projections(owner, name, projections, x):
     if (
         cached is None
         or cached[0] != config
-        or any(a is not b for a, b in zip(sources, cached[1]))
+        or len(projs) != len(cached[4])
+        or not all(map(is_, projs, cached[4]))
+        or len(sources) != len(cached[1])
+        or not all(map(is_, sources, cached[1]))
     ):
         with _DECODE_PACK_LOCK:
             if getattr(owner, attr, None) is not cached:
@@ -542,7 +644,7 @@ def _packed_quantized_projections(owner, name, projections, x):
             for p, offset in zip(projections, range(0, len(sources), len(fields))):
                 for i, f in enumerate(fields):
                     p[f] = sources[offset + i]
-            cached = (config, sources, packed, ends[:-1])
+            cached = (config, sources, packed, ends[:-1], projs)
             object.__setattr__(owner, attr, cached)
     output = mx.quantized_matmul(
         x,
@@ -644,7 +746,8 @@ class Attention(nn.Module):
         tau: mx.array | None = None,
         gate_sinks=None,
         row_contiguous=False,
-    ) -> mx.array:
+        prepare_only=False,
+    ) -> Any:
         B, L, _ = hidden_states.shape
         gate, sinks = gate_sinks or (
             self.gate_proj(hidden_states),
@@ -674,6 +777,18 @@ class Attention(nn.Module):
                 tau,
                 row_contiguous=row_contiguous,
             )
+        prefill = L > 1 and not prepare_only and pn.fused_prefill_norm_enabled()
+        clips = self.q_l2_clip, self.k_l2_clip, self.rel_l2_clip
+        expected = ScaledL2Clip, L2Clip, ScaledL2Clip
+        prefill = prefill and tuple(map(type, clips)) == expected
+        if prefill:
+            q, k, v, r = query_states, key_states, value_states, relative_states
+            qc, kc, rc = clips
+            params = (qc.scale, rc.scale, qc.threshold, kc.threshold, rc.threshold)
+            query_states, key_states, value_states, relative_states = (
+                pn.prefill_attend_norm(q, k, v, r, *params, self.eps, tau)
+            )
+            clipped = query_states, key_states, relative_states
         if clipped is None:
             query_states = self.q_l2_clip(query_states)
             key_states = self.k_l2_clip(key_states)
@@ -683,12 +798,16 @@ class Attention(nn.Module):
                 relative_states = _scale_states(relative_states, tau)
         else:
             query_states, key_states, relative_states = clipped
-        value_states = _value_norm(value_states, self.eps)
+        vn = _value_norm.__wrapped__ if prepare_only else _value_norm
+        if not prefill:
+            value_states = vn(value_states, self.eps)
         position_bias = self.rel_logits_proj(relative_states)
 
         query_states = query_states.transpose(0, 2, 1, 3)
         key_states = key_states.transpose(0, 2, 1, 3)
         value_states = value_states.transpose(0, 2, 1, 3)
+        if prepare_only:
+            return query_states, key_states, value_states, position_bias, gate, sinks
         if cache is not None:
             key_states, value_states = cache.update_and_fetch(key_states, value_states)
         attn_output = self._attention(
@@ -787,17 +906,20 @@ class SlidingAttention(Attention):
             conv_mask,
             lengths=cache[1].lengths if cache is not None else None,
         )
-        return self._attend(
-            hidden_states,
-            q,
-            key_states,
-            value_states,
-            r,
-            kv_cache,
-            gate_sinks=gate_sinks,
-            # Single-token projections (including packed last-axis slices)
-            # and convolution outputs are row-contiguous, as are loaded scales.
-            row_contiguous=True,
+        return cast(
+            mx.array,
+            self._attend(
+                hidden_states,
+                q,
+                key_states,
+                value_states,
+                r,
+                kv_cache,
+                gate_sinks=gate_sinks,
+                # Single-token projections (including packed last-axis slices)
+                # and convolution outputs are row-contiguous, as are loaded scales.
+                row_contiguous=True,
+            ),
         )
 
 
@@ -856,17 +978,20 @@ class FullAttention(Attention):
             tau = 1.0 + self.log_scaling_alpha * mx.log(
                 mx.maximum((position_ids + 1) / self.log_scaling_n_floor, 1.0)
             )
-        return self._attend(
-            hidden_states,
-            q,
-            key_states,
-            value_states,
-            r,
-            kv_cache,
-            tau=tau[..., None, None],
-            gate_sinks=gate_sinks,
-            # Same projection/convolution layout guarantee as SlidingAttention.
-            row_contiguous=True,
+        return cast(
+            mx.array,
+            self._attend(
+                hidden_states,
+                q,
+                key_states,
+                value_states,
+                r,
+                kv_cache,
+                tau=tau[..., None, None],
+                gate_sinks=gate_sinks,
+                # Same projection/convolution layout guarantee as SlidingAttention.
+                row_contiguous=True,
+            ),
         )
 
 
@@ -967,6 +1092,18 @@ class TopKRouter(nn.Module):
         )
 
 
+def _moe_prefill_decline_reason(block, x, indices, weights):
+    from rapid_mlx.kernels.qwen4_moe_prefill import inkling2_moe_prefill_decline_reason
+
+    return inkling2_moe_prefill_decline_reason(block, x, indices, weights)
+
+
+def _fused_moe_prefill(block, x, indices, weights):
+    from rapid_mlx.kernels.qwen4_moe_prefill import inkling2_fused_moe_prefill
+
+    return inkling2_fused_moe_prefill(block, x, indices, weights)
+
+
 class SparseMoeBlock(nn.Module):
     def __init__(self, args: TextArgs):
         super().__init__()
@@ -985,11 +1122,23 @@ class SparseMoeBlock(nn.Module):
             final_hidden_states = mx.distributed.all_sum(
                 final_hidden_states, group=group
             )
-        return final_hidden_states.astype(hidden_states.dtype)
+        return cast(mx.array, final_hidden_states.astype(hidden_states.dtype))
 
     @_block_decode_only
     def _forward(self, hidden_states, cached_decode=False, combine=True):
         selected_experts, routing_weights = self.gate(hidden_states, cached_decode)
+        if (
+            combine
+            and hidden_states.ndim == 3
+            and hidden_states.shape[1] > 1
+            and _moe_prefill_decline_reason(
+                self, hidden_states, selected_experts, routing_weights
+            )
+            is None
+        ):
+            return _fused_moe_prefill(
+                self, hidden_states, selected_experts, routing_weights
+            )
         expert_states = self.experts(hidden_states, selected_experts)
         if not combine:
             return expert_states, routing_weights
@@ -1002,10 +1151,17 @@ class BlockAttentionResidual(nn.Module):
         shape = (dims,) if num_queries == 1 else (num_queries, dims)
         self.query = mx.zeros(shape, dtype=mx.float32)
 
-    def __call__(
-        self, block_states: mx.array, partial_block_states: mx.array
-    ) -> mx.array:
+    def __call__(self, block_states, partial_block_states, *, norm_in=False, **norm):
         dims = partial_block_states.shape[-1]
+        if norm_in:
+            if _use_kernels() and pn.fused_prefill_norm_enabled():
+                args = (
+                    block_states,
+                    partial_block_states,
+                    self.query.reshape(-1, dims),
+                )
+                return pn.depth_attention_prefill(*args, **norm)
+            return None
         return _depth_attention(
             block_states, partial_block_states, self.query.reshape(-1, dims)
         )
@@ -1018,7 +1174,10 @@ def _depth_attention(
     scale = partial_block_states.shape[-1] ** -0.5
     if _use_kernels():
         return depth_attention(block_states, partial_block_states, query, scale=scale)
-    return _depth_attention_reference(partial_block_states, block_states, query, scale)
+    return cast(
+        mx.array,
+        _depth_attention_reference(partial_block_states, block_states, query, scale),
+    )
 
 
 @_decode_only
@@ -1036,9 +1195,19 @@ class MessageGate(nn.Module):
         self.forget_gate_proj = nn.Linear(rank, dims, bias=False)
         self.message_gate_proj = nn.Linear(rank, dims, bias=False)
 
-    def __call__(
-        self, hidden_states: mx.array, message: mx.array, decode=False
-    ) -> mx.array:
+    def __call__(self, hidden_states, message, decode=False, *, norm=None, normed=None):
+        if hidden_states.shape[1] > 1 and pn.fused_prefill_norm_enabled():
+            h, m = hidden_states, message
+            states = (
+                mx.concatenate(normed, axis=-1)
+                if normed is not None
+                else pn.prefill_message_input(h, m, self.down_proj.weight.dtype)
+            )
+            states = self.down_proj(states).astype(mx.float32)
+            forget, gain = self.forget_gate_proj(states), self.message_gate_proj(states)
+            if norm is not None:
+                return pn.prefill_message_mix_norm(h, m, forget, gain, *norm)
+            return _message_mix(h, m, forget, gain)
         states = _message_input(
             hidden_states, message, self.down_proj.weight.dtype, decode
         )
@@ -1103,13 +1272,187 @@ class DecoderLayer(nn.Module):
             self.v_message_gate = MessageGate(dims, rank)
             self.mlp_message_gate = MessageGate(dims, rank)
 
-    def _mix_messages(
-        self,
-        states: tuple[mx.array, mx.array, mx.array],
-        messages: mx.array,
-        decode=False,
-    ) -> tuple[mx.array, mx.array, mx.array]:
+    def _prepare_loop_bf16(self, dtype):
+        old = getattr(self, "_loop_bf16", None)
+        if old is not None and old[0] == dtype:
+            get_owners, cached_owners, cached_weights = old[1]
+            try:
+                cur = get_owners(self)
+                if (
+                    all(map(is_, cur, cached_owners))
+                    and all(map(is_, map(_LOOP_WEIGHT, cur[4:]), cached_weights))
+                    and all("bias" not in p for p in cur[4:16])
+                ):
+                    return old[2]
+            except AttributeError:
+                pass
+        gates = [getattr(self, f"{n}_message_gate", None) for n in "qkv"]
+        gates.append(getattr(self, "mlp_message_gate", None))
+        sliding = isinstance(self, SlidingDecoderLayer)
+        ks = ("",) if sliding else ("q_", "k_", "v_")
+        ns_a = [getattr(self, f"{k}input_layernorm", None) for k in ks]
+        p_norm = getattr(self, "post_attention_layernorm", None)
+        flds = ("down_proj", "forget_gate_proj", "message_gate_proj")
+        ps = [getattr(g, f, None) for g in gates for f in flds]
+        lin = getattr(nn, "Linear", None)
+        if (
+            not all(gates)
+            or p_norm is None
+            or not all(ns_a)
+            or any(type(p) is not lin or "bias" in p for p in ps)
+            or any(getattr(n, "weight", None) is None for n in (*ns_a, p_norm))
+        ):
+            if old is not None:
+                object.__setattr__(self, "_loop_bf16", None)
+            return ()
+        owners = (*gates, *ps, *ns_a, p_norm)
+        weights = tuple(m.weight for m in (*ps, *ns_a, p_norm))
+        checks = (_LOOP_OWNERS[sliding], owners, weights)
+        res: tuple[mx.array, ...] = ()
+        try:
+            r, h2 = gates[0].down_proj.weight.shape
+            h = h2 // 2
+            ok = all(p.weight.dtype == mx.bfloat16 for p in ps[::3])
+            for p in [p for i, p in enumerate(ps) if i % 3]:
+                w = p.weight
+                w32 = w.astype(mx.bfloat16).astype(mx.float32)
+                ok = ok and w.dtype == mx.float32 and bool(mx.array_equal(w32, w))
+            if ok:
+                grps = ((gates[:3], ns_a, 0), (gates[3:], [p_norm], 3))
+                ws = []
+                for gs, ns, _ in grps:
+                    n = len(gs)
+                    d = mx.stack([g.down_proj.weight.reshape(r, 2, h) for g in gs])
+                    f = mx.stack([g.forget_gate_proj.weight for g in gs])
+                    mg = mx.stack([g.message_gate_proj.weight for g in gs])
+                    gf = mx.stack([f, mg], 2).reshape(n, h, 2, r // 64, 2, 32)
+                    gf = gf.swapaxes(4, 5).reshape(n, h, 2, r).astype(mx.bfloat16)
+                    nw = mx.stack([n.weight for n in ns]).astype(mx.float32)
+                    ws.append((mx.contiguous(d.swapaxes(1, 2)), gf, nw))
+                mx.eval(tuple(ws))
+                eps, ld = p_norm.eps, loop_message_bf16_decode
+                z4 = mx.zeros((1, 1, 4, h), mx.float32)
+                for w, (_, ns, m0) in zip(ws, grps):
+                    z = mx.zeros((1, 1, len(ns), h), mx.float32)
+                    ok = ok and ld(z, z4, *w, m0, eps, dtype) is not None
+                res = tuple(a for w in ws for a in w) if ok else ()
+        except Exception:
+            res = ()
+        object.__setattr__(self, "_loop_bf16", (dtype, checks, res))
+        return res
+
+    def _decode_pre(self, has_b, has_m, h, b, m, ks, vs, off, *loop):
+        b, m = b if has_b else None, m if has_m else None
+        a, ai, bd = self.self_attn, self.attention_input, self.is_block_boundary
+        vq = ai.query.reshape(-1, h.shape[-1]) if ai is not None else None
+        visit = visit_norm_decode(b, h, vq, append_block=bd) if vq is not None else None
+        res = h.astype(mx.float32)
+        xs, norm, res = visit if visit else (None, unweighted_rms_norm(res), res)
+        xs = ai(b, norm) if visit is None and ai is not None else xs
+        if bd and visit:
+            b = norm
+        elif bd:
+            b = norm[None] if b is None else mx.concatenate([b, norm[None]])
+        eps, ld = self.post_attention_layernorm.eps, loop_message_bf16_decode
+        x_in = xs if xs is not None else h[:, :, None, :]
+        mixed = ld(x_in, m, *loop[:3], 0, eps, h.dtype) if loop else None
+        fb = type(self)._attention_states.__wrapped__
+        qh, kh, vh = mixed if mixed is not None else fb(self, h, xs, m, True)
+        q, k, v, r, gs, kw, vw = a._project_inputs(qh, kh, vh, _DECODE_CACHE_SENTINEL)
+        tau = None
+        if isinstance(a, FullAttention):
+            k, ks = a.k_sconv(k, kh, ks, None, dynamic=kw)
+            v, vs = a.v_sconv(v, vh, vs, None, dynamic=vw)
+            sc = mx.maximum((off.astype(mx.float32) + 1) / a.log_scaling_n_floor, 1.0)
+            tau = (1.0 + a.log_scaling_alpha * mx.log(sc)).reshape(-1, 1, 1, 1)
+        else:
+            k, ks = a.k_sconv(k, ks, None)
+            v, vs = a.v_sconv(v, vs, None)
+        return *a._attend(h, q, k, v, r, True, tau, gs, True, True), ks, vs, b, res
+
+    def _decode_post(self, has_m, out, gate, res, b, m, pa, pm, h, *loop):
+        m = m if has_m else None
+        g = _gate_attention.__wrapped__(out.reshape(1, 1, -1), gate)
+        out, pa = self.post_attention_convolution(self.self_attn.o_proj(g), pa, None)
+        o32 = out.astype(mx.float32)
+        res = o32 if self.is_block_boundary else res + o32
+        eps, ld = self.post_attention_layernorm.eps, loop_message_bf16_decode
+        mi = self.mlp_input(b, unweighted_rms_norm(res)) if loop else None
+        mixed = ld(mi, m, *loop[3:], 3, eps, h.dtype) if loop else None
+        fb = self._mlp_states.__wrapped__
+        x = mixed[0] if mixed is not None else fb(self, res, b, m, h, True)
+        idx, ws = self.mlp.gate(x, True)
+        ex, conv = self.mlp.experts(x, idx), self.post_mlp_convolution
+        w_c = conv.conv1d.weight
+        fused = expert_conv_residual_decode(ex, ws, pm, w_c, None, None, res, x.dtype)
+        if fused is not None:
+            return fused[0], pa, fused[1]
+        out, pm = conv(_combine_experts.__wrapped__(ex, ws).astype(x.dtype), pm, None)
+        return _residual_output.__wrapped__(out, res), pa, pm
+
+    def _run_compiled_decode(self, h, b, ca, cv, cs, m) -> tuple[Any, Any]:
+        from rapid_mlx.models.inkling2 import switch_layers as sw
+
+        a = self.self_attn
+        state = getattr(self, "_decode_watch", None)
+        if state is not None and _watch_unchanged(state[1], a):
+            gen = state[0]
+        else:
+            if hasattr(a, "_project_inputs"):
+                z = mx.zeros((1, 1, h.shape[-1]), h.dtype)
+                a._project_inputs(z, z, z, ca)
+            gen = 1 if state is None else state[0] + 1
+            object.__setattr__(self, "_decode_watch", (gen, _build_decode_watch(self)))
+            # Drop graphs compiled for older parameters so repeated weight
+            # swaps do not retain stale graphs and the weights they captured.
+            object.__setattr__(self, "_decode_compiled", {})
+        loop = self._prepare_loop_bf16(h.dtype) if m is not None else ()
+        has_m, has_b = m is not None, b is not None
+        key = (has_m, has_b, len(loop), gen, sw._NVFP4_DECODE_ENABLED)
+        compiled = getattr(self, "_decode_compiled", {})
+        if key not in compiled:
+            pre = partial(self._decode_pre, has_b, has_m)
+            post = partial(self._decode_post, has_m)
+            try:
+                compiled[key] = (mx.compile(pre), mx.compile(post), pre, post)
+            except Exception:
+                compiled[key] = (pre, post, pre, post)
+            object.__setattr__(self, "_decode_compiled", compiled)
+        c_pre, c_post, e_pre, e_post = compiled[key]
+        off, mv = scalar(ca[0].offset, mx.int32), m if has_m else h
+        p_args = (h, b if has_b else h, mv, *cs[:2], off, *loop)
+        try:
+            q, k, v, bias, gate, sinks, ks, vs, nxt_b, res = c_pre(*p_args)
+        except Exception:
+            q, k, v, bias, gate, sinks, ks, vs, nxt_b, res = e_pre(*p_args)
+        k, v = ca[0].update_and_fetch(k, v)
+        out = a._attention(q, k, v, bias, sinks, ca[0])
+        q_args = (out, gate, res, nxt_b, mv, *cs[2:], h, *loop)
+        try:
+            h_out, pa, pm = c_post(*q_args)
+        except Exception:
+            h_out, pa, pm = e_post(*q_args)
+        cv[0], cv[1], cv[2], cv[3] = ks, vs, pa, pm
+        cv.advance(1)
+        return h_out, nxt_b
+
+    def _mix_messages(self, states, messages, decode=False, *, out_dtype=None):
         q_states, k_states, v_states = states
+        if q_states.shape[1] > 1 and pn.fused_prefill_norm_enabled():
+            gates = (self.q_message_gate, self.k_message_gate, self.v_message_gate)
+            dtype = gates[0].down_proj.weight.dtype
+            pairs = [None] * 3
+            if all(g.down_proj.weight.dtype == dtype for g in gates):
+                mn = pn.prefill_unit_rms_cast(messages[..., :3, :], dtype)
+                sn = pn.prefill_unit_rms_cast(mx.stack(states, axis=-2), dtype)
+                pairs = [(sn[..., i, :], mn[..., i, :]) for i in range(3)]
+            weights, eps = self._attention_norm_spec()
+            norms = [(w, eps, out_dtype) for w in weights]
+            norms = norms * 3 if len(norms) == 1 else norms
+            return tuple(
+                g(s, messages[..., i, :], normed=pairs[i], norm=norms[i])
+                for i, (g, s) in enumerate(zip(gates, states))
+            )
         return (
             self.q_message_gate(q_states, messages[..., 0, :], decode),
             self.k_message_gate(k_states, messages[..., 1, :], decode),
@@ -1120,6 +1463,27 @@ class DecoderLayer(nn.Module):
     def _mlp_states(
         self, hidden_states, block_states, messages, dtype_source, decode=False
     ):
+        if hidden_states.shape[1] > 1 and pn.fused_prefill_norm_enabled():
+            ln, dtype = self.post_attention_layernorm, dtype_source.dtype
+            fused = self.mlp_input(
+                block_states,
+                hidden_states,
+                norm_in=True,
+                norm_weight=ln.weight[None] if messages is None else None,
+                eps=ln.eps,
+                out_dtype=dtype if messages is None else None,
+            )
+            if fused is not None and messages is None:
+                return fused[0][..., 0, :]
+            states = (
+                fused[0]
+                if fused is not None
+                else self.mlp_input(block_states, unweighted_rms_norm(hidden_states))
+            )[..., 0, :]
+            if messages is not None:
+                norm = (ln.weight, ln.eps, dtype)
+                return self.mlp_message_gate(states, messages[..., 3, :], norm=norm)
+            return _norm_cast(states, ln.weight, ln.eps, dtype)
         normed_states = unweighted_rms_norm(hidden_states)
         hidden_states = self.mlp_input(block_states, normed_states)[..., 0, :]
         if messages is not None:
@@ -1153,6 +1517,14 @@ class DecoderLayer(nn.Module):
         conv_states: list[mx.array | None] = (
             list(conv.cache) if conv is not None else [None] * 4
         )
+        attn = getattr(self, "self_attn", None)
+        if cached_decode and attn is not None and conv is not None:
+            ok = conv_mask is None and conv.lengths is None
+            ok = ok and type(attn.q_proj) is nn.QuantizedLinear and _use_kernels()
+            ok = ok and self.mlp.sharding_group is None and _fast_decode_enabled()
+            if ok and all(s is not None for s in conv_states) and _hooks_ok():
+                args = (hidden_states, block_states, cache, conv, conv_states, messages)
+                return self._run_compiled_decode(*args)
         block_residual = hidden_states
         visit = None
         if (
@@ -1168,8 +1540,27 @@ class DecoderLayer(nn.Module):
                 self.attention_input.query.reshape(-1, block_residual.shape[-1]),
                 append_block=self.is_block_boundary,
             )
+        prefill = None
+        if (
+            hidden_states.shape[1] > 1
+            and self.attention_input is not None
+            and pn.fused_prefill_norm_enabled()
+        ):
+            w, eps = self._attention_norm_spec()
+            prefill = self.attention_input(
+                block_states,
+                block_residual,
+                norm_in=True,
+                norm_weight=w if messages is None else None,
+                eps=eps,
+                out_dtype=block_residual.dtype if messages is None else None,
+                save_normed=self.is_block_boundary,
+                save_residual=not self.is_block_boundary,
+            )
         if visit is not None:
             attention_inputs, normed_residual, residual_fp32 = visit
+        elif prefill is not None:
+            attention_inputs, normed_residual, residual_fp32 = prefill
         else:
             residual_fp32 = block_residual.astype(mx.float32)
             normed_residual = unweighted_rms_norm(residual_fp32)
@@ -1177,8 +1568,15 @@ class DecoderLayer(nn.Module):
             if self.attention_input is not None:
                 assert block_states is not None
                 attention_inputs = self.attention_input(block_states, normed_residual)
+        kwargs = {"attention_normed": messages is None} if prefill is not None else {}
         hidden_states = self._self_attention(
-            hidden_states, attention_inputs, cache, conv_states, conv_mask, messages
+            hidden_states,
+            attention_inputs,
+            cache,
+            conv_states,
+            conv_mask,
+            messages,
+            **kwargs,
         )
         hidden_states, conv_states[2] = self.post_attention_convolution(
             hidden_states,
@@ -1273,6 +1671,9 @@ class SlidingDecoderLayer(DecoderLayer):
         self.self_attn = SlidingAttention(args)
         self.input_layernorm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
 
+    def _attention_norm_spec(self):
+        return self.input_layernorm.weight[None], self.input_layernorm.eps
+
     def _self_attention(
         self,
         hidden_states: mx.array,
@@ -1281,7 +1682,14 @@ class SlidingDecoderLayer(DecoderLayer):
         conv_states: list[mx.array | None],
         conv_mask: mx.array | None,
         messages: mx.array | None,
+        *,
+        attention_normed=False,
     ) -> mx.array:
+        if attention_normed:
+            states = (cast(mx.array, attention_inputs)[..., 0, :],) * 3
+            return self.self_attn(
+                *states, cache=cache, conv_states=conv_states, conv_mask=conv_mask
+            )
         return self.self_attn(
             *self._attention_states(
                 hidden_states, attention_inputs, messages, cache is not None
@@ -1298,6 +1706,9 @@ class SlidingDecoderLayer(DecoderLayer):
         dtype = hidden_states.dtype
         if attention_inputs is not None:
             hidden_states = attention_inputs[..., 0, :]
+        prefill = hidden_states.shape[1] > 1 and pn.fused_prefill_norm_enabled()
+        if messages is not None and prefill:
+            return self._mix_messages((hidden_states,) * 3, messages, out_dtype=dtype)
         if messages is None:
             states: tuple[mx.array, ...] | list[mx.array] = (
                 _norm_cast(
@@ -1331,6 +1742,10 @@ class FullDecoderLayer(DecoderLayer):
         self.k_input_layernorm = nn.RMSNorm(args.hidden_size, eps=eps)
         self.v_input_layernorm = nn.RMSNorm(args.hidden_size, eps=eps)
 
+    def _attention_norm_spec(self):
+        norms = (self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm)
+        return mx.stack([n.weight for n in norms]), norms[0].eps
+
     def _self_attention(
         self,
         hidden_states: mx.array,
@@ -1339,7 +1754,16 @@ class FullDecoderLayer(DecoderLayer):
         conv_states: list[mx.array | None],
         conv_mask: mx.array | None,
         messages: mx.array | None,
+        *,
+        attention_normed=False,
     ) -> mx.array:
+        if attention_normed:
+            states = tuple(
+                cast(mx.array, attention_inputs)[..., i, :] for i in range(3)
+            )
+            return self.self_attn(
+                *states, cache=cache, conv_states=conv_states, conv_mask=conv_mask
+            )
         return self.self_attn(
             *self._attention_states(
                 hidden_states, attention_inputs, messages, cache is not None
@@ -1359,6 +1783,11 @@ class FullDecoderLayer(DecoderLayer):
         else:
             query_states, key_states, value_states = (
                 attention_inputs[..., i, :] for i in range(3)
+            )
+        prefill = hidden_states.shape[1] > 1 and pn.fused_prefill_norm_enabled()
+        if messages is not None and prefill:
+            return self._mix_messages(
+                (query_states, key_states, value_states), messages, out_dtype=dtype
             )
         if messages is not None:
             query_states, key_states, value_states = self._mix_messages(
@@ -1387,3 +1816,13 @@ class FullDecoderLayer(DecoderLayer):
                 decode and messages is not None,
             ),
         )
+
+
+_DECODE_CACHE_SENTINEL = (type("_C", (), {"offset": 1})(),)
+_HOOK_STR = "visit_norm_decode expert_conv_residual_decode _expert_conv_residual_ready message_norm_decode _packed_quantized_projections attend_clip_decode _value_norm _gate_attention"
+_HOOKS = {n: globals()[n] for n in _HOOK_STR.split()}
+
+
+def _hooks_ok() -> bool:
+    ok = all(globals()[n] is f for n, f in _HOOKS.items())
+    return ok and all(_FAST_DECODE_FEATURES.values()) and _DECODE_FUSIONS["attend_clip"]

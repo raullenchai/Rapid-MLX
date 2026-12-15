@@ -187,6 +187,30 @@ def test_chat_no_model_defaults_to_first_run_starter(hub_online_env):
     assert args._model_was_explicit is False
 
 
+@pytest.mark.parametrize(
+    ("argv", "alias_line_expected"),
+    [
+        (["rapid-mlx", "chat", "--base-url", "http://127.0.0.1:18711"], False),
+        (["rapid-mlx", "chat", "--port", "18711"], False),
+        (["rapid-mlx", "chat"], True),
+        (
+            ["rapid-mlx", "chat", "smollm3-3b-4bit", "--port", "18711"],
+            True,
+        ),
+    ],
+)
+def test_attach_without_model_does_not_announce_starter_alias(
+    argv, alias_line_expected, capsys
+):
+    """Attaching to a running server must not name a model it never uses."""
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(cli, "chat_command"),
+    ):
+        cli.main()
+    assert ("Alias: " in capsys.readouterr().out) is alias_line_expected
+
+
 def test_chat_with_alias_overrides_default():
     """`rapid-mlx chat <alias>` uses the user-supplied alias, not the default."""
     captured: list = []
@@ -676,9 +700,7 @@ def test_chat_command_repl_multi_turn(monkeypatch, capsys):
         ns.base_url = f"http://127.0.0.1:{port}"
         ns.port = None
         ns.system = None
-        ns.think = (
-            True  # request the server-default behavior — no enable_thinking field sent
-        )
+        ns.think = True  # explicit opt-in — enable_thinking: true is sent
         ns.max_tokens = 50
         ns.temperature = 0.0
         ns.ready_timeout = 5
@@ -830,10 +852,11 @@ def test_chat_command_default_thinking_off_sends_enable_thinking_false(
     assert "ok" in output
 
 
-def test_chat_command_explicit_think_omits_enable_thinking_field(monkeypatch):
-    """``--think`` opts back into reasoning mode. We omit the
-    ``enable_thinking`` field entirely so the server falls back to its
-    own default (which is True on Qwen3-family templates)."""
+def test_chat_command_explicit_think_sends_enable_thinking_true(monkeypatch):
+    """``--think`` opts back into reasoning mode. The request must carry
+    an explicit ``enable_thinking: true``: with the field omitted the server
+    sees no thinking preference on a plain chat turn and disables reasoning
+    itself, which made the flag a no-op."""
     canned = [_delta("ok")]
     with _fake_server(canned) as (port, payloads):
         inputs = iter(["q", "exit"])
@@ -849,7 +872,7 @@ def test_chat_command_explicit_think_omits_enable_thinking_field(monkeypatch):
         ns.response_timeout = 5
         ns.model = "qwen3.5-4b-4bit"
         cli.chat_command(ns)
-    assert "enable_thinking" not in payloads[0]
+    assert payloads[0].get("enable_thinking") is True
 
 
 def test_chat_subcommand_accepts_legacy_no_think_flag():

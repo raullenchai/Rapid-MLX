@@ -34,7 +34,7 @@ config:
               "id": "{model_id}",
               "name": "{model_id} (Rapid-MLX)",
               "contextWindow": {context_length},
-              "maxTokens": 8192,
+              "maxTokens": {context_output},
               "input": ["text"],
               "reasoning": false
             }

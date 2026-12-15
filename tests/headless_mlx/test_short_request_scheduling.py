@@ -10,7 +10,7 @@ from tests.test_admission_wave import (  # noqa: F401
     test_admission_legacy_env_wins_over_lattice,
     test_garbage_env_falls_back_to_default,
     test_lattice_admission_window,
-    test_lone_request_pays_one_tick,
+    test_lone_request_does_not_wait,
     test_nonfinite_env_falls_back_to_default,
 )
 from tests.test_agent_session_prefix_cache import (  # noqa: F401

@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import re
 import sys
 import threading
 import weakref
@@ -74,8 +75,33 @@ def test_glm_environment_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr(tensorfold_glm53.sys, "platform", "darwin")
     with pytest.raises(TensorFoldUnavailable, match="256 GB"):
         require_environment(mlx_version="0.32.3", machine="arm64", memory_gb=192)
-    with pytest.raises(TensorFoldUnavailable, match="mlx==0.32.3"):
+    with pytest.raises(TensorFoldUnavailable, match="found 0.32.2"):
         require_environment(mlx_version="0.32.2", machine="arm64", memory_gb=256)
+
+
+@pytest.mark.parametrize("mlx_version", ["0.32.3", "0.32.4", "0.32.5"])
+def test_both_adapters_accept_qualified_mlx(monkeypatch, mlx_version) -> None:
+    from rapid_mlx.speculative import tensorfold_glm53, tensorfold_qwen27
+
+    monkeypatch.setattr(tensorfold_glm53.sys, "platform", "darwin")
+    tensorfold_glm53.require_environment(
+        mlx_version=mlx_version, machine="arm64", memory_gb=256
+    )
+    tensorfold_qwen27.require_environment(mlx_version=mlx_version, machine="arm64")
+
+
+@pytest.mark.parametrize("mlx_version", ["0.32.6", "0.32.4rc1"])
+def test_both_adapters_reject_untested_mlx(monkeypatch, mlx_version) -> None:
+    from rapid_mlx.speculative import tensorfold_glm53, tensorfold_qwen27
+
+    monkeypatch.setattr(tensorfold_glm53.sys, "platform", "darwin")
+    match = rf"requires MLX .*; found {re.escape(mlx_version)}"
+    with pytest.raises(tensorfold_glm53.TensorFoldUnavailable, match=match):
+        tensorfold_glm53.require_environment(
+            mlx_version=mlx_version, machine="arm64", memory_gb=256
+        )
+    with pytest.raises(tensorfold_qwen27.TensorFoldUnavailable, match=match):
+        tensorfold_qwen27.require_environment(mlx_version=mlx_version, machine="arm64")
 
 
 def test_glm_target_requires_pinned_snapshot(tmp_path: Path) -> None:
@@ -254,7 +280,7 @@ def test_glm_runtime_and_platform_gates(monkeypatch) -> None:
         adapter.require_environment(
             mlx_version="0.32.3", machine="x86_64", memory_gb=256
         )
-    with pytest.raises(adapter.TensorFoldUnavailable, match="mlx==0.32.3"):
+    with pytest.raises(adapter.TensorFoldUnavailable, match="requires MLX"):
         adapter.require_environment(machine="arm64", memory_gb=256)
     monkeypatch.setattr(
         adapter.os,

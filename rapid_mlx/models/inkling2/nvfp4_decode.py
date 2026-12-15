@@ -18,22 +18,20 @@ _HEADER = """
 // still permits contracting sum += scale * dot into a differently rounded FMA.
 #pragma clang fp contract(off)
 inline float fp4(uint c) {
-    int v = (0xc8643210u >> (4 * (c & 7))) & 15;
-    float f = float(v) * 0.5f;
-    return (c & 8) ? -f : f;
+    half converted = as_type<half>(ushort((c & 7) << 9));
+    converted *= 16384.0h;
+    return float((c & 8) ? -converted : converted);
 }
 inline float scale8(uint s) {
-    if ((s & 127) == 127) return NAN;
-    uint e = (s >> 3) & 15;
-    float v = e == 0 ? float(s & 7) * (1.f / 512.f)
-        : as_type<float>(((s & 127) << 20) + (120u << 23));
-    return (s & 128) ? -v : v;
+    uint v = s & 127;
+    uint u = (v << 7) | (((v + 1) >> 7) << 14) | ((s & 128) << 8);
+    return float(as_type<half>(ushort(u)) * 256.0h);
 }
 """
 
 _SOURCE = """
     uint lane = thread_position_in_threadgroup.x;
-    uint row = thread_position_in_grid.y;
+    uint row = thread_position_in_grid.y * R;
     uint k = thread_position_in_grid.z;
     if (row >= M) return;
     // Preserve signed-32 normalization without a separate array cast/launch.
@@ -41,30 +39,44 @@ _SOURCE = """
     uint wb = (expert * M + row) * (N / 8);
     uint sb = (expert * M + row) * (N / 16);
     uint xb = SHARED ? 0 : k * N;
-    float sum = 0;
+    float sums[R] = {0};
     // gather_qmv_fast owns 16 values/lane in 512-value blocks; gather_qmv
     // owns 8 in 256-value blocks. Here N is K and M is the output width;
     // only the former requires K % 512 == 0 and output width % 8 == 0.
     constexpr uint words = (N % 512 == 0 && M % 8 == 0) ? 2 : 1;
+    const device ushort* wp[R]; const device uchar* sp[R];
+    for (uint r = 0; r < R; ++r) {
+        wp[r] = (const device ushort*)(w + wb + r * (N / 8) + lane * words);
+        sp[r] = scales + sb + r * (N / 16) + lane * words / 2;
+    }
+    const device auto* xp = x + xb + lane * words * 8;
     for (uint q = lane * words; q < N / 8; q += 32 * words) {
+        float xv[8 * words];
+        for (uint j = 0; j < 8 * words; ++j) xv[j] = float(xp[j]);
+        for (uint r = 0; r < R; ++r) {
         float dot = 0;
-        const device ushort* ws = (const device ushort*)(w + wb + q);
+        const device ushort* ws = wp[r];
         // qdot adds left-associated quads, then scales the partial dot.
         for (uint i = 0; i < 2 * words; ++i) {
             uint a = ws[i];
-            uint xi = xb + q * 8 + 4 * i;
-            dot += (float(x[xi]) * fp4(a & 15)
-                + float(x[xi + 1]) * fp4((a >> 4) & 15)
-                + float(x[xi + 2]) * fp4((a >> 8) & 15)
-                + float(x[xi + 3]) * fp4((a >> 12) & 15));
+            uint xi = 4 * i;
+            dot += (float(xv[xi]) * fp4(a & 15)
+                + float(xv[xi + 1]) * fp4((a >> 4) & 15)
+                + float(xv[xi + 2]) * fp4((a >> 8) & 15)
+                + float(xv[xi + 3]) * fp4((a >> 12) & 15));
         }
         // For K % 16 == 0, every active tail lane owns all eight values.
-        sum += scale8(scales[sb + q / 2]) * dot;
+        sums[r] += scale8(*sp[r]) * dot;
+        wp[r] += 64 * words; sp[r] += 16 * words;
+        }
+        xp += 256 * words;
     }
-    sum = simd_sum(sum);
+    for (uint r = 0; r < R; ++r) {
+    float sum = simd_sum(sums[r]);
     // Tensor scaling stays in FP32 until the sole output rounding.
     if (HAS_SCALE) sum *= float(global_scale[expert]) / 2688.f;
-    if (lane == 0) out[k * M + row] = bfloat16_t(sum);
+    if (lane == 0) out[k * M + row + r] = bfloat16_t(sum);
+    }
 """
 
 
@@ -94,11 +106,12 @@ def _get_kernel(n=16, rows=32, shared=True, has_scale=True, index_dtype=mx.int32
                 template=[
                     ("N", n),
                     ("M", rows),
+                    ("R", 4 if rows % 8 == 0 else 1),
                     ("SHARED", shared),
                     ("HAS_SCALE", has_scale),
                 ],
-                grid=(32, rows, 1),
-                threadgroup=(32, 16, 1),
+                grid=(32, rows // 4 if rows % 8 == 0 else rows, 1),
+                threadgroup=(32, 2 if rows % 8 == 0 else 16, 1),
                 output_shapes=[(1, 1, rows)],
                 output_dtypes=[mx.bfloat16],
             )[0]
@@ -124,11 +137,12 @@ def prepare(x, w, indices, global_scale):
             template=[
                 ("N", n),
                 ("M", rows),
+                ("R", 4 if rows % 8 == 0 else 1),
                 ("SHARED", shared),
                 ("HAS_SCALE", has_scale),
             ],
-            grid=(32, rows, p),
-            threadgroup=(32, 16, 1),
+            grid=(32, rows // 4 if rows % 8 == 0 else rows, p),
+            threadgroup=(32, 2 if rows % 8 == 0 else 16, 1),
             output_shapes=[shape],
             output_dtypes=[mx.bfloat16],
         ),

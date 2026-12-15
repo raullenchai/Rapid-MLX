@@ -30,9 +30,15 @@ def evidence(state, *, layout="inherited"):
             node["enabled"] = enabled
         elements.append(node)
 
-    used = {"idle": "0.00", "two": "3.50", "one": "2.50"}[state]
-    add("Activity", "Idle" if state == "idle" else "Generating · 42.5 tok/s")
-    add("Memory", f"{used} GB / 8.00 GB · Total RAM")
+    used = {"idle": "0.0", "two": "3.5", "one": "2.5"}[state]
+    if state == "idle":
+        add("Memory", "No models in memory 8.0 GB RAM")
+        return {
+            "success": True,
+            "data": {"walk": {"complete": True}, "ui_elements": elements},
+        }
+    add("Activity", "Generating · 42.5 tok/s")
+    add("Memory", f"{used} GB of 8.0 GB")
     add("Meter")
     elements[-1].update(
         role="AXProgressIndicator",
@@ -40,36 +46,33 @@ def evidence(state, *, layout="inherited"):
         min_value=0,
         max_value=1,
     )
-    if state == "idle":
-        elements.append({"depth": 2, "value": "Unloaded"})
-    else:
 
-        def row(alias, amount, enabled):
-            # macOS can flatten the HStack and propagate its identifier to
-            # both text nodes and the button, overriding the button's ID.
-            if layout == "container":
-                add("Model." + alias)
-                elements[-1]["role"] = "AXGroup"
-            for role, value in [
-                ("AXStaticText", alias),
-                ("AXStaticText", amount),
-                ("AXButton", ""),
-            ]:
-                identifier = (
-                    "Unload." + alias
-                    if layout == "container" and role == "AXButton"
-                    else "Model." + alias
-                )
-                add(identifier, value, enabled if role == "AXButton" else True)
-                elements[-1].update(role=role, depth=3 if layout == "container" else 2)
-                if layout == "container" and role == "AXStaticText":
-                    del elements[-1]["identifier"]
-                if role == "AXButton":
-                    elements[-1]["description"] = "Unload " + alias
+    def row(alias, amount, enabled):
+        # macOS can flatten the HStack and propagate its identifier to
+        # both text nodes and the button, overriding the button's ID.
+        if layout == "container":
+            add("Model." + alias)
+            elements[-1]["role"] = "AXGroup"
+        for role, value in [
+            ("AXStaticText", alias),
+            ("AXStaticText", amount),
+            ("AXButton", ""),
+        ]:
+            identifier = (
+                "Unload." + alias
+                if layout == "container" and role == "AXButton"
+                else "Model." + alias
+            )
+            add(identifier, value, enabled if role == "AXButton" else True)
+            elements[-1].update(role=role, depth=3 if layout == "container" else 2)
+            if layout == "container" and role == "AXStaticText":
+                del elements[-1]["identifier"]
+            if role == "AXButton":
+                elements[-1]["description"] = "Unload " + alias
 
-        row("fake-alias", "2.50 GB", False)
-        if state == "two":
-            row("fake-evictable-alias", "1.00 GB", True)
+    row("fake-alias", "2.5 GB", False)
+    if state == "two":
+        row("fake-evictable-alias", "1.0 GB", True)
     action = "Unload model" if state == "one" else "Unload all models"
     add("UnloadAll", f"{action} and free {used} GB", enabled=False)
     elements[-1]["role"] = "AXButton"
@@ -89,7 +92,7 @@ def test_card_accepts_each_observed_state(state, layout):
 def test_card_two_matches_ci_memory_and_row_identity(layout):
     tree = evidence("two", layout=layout)
     nodes = tree["data"]["ui_elements"]
-    nodes[1]["value"] = "3.50 GB / 17.18 GB, ·, Total RAM"
+    nodes[1]["value"] = "3.5 GB of 17.2 GB"
     nodes[2]["value"] = 3_500_000_000 / 17_179_869_184
     CARD.validate(tree, "two", 17_179_869_184)
     nodes[-1]["value"] = "Unload all models and free 3.26 GB"
@@ -176,19 +179,37 @@ def test_card_rejects_false_positive_evidence(mutation):
     elif mutation == "discontiguous-row":
         nodes.append(deepcopy(nodes[3]))
     elif mutation == "unrelated-row-size":
-        next(n for n in nodes if n.get("value") == "2.50 GB")["value"] = "wrong size"
-        nodes.append({"depth": 2, "value": "2.50 GB"})
+        next(n for n in nodes if n.get("value") == "2.5 GB")["value"] = "wrong size"
+        nodes.append({"depth": 2, "value": "2.5 GB"})
     with pytest.raises(AssertionError):
         CARD.validate(tree, "two", 8_000_000_000)
 
 
-@pytest.mark.parametrize("state", ["idle", "two", "one"])
+@pytest.mark.parametrize("state", ["two", "one"])
 def test_card_accepts_native_meter_with_percentage_range(state):
     tree = evidence(state)
     meter = tree["data"]["ui_elements"][2]
     meter["value"] *= 100
     meter["max_value"] = 100
     CARD.validate(tree, state, 8_000_000_000)
+
+
+def test_idle_is_one_compact_row_without_meter_activity_or_button():
+    tree = evidence("idle")
+    assert [n["identifier"] for n in tree["data"]["ui_elements"]] == [
+        CARD.PREFIX + "Memory"
+    ]
+    for extra in ("Meter", "Activity", "UnloadAll"):
+        bad = evidence("idle")
+        bad["data"]["ui_elements"].append(
+            {"depth": 2, "identifier": CARD.PREFIX + extra}
+        )
+        with pytest.raises(AssertionError):
+            CARD.validate(bad, "idle", 8_000_000_000)
+    wrong = evidence("idle")
+    wrong["data"]["ui_elements"][0]["value"] = "Unloaded 8.0 GB RAM"
+    with pytest.raises(AssertionError, match="empty copy"):
+        CARD.validate(wrong, "idle", 8_000_000_000)
 
 
 def test_one_model_state_rejects_an_evicted_row_still_visible():

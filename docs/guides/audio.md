@@ -82,7 +82,7 @@ weights covered by this timer.
 | `nemotron-asr` / `nemotron-3.5-asr-streaming-0.6b` | STT | `mlx-community/nemotron-3.5-asr-streaming-0.6b` |
 | `qwen3-aligner` / `qwen3-forced-aligner` | Forced alignment | `mlx-community/Qwen3-ForcedAligner-0.6B-8bit` |
 
-Run `rapid-mlx models` to see the full live list (the section header reads "Audio models" with `[audio:tts]` / `[audio:stt]` tags).
+Run `rapid-mlx models --all` to see the full live list (the section header reads "Audio models" with `[audio:tts]` / `[audio:stt]` tags).
 
 Audio engines load lazily on the first `/v1/audio/*` request — `rapid-mlx serve` returns as soon as the FastAPI app is bound, with no boot-time weight download.
 

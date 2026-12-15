@@ -556,12 +556,18 @@ def _add_serve_parser(
     serve_parser.add_argument(
         "--loop",
         type=int,
-        default=1,
-        help="Qwen4-Exp core passes (1 disables looping). Disables speculative decoding and prefix reuse when active.",
+        default=None,
+        help="Qwen4-Exp core passes (1 disables looping, including any bundled loop adapter). Disables speculative decoding and prefix reuse when active.",
     )
     serve_parser.add_argument(
         "--loop-adapter",
         help="Loop adapter directory or HF repo[:subdir] (default: MLX pack for the selected pass count).",
+    )
+    serve_parser.add_argument(
+        "--loop-adaptive",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable 4-stream HC syndrome adaptive early-exit when serving a Qwen4 loop adapter (default: follow adapter manifest).",
     )
     serve_parser.add_argument(
         "--cua-only",
@@ -2470,6 +2476,14 @@ def _add_models_parser(
     # muscle-memory entry points, one underlying impl.
     models_parser = subparsers.add_parser("models", help="List available model aliases")
     models_parser.add_argument(
+        "--all",
+        action="store_true",
+        default=False,
+        help="Show the full catalog table. Without it, a terminal shows only "
+        "the recommended models that fit this Mac; piped output always "
+        "prints the full table.",
+    )
+    models_parser.add_argument(
         "--cached",
         action="store_true",
         default=False,
@@ -2505,7 +2519,7 @@ def _add_models_parser(
         choices=("text", "video-gen", "image-gen", "audio"),
         default=None,
         help="Show only models of this modality (text, audio, video-gen, "
-        "image-gen). Omit the flag to show the full catalog: the text chat "
+        "image-gen). With --all and no --modality, the full catalog: the text chat "
         "table plus every tagged section. Applies to the human "
         "available-models table; cannot be combined with --json or --cached.",
     )
@@ -3225,6 +3239,27 @@ def _add_doctor_parser(
     )
 
 
+def _add_background_parser(
+    subparsers: "argparse._SubParsersAction[_PortContextArgumentParser]",
+) -> None:
+    """Register ``background`` (manage the agents --setup LaunchAgent)."""
+    background_parser = subparsers.add_parser(
+        "background", help="Manage the background API service"
+    )
+    background_subparsers = background_parser.add_subparsers(
+        dest="background_action", required=True
+    )
+    background_subparsers.add_parser(
+        "stop", help="Stop and remove the background LaunchAgent"
+    )
+    status_parser = background_subparsers.add_parser(
+        "status", help="Show whether the background service is installed and running"
+    )
+    status_parser.add_argument(
+        "--json", action="store_true", help="Print the status as JSON"
+    )
+
+
 def _add_telemetry_parser(
     subparsers: "argparse._SubParsersAction[_PortContextArgumentParser]",
 ) -> None:
@@ -3347,6 +3382,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_connect_parser(subparsers)
     _add_doctor_parser(subparsers)
     _add_telemetry_parser(subparsers)
+    _add_background_parser(subparsers)
     _add_feedback_parser(subparsers)
 
     # Share subcommand — expose a local serve behind a public rapidmlx.com URL.

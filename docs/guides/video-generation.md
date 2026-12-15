@@ -185,7 +185,7 @@ rapid-mlx serve ltx-2.5-mlx-q8
 ```
 
 `rapid-mlx pull ltx-2.5-mlx-q8` runs the same runtime preflight before it
-downloads the weights, and `rapid-mlx models` marks video aliases that cannot
+downloads the weights, and `rapid-mlx models --all` marks video aliases that cannot
 run on the current host.
 
 The registered Q8 checkpoint is a 67.7 GB download and uses the low-RAM

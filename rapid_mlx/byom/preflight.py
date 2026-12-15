@@ -71,6 +71,7 @@ RAPID_MODEL_TYPES: frozenset[str] = frozenset(
         "k2_horizon",
         "lfm3",
         "lfm3_vl",
+        "minicpm5_moe",
         "minicpmv4_7",
         "muse_glimmer",
         "nemotron_h_puzzle",
@@ -1066,6 +1067,27 @@ def effective_memory_profile(profile: Any) -> Any:
         profile,
         min_memory_gb=ssd_floor,
         resident_memory_gb=resident or profile.resident_memory_gb,
+    )
+
+
+def resident_inspection(
+    profile: Any, inspection: Inspection, ram_bytes: int | None
+) -> Inspection | None:
+    """Size ``inspection`` by what serve keeps in memory for a catalog alias.
+
+    A catalog entry with a qualified resident footprint keeps part of its
+    weights on SSD, so the on-disk payload overstates memory. ``None`` means
+    serve's enforced memory floor refuses this Mac. Other profiles are
+    returned unchanged.
+    """
+    profile = effective_memory_profile(profile)
+    resident = getattr(profile, "resident_memory_gb", None)
+    if resident is None:
+        return inspection
+    if _enforced_memory_floor(profile, ram_bytes):
+        return None
+    return replace(
+        inspection, weight_bytes=min(inspection.weight_bytes, int(resident * _GIB))
     )
 
 

@@ -208,6 +208,8 @@ struct ContentView: View {
     /// catalogs would reintroduce exactly the drift ``ModelReadiness``
     /// exists to remove. Empty until the first refresh lands.
     @State private var catalogEntries: [ModelEntry] = []
+    /// Tray "Switch model" request that arrived before the catalog loaded.
+    @State private var pendingTrayModelSwitch: String?
     /// False until the first catalog refresh completes. Distinguishes
     /// "this alias is not downloaded" from "we don't know yet", which
     /// are different sentences and different next steps.
@@ -361,6 +363,17 @@ struct ContentView: View {
         }
         .onAppear {
             showCommandPaletteFromRequest(commandPaletteRequest.requestID)
+        }
+        .onAppear {
+            if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SidebarSectionRequest.didRequest)) { _ in
+            // Posted by the tray's "Connect a coding agent…" row.
+            if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
+        .onAppear { handleTrayModelSwitch() }
+        .onReceive(NotificationCenter.default.publisher(for: ModelSwitchRequest.didRequest)) { _ in
+            handleTrayModelSwitch()
         }
         .lifecycleModifiers(
             of: self,
@@ -1253,8 +1266,20 @@ struct ContentView: View {
         }
         catalogDiscoveryFailure = failure
         catalogEntries = loaded
+        // The tray lists downloaded models even if the chat picker never loads
+        // (e.g. first launch that ends on the Launch page). A failed read
+        // keeps the last good list instead of hiding the submenu.
+        if failure == nil || !loaded.isEmpty {
+            TrayModelSource.publish(catalog: loaded)
+        }
         catalogGeneration = generation
         catalogLoaded = true
+        // Resolve a deferred tray switch on the first load either way, so a
+        // failed discovery cannot leave it to fire on a much later refresh.
+        if let target = pendingTrayModelSwitch {
+            pendingTrayModelSwitch = nil
+            if catalogDiscoveryFailure == nil { applyTrayModelSwitch(target) }
+        }
         if case .pendingCatalog = restoredChatAlias,
            catalogDiscoveryFailure == nil,
            !loaded.isEmpty || catalogRestoreRetryAttempted {
@@ -1279,6 +1304,9 @@ struct ContentView: View {
             // Re-enter the existing RAM-aware chooser. Model Management is a
             // cache inspector and cannot actually select or start a chat
             // model, so routing there would leave the no-model state intact.
+            // Recovery from Chat must finish in Chat, whatever was picked on
+            // the welcome screen before.
+            OnboardingIntent.chat.save()
             quickstart.returnToChooser()
             quickstartDismissedThisSession = false
             modelChoiceRecoveryRequested = true
@@ -1344,6 +1372,26 @@ struct ContentView: View {
     private func downloadModel(_ target: String) {
         let entry = catalogEntries.first(where: { $0.alias == target })
         _ = downloads.startDownload(alias: target, hfPath: entry?.hfRepo, totalBytes: entry?.displayedModelSize?.byteCount)
+    }
+
+    /// Tray "Switch model": behave exactly like picking the row in the Chat
+    /// picker (``selectChatModel`` swaps the resident assistant). Dropped while
+    /// onboarding is showing or when the model is no longer downloaded.
+    private func handleTrayModelSwitch() {
+        guard let target = ModelSwitchRequest.consume() else { return }
+        // A window reopened from the tray may not have its catalog yet; apply
+        // once it loads instead of reading "not downloaded" and dropping it.
+        guard catalogLoaded else { pendingTrayModelSwitch = target; return }
+        applyTrayModelSwitch(target)
+    }
+
+    private func applyTrayModelSwitch(_ target: String) {
+        guard !quickstartVisible,
+              catalogEntries.contains(where: { $0.alias == target && $0.cached })
+        else { return }
+        section = .chat
+        alias = target
+        selectChatModel(target)
     }
 
     private func selectChatModel(_ target: String) {
@@ -1660,7 +1708,13 @@ struct ContentView: View {
     /// user who hears the field described first never learns that the thing
     /// they just activated actually worked.
     private func finishOnboardingHandoff() {
-        section = .chat
+        let intent = OnboardingIntent.consume()
+        section = Self.handoffSection(for: intent)
+        if intent == .agents {
+            // Agent setup lives on Launch; there is no composer to focus.
+            VoiceOverAnnouncer.announce("Setup complete. Opening agent setup.")
+            return
+        }
         VoiceOverAnnouncer.announce("Setup complete. Opening your first chat.")
         composerFocusRequest &+= 1
     }
@@ -1730,6 +1784,12 @@ struct ContentView: View {
         case .idle, .dismissed:
             return false
         }
+    }
+
+    /// Where the onboarding handoff lands for the intent chosen on the
+    /// welcome screen.
+    static func handoffSection(for intent: OnboardingIntent) -> SidebarSection {
+        intent == .agents ? .launch : .chat
     }
 
     static func quickstartCanPresent(in section: SidebarSection) -> Bool {

@@ -59,6 +59,9 @@ from ..kernels.qsa_stage1 import (  # noqa: E402
     qsa_stage1_supported,
 )
 from ..kernels.qwen4_fused_gdn_decode import (  # noqa: E402
+    _eps_array,
+    _kernel,
+    _launch_spec,
     admit_qwen4_fused_gdn_decode,
     fused_gdn_decode,
     fused_gdn_runtime_supported,
@@ -67,7 +70,13 @@ from ..kernels.qwen4_fused_gdn_decode import (  # noqa: E402
 )
 from ..kernels.qwen4_fused_hc import fused_hc_forward  # noqa: E402
 from ..kernels.qwen4_fused_qsa_decode import fused_qsa_decode_forward  # noqa: E402
+from ..kernels.qwen4_moe_prefill import (  # noqa: E402
+    fused_moe_prefill_forward,
+    moe_prefill_decline_reason,
+)
 from .qwen4_exp_cache import QSAIndexCache, Qwen4ExpStateCache  # noqa: E402
+
+_FUSED_GDN_DECODE = fused_gdn_decode
 
 _FUSED_GDN_MODES = ("stock", "fused")
 _FUSED_GDN_DEFAULT = env_truthy("RAPID_MLX_QWEN4_FUSED_GDN_DECODE")
@@ -110,6 +119,21 @@ def _gdn_output_gate(normalized, gate, activation):
 # Decode and verify steps feed the PLE short convolution only a handful of new
 # rows; above this the stock grouped convolution is kept.
 _PLE_SHIFTED_CONV_MAX_ROWS = 16
+_eager_dispatch_interval_cache: int | None = None
+
+
+def _eager_dispatch_interval() -> int:
+    """Layers between mid-graph submissions on the short-input decode path.
+
+    Resolved once per process from the device's Lattice profile.
+    """
+    global _eager_dispatch_interval_cache
+    if _eager_dispatch_interval_cache is None:
+        from ..lattice.scheduling import qwen4_eager_dispatch_interval
+
+        _eager_dispatch_interval_cache = qwen4_eager_dispatch_interval()
+    return _eager_dispatch_interval_cache
+
 
 _PLE_QUANT_GATHER_CHUNK = 8
 _PLE_DENSE_GATHER_CHUNK = 28
@@ -359,6 +383,43 @@ def _qwen4_packed_gdn_kernel():
         output_names=["y", "state_out"],
         source=source,
     )
+
+
+_NATIVE_GDN_PREFILL_MIN_TOKENS = 9
+_NATIVE_GDN_PREFILL_HEADS = frozenset(
+    {(16, 16), (16, 32), (16, 48), (16, 64), (24, 24), (32, 32)}
+)
+
+
+def _native_gdn_prefill(query, key, value, alpha, beta, a_log, dt_bias, state):
+    native_fn = getattr(mx.fast, "gated_delta_update", None)
+    if (
+        native_fn is None
+        or env_falsey("RAPID_MLX_QWEN4_NATIVE_GDN_PREFILL")
+        or mx.default_device() != mx.gpu
+        or not mx.metal.is_available()
+    ):
+        return None
+    batch, length, key_heads, key_dim = key.shape
+    value_heads, value_dim = value.shape[2:]
+    if (
+        length < _NATIVE_GDN_PREFILL_MIN_TOKENS
+        or key_dim != 128
+        or value_dim != 128
+        or (key_heads, value_heads) not in _NATIVE_GDN_PREFILL_HEADS
+        or query.shape != key.shape
+        or not query.dtype == key.dtype == value.dtype
+    ):
+        return None
+    if state is not None and (
+        state.dtype != mx.float32
+        or state.shape != (batch, value_heads, value_dim, key_dim)
+    ):
+        return None
+    decay = compute_g(a_log, alpha, dt_bias)
+    if decay.dtype != mx.float32:
+        return None
+    return tuple(native_fn(query, key, value, decay, mx.sigmoid(beta), state))
 
 
 def _packed_gdn_decode(query, key, value, alpha, beta, a_log, dt_bias, state):
@@ -831,6 +892,12 @@ class SparseMoeBlock(nn.Module):
         return self._routed_output(x, indices, scores, target_verify=target_verify)
 
     def _routed_output(self, x, indices, scores, *, target_verify=False):
+        reason = moe_prefill_decline_reason(
+            self, x, indices, scores, target_verify=target_verify
+        )
+        record_fastpath("moe_prefill", reason is None, reason)
+        if reason is None:
+            return fused_moe_prefill_forward(self, x, indices, scores)
         # Keep verification's unsorted gather geometry when using the exact
         # fused router too. Calling SwitchGLU directly can sort wider slabs.
         if target_verify and x.ndim == 3 and x.shape[1] > 1:
@@ -900,6 +967,7 @@ class GatedDeltaNet(nn.Module):
         self.sharding_group = None
         self.fused_gdn_decode_mode = "fused" if _FUSED_GDN_DEFAULT else "stock"
         self._rapid_qwen4_decode_plan = None
+        self._rapid_qwen4_decode_fast = None
         self.fused_gdn_decode_calls = 0
         self.fused_gdn_decode_fallbacks = 0
         self.fused_gdn_decode_last_fallback: str | None = None
@@ -1008,24 +1076,54 @@ class GatedDeltaNet(nn.Module):
     def _try_installed_fused_decode(self, inputs, mask, cache, *, record_rollback) -> mx.array | None:
         plan = self._rapid_qwen4_decode_plan
         if (plan is None or self.fused_gdn_decode_mode != "fused"
-                or inputs.shape != (1, 1, self.hidden_size) or inputs.dtype != mx.bfloat16
                 or mask is not None or record_rollback or self.training
-                or self.sharding_group is not None or cache is None
-                or cache[0] is None or cache[1] is None
+                or self.sharding_group is not None or cache is None):
+            return None
+        c0, c1 = cache[0], cache[1]
+        if (c0 is None or c1 is None
                 or getattr(cache, "lengths", None) is not None
-                or getattr(cache, "left_padding", None) is not None
-                or cache[0].shape != (1, self.conv_kernel_size - 1, self.conv_dim)
-                or cache[0].dtype != mx.bfloat16
-                or cache[1].shape != (1, self.num_v_heads, self.head_v_dim, self.head_k_dim)
-                or cache[1].dtype != mx.float32
-                or any(a.dtype != mx.bfloat16 for a in (self.conv1d.weight, self.dt_bias, self.norm.weight))
+                or getattr(cache, "left_padding", None) is not None):
+            return None
+        fast = self._rapid_qwen4_decode_fast
+        if fast is not None and fast[0] is plan and fused_gdn_decode is _FUSED_GDN_DECODE:
+            (_, iq, oq, in_m, out_m, cw, alog, dtb, nw, eps,
+             k, tpl, grid, tg, oshapes, odtypes, in_sh, c0_sh, c1_sh, eps_v) = fast
+            if (inputs.shape == in_sh and inputs.dtype == mx.bfloat16
+                    and c0.shape == c0_sh and c0.dtype == mx.bfloat16
+                    and c1.shape == c1_sh and c1.dtype == mx.float32
+                    and self.conv1d.weight is cw and self.A_log is alog
+                    and self.dt_bias is dtb and self.norm.weight is nw
+                    and self.norm.eps == eps_v
+                    and getattr(self, "in_proj_fused", None) is in_m
+                    and self.out_proj is out_m and iq.matches(in_m) and oq.matches(out_m)
+                    and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION")):
+                try:
+                    output, conv, state = k(
+                        inputs=[iq(inputs), c0, cw, alog, dtb, c1, nw, eps],
+                        template=tpl, grid=grid, threadgroup=tg,
+                        output_shapes=oshapes, output_dtypes=odtypes)
+                except Exception:
+                    return None
+                cache[0], cache[1] = conv, state
+                cache.advance(1)
+                self.fused_gdn_decode_calls += 1
+                record_fastpath("gdn_projection", True)
+                record_fastpath("gdn_recurrence", True, "installed")
+                return oq(output)
+        if (inputs.shape != (1, 1, self.hidden_size) or inputs.dtype != mx.bfloat16
+                or c0.shape != (1, self.conv_kernel_size - 1, self.conv_dim)
+                or c0.dtype != mx.bfloat16
+                or c1.shape != (1, self.num_v_heads, self.head_v_dim, self.head_k_dim)
+                or c1.dtype != mx.float32
+                or self.conv1d.weight.dtype != mx.bfloat16
+                or self.dt_bias.dtype != mx.bfloat16 or self.norm.weight.dtype != mx.bfloat16
                 or self.A_log.dtype not in (mx.bfloat16, mx.float32)):
             return None
         ty, precise, in_qmv, out_qmv = plan
         try:
             if hasattr(self, "in_proj_fused") and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION"):
                 if in_qmv is not None and in_qmv.matches(self.in_proj_fused):
-                    mixed, z, beta, alpha = mx.split(in_qmv(inputs), self._rapid_gdn_bounds[:-1], axis=-1)
+                    mixed, z, beta, alpha = in_qmv(inputs), None, None, None
                     record_fastpath("gdn_projection", True)
                 else:
                     from ..gdn_in_proj_fusion import _fused_projections
@@ -1034,8 +1132,8 @@ class GatedDeltaNet(nn.Module):
             else:
                 mixed, z, beta, alpha = [p(inputs) for p in (self.in_proj_qkv, self.in_proj_z, self.in_proj_b, self.in_proj_a)]
             output, conv, state = fused_gdn_decode(
-                mixed, z, beta, alpha, cache[0], self.conv1d.weight, self.A_log,
-                self.dt_bias, cache[1], self.norm.weight, self.norm.eps,
+                mixed, z, beta, alpha, c0, self.conv1d.weight, self.A_log,
+                self.dt_bias, c1, self.norm.weight, self.norm.eps,
                 threadgroup_y=ty, num_key_heads=self.num_k_heads,
                 num_value_heads=self.num_v_heads, key_head_dim=self.head_k_dim,
                 value_head_dim=self.head_v_dim, conv_kernel=self.conv_kernel_size,
@@ -1046,6 +1144,17 @@ class GatedDeltaNet(nn.Module):
         cache.advance(1)
         self.fused_gdn_decode_calls += 1
         record_fastpath("gdn_recurrence", True, "installed")
+        if (z is None and in_qmv is not None and out_qmv is not None
+                and out_qmv.matches(self.out_proj) and fused_gdn_decode is _FUSED_GDN_DECODE):
+            spec = _launch_spec(mx.bfloat16, self.num_k_heads, self.num_v_heads,
+                self.head_k_dim, self.head_v_dim, self.conv_kernel_size, ty, False,
+                precise, True, _kernel)
+            self._rapid_qwen4_decode_fast = (
+                plan, in_qmv, out_qmv, self.in_proj_fused, self.out_proj,
+                self.conv1d.weight, self.A_log, self.dt_bias, self.norm.weight,
+                _eps_array(float(self.norm.eps)), *spec,
+                (1, 1, self.hidden_size), (1, self.conv_kernel_size - 1, self.conv_dim),
+                (1, self.num_v_heads, self.head_v_dim, self.head_k_dim), self.norm.eps)
         return out_qmv(output) if out_qmv is not None and out_qmv.matches(self.out_proj) else self.out_proj(output)
 
     # fmt: on
@@ -1174,6 +1283,15 @@ class GatedDeltaNet(nn.Module):
                 and not record_rollback
             ):
                 packed = _packed_gdn_decode(
+                    query, key, value, alpha, beta, self.A_log, self.dt_bias, state
+                )
+            elif (
+                length >= _NATIVE_GDN_PREFILL_MIN_TOKENS
+                and mask is None
+                and not self.training
+                and not record_rollback
+            ):
+                packed = _native_gdn_prefill(
                     query, key, value, alpha, beta, self.A_log, self.dt_bias, state
                 )
             if packed is not None:
@@ -2600,14 +2718,16 @@ class PLELayer(nn.Module):
         mask: mx.array | None = None,
         *,
         record_rollback: bool = False,
+        embeddings: mx.array | None = None,
     ) -> mx.array:
-        if mask is not None:
-            input_ids = mx.where(mask, input_ids, self.ple_embedding.eos_token_id)
-        embeddings = self.ple_embedding(
-            input_ids,
-            cache,
-            record_rollback=record_rollback,
-        )
+        if embeddings is None:
+            if mask is not None:
+                input_ids = mx.where(mask, input_ids, self.ple_embedding.eos_token_id)
+            embeddings = self.ple_embedding(
+                input_ids,
+                cache,
+                record_rollback=record_rollback,
+            )
         keys = self.norm_key(self.key_proj(embeddings)).reshape(
             *hidden_states.shape[:-1], self.hc_count, self.hidden_size
         )
@@ -2668,6 +2788,7 @@ class DecoderLayer(nn.Module):
         input_ids: mx.array,
         mask: mx.array | None,
         cache: Any | None,
+        ple_embeddings: mx.array | None = None,
         record_rollback: bool = False,
         record_qsa_rollback: bool = False,
         target_verify: bool = False,
@@ -2686,6 +2807,7 @@ class DecoderLayer(nn.Module):
                 cache,
                 mask,
                 record_rollback=record_rollback,
+                embeddings=ple_embeddings,
             )
         mixed, residual, injection = self.attn_hyper_connection(
             hidden_states, write=write
@@ -2751,7 +2873,12 @@ class Qwen4ExpTextModel(nn.Module):
         hidden_states = mx.tile(hidden_states, (1, 1, self.args.hc_count))
         loop = getattr(self, "loop", None)
         if loop is not None:
-            count = len(self.layers) + loop.extra_passes * len(loop.core)
+            commit_p1 = getattr(loop, "cache_policy", "multi_pass") == "commit_p1"
+            count = (
+                len(self.layers)
+                if commit_p1
+                else len(self.layers) + loop.extra_passes * len(loop.core)
+            )
             if record_rollback or record_qsa_rollback:
                 raise ValueError(
                     "Qwen4 loop inference does not support speculative rollback"
@@ -2787,13 +2914,13 @@ class Qwen4ExpTextModel(nn.Module):
                 and 1 <= hidden_states.shape[1] <= 8
             )
 
-            def run_layer(i, states, cache_index):
+            def run_layer(i, states, layer_cache):
                 layer = self.layers[i]
                 states = layer(
                     states,
                     input_ids=inputs,
                     mask=linear_mask if layer.is_linear else attention_mask,
-                    cache=cache[cache_index],
+                    cache=layer_cache,
                     target_verify=return_hidden,
                 )
                 if eager:
@@ -2801,20 +2928,87 @@ class Qwen4ExpTextModel(nn.Module):
                 return states
 
             for i in range(loop.core.start):
-                hidden_states = run_layer(i, hidden_states, i)
+                hidden_states = run_layer(i, hidden_states, cache[i])
             anchor = hidden_states
-            for i in loop.core:
-                hidden_states = run_layer(i, hidden_states, i)
-            cache_index = len(self.layers)
-            for p in range(loop.extra_passes):
-                previous = hidden_states
-                hidden_states = loop.workspace_entry(anchor, previous, p)
+            if commit_p1:
+                from .qwen4_loop import make_shadow_core_cache, snapshot_core_cache
+
+                pre_snaps = {i: snapshot_core_cache(cache[i]) for i in loop.core}
                 for i in loop.core:
-                    hidden_states = loop.mix(hidden_states, previous, p, i)
-                    hidden_states = run_layer(i, hidden_states, cache_index)
-                    cache_index += 1
+                    hidden_states = run_layer(i, hidden_states, cache[i])
+
+                batch_size = int(hidden_states.shape[0])
+                seq_len = int(hidden_states.shape[1])
+                adaptive = bool(getattr(loop, "syndrome_early_exit", False))
+                taus = getattr(loop, "syndrome_taus", ())
+                active: mx.array | None = None
+                if adaptive:
+                    if isinstance(linear_mask, mx.array):
+                        active = linear_mask.astype(mx.bool_)
+                    elif (
+                        attention_index is not None
+                        and cache[attention_index] is not None
+                        and hasattr(cache[attention_index][1], "valid_spans")
+                    ):
+                        spans = cache[attention_index][1].valid_spans(seq_len)
+                        rows = []
+                        for start, count in spans:
+                            row = (
+                                [False] * start
+                                + [True] * count
+                                + [False] * max(0, seq_len - start - count)
+                            )
+                            rows.append(row[:seq_len])
+                        active = mx.array(rows, dtype=mx.bool_)
+                    else:
+                        active = mx.ones((batch_size, seq_len), dtype=mx.bool_)
+                passes_used = [1] * batch_size
+
+                for p in range(loop.extra_passes):
+                    if adaptive and active is not None:
+                        syndrome = loop.syndrome(hidden_states)
+                        active = active & (syndrome > taus[p])
+                        if not bool(mx.any(active).item()):
+                            break
+
+                    previous = hidden_states
+                    next_states = loop.workspace_entry(anchor, previous, p)
+                    for i in loop.core:
+                        next_states = loop.mix(next_states, previous, p, i)
+                        next_states = run_layer(
+                            i, next_states, make_shadow_core_cache(pre_snaps[i])
+                        )
+
+                    if adaptive and active is not None:
+                        hidden_states = mx.where(
+                            active[..., None], next_states, hidden_states
+                        )
+                        if seq_len == 1:
+                            active_list = active[:, 0].tolist()
+                            for row_idx in range(batch_size):
+                                if active_list[row_idx]:
+                                    passes_used[row_idx] = p + 2
+                    else:
+                        hidden_states = next_states
+                        if seq_len == 1:
+                            for row_idx in range(batch_size):
+                                passes_used[row_idx] = p + 2
+
+                if seq_len == 1 and hasattr(loop, "record_decode_passes"):
+                    loop.record_decode_passes(passes_used)
+            else:
+                for i in loop.core:
+                    hidden_states = run_layer(i, hidden_states, cache[i])
+                cache_index = len(self.layers)
+                for p in range(loop.extra_passes):
+                    previous = hidden_states
+                    hidden_states = loop.workspace_entry(anchor, previous, p)
+                    for i in loop.core:
+                        hidden_states = loop.mix(hidden_states, previous, p, i)
+                        hidden_states = run_layer(i, hidden_states, cache[cache_index])
+                        cache_index += 1
             for i in range(loop.core.stop, len(self.layers)):
-                hidden_states = run_layer(i, hidden_states, i)
+                hidden_states = run_layer(i, hidden_states, cache[i])
             output = self.hyper_connection_mixer(hidden_states)
             return (output, hidden_states) if return_hidden else output
 
@@ -2824,13 +3018,39 @@ class Qwen4ExpTextModel(nn.Module):
             and hidden_states.shape[0] == 1
             and 1 <= hidden_states.shape[1] <= 8
         )
+        interval = _eager_dispatch_interval() if eager_dispatch else 1
         # A replaced or wrapped mixer without the fused path keeps stock writes.
         fused_enabled = getattr(self.hyper_connection_mixer, "_fused_hc_enabled", None)
         defer_write = (
             not self.training and callable(fused_enabled) and bool(fused_enabled())
         )
         write: tuple[mx.array, mx.array] | None = None
-        for layer, layer_cache in zip(self.layers, cache):
+        ple_prefetches: dict[int, tuple[Any, Any]] = {}
+        if not self.training and inputs.shape[1] > 1:
+            for i in range(1, len(self.layers)):
+                ple = getattr(self.layers[i], "ple", None)
+                if ple is None:
+                    continue
+                table = ple.ple_embedding.ngram_embedding
+                if hasattr(table, "prefetch"):
+                    ple_in = (
+                        mx.where(linear_mask, inputs, ple.ple_embedding.eos_token_id)
+                        if linear_mask is not None
+                        else inputs
+                    )
+                    ple_ids = ple.ple_embedding.compute_ids(
+                        ple_in,
+                        cache[i],
+                        record_rollback=record_rollback,
+                    )
+                    ple_prefetches[i] = (table, table.prefetch(ple_ids))
+        for index, (layer, layer_cache) in enumerate(zip(self.layers, cache)):
+            prefetched = ple_prefetches.pop(index, None)
+            ple_embeddings = (
+                None
+                if prefetched is None
+                else prefetched[0].finish_prefetch(prefetched[1]).flatten(-2)
+            )
             hidden_states = layer(
                 hidden_states,
                 write=write,
@@ -2838,6 +3058,7 @@ class Qwen4ExpTextModel(nn.Module):
                 input_ids=inputs,
                 mask=linear_mask if layer.is_linear else attention_mask,
                 cache=layer_cache,
+                ple_embeddings=ple_embeddings,
                 record_rollback=record_rollback,
                 record_qsa_rollback=record_qsa_rollback,
                 # MTP's singleton/park target must use the same expert math
@@ -2849,7 +3070,9 @@ class Qwen4ExpTextModel(nn.Module):
             if defer_write:
                 hidden_states, pending_output, pending_injection = hidden_states
                 write = (pending_output, pending_injection)
-            if eager_dispatch:
+            if index + 1 in ple_prefetches or (
+                eager_dispatch and (index < 2 or index % interval == 0)
+            ):
                 mx.async_eval(
                     (hidden_states, *write) if write is not None else hidden_states
                 )
@@ -2937,7 +3160,9 @@ class TextModel(nn.Module):
     def make_cache(self):
         caches = []
         layers = self.layers
-        if (loop := self.model.loop) is not None:
+        if (loop := self.model.loop) is not None and getattr(
+            loop, "cache_policy", "multi_pass"
+        ) != "commit_p1":
             layers = (
                 layers + layers[loop.core.start : loop.core.stop] * loop.extra_passes
             )

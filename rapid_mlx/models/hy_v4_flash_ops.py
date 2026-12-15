@@ -102,14 +102,21 @@ def gated_pool(values, gates, ape, norm_weight, eps, xp):
     )
 
 
-def attention(q, k, v, allowed, sink, xp):
+def attention(q, k, v, allowed, sink, xp, *, leading_padding=0):
     """Sink contributes to the softmax denominator and has zero value."""
     logits = (
         q.astype(xp.float32) @ xp.swapaxes(k.astype(xp.float32), -2, -1)
     ) * q.shape[-1] ** -0.5
     logits = xp.where(allowed[:, None], logits, -float("inf"))
+    if leading_padding:
+        padding = xp.full(
+            (*logits.shape[:-1], leading_padding), -float("inf"), dtype=xp.float32
+        )
+        logits = xp.concatenate((padding, logits), axis=-1)
     sinks = xp.broadcast_to(sink[None, :, None, None], (*logits.shape[:-1], 1))
     probabilities = softmax(xp.concatenate((logits, sinks), axis=-1), -1, xp)[..., :-1]
+    if leading_padding:
+        v = xp.pad(v, [(0, 0), (0, 0), (leading_padding, 0), (0, 0)])
     return (probabilities @ v.astype(xp.float32)).astype(q.dtype)
 
 
@@ -144,3 +151,46 @@ def sparse_mask(query, key, group_logits, ratio, budget, xp):
         & (key[:, None, :] >= 0)
         & (key[:, None, :] <= query[..., None])
     )
+
+
+def absorbed_attention(q_latent, q_rope, latent, pe, allowed, sink, scale, xp):
+    lat_f = latent[:, None].astype(xp.float32)
+    pe_f = pe[:, None].astype(xp.float32)
+    logits = (
+        q_latent.astype(xp.float32) @ xp.swapaxes(lat_f, -2, -1)
+        + q_rope.astype(xp.float32) @ xp.swapaxes(pe_f, -2, -1)
+    ) * scale
+    logits = xp.where(allowed[:, None], logits, -float("inf"))
+    sinks = xp.broadcast_to(sink[None, :, None, None], (*logits.shape[:-1], 1))
+    probabilities = softmax(xp.concatenate((logits, sinks), axis=-1), -1, xp)[..., :-1]
+    return probabilities @ lat_f
+
+
+def sparse_decode_select(query, key, group_logits, ratio, budget, xp):
+    b, total = key.shape
+    count = group_logits.shape[-1]
+    upper = query // ratio
+    live = xp.arange(count)[None, None, :] < upper[..., None]
+    scores = xp.where(live, group_logits, -float("inf"))
+    k_hist = min(budget - 1, count) if budget > 1 else 0
+    hist_idx = (
+        xp.argsort(scores, axis=-1)[..., -k_hist:]
+        if k_hist > 0
+        else xp.zeros((b, 1, 0), dtype=xp.int32)
+    )
+    hist_groups = xp.sort(
+        xp.where(hist_idx[:, 0] < upper, hist_idx[:, 0], upper), axis=-1
+    )
+    all_groups = xp.concatenate((hist_groups, upper), axis=-1)
+    all_valid = xp.concatenate(
+        (hist_groups < upper, xp.ones((b, 1), dtype=xp.bool_)), axis=-1
+    )
+    tok_pos = (all_groups[..., None] * ratio + xp.arange(ratio)).reshape(b, -1)
+    tok_valid = xp.broadcast_to(all_valid[..., None], (b, k_hist + 1, ratio)).reshape(
+        b, -1
+    )
+    cols = tok_pos - key[:, :1]
+    in_bounds = (cols >= 0) & (cols < total)
+    safe_cols = xp.clip(cols, 0, total - 1)
+    allowed = (tok_valid & in_bounds & (tok_pos >= 0) & (tok_pos <= query))[:, None, :]
+    return safe_cols, allowed

@@ -27,12 +27,21 @@
 """Data-only loader for Bonsai 2's rotated, affine 2-bit Qwen3.5 pack."""
 
 import math
+from contextvars import ContextVar
+from functools import cache
+from inspect import signature
 
 import mlx.core as mx
 from mlx import nn
 from mlx.utils import tree_unflatten
 
 from ..model_load_errors import load_weights_checked
+
+_SIBLING_PROJECTIONS = {
+    "mlp": ("gate_proj", "up_proj"),
+    "linear_attn": ("in_proj_qkv", "in_proj_z"),
+    "self_attn": ("q_proj", "k_proj", "v_proj"),
+}
 
 
 def _fwht(x, block, signs, *, inverse=False):
@@ -54,6 +63,7 @@ class Packed(nn.Module):
         super().__init__()
         self.weight, self.scales, self.biases = arrays
         self.block, self.signs, self.embedding = block, signs, embedding
+        self._rotation_scope = None
 
     def __call__(self, x):
         if self.embedding:
@@ -77,7 +87,16 @@ class Packed(nn.Module):
     def as_linear(self, x):
         """Project with the packed weights, including a tied embedding head."""
         if self.block:
-            x = _fwht(x, self.block, self.signs)
+            scope = self._rotation_scope
+            rotations = scope.get() if scope is not None else None
+            if rotations is None:
+                x = _fwht(x, self.block, self.signs)
+            else:
+                key = (self._rotation_group, id(x))
+                if key not in rotations:
+                    # Keep the source alive so its identity cannot be reused.
+                    rotations[key] = (x, _fwht(x, self.block, self.signs))
+                x = rotations[key][1]
         return mx.quantized_matmul(
             x,
             self.weight,
@@ -87,6 +106,64 @@ class Packed(nn.Module):
             group_size=128,
             bits=2,
         )
+
+
+@cache
+def _with_shared_rotation(parent_type):
+    # Preserve the upstream forward and its cache, mask, and sharding behavior.
+    forward = parent_type.__call__
+    input_name = tuple(signature(forward).parameters)[1]
+
+    class SharedRotation(parent_type):
+        def __call__(self, *args, **kwargs):
+            x = args[0] if args else kwargs[input_name]
+            shape = x.shape
+            if len(shape) < 2 or shape[-2] <= 1:
+                return forward(self, *args, **kwargs)
+            token = self._rotation_scope.set({})
+            try:
+                return forward(self, *args, **kwargs)
+            finally:
+                self._rotation_scope.reset(token)
+
+    return SharedRotation
+
+
+def _share_sibling_rotations(modules):
+    scopes = {}
+    for path, parent in modules.items():
+        layer_path, _, kind = path.rpartition(".")
+        if kind not in _SIBLING_PROJECTIONS:
+            continue
+        projections = [
+            getattr(parent, name, None) for name in _SIBLING_PROJECTIONS[kind]
+        ]
+        if kind == "linear_attn":
+            for name in ("in_proj_b", "in_proj_a"):
+                gate = getattr(parent, name, None)
+                if isinstance(gate, Packed) and gate.block:
+                    projections.append(gate)
+        if not all(
+            isinstance(p, Packed) and p.block and not p.embedding for p in projections
+        ):
+            continue
+        first = projections[0]
+        if not all(
+            p.block == first.block
+            and p.signs.dtype == first.signs.dtype
+            and mx.array_equal(p.signs, first.signs).item()
+            for p in projections[1:]
+        ):
+            continue
+        if layer_path not in scopes:
+            # Keep attention modules eligible for exact-type decode dispatch.
+            layer = modules[layer_path]
+            scope = ContextVar("bonsai_sibling_rotations", default=None)
+            scopes[layer_path] = layer._rotation_scope = scope
+            layer.__class__ = _with_shared_rotation(type(layer))
+        for projection in projections:
+            projection._rotation_scope = scopes[layer_path]
+            projection._rotation_group = kind
 
 
 def _install_packed(language_model, config, weights):
@@ -149,6 +226,7 @@ def _install_packed(language_model, config, weights):
             (name, Packed(arrays, block, signs, record.get("embedding")))
         )
     language_model.update_modules(tree_unflatten(replacements))
+    _share_sibling_rotations(modules)
 
 
 def _build_processor(directory):

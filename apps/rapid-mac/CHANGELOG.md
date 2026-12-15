@@ -19,6 +19,50 @@ can actually understand.
 
 
 
+## [1.1.8] — 2026-12-11
+
+The bundled engine is 1.1.8. It adds `adaptive-harmonic-inkling-2-mini-4bit` with turnkey Orbit-2 harmonic test-time latent looping (`48 -> 84` effective layers across `T in {3, 6}`, `1x` KV/short-conv cache, and Period-3 phase-latched adaptive routing via `RAPID_MLX_INKLING2_HARMONIC_MODE`), fixes `rapid-mlx chat --think`, puts `rapid-mlx chat --base-url …` first in the ready banner, inherits catalog parsers for local model folders, and improves refusal messages and telemetry coverage.
+
+In **Rapid-MLX Desktop**, each coding agent on the **Connect an agent** page now shows its own bundled logo when its desktop app is not installed.
+
+### Added
+
+- **Agent logos on Connect an agent**: each supported coding agent on the **Connect an agent** page now displays its own bundled logo when no installed desktop app icon is found, keeping the letter badge only as a fallback for unbundled tools ([#6161](https://github.com/raullenchai/Rapid-MLX/pull/6161)).
+
+
+## [1.1.7] — 2026-12-09
+
+The bundled engine is 1.1.7. It adds `adaptive-looped-qwen4-35b-4bit`, native 1x-memory looped Qwen4-35B-A3B serving with adaptive hyper-connection early exit and `--no-loop-adaptive` max-depth control, and fixes for `rapid-mlx background stop` and `name:tag` model errors.
+
+In **Rapid-MLX Desktop**, the menu bar's memory card is now a single compact line when no model is loaded, and **Switch model** appears as soon as the app reads its model list.
+
+
+### Changed
+
+- The anonymous first-setup counters now include which welcome-screen button was pressed (chat or coding agents). Like the other setup counters, it carries only the app version and the counter name, and is sent at most once per install. See PRIVACY.md.
+
+### Fixed
+
+- The menu bar's memory card is now a single compact line when no model is loaded, instead of a mostly empty box with a disabled "free 0.00 GB" button. With models loaded it grows to fit their rows, and "Check for updates…" and "About" now sit together without a divider between them.
+- The menu bar's **Switch model** submenu now appears as soon as the app has read its model list. Before, it stayed hidden until the chat page had been opened once, for example after a first launch that ended on the Launch page.
+
+
+## [1.1.6] — 2026-12-08
+
+The bundled engine is 1.1.6. It sets up coding agents against configs you already have and adds an on-demand background service for them. It also gives clearer errors when a model fails to start, adds MiniCPM5 MoE and the LFM3 4-bit models, and makes Qwen4-35B-A3B and other models faster.
+
+
+The app is now called **Rapid-MLX Desktop** in its menus, About window and onboarding, and the menu bar gains **Switch model** and **Connect a coding agent…**.
+
+### Added
+
+- **Switch model from the menu bar**: when at least one model is downloaded, a **Switch model** submenu lists up to five downloaded chat models with the current one checked. Picking one opens Chat and switches exactly as picking it in the Chat model picker does, including the memory confirmation ([#6119](https://github.com/raullenchai/Rapid-MLX/pull/6119)).
+- **Connect a coding agent from the menu bar**: **Connect a coding agent…** opens the agent setup page directly ([#6100](https://github.com/raullenchai/Rapid-MLX/pull/6100)).
+- **First-launch choice**: the welcome screen offers **Set up for coding agents** next to the primary **Get started** button. Choosing it finishes setup on the agent setup page instead of the chat composer, and the download and Ready steps say so ([#6101](https://github.com/raullenchai/Rapid-MLX/pull/6101), [#6124](https://github.com/raullenchai/Rapid-MLX/pull/6124)).
+
+### Changed
+
+- **New name in the app**: the menu bar items, the app menu's About item, the About window and the onboarding header now say **Rapid-MLX Desktop**. The main window title, bundle and update channel are unchanged ([#6102](https://github.com/raullenchai/Rapid-MLX/pull/6102)).
 
 ## [1.1.5] — 2026-12-05
 
@@ -4785,7 +4829,10 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...HEAD
+[1.1.8]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...rapid-mac-v1.1.8
+[1.1.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...rapid-mac-v1.1.7
+[1.1.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...rapid-mac-v1.1.6
 [1.1.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...rapid-mac-v1.1.5
 [1.1.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.3...rapid-mac-v1.1.4
 [1.1.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.2...rapid-mac-v1.1.3

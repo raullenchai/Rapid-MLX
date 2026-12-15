@@ -32,6 +32,7 @@ import contextlib
 
 import rapid_mlx.engine_core as engine_core
 from rapid_mlx.engine_core import EngineCore, _resolve_hybrid_throttle
+from rapid_mlx.middleware.activity import ActivityTracker
 
 # ---------------------------------------------------------------- throttle
 
@@ -58,20 +59,26 @@ def test_hybrid_throttle_env_zero_stays_off(monkeypatch):
 
 
 class _StubScheduler:
-    def __init__(self, num_running=0):
+    def __init__(self, num_running=0, waiting=1):
         self._num_running = num_running
+        self._waiting = waiting
 
     def get_num_running(self):
         return self._num_running
+
+    def get_num_waiting(self):
+        return self._waiting
 
 
 class _NoRunningApi:
     """Duck-typed scheduler stub without get_num_running."""
 
 
-def _make_engine(num_running=0, seq=0, scheduler=None):
+def _make_engine(num_running=0, seq=0, scheduler=None, waiting=1):
     eng = EngineCore.__new__(EngineCore)
-    eng.scheduler = scheduler if scheduler is not None else _StubScheduler(num_running)
+    eng.scheduler = (
+        scheduler if scheduler is not None else _StubScheduler(num_running, waiting)
+    )
     eng._admission_seq = seq
     return eng
 
@@ -102,19 +109,33 @@ def _run(coro):
         loop.close()
 
 
-def test_lone_request_pays_one_tick(sleep_spy, monkeypatch):
+@pytest.mark.parametrize("override", [None, "fast", "inf", "-inf", "nan"])
+def test_lone_request_does_not_wait(sleep_spy, monkeypatch, override):
+    monkeypatch.setattr(engine_core.time, "monotonic", lambda: 100.0)
     calls, _, holder = sleep_spy
     monkeypatch.delenv("RAPID_ADMISSION_WINDOW_MS", raising=False)
+    if override is not None:
+        monkeypatch.setenv("RAPID_ADMISSION_WINDOW_MS", override)
     eng = _make_engine()
+    eng._finished_events = {"finished": asyncio.Event(), "waiting": asyncio.Event()}
+    eng._finished_events["finished"].set()
     holder["eng"] = eng
     _run(eng._await_admission_wave())
-    assert calls == [pytest.approx(0.008)]
+    assert calls == []
 
 
-def test_burst_extends_while_submissions_land(sleep_spy, monkeypatch):
+@pytest.mark.parametrize("source", ["executor", "scheduler", "http"])
+def test_burst_extends_while_submissions_land(sleep_spy, monkeypatch, source):
     calls, per_tick, holder = sleep_spy
     monkeypatch.delenv("RAPID_ADMISSION_WINDOW_MS", raising=False)
-    eng = _make_engine()
+    eng = _make_engine(waiting=2 if source == "scheduler" else 1)
+    if source == "executor":
+        eng._finished_events = {"waiting": asyncio.Event(), "pending": asyncio.Event()}
+    if source == "http":
+        tracker = ActivityTracker()
+        tracker.start()
+        tracker.start()
+        monkeypatch.setattr(engine_core, "activity_tracker", tracker)
     holder["eng"] = eng
     # Ticks 1-3 each land new submissions; tick 4 is quiet -> stop.
     per_tick.extend([3, 2, 2, 0])
@@ -184,7 +205,7 @@ def test_garbage_env_falls_back_to_default(sleep_spy, monkeypatch):
     request)."""
     calls, _, holder = sleep_spy
     monkeypatch.setenv("RAPID_ADMISSION_WINDOW_MS", "fast")
-    eng = _make_engine()
+    eng = _make_engine(waiting=2)
     holder["eng"] = eng
     _run(eng._await_admission_wave())
     assert calls == [pytest.approx(0.008)]
@@ -196,7 +217,7 @@ def test_nonfinite_env_falls_back_to_default(sleep_spy, monkeypatch, bad):
     — every fresh-wave first step would hang. Must fall back."""
     calls, _, holder = sleep_spy
     monkeypatch.setenv("RAPID_ADMISSION_WINDOW_MS", bad)
-    eng = _make_engine()
+    eng = _make_engine(waiting=2)
     holder["eng"] = eng
     _run(eng._await_admission_wave())
     assert calls == [pytest.approx(0.008)]
@@ -341,7 +362,7 @@ def test_lattice_admission_window(sleep_spy, monkeypatch, mode, window, expected
     monkeypatch.setenv(
         "RAPID_MLX_BENCHMARK_KNOBS", json.dumps({"admission_window_ms": window})
     )
-    eng = _make_engine()
+    eng = _make_engine(waiting=2)
     eng.scheduler.config = SimpleNamespace(spec_decode=mode)
     holder["eng"] = eng
     _run(eng._await_admission_wave())
@@ -360,7 +381,7 @@ def test_admission_legacy_env_wins_over_lattice(
     calls, _, holder = sleep_spy
     monkeypatch.setenv("RAPID_MLX_BENCHMARK_KNOBS", '{"admission_window_ms": 0}')
     monkeypatch.setenv("RAPID_ADMISSION_WINDOW_MS", override)
-    eng = _make_engine()
+    eng = _make_engine(waiting=2)
     eng.scheduler.config = SimpleNamespace(spec_decode=mode)
     holder["eng"] = eng
     _run(eng._await_admission_wave())

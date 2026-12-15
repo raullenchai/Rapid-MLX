@@ -1772,8 +1772,7 @@ class AgentTestRunner:
         # hermes config retained ``Qwen2.5-14B-Instruct`` and every
         # subsequent harness sweep's ``e2e_file_read`` failed with
         # ``Failed to initialize agent: Model mlx-community/Qwen2.5-14B-Instruct``.
-        # ``setup_agent_config`` is a no-op for env-var-style profiles
-        # (codex, opencode, aider) since those carry config via env only.
+        # Env-var-style profiles such as Aider have no config file to write.
         try:
             from .adapter import setup_agent_config
             from .context_budget import agent_context_budget
@@ -1783,6 +1782,12 @@ class AgentTestRunner:
             )
 
             redirected = {"HOME": isolated_config_home.name}
+            if self.profile.name == "opencode":
+                redirected.update(
+                    XDG_CONFIG_HOME=str(isolated_root / ".config"),
+                    OPENCODE_CONFIG="",
+                    OPENCODE_CONFIG_DIR="",
+                )
             if self.profile.name == "goose":
                 redirected["XDG_CONFIG_HOME"] = str(
                     Path(isolated_config_home.name) / ".config"

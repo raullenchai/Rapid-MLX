@@ -90,11 +90,12 @@ def test_declared_types_have_a_loader():
     # Reviewed dispatch: models/media_backend.py, models/mllm.py, and
     # spec_decode/mtp/gemma4_inject.py (_ASSISTANT_MODEL_TYPES), and
     # utils/tokenizer.py (_register_vendored_archs) for the text-only Raon and
-    # Inkling 2 models, plus Qwen4 MoE routed to the native qwen4_exp model.
+    # Inkling 2 and MiniCPM5 MoE models, plus Qwen4 MoE routed to the native qwen4_exp model.
     native = {
         "raon1_nano",
         "qwen4_moe",
         "inkling2_loop",
+        "minicpm5_moe",
         "lfm3_vl",
         "minicpmv4_7",
         "prism_hadamard_qwen35",

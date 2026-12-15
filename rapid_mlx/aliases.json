@@ -13,6 +13,25 @@
     "tool_call_parser": "inkling",
     "reasoning_parser": "inkling"
   },
+  "adaptive-harmonic-inkling-2-mini-4bit": {
+    "hf_path": "rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX",
+    "revision": "821718a25040a1ff0225a665af62cb28609a4b20",
+    "model_type": "inkling2_loop",
+    "modality": "text",
+    "is_text_only": true,
+    "is_moe": true,
+    "is_hybrid": true,
+    "is_hybrid_explicit": true,
+    "supports_spec_decode": false,
+    "mtp_default_enabled": false,
+    "tool_call_parser": "inkling",
+    "reasoning_parser": "inkling",
+    "min_memory_gb": 32,
+    "enforce_min_memory": true,
+    "total_params_b": 26,
+    "active_params_b": 5,
+    "experimental": true
+  },
   "raon-1-nano": {
     "hf_path": "KRAFTON/Raon-1-nano-mlx",
     "revision": "81e25155d3332c261ba503c0ae63eb65ad868398",
@@ -570,6 +589,26 @@
   "qwen4-35b-a3b-4bit": {
     "hf_path": "mlx-community/Qwen4-35B-A3B-4bit-text",
     "revision": "a273992c21ffb7ce7fdfd67c360a6497d5bb364f",
+    "model_type": "qwen4_moe",
+    "tool_call_parser": "qwen3_coder_xml",
+    "reasoning_parser": "qwen3",
+    "is_hybrid": true,
+    "is_hybrid_explicit": true,
+    "is_moe": true,
+    "is_text_only": true,
+    "supports_spec_decode": false,
+    "mtp_default_enabled": false,
+    "min_memory_gb": 48,
+    "ssd_offload_min_memory_gb": 32,
+    "ssd_offload_resident_memory_gb": 20,
+    "enforce_min_memory": true,
+    "total_params_b": 35,
+    "active_params_b": 3,
+    "experimental": true
+  },
+  "adaptive-looped-qwen4-35b-4bit": {
+    "hf_path": "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX",
+    "revision": "839839f81b4032e5c6df73314e6331b006493480",
     "model_type": "qwen4_moe",
     "tool_call_parser": "qwen3_coder_xml",
     "reasoning_parser": "qwen3",
@@ -2836,6 +2875,19 @@
     "is_moe": false,
     "supports_spec_decode": false
   },
+  "minicpm5-15b-a2.5b-4bit": {
+    "hf_path": "openbmb/MiniCPM5-15B-A2.5B-MLX",
+    "revision": "cbc210b38e5af5c0992ac159dd4814ddc68c9239",
+    "model_type": "minicpm5_moe",
+    "is_text_only": true,
+    "tool_call_parser": "minicpm",
+    "reasoning_parser": "qwen3",
+    "is_hybrid": false,
+    "is_moe": true,
+    "supports_spec_decode": false,
+    "total_params_b": 15,
+    "active_params_b": 2.5
+  },
   "ornith-1.5-122b-a10b-4bit": {
     "hf_path": "ornith-ai/Ornith-1.5-122B-MLX-4bit",
     "revision": "06a57aba4fbae218efc9716bcdf7d6b3035331c8",
@@ -2913,10 +2965,33 @@
     "is_moe": true,
     "supports_spec_decode": false
   },
+  "lfm3-1.7b-4bit": {
+    "hf_path": "LiquidAI/LFM3-1.7B-MLX-4bit",
+    "revision": "91f34088d6946482cbcae11b85d4657093618c34",
+    "min_memory_gb": 8,
+    "tool_call_parser": "nemotron",
+    "reasoning_parser": "qwen3",
+    "is_hybrid": true,
+    "supports_spec_decode": false,
+    "is_moe": false
+  },
   "lfm3-1.7b-8bit": {
     "hf_path": "LiquidAI/LFM3-1.7B-MLX-8bit",
     "revision": "ee7667f3cfccb2a41725f91820531823fcabc6b7",
     "min_memory_gb": 8,
+    "tool_call_parser": "nemotron",
+    "reasoning_parser": "qwen3",
+    "is_hybrid": true,
+    "supports_spec_decode": false,
+    "is_moe": false
+  },
+  "lfm3-vl-2b-4bit": {
+    "hf_path": "LiquidAI/LFM3-VL-2B-MLX-4bit",
+    "revision": "d0d7edaf1b462161720898e46687c6fdaae6caee",
+    "model_type": "lfm3_vl",
+    "min_memory_gb": 8,
+    "vision_min_memory_gb": 8,
+    "supports_image_input": true,
     "tool_call_parser": "nemotron",
     "reasoning_parser": "qwen3",
     "is_hybrid": true,

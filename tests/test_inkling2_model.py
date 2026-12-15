@@ -134,12 +134,14 @@ CONFIG["text_config"]["loop_config"] = {
 # decode kernels. See NOTICE for provenance. Review edits before updating pins;
 # this contract reads bytes only and requires neither MLX nor Metal.
 _NUMERICAL_CORE_SHA256 = {
-    "layers.py": "945ffee6cbce2afde0166b854c578209c01c3380eb21f80695a18d3523802d99",
-    "kernels.py": "557e6fd704d311cfb615173845bf0057aa64b7f2f0b284286164fc005ccdb7ae",
-    "model.py": "4dee052b0aaaf5df2a90b9f1d80b215fd4546b7ee55367589fb30d84a3e9cd08",
+    "prefill_norm.py": "24e79ebf2c260a5d94caa879fd1e962f0cc273cef06ebb68bd096aec22c4f50f",
+    "layers.py": "55d86e523014e0504769ddb3d223dca80074298bbd88dc2dda2b3e8552ec8573",
+    "kernels.py": "87e882d54586321ae705e5bb7dc0523247a04fe4e0ebe176521c01c3524f45c4",
+    "model.py": "5c4a63559886eaef93cc6cacd6cf8582bec412ece90eb10740dad02a0b67c387",
     "switch_layers.py": "1df554e66c4a627ffb1e6f91989abe65c4663a457977d05fdffbe25771e7fc47",
     "checkpoint.py": "7ba19519e069ce47319641f473a696dd3cfa82c246f2eec40949268a6bd2935f",
-    "nvfp4_decode.py": "b40d0dee816f30612de4b3541097f1f3de692251418d4b5c7f3493063d750360",
+    "nvfp4_decode.py": "354f4bc5c0879c3883ee7b566dcb427564e31d713240c653e76bee5f666ac372",
+    "relative_attention_nax.py": "d1cf044d3cc255323b44d6a3c6cce3ece8bd5288de27259ef5bfaf1600f61975",
     "visit_norm.py": "389750faffd0d7843e92ad1550a7f80790e3122ed26f40000be8ab200a75bc4d",
 }
 
@@ -159,10 +161,12 @@ def test_numerical_core_source_contract():
     assert omitted == _NUMERICAL_CORE_SHA256.keys() - {
         "nvfp4_decode.py",
         "visit_norm.py",
+        "prefill_norm.py",
+        "relative_attention_nax.py",
     }
     assert _NUMERICAL_CORE_SHA256.keys() == {
         path.name for path in (root / prefix).glob("*.py")
-    } - {"__init__.py", "compat.py", "config.py"}
+    } - {"__init__.py", "compat.py", "config.py", "harmonic_loop.py"}
     for filename, expected in _NUMERICAL_CORE_SHA256.items():
         assert hashlib.sha256((root / prefix / filename).read_bytes()).hexdigest() == (
             expected
@@ -220,6 +224,7 @@ def glue_loader(monkeypatch):
     module("mlx", core=mx, nn=SimpleNamespace(Module=object))
     shim = module("rapid_mlx._mlx_compat", install=Mock())
     monkeypatch.setattr(rapid_mlx, "_mlx_compat", shim, raising=False)
+    module("rapid_mlx.models.inkling2", __path__=[])
     module("mlx_lm", __path__=[])
     module("mlx_lm.models", __path__=[])
     module("mlx_lm.kernels", __path__=[])
@@ -269,6 +274,7 @@ def decode_cpu(glue_loader, monkeypatch):
     g.module("mlx.nn.layers.distributed", sum_gradients=Mock())
     kernels = g.load("kernels")
     g.load("visit_norm")
+    g.load("prefill_norm")
     layers = g.load("layers")
     monkeypatch.setattr(layers, "_use_kernels", lambda: True)
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
@@ -1204,6 +1210,7 @@ def message_cpu(glue_loader, compat_loader, monkeypatch):
         "mlx_lm.models.cache", BatchRotatingKVCache=object, RotatingKVCache=object
     )
     glue_loader.module("rapid_mlx.models.inkling2.config", TextArgs=object)
+    glue_loader.load("prefill_norm")
     layers = glue_loader.load("layers")
     monkeypatch.setattr(layers, "_use_kernels", lambda: True)
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
@@ -1490,9 +1497,13 @@ def cpu_decode(glue_loader, monkeypatch):
 
 
 @pytest.mark.parametrize("has_scale", [False, True])
-def test_nvfp4_cpu_probe_and_guarded_invocation(cpu_decode, has_scale):
+@pytest.mark.parametrize("rows,n", [(8, 512), (24, 128), (7, 128), (17, 512)])
+def test_nvfp4_cpu_probe_and_guarded_invocation(cpu_decode, has_scale, rows, n):
     """Each variant evaluates one probe; real outputs remain lazy and unwrapped."""
     c = cpu_decode
+    w = np.zeros((4, rows, n // 8), np.uint32)
+    s = np.zeros((4, rows, n // 16), np.uint8)
+    c.args = (np.zeros((1, 1, n), np.float16), w, s, c.args[3])
     scale = np.ones(4) if has_scale else None
     kernel = Mock(side_effect=[[c.probe], [c.out], [c.out], RuntimeError("invoke")])
     c.mx.fast.metal_kernel.return_value = kernel
@@ -1503,7 +1514,10 @@ def test_nvfp4_cpu_probe_and_guarded_invocation(cpu_decode, has_scale):
     inputs = kernel.call_args.kwargs["inputs"]
     assert all(a is b for a, b in zip(inputs[:4], c.args))
     assert inputs[4] is (scale if has_scale else c.args[2])
-    assert kernel.call_args.kwargs["output_shapes"] == [(2, 1, 32)]
+    assert kernel.call_args.kwargs["output_shapes"] == [(2, 1, rows)]
+    groups = rows // 4 if rows % 8 == 0 else rows
+    assert kernel.call_args.kwargs["grid"] == (32, groups, 2)
+    assert dict(kernel.call_args.kwargs["template"])["R"] == (4 if rows % 8 == 0 else 1)
     assert c.decode.project(*c.args, scale) is None
     assert kernel.call_count == 4
     # An exception evaluating a real output is outside the fallback guarantee.
@@ -2416,6 +2430,144 @@ def test_short_conv_weight_rounding(metal_runtime, monkeypatch):
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
     actual, _ = conv(x, state, None)
     _assert_conv_close(mx, actual, expected)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "cold",
+        "warm",
+        "cpu",
+        "disabled",
+        "decode",
+        "batch",
+        "mask",
+        "lengths",
+        "width",
+        "weight_layout",
+        "weight_dtype",
+        "input_dtype",
+        "state_layout",
+        "state_dtype",
+        "construction",
+        "probe",
+        "evaluation",
+        "invocation",
+    ],
+)
+def test_static_conv_prefill_dispatch(decode_cpu, monkeypatch, case):
+    c = decode_cpu
+    monkeypatch.setenv(
+        "RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "0" if case == "disabled" else "1"
+    )
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    monkeypatch.setattr(c.layers, "_use_kernels", lambda: case != "cpu")
+    batch, length, channels = (
+        2 if case == "batch" else 1,
+        1 if case == "decode" else 3,
+        8,
+    )
+    width = 6 if case == "width" else 4
+    x = np.ones(
+        (batch, length, channels), np.int32 if case == "input_dtype" else np.float16
+    )
+    weight = np.ones(
+        (channels, width, 2 if case == "weight_layout" else 1),
+        np.int32 if case == "weight_dtype" else np.float16,
+    )
+    state = None
+    if case in ("warm", "state_layout", "state_dtype"):
+        rows = width if case == "state_layout" else width - 1
+        state = np.zeros(
+            (batch, rows, channels), np.float16 if case == "state_dtype" else np.float32
+        )
+    mask = np.ones((batch, length), dtype=bool) if case == "mask" else None
+    lengths = np.full((batch,), length) if case == "lengths" else None
+    monkeypatch.setattr(c.mx, "where", np.where, raising=False)
+    conv = c.layers.ShortConvolution.__new__(c.layers.ShortConvolution)
+    conv.kernel_size = width
+    conv.conv1d = Mock(return_value=np.ones_like(x))
+    conv.conv1d.weight = weight
+    out, retained = object(), object()
+    kernel = Mock(return_value=[out, retained])
+    factory = c.mx.fast.metal_kernel
+    factory.reset_mock()
+    factory.return_value = kernel
+    if case == "construction":
+        factory.side_effect = RuntimeError("build")
+    elif case == "probe":
+        kernel.side_effect = RuntimeError("probe")
+    elif case == "evaluation":
+        c.mx.eval.side_effect = RuntimeError("eval")
+    elif case == "invocation":
+        kernel.side_effect = [[out, retained], RuntimeError("invoke")]
+
+    for _ in range(2):
+        result, next_state = conv(x, state, mask, lengths=lengths)
+        if case in ("cold", "warm"):
+            assert result is out and next_state is retained
+        else:
+            assert result.shape == x.shape
+            assert next_state.shape == (
+                batch,
+                (width if case == "state_layout" else width - 1) + length,
+                channels,
+            )
+    assert factory.call_count == int(
+        case in ("cold", "warm", "construction", "probe", "evaluation", "invocation")
+    )
+    assert kernel.call_count == {
+        "cold": 3,
+        "warm": 3,
+        "probe": 1,
+        "evaluation": 1,
+        "invocation": 2,
+    }.get(case, 0)
+    assert c.mx.eval.call_count == int(
+        case in ("cold", "warm", "evaluation", "invocation")
+    )
+    assert conv.conv1d.call_count == (0 if case in ("cold", "warm") else 2)
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("width", [2, 3, 4, 5])
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("weight_dtype", ["float32", "float16", "bfloat16"])
+def test_static_conv_prefill_bit_exact(
+    metal_runtime, monkeypatch, width, dtype, weight_dtype
+):
+    mx, _ = metal_runtime
+    from rapid_mlx.models.inkling2 import layers
+
+    mx.random.seed(29)
+    channels = 33
+    conv = layers.ShortConvolution(channels, width)
+    conv.conv1d.weight = mx.random.normal((channels, 2 * width, 1)).astype(
+        getattr(mx, weight_dtype)
+    )[:, ::2, :]
+    dtype = getattr(mx, dtype)
+    bits = mx.uint32 if dtype == mx.float32 else mx.uint16
+    state = None
+    for length in (2, 3, 67):
+        x = mx.random.normal((1, length, 2 * channels)).astype(dtype)[..., ::2]
+        monkeypatch.setenv("RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "0")
+        expected, window = conv(x, state, None)
+        expected_state = layers._conv_state(window, None, width - 1)
+        monkeypatch.setenv("RAPID_MLX_INKLING2_STATIC_PREFILL_CONV", "1")
+        actual, retained = conv(x, state, None)
+        # metal_runtime already skips non-Metal runtimes, so a fallback here
+        # means the fused kernel failed and must not pass silently.
+        assert retained.shape != window.shape, "static prefill conv not admitted"
+        assert actual.dtype == expected.dtype == dtype
+        assert retained.shape == (1, width - 1, channels)
+        assert retained.dtype == mx.float32
+        assert mx.array_equal(actual.view(bits), expected.view(bits)).item()
+        assert mx.array_equal(
+            retained.view(mx.uint32), expected_state.view(mx.uint32)
+        ).item()
+        # Force the next chunk to read a strided history without changing bits.
+        state = mx.broadcast_to(retained[..., None], (*retained.shape, 2))
+        state = mx.contiguous(state).reshape(1, width - 1, -1)[..., ::2]
 
 
 @pytest.mark.requires_mlx
@@ -4147,12 +4299,14 @@ def projection_cpu(glue_loader, monkeypatch):
                 "expert_conv_residual_decode",
                 "attention_mask_decode",
                 "depth_attention",
+                "loop_message_bf16_decode",
                 "message_mix_decode",
                 "message_norm_decode",
                 "relative_attention",
                 "route_topk_decode",
                 "route_weights_decode",
                 "short_convolution_decode",
+                "static_short_convolution_prefill",
             )
         },
     )
@@ -4182,6 +4336,7 @@ def projection_cpu(glue_loader, monkeypatch):
         "rapid_mlx.models.inkling2.visit_norm",
         visit_norm_decode=Mock(return_value=None),
     )
+    glue_loader.module("rapid_mlx.models.inkling2.prefill_norm")
     layers = glue_loader.load("layers")
     monkeypatch.setattr(layers, "_use_kernels", lambda: True)
     monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
@@ -5010,3 +5165,440 @@ def test_attend_clip_cpu_probe_variants(attend_cpu, monkeypatch):
             assert kw["output_shapes"] == [a.shape for a in args[:3]]
             assert kw["output_dtypes"] == [a.dtype for a in args[:3]]
     assert kernel.call_count == 3 * len(variants)
+
+
+def test_loop_bf16_and_stages_cpu(decode_cpu, projection_cpu, monkeypatch):
+    dc, c, h = decode_cpu, projection_cpu, np.ones((1, 1, 4), np.float32)
+    k = Mock(side_effect=lambda **w: [np.zeros(w["output_shapes"][0], np.float32)])
+    dc.mx.fast.metal_kernel = Mock(return_value=k)
+    x, m = np.zeros((1, 1, 1, 128), np.float32), np.zeros((1, 1, 4, 128), np.float32)
+    d, g = np.zeros((3, 2, 64, 128), np.float16), np.zeros((3, 128, 2, 64), np.float16)
+    args = (x, m, d, g, np.ones((1, 128), np.float32), 0, 1e-6, np.float16)
+    run = dc.kernels.loop_message_bf16_decode
+    assert all(run(*args).shape == (3, 1, 1, 128) for _ in range(2))
+    assert dc.mx.fast.metal_kernel.call_count == 3 and k.call_count == 9
+    k.side_effect = RuntimeError()
+    assert run(*args) is None and run(*args[:5], 2, *args[6:]) is None
+    c.nn.Linear, c.mx.bfloat16 = c.nn.QuantizedLinear, np.float16
+    c.mx.array_equal, c.mx.contiguous = np.array_equal, np.ascontiguousarray
+    sw = SimpleNamespace(switch_layers=SimpleNamespace(_NVFP4_DECODE_ENABLED=True))
+    monkeypatch.setitem(sys.modules, "rapid_mlx.models.inkling2", sw)
+    norm = SimpleNamespace(weight=np.ones(128), eps=1e-6)
+    w16, w32 = np.ones((64, 256), np.float16), np.ones((128, 64), np.float32)
+    for dyn, ok, exact in ((0, 1, 1), (1, 1, 1), (0, 0, 1), (0, 1, 0)):
+        cls = c.layers.FullDecoderLayer if dyn else c.layers.SlidingDecoderLayer
+        ly = cls.__new__(cls)
+        ly.post_attention_layernorm = norm
+        for k in ("q_", "k_", "v_") if dyn else ("",):
+            setattr(ly, f"{k}input_layernorm", norm)
+        for n in ("q", "k", "v", "mlp"):
+            a, b = c.nn.Linear(), c.nn.Linear()
+            a.weight, b.weight = w16, w32.copy()
+            mg = SimpleNamespace(down_proj=a, forget_gate_proj=b, message_gate_proj=b)
+            setattr(ly, f"{n}_message_gate", mg)
+        ly.q_message_gate.forget_gate_proj.weight[0, 0] = 1.0 if exact else 1.0001
+        c.kernels.loop_message_bf16_decode.return_value = np.zeros(1) if ok else None
+        fn_p = ly._prepare_loop_bf16
+        res = fn_p(np.float16)
+        assert bool(res) == bool(ok and exact) and fn_p(np.float16) is res
+        if ok and exact:
+            for owner, name in (
+                (ly, "q_message_gate"),
+                (ly, "q_input_layernorm" if dyn else "input_layernorm"),
+                (ly, "post_attention_layernorm"),
+                (None, "down_proj"),
+            ):
+                owner = ly.q_message_gate if owner is None else owner
+                setattr(owner, name, copy.copy(getattr(owner, name)))
+                rebuilt = fn_p(np.float16)
+                assert len(rebuilt) == 6 and rebuilt is not res
+                assert fn_p(np.float16) is rebuilt
+                res = rebuilt
+            ly.q_message_gate = None
+            assert fn_p(np.float16) == () and ly._loop_bf16 is None
+    owner = c.nn.Module()
+    projs = [c.nn.QuantizedLinear() for _ in range(2)]
+    pack = c.layers._packed_quantized_projections
+    pack(owner, "replacement", projs, h)
+    cached = owner._decode_pack_replacement
+    replacement = c.nn.QuantizedLinear()
+    for name in ("weight", "scales", "biases"):
+        setattr(replacement, name, getattr(projs[0], name))
+    projs[0] = replacement
+    pack(owner, "replacement", projs, h)
+    assert owner._decode_pack_replacement is not cached
+    assert owner._decode_pack_replacement[4][0] is replacement
+    for fail in (None, "build", "call"):
+        ly = c.layers.DecoderLayer.__new__(c.layers.DecoderLayer)
+        sa = SimpleNamespace(q_proj=c.nn.QuantizedLinear(), o_proj={"weight": h})
+        sa._attention, sa._decode_pack_query, sa._decode_pack_kv = lambda *a: h, 1, 1
+        ly.self_attn = sa
+        ex = SimpleNamespace(gate_up_proj={"weight": h})
+        ly.mlp = SimpleNamespace(sharding_group=None, experts=ex)
+        object.__setattr__(ly, "_decode_pre", Mock(return_value=(h,) * 10))
+        object.__setattr__(ly, "_decode_post", Mock(return_value=(h,) * 3))
+        conv = c.nn.Module(cache=[h] * 4, lengths=None, advance=Mock())
+        kv = SimpleNamespace(offset=1, update_and_fetch=Mock(return_value=(h, h)))
+        bad = Mock(side_effect=RuntimeError())
+        fn = lambda f, b=bad, fl=fail, **kw: b if fl == "call" else f  # noqa: E731
+        c.mx.compile = Mock(side_effect=bad if fail == "build" else fn)
+        assert all(ly(h, None, cache=[kv, conv])[0] is h for _ in range(2))
+        assert len(ly._decode_compiled) == 1
+        assert ly._decode_watch[0] == 1
+        assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+        sa.o_proj["weight"] = h.copy()
+        ly(h, None, cache=[kv, conv])
+        assert kv.update_and_fetch.call_count == conv.advance.call_count == 3
+        assert len(ly._decode_compiled) == 1
+        assert ly._decode_watch[0] == 2
+        assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+        sa.q_proj["scales"] = sa.q_proj["scales"].copy()
+        ly(h, None, cache=[kv, conv])
+        assert kv.update_and_fetch.call_count == conv.advance.call_count == 4
+        assert len(ly._decode_compiled) == 1
+        assert ly._decode_watch[0] == 3
+        assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+
+
+def _make_metal_loop_layer(mx, inkling, sliding=True):
+    from mlx import nn
+
+    from rapid_mlx.models.inkling2 import layers
+
+    args = inkling.ModelArgs.from_dict(copy.deepcopy(CONFIG)).text
+    args.hidden_size, args.loop_config["gate_rank"] = 128, 64
+    cls = layers.SlidingDecoderLayer if sliding else layers.FullDecoderLayer
+    ly = cls(args, 3)
+    for n in ("q", "k", "v", "mlp"):
+        g = getattr(ly, f"{n}_message_gate")
+        g.down_proj.weight = g.down_proj.weight.astype(mx.bfloat16)
+        for p in (g.forget_gate_proj, g.message_gate_proj):
+            p.weight = p.weight.astype(mx.bfloat16).astype(mx.float32)
+    x = mx.random.normal((1, 1, 128)).astype(mx.bfloat16)
+    msgs, blks = mx.random.normal((1, 1, 4, 128)), mx.stack([x.astype(mx.float32)])
+    pred = lambda _, m: isinstance(m, nn.Linear)  # noqa: E731
+    nn.quantize(ly.self_attn, group_size=32, class_predicate=pred)
+    return ly, x, msgs, blks
+
+
+@pytest.mark.requires_mlx
+def test_loop_bf16_metal_parity(metal_runtime, monkeypatch):
+    mx, inkling = metal_runtime
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from rapid_mlx.models.inkling2 import layers
+
+    ly, x, msgs, blks = _make_metal_loop_layer(mx, inkling)
+    cs = [[KVCache(), ArraysCache(4)] for _ in range(2)]
+    for c in cs:
+        ly(x, blks, cache=c, messages=msgs)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    ref = ly(x, blks, cache=cs[0], messages=msgs)[0]
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
+    real = layers.loop_message_bf16_decode
+    seen = []
+
+    def spy(*args):
+        out = real(*args)
+        seen.append((args[5], out is not None))
+        return out
+
+    monkeypatch.setattr(layers, "loop_message_bf16_decode", spy)
+    out = ly(x, blks, cache=cs[1], messages=msgs)[0]
+    assert ly._loop_bf16 is not None and len(ly._loop_bf16[2]) == 6
+    assert len(seen) >= 4 and set(seen) == {(0, True), (3, True)}
+    assert bool(ly._decode_compiled)
+    assert bool(mx.allclose(out, ref, atol=2e-2, rtol=2e-2))
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("sliding", [True, False])
+def test_loop_bf16_module_replacement_metal(metal_runtime, monkeypatch, sliding):
+    mx, inkling = metal_runtime
+    from mlx import nn
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from rapid_mlx.models.inkling2 import layers
+
+    mx.random.seed(42)
+    ly, x, msgs, blks = _make_metal_loop_layer(mx, inkling, sliding=sliding)
+    cs = [[KVCache(), ArraysCache(4)] for _ in range(7)]
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    for c in cs:
+        mx.eval(ly(x, blks, cache=c, messages=msgs))
+
+    def decode(index, compiled):
+        monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", str(int(compiled)))
+        out = ly(x, blks, cache=cs[index], messages=msgs)[0]
+        mx.eval(out)
+        return out
+
+    stale = decode(0, True)
+    assert ly._loop_bf16 is not None and len(ly._loop_bf16[2]) == 6
+    pack0 = ly._loop_bf16[2]
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 1
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+
+    gate = layers.MessageGate(128, 64)
+    gate.down_proj.weight = (gate.down_proj.weight * 2.0).astype(mx.bfloat16)
+    for p in (gate.forget_gate_proj, gate.message_gate_proj):
+        p.weight = (p.weight * 2.0).astype(mx.bfloat16).astype(mx.float32)
+    ly.q_message_gate = gate
+    after_gate, ref_gate = decode(1, True), decode(2, False)
+    assert ly._loop_bf16[2] is not pack0 and len(ly._loop_bf16[2]) == 6
+    assert not bool(mx.allclose(after_gate, stale, atol=1e-2, rtol=1e-2))
+    assert bool(mx.allclose(after_gate, ref_gate, atol=2e-2, rtol=2e-2))
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 2
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+    pack1 = ly._loop_bf16[2]
+
+    norm_name = "input_layernorm" if sliding else "q_input_layernorm"
+    for name, scale in ((norm_name, 3.0), ("post_attention_layernorm", 2.5)):
+        norm = nn.RMSNorm(128, eps=getattr(ly, name).eps)
+        norm.weight = mx.full((128,), scale)
+        setattr(ly, name, norm)
+    after_norm, ref_norm = decode(3, True), decode(4, False)
+    assert ly._loop_bf16[2] is not pack1 and len(ly._loop_bf16[2]) == 6
+    assert not bool(mx.allclose(after_norm, after_gate, atol=1e-2, rtol=1e-2))
+    assert not bool(mx.allclose(after_norm, stale, atol=1e-2, rtol=1e-2))
+    assert bool(mx.allclose(after_norm, ref_norm, atol=2e-2, rtol=2e-2))
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 3
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+
+    projection = nn.Linear(128, ly.self_attn.v_proj.weight.shape[0], bias=False)
+    projection.weight = (mx.random.normal(projection.weight.shape) * 0.25).astype(
+        mx.bfloat16
+    )
+    ly.self_attn.v_proj = projection.to_quantized(group_size=32)
+    after_proj, ref_proj = decode(5, True), decode(6, False)
+    assert bool(mx.allclose(after_proj, ref_proj, atol=2e-2, rtol=2e-2))
+    assert not bool(mx.allclose(after_proj, after_norm, atol=1e-2, rtol=1e-2))
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 4
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+
+
+@pytest.mark.requires_mlx
+def test_loop_bf16_metal_forced_fallback(metal_runtime, monkeypatch):
+    mx, inkling = metal_runtime
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from rapid_mlx.models.inkling2 import layers
+
+    ly, x, msgs, blks = _make_metal_loop_layer(mx, inkling)
+    cs = [[KVCache(), ArraysCache(4)] for _ in range(2)]
+    for c in cs:
+        ly(x, blks, cache=c, messages=msgs)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    ref = ly(x, blks, cache=cs[0], messages=msgs)[0]
+    spy = Mock(return_value=None)
+    monkeypatch.setattr(layers, "loop_message_bf16_decode", spy)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
+    out = ly(x, blks, cache=cs[1], messages=msgs)[0]
+    assert spy.called
+    assert ly._loop_bf16[2] == ()
+    assert bool(ly._decode_compiled)
+    assert bool(mx.allclose(out, ref, atol=2e-2, rtol=2e-2))
+
+
+@pytest.mark.requires_mlx
+def test_compiled_decode_non_qo_param_swap_metal(metal_runtime, monkeypatch):
+    mx, inkling = metal_runtime
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    ly, x, _, blks = _make_metal_loop_layer(mx, inkling)
+    cs = [[KVCache(), ArraysCache(4)] for _ in range(5)]
+    for c in cs:
+        ly(x, blks, cache=c)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
+    before = ly(x, blks, cache=cs[0])[0]
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 1
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+    assert isinstance(ly.self_attn._decode_pack_kv, tuple)
+
+    ly.self_attn.v_proj.scales = ly.self_attn.v_proj.scales * 4.0
+    after_scales = ly(x, blks, cache=cs[1])[0]
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    ref_scales = ly(x, blks, cache=cs[2])[0]
+    assert not bool(mx.allclose(after_scales, before, atol=1e-2, rtol=1e-2))
+    assert bool(mx.allclose(after_scales, ref_scales, atol=2e-2, rtol=2e-2))
+    assert isinstance(ly.self_attn._decode_pack_kv, tuple)
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 2
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+
+    ly.post_attention_layernorm.weight = ly.post_attention_layernorm.weight * 3.0
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
+    after_norm = ly(x, blks, cache=cs[3])[0]
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "0")
+    ref_norm = ly(x, blks, cache=cs[4])[0]
+    assert not bool(mx.allclose(after_norm, after_scales, atol=1e-2, rtol=1e-2))
+    assert bool(mx.allclose(after_norm, ref_norm, atol=2e-2, rtol=2e-2))
+    assert len(ly._decode_compiled) == 1
+    assert ly._decode_watch[0] == 3
+    assert {k[3] for k in ly._decode_compiled} == {ly._decode_watch[0]}
+
+
+@pytest.mark.parametrize("failure", [None, "construction", "probe", "eval", "invoke"])
+def test_prefill_norm_lifecycle(decode_cpu, monkeypatch, failure):
+    p = sys.modules["rapid_mlx.models.inkling2.prefill_norm"]
+    mx = decode_cpu.mx
+    args = [np.ones(s, np.float32) for s in ((2, 2, 7, 64), (2, 7, 64), (3, 64))]
+    outputs = (object(), object(), object())
+    kernel = Mock(side_effect=[outputs, outputs, outputs, RuntimeError()])
+    mx.fast.metal_kernel.reset_mock()
+    mx.fast.metal_kernel.return_value = kernel
+    if failure == "construction":
+        mx.fast.metal_kernel.side_effect = RuntimeError()
+    elif failure == "probe":
+        kernel.side_effect = RuntimeError()
+    elif failure == "eval":
+        mx.eval.side_effect = RuntimeError()
+    elif failure == "invoke":
+        kernel.side_effect = [outputs, RuntimeError()]
+    fn = functools.partial(
+        p.depth_attention_prefill, *args, save_normed=True, save_residual=True
+    )
+    if failure is None:
+        assert fn() == outputs and fn() == outputs
+        probe = kernel.call_args_list[0].kwargs
+        assert [x.shape for x in probe["inputs"][:2]] == [(2, 1, 2, 64), (1, 2, 64)]
+        assert probe["grid"] == (64, 1, 1)
+    assert fn() is None and fn() is None
+    assert mx.fast.metal_kernel.call_count == 1
+    # A failed variant cannot poison a distinct specialization.
+    mx.fast.metal_kernel.side_effect = mx.eval.side_effect = None
+    mx.fast.metal_kernel.return_value = Mock(return_value=outputs)
+    weight = np.ones((3, 64), np.float32)
+    assert p.depth_attention_prefill(
+        *args, norm_weight=weight, out_dtype=np.float16
+    ) == (outputs[0], None, None)
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FUSED_PREFILL_NORM", "0")
+    assert not p.fused_prefill_norm_enabled()
+    monkeypatch.delenv("RAPID_MLX_INKLING2_FUSED_PREFILL_NORM")
+    assert p.fused_prefill_norm_enabled()
+
+
+def test_prefill_norm_guards(decode_cpu):
+    p = sys.modules["rapid_mlx.models.inkling2.prefill_norm"]
+    args = [np.ones(s, np.float32) for s in ((2, 1, 2, 64), (1, 2, 64), (3, 64))]
+    for invalid in (None, np.ones((1, 1, 64))):
+        assert p.depth_attention_prefill(args[0], invalid, args[2]) is None
+    fn = p.depth_attention_prefill
+    assert fn(*args, norm_weight=np.ones((1, 64)), out_dtype=np.float32) is None
+    assert fn(*args, out_dtype=np.float16) is None
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize(
+    "q,weighted,save",
+    [(1, False, False), (3, False, True), (1, True, True), (3, True, False)],
+)
+def test_prefill_norm_metal(metal_runtime, dtype, q, weighted, save):
+    mx, _ = metal_runtime
+    from rapid_mlx.models.inkling2 import kernels
+    from rapid_mlx.models.inkling2 import prefill_norm as p
+
+    mx.random.seed(32)
+    dtype, rms = getattr(mx, dtype), mx.fast.rms_norm
+    for d in (63, 257, 4096):
+        x = mx.random.normal((2, 5, d)).astype(dtype)
+        blocks, queries = mx.random.normal((3, 2, 5, d)), mx.random.normal((q, d))
+        weight = mx.random.uniform(shape=(q, d)).astype(dtype) if weighted else None
+        norm = rms(x.astype(mx.float32), None, 1e-6)
+        ref = kernels.depth_attention(blocks, norm, queries, scale=d**-0.5)
+        if weighted:
+            ref = mx.stack(
+                [rms(ref[..., j, :], weight[j], 1e-6).astype(dtype) for j in range(q)],
+                axis=-2,
+            )
+        options = dict(norm_weight=weight, out_dtype=dtype if weighted else None)
+        got = p.depth_attention_prefill(
+            blocks, x, queries, save_normed=save, save_residual=save, **options
+        )
+        if got is None:
+            # Some GPUs/drivers reject this kernel variant at probe time; the
+            # caller then keeps the unfused path, which is the contract here.
+            assert None in p._KERNELS.values()
+            pytest.skip("fused depth-attention prefill kernel unsupported here")
+        assert mx.array_equal(got[0], ref).item()
+        if save:
+            assert mx.array_equal(got[1], norm).item()
+            assert mx.array_equal(got[2], x.astype(mx.float32)).item()
+
+
+@pytest.mark.requires_mlx
+def test_prefill_norm_input_epsilon_is_fixed(metal_runtime):
+    # A layer norm epsilon other than 1e-6 must only affect the output norm.
+    mx, _ = metal_runtime
+    from rapid_mlx.models.inkling2 import prefill_norm as p
+
+    mx.random.seed(33)
+    d = 257
+    x = mx.random.normal((1, 3, d)) * 1e-3
+    blocks, queries = mx.random.normal((2, 1, 3, d)), mx.random.normal((1, d))
+    weight = mx.ones((1, d))
+    got = p.depth_attention_prefill(
+        blocks,
+        x,
+        queries,
+        norm_weight=weight,
+        eps=1e-2,
+        out_dtype=mx.float32,
+        save_normed=True,
+    )
+    if got is None:
+        pytest.skip("fused depth-attention prefill kernel unsupported here")
+    expected = mx.fast.rms_norm(x, None, 1e-6)
+    assert mx.allclose(got[1], expected, atol=1e-5).item()
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("loop", [False, True])
+def test_prefill_norm_model(metal_runtime, monkeypatch, dtype, loop):
+    import copy
+
+    mx, _ = metal_runtime
+    model = create_model(metal_runtime, dtype=getattr(mx, dtype), loop=loop)
+    tokens = mx.array([[2, 5, 8, 9, 4]])
+    outputs = []
+    for enabled in ("0", "1"):
+        monkeypatch.setenv("RAPID_MLX_INKLING2_FUSED_PREFILL_NORM", enabled)
+        c = model.make_cache()
+        outputs.append(model(tokens, cache=c))
+        mx.eval(outputs[-1])
+    tolerance = 1e-4 if dtype == "float32" else REDUCED_PRECISION_MODEL_TOLERANCE
+    assert mx.allclose(outputs[0], outputs[1], atol=tolerance, rtol=tolerance).item()
+    # Identical starting caches isolate the switch's effect on single-token decode.
+    results = []
+    for enabled in ("0", "1"):
+        monkeypatch.setenv("RAPID_MLX_INKLING2_FUSED_PREFILL_NORM", enabled)
+        results.append(model(tokens[:, :1], cache=copy.deepcopy(c)))
+    assert mx.array_equal(results[0].view(mx.uint8), results[1].view(mx.uint8)).item()
+
+
+def test_prefill_norm_cpu_helpers(message_cpu, monkeypatch):
+    mx, _, layers = message_cpu
+    p = sys.modules["rapid_mlx.models.inkling2.prefill_norm"]
+    for name in ("stack", "sqrt", "minimum", "tanh"):
+        monkeypatch.setattr(mx, name, getattr(np, name), raising=False)
+    x = mx.array(np.random.default_rng(4).normal(size=(1, 3, 8)).astype(np.float32))
+    check = np.testing.assert_allclose
+    norm = lambda a, w=None: mx.fast.rms_norm(a, w, 1e-6)
+    check(p.prefill_unit_rms_cast(x, mx.float32), norm(x))
+    check(p.prefill_message_input(x, x, mx.float32), np.tile(norm(x), (1, 1, 2)))
+    for tau in (None, 1.7):
+        out = p.prefill_attend_norm(x, x, x, x, 1.0, 1.0, 1.2, 1.2, 1.2, 1e-6, tau)
+        clipped = layers._l2_clip(x, 1.0, 1.2)
+        scaled = clipped if tau is None else layers._scale_states(clipped, tau)
+        for actual, expected in zip(out, (scaled, clipped, norm(x), scaled)):
+            check(actual, expected)
+    mixed = layers._message_mix(x, x, x, x)
+    actual = p.prefill_message_mix_norm(x, x, x, x, np.ones(8), 1e-6, mx.float32)
+    check(actual, norm(mixed, np.ones(8)))

@@ -156,6 +156,9 @@ def route(
     capture=False,
 ):
     cfg = reset_config()
+    # Each case streams hundreds of requests; the per-stream gc.collect() the
+    # chat route runs under gc_control dominates runtime and is not under test.
+    cfg.gc_control = False
     cfg.model_name = model
     cfg.no_thinking = not thinking
     cfg.reasoning_parser_name = r

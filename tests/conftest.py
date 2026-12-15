@@ -167,6 +167,19 @@ def _disable_catalog_memory_preflight(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_startup_lines_shown(monkeypatch):
+    """Start every test with the "cause already printed" flag cleared.
+
+    The flag is process-wide by design (one server start per process). A test
+    that drives a diagnosed startup failure sets it, and a later test in the
+    same worker would then see the generic exit message suppressed.
+    """
+    from rapid_mlx import local_serve_diagnostics
+
+    monkeypatch.setattr(local_serve_diagnostics, "_startup_lines_shown", False)
+
+
+@pytest.fixture(autouse=True)
 def _benchmark_host_memory(request, monkeypatch):
     if "bench" in request.node.path.name:
         from rapid_mlx.community_bench import local_runner
@@ -185,6 +198,14 @@ def _no_hub_sibling_listing(monkeypatch):
     when it cannot; tests covering that listing call the helper directly.
     """
     monkeypatch.setattr("rapid_mlx.cli._nested_checkpoint_ignore", lambda *_a: None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_agent_config_env(monkeypatch):
+    """Agent config paths honor these variables; a host that exports them
+    must not let tests that only redirect ``HOME`` write the real config."""
+    for name in ("OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

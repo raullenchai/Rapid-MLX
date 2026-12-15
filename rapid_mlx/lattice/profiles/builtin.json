@@ -4,6 +4,71 @@
   "generated_at": "2026-11-17T00:00:00Z",
   "cells": [
     {
+      "id": "step-workgroup-duty-switch-15-ultra",
+      "hardware": [
+        {
+          "gpu_generation": 15,
+          "tier": "Ultra"
+        }
+      ],
+      "model": {
+        "family": "step_workgroup_runtime"
+      },
+      "knobs": {
+        "step_workgroup_duty_switch": true
+      },
+      "provenance": {
+        "date": "2026-12-05",
+        "gpu_cores": 80,
+        "memory_size": 274877906944,
+        "evidence": "Qwen4-35B-A3B served decode tok/s (E2E random prompts, 2 reps): M3 Ultra main 139/77.5 (512/4k) -> adaptive 156/100.8; M5 Max neutral 126/111 vs 127/110 (MTP 49.5 vs 49.5); M4 Pro 512 neutral 92.2 vs 91.8, 4k adaptive 83.2/79.8 vs main 87.9/87.6 (-5..-9%).",
+        "decision": "Enable duty switching only for generation 15 Ultra; retain plain workgroup elsewhere.",
+        "hardware_scope": "M3 Ultra-class generation/tier. Measured on 80 GPU cores and 256 GiB; core count and memory are provenance only because mx.device_info() omits GPU core count."
+      }
+    },
+    {
+      "id": "qwen4-eager-dispatch-interval-15-ultra",
+      "hardware": [
+        {
+          "gpu_generation": 15,
+          "tier": "Ultra"
+        }
+      ],
+      "model": {
+        "family": "qwen4_eager_dispatch_runtime"
+      },
+      "knobs": {
+        "qwen4_eager_dispatch_interval": 3
+      },
+      "provenance": {
+        "date": "2026-12-07",
+        "evidence": "Qwen4-35B-A3B 4-bit served streaming, natural-text prompts, 256 completion tokens, 48 samples per cell, median decode ms/token, every-10 vs every-3: M3 Ultra 7.017 vs 6.915 at 574 prompt tokens, 7.489 vs 7.352 at 4350; M5 Max 7.865 vs 7.351 and 8.261 vs 7.836; M4 Pro 48 GB 10.986 vs 11.017 and 11.601 vs 12.120.",
+        "decision": "Submit every third layer only on measured device classes; other devices keep 10 (M4 Pro regressed 4.5% at long context).",
+        "hardware_scope": "M3 Ultra-class generation/tier."
+      }
+    },
+    {
+      "id": "qwen4-eager-dispatch-interval-17-max",
+      "hardware": [
+        {
+          "gpu_generation": 17,
+          "tier": "Max"
+        }
+      ],
+      "model": {
+        "family": "qwen4_eager_dispatch_runtime"
+      },
+      "knobs": {
+        "qwen4_eager_dispatch_interval": 3
+      },
+      "provenance": {
+        "date": "2026-12-07",
+        "evidence": "Qwen4-35B-A3B 4-bit served streaming, natural-text prompts, 256 completion tokens, 48 samples per cell, median decode ms/token, every-10 vs every-3: M5 Max 7.865 vs 7.351 at 574 prompt tokens, 8.261 vs 7.836 at 4350; M3 Ultra 7.017 vs 6.915 and 7.489 vs 7.352; M4 Pro 48 GB 10.986 vs 11.017 and 11.601 vs 12.120.",
+        "decision": "Submit every third layer only on measured device classes; other devices keep 10 (M4 Pro regressed 4.5% at long context).",
+        "hardware_scope": "M5 Max-class generation/tier."
+      }
+    },
+    {
       "id": "mtp-lookup-17-max-36g-qwen38-27b",
       "hardware": [
         {
@@ -259,7 +324,7 @@
         "hardware_scope": "Explicit historical generation/tier generalization: all core/memory variants, including missing features. Measured features are provenance only."
       },
       "software": {
-        "mlx": "===0.32.3",
+        "mlx": "===0.32.4",
         "macos": "===26.5.2"
       },
       "capabilities": [
@@ -336,7 +401,7 @@
         "hardware_scope": "Exact memory qualification; all core variants as in the original cell."
       },
       "software": {
-        "mlx": "===0.32.3",
+        "mlx": "===0.32.4",
         "macos": "===27.0.1"
       },
       "model": {
@@ -452,7 +517,7 @@
         }
       ],
       "software": {
-        "mlx": "===0.32.3",
+        "mlx": "===0.32.4",
         "macos": "===27.0.1"
       },
       "model": {

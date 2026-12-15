@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from importlib import metadata
 from pathlib import Path
 
@@ -38,11 +39,48 @@ def find_errors(site_packages: Path) -> list[str]:
                 continue
             if actual in requirement.specifier:
                 continue
+            if (
+                canonicalize_name(owner) == "tensorfold"
+                and requirement
+                == Requirement('mlx>=0.32.2,<0.32.4; sys_platform == "darwin"')
+                and _allows_stale_tensorfold_mlx_cap(dist, actual)
+            ):
+                continue
             errors.append(
                 f"{owner} requires {requirement}, but bundled "
                 f"{requirement.name}=={actual}"
             )
     return sorted(errors)
+
+
+def _allows_stale_tensorfold_mlx_cap(dist: metadata.Distribution, mlx: str) -> bool:
+    from rapid_mlx.speculative import tensorfold_runtime as policy
+
+    if (
+        dist.version != policy.SUPPORTED_VERSION
+        or mlx not in policy.SUPPORTED_MLX_VERSIONS
+    ):
+        return False
+    try:
+        raw = dist.read_text("direct_url.json")
+        provenance = json.loads(raw) if raw else None
+    except (OSError, ValueError):
+        return False
+    if (
+        not isinstance(provenance, dict)
+        or provenance.get("url") != policy.SUPPORTED_RUNTIME_URL
+    ):
+        return False
+    vcs = provenance.get("vcs_info")
+    # Keep the exception bound to the revision with the stale cap.
+    return (
+        isinstance(vcs, dict)
+        and not {"dir_info", "archive_info", "subdirectory"}.intersection(provenance)
+        and vcs.get("vcs") == "git"
+        and vcs.get("commit_id")
+        == policy.SUPPORTED_REVISION
+        == "cb2ebf0540f42604e2759b2ddef497861e928248"
+    )
 
 
 def main() -> int:
