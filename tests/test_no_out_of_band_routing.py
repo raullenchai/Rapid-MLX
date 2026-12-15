@@ -124,6 +124,12 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         "RAPID_MLX_INKLING2_FUSED_PREFILL_NORM",
         # Inkling-2 NAX prefill defaults on for supported GPUs. 0 uses stock attention.
         "RAPID_MLX_INKLING2_NAX_ATTENTION",
+        # Inkling-2 Orbit-2 harmonic sidecar arithmetic controls for an already-selected
+        # checkpoint containing bundled harmonic weights (kill switch, halting mode, and
+        # Period-3 residual threshold). Never selects model, parser, tier, or serving lane.
+        "RAPID_MLX_DISABLE_INKLING2_HARMONIC",
+        "RAPID_MLX_INKLING2_HARMONIC_MODE",
+        "RAPID_MLX_INKLING2_HARMONIC_TAU3",
         # Process supervision only: parent liveness, runner recursion guard,
         # local control socket and its authentication secret. These preserve
         # the selected model, parser, tier and inference engine.

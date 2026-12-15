@@ -882,7 +882,7 @@ def parse_json_output(
     Args:
         text: Raw model output text
         response_format: ResponseFormat specification (optional)
-            - If type="json_object", extracts any valid JSON
+            - If type="json_object", extracts JSON and requires an object root
             - If type="json_schema", extracts and validates against schema
 
     Returns:
@@ -921,8 +921,10 @@ def parse_json_output(
     if parsed is None:
         return text, None, False, "Failed to extract valid JSON from output"
 
-    # json_object - just verify it's valid JSON (already done by extraction)
+    # json_object - the root must be a JSON object, not an array or scalar
     if format_type == "json_object":
+        if not isinstance(parsed, dict):
+            return text, parsed, False, "json_object output must be a JSON object"
         return text, parsed, True, None
 
     # json_schema - validate against schema
@@ -979,7 +981,8 @@ def build_json_system_prompt(
 
     if format_type == "json_object":
         return (
-            "Return the final answer as valid JSON, without markdown code blocks. "
+            "Return the final answer as a valid JSON object, without markdown "
+            "code blocks. "
             "Follow the structure and keys requested by the user. "
             "This format requirement applies to the final answer only; "
             "reasoning may precede it in the model's reasoning channel."

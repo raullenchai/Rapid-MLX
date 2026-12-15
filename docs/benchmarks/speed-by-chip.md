@@ -82,7 +82,7 @@ set. Older results under `~/.rapid-mlx/benchmarks` remain readable.
 
 ## Offline expectations in Desktop and the CLI
 
-The recommended model picker, Settings, `rapid-mlx models`, and the System
+The recommended model picker, Settings, `rapid-mlx models --all`, and the System
 section of `rapid-mlx doctor` use the bundled `decode_expectations.json` snapshot.
 The snapshot groups the exact model repository, chip generation and tier, and
 speculative method. MTP references additionally match the recorded draft depth

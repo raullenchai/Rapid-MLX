@@ -531,6 +531,11 @@ def doctor_command(args: Any) -> None:
     else:
         render(report, verbose=verbose)
         _print_background_info()
+        from rapid_mlx.first_run import start_here_hint
+
+        if hint := start_here_hint():
+            print()
+            print(hint)
     sys.exit(report.exit_code)
 
 

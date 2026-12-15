@@ -60,7 +60,8 @@ def test_cli_rejects_bad_shards(spec):
 def test_hosted_mac_only_contract():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     job = jobs["test-apple-silicon-mac-only"]
-    assert job["runs-on"] == "macos-15"
+    # Hosted by default; same-repository runs may be routed off the hosted pool.
+    assert job["runs-on"].endswith("""vars.CI_MAC_RUNNER || '"macos-15"') }}""")
     # A single job: unacquired hosted macOS shards were cancelled under capacity limits.
     assert "strategy" not in job
     run = next(

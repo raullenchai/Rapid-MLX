@@ -9788,7 +9788,7 @@ def _run_submit_flow(
         print(
             f"  Error: --submit requires the canonical alias key "
             f"(e.g. 'qwen3.5-9b-4bit'), not the resolved HF path "
-            f"'{user_typed}'. Run `rapid-mlx models` for the whitelist."
+            f"'{user_typed}'. Run `rapid-mlx models --all` for the whitelist."
         )
         return 2
     profile = resolve_profile(user_typed)
@@ -11380,6 +11380,11 @@ def recipe_command(args) -> None:
         else this_mac_url(round(ram_gb))
     )
     print(f"\nMeasured speeds on Macs like this one: {link}")
+    from rapid_mlx.first_run import start_here_hint
+
+    if hint := start_here_hint():
+        print()
+        print(hint)
 
 
 def _recipe_free_disk_gb() -> float | None:
@@ -11835,6 +11840,13 @@ def models_command(args):
 
     # JSON mode emits ONLY the payload on stdout — no staleness banner, no
     # table — so a caller can pipe it straight into a parser.
+    if getattr(args, "all", False) and getattr(args, "cached", False):
+        print(
+            "rapid-mlx models: --all lists the catalog and cannot be combined "
+            "with --cached",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     if getattr(args, "json", False):
         import json as _json
 
@@ -11845,6 +11857,24 @@ def models_command(args):
         return
 
     print_staleness_warning_if_any()
+
+    from rapid_mlx.models_view import short_view_lines, wants_short_view
+
+    if wants_short_view(args):
+        from rapid_mlx.decode_expectations import detected_chip
+        from rapid_mlx.recommendations import physical_ram_gb
+
+        try:
+            from rapid_mlx.first_run import start_here_hint
+
+            short = short_view_lines(
+                physical_ram_gb(), chip=detected_chip(), start_hint=start_here_hint()
+            )
+        except Exception:
+            short = None  # any policy problem falls back to the full table
+        if short is not None:
+            print("\n".join(short))
+            return
 
     if getattr(args, "cached", False):
         _print_cached_models()
@@ -11969,6 +11999,13 @@ def models_command(args):
         audio_entries = [e for e in _all_audio if search_term in e.alias.casefold()]
     else:
         audio_entries = _all_audio
+
+    from rapid_mlx.first_run import start_here_hint
+
+    hint = start_here_hint()
+    if hint:
+        print()
+        print(hint)
 
     print()
     title = "Available models"
@@ -12279,7 +12316,10 @@ def models_command(args):
         for name, target in sorted(user_aliases.items()):
             print(f"  {name} -> {target}")
     print()
-    _print_next_step()
+    if hint:
+        print(hint)
+    else:
+        _print_next_step()
 
 
 def _format_pull_duration(seconds: float) -> str:
@@ -13350,6 +13390,7 @@ def pull_command(args):
             revision_override=artifact.target_revision,
         )
         resolve_product_paths(artifact, allow_local=False)
+        _print_pull_next_step(primary_args, primary_repo, profile)
         return
 
     mtp_plan = _automatic_mtp_sidecar_plan(primary_args, allow_deferred=True)
@@ -13560,6 +13601,32 @@ def pull_command(args):
 
     if guidance := draft_only_conflict(primary_repo):
         print(f"\n  Download complete. {guidance}")
+    else:
+        _print_pull_next_step(primary_args, primary_repo, profile)
+
+
+def _print_pull_next_step(primary_args, primary_repo: str, profile) -> None:
+    """Print the one follow-up command after pulling a catalog chat model.
+
+    Only built-in text aliases qualify: a user alias or bare repo can point
+    at an embedding, audio, or draft model that ``chat`` cannot run.
+    """
+    try:
+        if not sys.stdout.isatty():
+            return
+        from rapid_mlx.model_aliases import draft_only_conflict, list_profiles
+
+        display_name = getattr(primary_args, "_original_alias", None) or primary_repo
+        catalog_profile = list_profiles().get(display_name)
+        if (
+            catalog_profile is None
+            or (getattr(catalog_profile, "modality", "text") or "text") != "text"
+            or draft_only_conflict(primary_repo)
+        ):
+            return
+    except Exception:
+        return
+    print(f"\nNext: rapid-mlx chat {display_name}")
 
 
 _ROOT_CHECKPOINT_SUFFIXES = frozenset({".safetensors", ".gguf", ".npz", ".bin"})
@@ -15219,6 +15286,17 @@ def chat_command(args):
         except (RuntimeError, TimeoutError) as e:
             print(f"\n  {RED}Failed to start server:{RESET} {e}")
             sys.exit(1)
+        import contextlib
+
+        # The first-run hint marker must never break a chat.
+        with contextlib.suppress(Exception):
+            from rapid_mlx.onboarding import record_serve_success
+            from rapid_mlx.runtime.optional_runtime import (
+                _running_in_desktop_sidecar,
+            )
+
+            if not _running_in_desktop_sidecar():
+                record_serve_success()
         print(f"  {GREEN}✓ Ready.{RESET}\n")
 
     # When attaching without an explicit model, trust the server's advertised
@@ -15960,7 +16038,12 @@ def info_command(args):
         print("  No pattern matched — runtime probe will run when the model loads.")
         print()
     if not getattr(args, "json", False):
-        _print_next_step(original_alias)
+        from rapid_mlx.first_run import start_here_hint
+
+        if hint := start_here_hint():
+            print(hint)
+        else:
+            _print_next_step(original_alias)
 
 
 def _print_next_step(alias: str | None = None) -> None:
@@ -17555,6 +17638,11 @@ def _print_unhandled_start_failure(exc: BaseException) -> None:
         and exc.__cause__ is None
         and exit_reason_for(exc) == "exception"
     ):
+        from rapid_mlx.local_serve_diagnostics import startup_lines_shown
+
+        if startup_lines_shown():
+            # The cause and its next step are already on screen.
+            return
         print(
             f"\n  Error: Server startup exited before listening (exit {exc.code}).",
             file=sys.stderr,
@@ -17764,7 +17852,13 @@ def main(*, _supervise=False):
             if flag == "help" and not any(
                 token in subparsers.choices for token in sys.argv[1:]
             ):
-                _print_next_step()
+                from rapid_mlx.first_run import start_here_hint
+
+                if hint := start_here_hint():
+                    print()
+                    print(hint)
+                else:
+                    _print_next_step()
         raise
     if args.command == "jobs":
         from rapid_mlx.control.protocol import jobs_command
@@ -18196,7 +18290,17 @@ def main(*, _supervise=False):
                     f"  Note: ./{args.model} is not a model folder; using the "
                     f"catalog alias (pass ./{args.model} to force the local path)."
                 )
-            print(f"  Alias: {args.model} → {resolved}")
+            # ``chat --base-url``/``--port`` without a model talks to whatever
+            # the running server serves; naming the starter alias here would
+            # announce a model that this session never uses.
+            attaches_with_default_model = getattr(
+                args, "_model_was_explicit", True
+            ) is False and bool(
+                getattr(args, "base_url", None)
+                or getattr(args, "port", None) is not None
+            )
+            if not attaches_with_default_model:
+                print(f"  Alias: {args.model} → {resolved}")
             args._original_alias = args.model
             args.model = resolved
         elif "/" not in args.model and not os.path.exists(args.model):
@@ -18520,7 +18624,13 @@ def main(*, _supervise=False):
         target = getattr(args, "subcommand", None)
         if not target:
             parser.print_help()
-            _print_next_step()
+            from rapid_mlx.first_run import start_here_hint
+
+            if hint := start_here_hint():
+                print()
+                print(hint)
+            else:
+                _print_next_step()
         elif target in subparsers.choices:
             subparsers.choices[target].print_help()
         else:

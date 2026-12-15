@@ -124,6 +124,7 @@ def test_completed_inference_records_one_normalized_counter_and_claims_success(
         "/v1/embeddings",
         "/v1/images/generations",
         "/v1/audio/transcriptions",
+        "/v1/videos",
     ],
 )
 def test_rapid_desktop_caller_survives_registry_validation_before_record(
@@ -158,6 +159,28 @@ def test_rapid_desktop_caller_survives_registry_validation_before_record(
 
     assert keys == [f"inf|<custom>|{endpoint}|rapid-desktop|ok"]
     assert events[0][1]["caller"] == "rapid-desktop"
+
+
+def test_finished_video_counts_as_a_successful_request(monkeypatch):
+    """A Mac that only generates video must still record an active day."""
+    from rapid_mlx.routes import video
+    from rapid_mlx.telemetry import inference
+
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        inference, "emit_completed_request", lambda **kwargs: calls.append(kwargs)
+    )
+    video._emit_video_completed(SimpleNamespace(model_name="private/model"))
+    assert len(calls) == 1
+    assert calls[0]["endpoint"] == "/v1/videos"
+    assert calls[0]["result"] == "ok"
+    assert "private" not in str(calls[0]["model"])
+
+    def boom(**kwargs):
+        raise RuntimeError("telemetry down")
+
+    monkeypatch.setattr(inference, "emit_completed_request", boom)
+    video._emit_video_completed(SimpleNamespace(model_name="private/model"))
 
 
 def test_unknown_normalized_caller_falls_back_before_record(monkeypatch):
@@ -3209,7 +3232,7 @@ def test_worst_case_counter_cardinality_supports_28_complete_models():
         * len(enums["caller"]["values"])
         * (1 + len(enums["inference_error_class"]["values"]))
     )
-    assert keys_per_model == 9 * 39 * 11  # 39 callers after the runtime families
+    assert keys_per_model == 10 * 39 * 11  # 10 endpoints after /v1/videos
     assert store.MAX_KEYS // keys_per_model == 28
 
 
@@ -3248,6 +3271,7 @@ def test_longest_failed_counter_key_fits_the_store_limit(monkeypatch):
         ("rapid_mlx/routes/embeddings.py", "/v1/embeddings"),
         ("rapid_mlx/routes/audio.py", "/v1/audio/transcriptions"),
         ("rapid_mlx/routes/images.py", "/v1/images/generations"),
+        ("rapid_mlx/routes/video.py", "/v1/videos"),
     ],
 )
 def test_additional_endpoint_has_completed_request_emit(relative_path, endpoint):

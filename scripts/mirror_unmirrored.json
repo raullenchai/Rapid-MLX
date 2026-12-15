@@ -360,6 +360,11 @@
       "hf_path": "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX",
       "reason": "experimental alias; clients pull from Hugging Face until the model is promoted and mirrored",
       "since": "2026-12-09"
+    },
+    {
+      "hf_path": "rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX",
+      "reason": "experimental alias; clients pull from Hugging Face until the model is promoted and mirrored",
+      "since": "2026-12-11"
     }
   ]
 }

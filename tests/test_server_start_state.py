@@ -2513,6 +2513,25 @@ def test_unexplained_nonzero_exit_has_recovery_step(monkeypatch, capsys):
     assert "Next step: run `rapid-mlx doctor`" in output
 
 
+def test_diagnosed_exit_adds_no_doctor_line_with_telemetry_off(monkeypatch, capsys):
+    monkeypatch.setattr("rapid_mlx.telemetry.track._upload_allowed", lambda: False)
+    server_start.attempted()
+
+    @cli._capture_start_failures
+    def fail():
+        # What the port-in-use exit does: record the cause, print it, exit 1.
+        server_start.failed("bind", port_explicit=True, exit_reason="port_in_use")
+        print("  Error: Port 8000 is already in use on 127.0.0.1.")
+        raise SystemExit(1)
+
+    with pytest.raises(SystemExit):
+        fail()
+    assert not server_start.startup_in_progress()
+    captured = capsys.readouterr()
+    assert "already in use" in captured.out
+    assert "rapid-mlx doctor" not in captured.err
+
+
 def _assert_failed_start(events, *, reason="usage_error", error_class="other"):
     starts = [props for name, props in events if name == "server_start_state"]
     assert [props["state"] for props in starts] == ["attempted", "failed"]

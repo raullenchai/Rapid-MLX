@@ -3,8 +3,8 @@
 
 ## Engine & Agents
 
-- A memory-floor refusal (for example `qwen4-35b` on a 16 GB Mac) now names a curated model that fits this Mac instead of only pointing at `rapid-mlx models`.
-- `rapid-mlx chat --think` now turns thinking on. Before, the flag had no effect and the model answered without thinking.
+- **One clear first step in the CLI** — until an install has started a model, `rapid-mlx models`, `info`, `recipe`, `doctor`, and `--help` end with a single suggestion: `rapid-mlx chat`, which downloads the small starter model and opens a chat. After a model has run once the suggestion no longer appears, and it never shows in piped or `--json` output. `rapid-mlx pull <alias>` now ends with `Next: rapid-mlx chat <alias>` for chat models.
+- **`rapid-mlx models` starts with what fits your Mac** — in a terminal, `rapid-mlx models` now shows the handful of recommended models for this Mac's memory (download size, memory used, and one command to start), the same picks `rapid-mlx recipe` uses. The full catalog table is `rapid-mlx models --all`; `--search`, `--modality`, `--json`, and piped output are unchanged.
 
 ## Desktop
 

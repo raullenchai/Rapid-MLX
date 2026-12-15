@@ -2476,6 +2476,14 @@ def _add_models_parser(
     # muscle-memory entry points, one underlying impl.
     models_parser = subparsers.add_parser("models", help="List available model aliases")
     models_parser.add_argument(
+        "--all",
+        action="store_true",
+        default=False,
+        help="Show the full catalog table. Without it, a terminal shows only "
+        "the recommended models that fit this Mac; piped output always "
+        "prints the full table.",
+    )
+    models_parser.add_argument(
         "--cached",
         action="store_true",
         default=False,
@@ -2511,7 +2519,7 @@ def _add_models_parser(
         choices=("text", "video-gen", "image-gen", "audio"),
         default=None,
         help="Show only models of this modality (text, audio, video-gen, "
-        "image-gen). Omit the flag to show the full catalog: the text chat "
+        "image-gen). With --all and no --modality, the full catalog: the text chat "
         "table plus every tagged section. Applies to the human "
         "available-models table; cannot be combined with --json or --cached.",
     )

@@ -1070,6 +1070,27 @@ def effective_memory_profile(profile: Any) -> Any:
     )
 
 
+def resident_inspection(
+    profile: Any, inspection: Inspection, ram_bytes: int | None
+) -> Inspection | None:
+    """Size ``inspection`` by what serve keeps in memory for a catalog alias.
+
+    A catalog entry with a qualified resident footprint keeps part of its
+    weights on SSD, so the on-disk payload overstates memory. ``None`` means
+    serve's enforced memory floor refuses this Mac. Other profiles are
+    returned unchanged.
+    """
+    profile = effective_memory_profile(profile)
+    resident = getattr(profile, "resident_memory_gb", None)
+    if resident is None:
+        return inspection
+    if _enforced_memory_floor(profile, ram_bytes):
+        return None
+    return replace(
+        inspection, weight_bytes=min(inspection.weight_bytes, int(resident * _GIB))
+    )
+
+
 def ssd_offload_hint(profile: Any, alias: str, ram_bytes: int | None) -> str | None:
     """Tell a user on a mid-size Mac that ``--ssd-offload`` makes this fit."""
     ssd_floor = getattr(profile, "ssd_offload_min_memory_gb", None)
