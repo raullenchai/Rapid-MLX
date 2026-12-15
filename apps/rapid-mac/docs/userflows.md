@@ -46,13 +46,18 @@ Chat, Images, Audio, and Launch surfaces from the sidebar
 1. A first-run **Quickstart** wizard short-circuits the chat surface, owned by
    `QuickstartCoordinator` (constructed at `RapidApp.swift:245`) and rendered by
    `QuickstartView`. It has a welcome step (**Get started** /
-   **Skip**), a model-choice step (a recommended starter plus trade-up cards and
+   **Set up for coding agents** / **Skip**), a model-choice step (a recommended starter plus trade-up cards and
    **Browse all models**), and a download/starting/ready progress step, with
    low-disk, low-memory, and failure branches.
 2. The model-choice UI is built from `OnboardingComponents.swift` and
    `OnboardingModelSelection.swift`; the "Direction D" wide/compact layouts live
    in `OnboardingDirectionD.swift`.
-3. Low-memory recovery: when the live-memory guard rejects the starter, a
+3. The welcome step records an intent (`OnboardingIntent`, persisted under
+   `rapid.onboarding.intent`): **Get started** = chat, **Set up for coding
+   agents** (`Quickstart.AgentIntent`) = agents. Both take the same
+   model-choice path; on completion chat lands on Chat, agents lands on the
+   Launch section (`ContentView.handoffSection(for:)`).
+4. Low-memory recovery: when the live-memory guard rejects the starter, a
    sub-1B fallback is offered and **Switch to low-memory** appears only when the
    fallback clears the danger line (`Quickstart.Memory.SwitchToLowMemory`).
 
@@ -495,7 +500,7 @@ and offers copy/reveal of connection details
 `DockVisibilityPromptStore`). A persisted "hide always" choice boots the app in
 `.accessory` policy (`RapidApp.swift:695`). The app stays alive behind the
 single `MenuBarController` tray, which exposes open / new chat / status /
-settings / quit; a Dock click re-opens the main window
+connect a coding agent / settings / quit; a Dock click re-opens the main window
 (`applicationShouldHandleReopen`, `RapidApp.swift:819`).
 
 **Touches.** `UI/MainWindowCloseInterceptor.swift`,

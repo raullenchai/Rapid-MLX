@@ -521,7 +521,10 @@ final class OnboardingCompletionBehaviorTests {
         #expect(!content.contains("seed" + "QuickstartWelcome"))
         #expect(!content.contains("seed" + "AssistantWelcome"))
         #expect(!content.contains("onSeed" + "Welcome"))
-        let handoff = "privatefuncfinishOnboardingHandoff(){section=.chat" +
+        let handoff = "privatefuncfinishOnboardingHandoff(){letintent=OnboardingIntent.consume()" +
+            "section=Self.handoffSection(for:intent)" +
+            "ifintent==.agents{" +
+            #"VoiceOverAnnouncer.announce("Setupcomplete.Openingagentsetup.")return}"# +
             #"VoiceOverAnnouncer.announce("Setupcomplete.Openingyourfirstchat.")"# +
             "composerFocusRequest&+=1}"
         #expect(content.contains(handoff),
@@ -537,7 +540,7 @@ final class OnboardingCompletionBehaviorTests {
                 "the completion action must be addressable by the golden-flow harness")
         #expect(!body.contains(#".accessibilityIdentifier("Quickstart.Ready")"#),
                 "a container identifier would overwrite the child button's AX identifier")
-        #expect(body.contains(#"Button("Startchatting"){completeOnboarding()}"#),
+        #expect(body.contains("Button(OnboardingIntent.load().readyButtonTitle){completeOnboarding()}"),
                 "the Ready screen must offer the Start chatting action")
         // The confirmation must run the coordinator transaction, not a
         // local shortcut that bypasses persistence.
@@ -557,7 +560,10 @@ final class OnboardingCompletionBehaviorTests {
         let body = try Self.strippedSource("Sources/Rapid/UI/ContentView.swift")
         // Routing, announcement and focus all belong to the parent half of
         // the transaction, in that order.
-        let handoff = "privatefuncfinishOnboardingHandoff(){section=.chat" +
+        let handoff = "privatefuncfinishOnboardingHandoff(){letintent=OnboardingIntent.consume()" +
+            "section=Self.handoffSection(for:intent)" +
+            "ifintent==.agents{" +
+            #"VoiceOverAnnouncer.announce("Setupcomplete.Openingagentsetup.")return}"# +
             #"VoiceOverAnnouncer.announce("Setupcomplete.Openingyourfirstchat.")"# +
             "composerFocusRequest&+=1"
         #expect(

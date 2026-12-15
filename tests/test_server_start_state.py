@@ -2231,7 +2231,65 @@ def test_memory_floor_refusal_is_actionable_and_classified(monkeypatch, capsys):
     starts = [p for name, p in events if name == "server_start_state"]
     assert starts[-1]["error_class"] == "insufficient_memory"
     assert starts[-1]["exit_reason"] == "memory_refused"
-    assert "Pick a smaller model: rapid-mlx models" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Pick a smaller model: rapid-mlx models" in err
+    assert "fits this Mac" not in err  # unknown alias: no concrete suggestion
+
+
+@pytest.mark.parametrize(
+    "suggestion, modality",
+    [
+        ("qwen3.5-4b-4bit", "text"),
+        ("qwen3.5-4b-4bit", "image-gen"),
+        (None, "text"),
+        (RuntimeError("x"), "text"),
+    ],
+)
+def test_memory_floor_refusal_names_a_model_that_fits(
+    monkeypatch, capsys, suggestion, modality
+):
+    from rapid_mlx.byom import preflight
+
+    seen = {}
+
+    def recommend(ram_gb, *, exclude):
+        seen.update(ram_gb=ram_gb, exclude=exclude)
+        if isinstance(suggestion, Exception):
+            raise suggestion
+        return suggestion
+
+    monkeypatch.setattr(
+        "rapid_mlx.model_aliases.resolve_profile",
+        lambda _: SimpleNamespace(min_memory_gb=48, modality=modality),
+    )
+    monkeypatch.setattr(
+        "psutil.virtual_memory", lambda: SimpleNamespace(total=16 * 1024**3)
+    )
+    monkeypatch.setattr(preflight, "_enforced_memory_floor", lambda *_: True)
+    monkeypatch.setattr(
+        "rapid_mlx.recommendations.memory_tier_recommendation", recommend
+    )
+
+    with pytest.raises(SystemExit):
+        cli._check_alias_min_memory("qwen4-35b")
+    err = capsys.readouterr().err
+    assert seen == {"ram_gb": 16.0, "exclude": "qwen4-35b"}
+    assert "Pick a smaller model: rapid-mlx models" in err
+    line = "A smaller model that fits this Mac: qwen3.5-4b-4bit"
+    assert (line in err) == (isinstance(suggestion, str) and modality == "text")
+    if line not in err:
+        assert "fits this Mac" not in err
+
+
+def test_curated_picks_are_never_refused_by_an_enforced_floor():
+    """A suggestion must not lead straight into another refusal."""
+    from rapid_mlx.model_aliases import resolve_profile
+    from rapid_mlx.recommendations import memory_tier_recommendation
+
+    for ram_gb in (8, 16, 24, 32, 36):
+        pick = memory_tier_recommendation(ram_gb, exclude="qwen4-35b")
+        assert pick, ram_gb
+        assert not getattr(resolve_profile(pick), "enforce_min_memory", False)
 
 
 @pytest.mark.parametrize(
@@ -2453,6 +2511,25 @@ def test_unexplained_nonzero_exit_has_recovery_step(monkeypatch, capsys):
     output = capsys.readouterr().err
     assert "Server startup exited before listening (exit 1)." in output
     assert "Next step: run `rapid-mlx doctor`" in output
+
+
+def test_diagnosed_exit_adds_no_doctor_line_with_telemetry_off(monkeypatch, capsys):
+    monkeypatch.setattr("rapid_mlx.telemetry.track._upload_allowed", lambda: False)
+    server_start.attempted()
+
+    @cli._capture_start_failures
+    def fail():
+        # What the port-in-use exit does: record the cause, print it, exit 1.
+        server_start.failed("bind", port_explicit=True, exit_reason="port_in_use")
+        print("  Error: Port 8000 is already in use on 127.0.0.1.")
+        raise SystemExit(1)
+
+    with pytest.raises(SystemExit):
+        fail()
+    assert not server_start.startup_in_progress()
+    captured = capsys.readouterr()
+    assert "already in use" in captured.out
+    assert "rapid-mlx doctor" not in captured.err
 
 
 def _assert_failed_start(events, *, reason="usage_error", error_class="other"):

@@ -1,6 +1,7 @@
 """Agent writers share served and offline memory-fit context budgets."""
 
 import json
+import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +32,7 @@ def served(monkeypatch):
     [
         ("claude-code", 60000),
         ("codex", 60000),
+        ("continue", 60000),
         ("opencode", 54000),
         ("pi", 54000),
         ("dsh", 54000),
@@ -84,6 +86,35 @@ def test_small_opencode_output_is_inside_window():
     )
     limit = rendered["provider"]["rapid-mlx"]["models"]["local-model"]["limit"]
     assert limit == {"context": 100, "output": 25}
+
+
+def test_small_pi_output_is_inside_window():
+    rendered = json.loads(
+        get_profile("pi").render_config(
+            "http://localhost/v1", "local-model", context_length=6000
+        )
+    )
+    model = rendered["providers"]["rapid-mlx"]["models"][0]
+    assert model["contextWindow"] == 6000
+    assert model["maxTokens"] == 1500
+
+
+def test_codex_setup_refreshes_context_and_compaction(served, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    config = tmp_path / "config.toml"
+    config.write_text(
+        'model = "old"\nmodel_context_window = 262144\n'
+        'model_auto_compact_token_limit = 230000\nsandbox_mode = "read-only"\n'
+    )
+    adapter.setup_agent_config(
+        get_profile("codex"), "http://localhost/v1", "local-model"
+    )
+    settings = tomllib.loads(config.read_text())
+    assert settings["model_context_window"] == 60000
+    assert settings["model_auto_compact_token_limit"] == 54000
+    assert settings["sandbox_mode"] == "read-only"
+    catalog = json.loads((tmp_path / "rapid-mlx-model-catalog.json").read_text())
+    assert catalog["models"][0]["context_window"] == 60000
 
 
 def test_large_opencode_output_keeps_historical_reservation():
@@ -225,6 +256,7 @@ def test_fetch_models_passes_isolated_key(monkeypatch):
         ("opencode", 54000),
         ("codex", 60000),
         ("claude-code", 60000),
+        ("continue", 60000),
         ("pi", 54000),
         ("dsh", 54000),
         ("qwen-code", 54000),
@@ -238,6 +270,7 @@ def test_agents_setup_cli_writer(
     from rapid_mlx.launch import claude_code
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CONTINUE_GLOBAL_DIR", str(tmp_path / "continue"))
     # Config-location overrides (e.g. GitHub runners export XDG_CONFIG_HOME)
     # would send writers outside tmp_path; keep every write hermetic.
     for name in (

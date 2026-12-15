@@ -36,6 +36,8 @@ from __future__ import annotations
 import shlex
 import sys
 
+import pytest
+
 from rapid_mlx.agents.testing import (
     E2E_CHAT_EXPECTED,
     E2E_CHAT_QUERY,
@@ -46,7 +48,11 @@ from rapid_mlx.agents.testing import (
     _test_e2e_chat,
     _test_e2e_file_read,
     _test_e2e_terminal,
+    _test_multi_turn_tool,
+    _test_no_tool_leak,
+    _test_no_tool_needed,
     _test_plain_chat,
+    _test_stress_no_leak,
 )
 
 # Long enough that a slow machine never flakes, short enough that a regression
@@ -407,6 +413,59 @@ def test_plain_chat_still_accepts_a_real_answer(monkeypatch):
         assert _plain_chat_verdict(right, monkeypatch) is TestStatus.PASS, (
             f"{right!r} was rejected — plain_chat must stay the easy control"
         )
+
+
+@pytest.mark.parametrize("probe", [_test_no_tool_leak, _test_stress_no_leak])
+@pytest.mark.parametrize(
+    "content, expected",
+    [(None, TestStatus.PASS), ("", TestStatus.PASS), ("<tool_call>", TestStatus.FAIL)],
+)
+def test_tool_leak_probes_accept_null_content(monkeypatch, probe, content, expected):
+    message = {
+        "role": "assistant",
+        "content": content,
+        "tool_calls": [
+            {
+                "id": "call_test",
+                "type": "function",
+                "function": {
+                    "name": "terminal",
+                    "arguments": '{"command":"echo test"}',
+                },
+            }
+        ],
+    }
+    calls = []
+
+    def api_call(*args, **kwargs):
+        calls.append(kwargs)
+        return {"choices": [{"message": message}]}
+
+    monkeypatch.setattr("rapid_mlx.agents.testing._api_call", api_call)
+    result = probe("http://localhost:8000/v1", "model")
+    assert result.status is expected, result.message
+    assert len(calls) == (5 if probe is _test_stress_no_leak else 1)
+
+
+@pytest.mark.parametrize(
+    "probe", [_test_plain_chat, _test_no_tool_needed, _test_multi_turn_tool]
+)
+def test_text_answer_probes_fail_without_crashing_on_null_content(monkeypatch, probe):
+    monkeypatch.setattr(
+        "rapid_mlx.agents.testing._api_call",
+        lambda *args, **kwargs: {
+            "choices": [
+                {
+                    "message": {
+                        "content": None,
+                        "tool_calls": [{"id": "call_test"}],
+                    }
+                }
+            ]
+        },
+    )
+    result = probe("http://localhost:8000/v1", "model")
+    assert result.status is TestStatus.FAIL, result.message
 
 
 # --------------------------------------------------------------------------- #

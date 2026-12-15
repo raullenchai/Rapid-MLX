@@ -29,10 +29,13 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "alias",
             "ps",
             "status",
+            "log",
+            "jobs",
             "top",
             "info",
             "upgrade",
             "doctor",
+            "background",
             "telemetry",
             "feedback",
             "version",
@@ -41,7 +44,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "ADVANCED / EXPERIMENTAL",
-        ("bench", "benchmark", "service", "system-one", "cua"),
+        ("bench", "benchmark", "finetune", "service", "system-one", "cua"),
     ),
 )
 

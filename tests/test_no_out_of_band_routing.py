@@ -119,9 +119,26 @@ ROUTING_WRITE_ALLOWED_LOCATIONS: dict[str, frozenset[str]] = {
 # (debug verbosity, version-check disable, etc.).
 ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
     {
+        # Inkling 2 fused prefill norm opt-out kill switch (default on): 0 restores
+        # unfused math for the selected model; never selects model/parser/engine/lane.
+        "RAPID_MLX_INKLING2_FUSED_PREFILL_NORM",
+        # Inkling-2 NAX prefill defaults on for supported GPUs. 0 uses stock attention.
+        "RAPID_MLX_INKLING2_NAX_ATTENTION",
+        # Inkling-2 Orbit-2 harmonic sidecar arithmetic controls for an already-selected
+        # checkpoint containing bundled harmonic weights (kill switch, halting mode, and
+        # Period-3 residual threshold). Never selects model, parser, tier, or serving lane.
+        "RAPID_MLX_DISABLE_INKLING2_HARMONIC",
+        "RAPID_MLX_INKLING2_HARMONIC_MODE",
+        "RAPID_MLX_INKLING2_HARMONIC_TAU3",
         # Process supervision only: parent liveness, runner recursion guard,
         # local control socket and its authentication secret. These preserve
         # the selected model, parser, tier and inference engine.
+        # Opt-out kill switch for single-token absorbed MLA math on an already
+        # selected Hy4 Flash model; never selects model, parser, tier or serving route.
+        "RAPID_MLX_HY4_ABSORBED_MLA",
+        # Compile pure single-token math for the already selected Hy4 model.
+        # Does not select a model, parser, tier or serving route.
+        "RAPID_MLX_HY4_COMPILED_DECODE",
         "RAPID_MLX_CONTROL_PPID",
         "RAPID_MLX_CONTROL_RUNNER",
         "RAPID_MLX_CONTROL_SOCKET",
@@ -137,8 +154,12 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         "RAPID_MLX_GEMMA4_AFFINE4",  # Gemma 4 fused affine-4 MoE decode kill switch
         "RAPID_MLX_LFM2MOE_AFFINE4",  # LFM2-MoE fused affine-4 expert decode kill switch
         "RAPID_MLX_QWEN35_AFFINE4",
+        "RAPID_MLX_QWEN4_FASTPATH_STATS",  # host-only dispatch diagnostics
+        "RAPID_MLX_QWEN4_EAGER_LAYER_DISPATCH",  # native layer command submission
         # Singleton expert buffer binding; same model, kernels and arithmetic.
         "RAPID_MLX_QWEN35_AFFINE4_BANK_VIEWS",
+        # Router GEMV kernel kill switch; same router math for the same model.
+        "RAPID_MLX_QWEN35_AFFINE4_ROUTER_GEMV",
         "RAPID_MLX_QWEN35_RESIDUAL_NORM",  # exact singleton residual/norm fusion
         "RAPID_MLX_BENCHMARK_KNOBS",  # temporary registered knob values, no routing
         "RAPID_MLX_MTP_MAX_DEPTH",  # depth cap in the already-selected MTP lane
@@ -256,6 +277,19 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # Opt-out of the bit-exact Qwen3.5-family GDN decode kernel. It changes
         # only the implementation of an already-selected model's recurrence.
         "RAPID_MLX_QWEN35_FUSED_GDN_DECODE",
+        # Opt-out of the fused permute/combine kernels for Qwen4 MoE
+        # multi-token prefill. Bit-exact implementation swap for an
+        # already-selected model; model, parser, tier, and lane stay the same.
+        "RAPID_MLX_QWEN4_MOE_PREFILL_FUSED",
+        # Opt-out of bit-exact M5 grouped GEMM in Qwen4 MoE prefill;
+        # no model/parser/tier/lane routing.
+        "RAPID_MLX_MOE_GROUPED_GEMM",
+        # Opt-out of the native chunked GDN kernel for Qwen4 multi-token
+        # prefill. It changes only the recurrence implementation of an
+        # already-selected model; model, parser, tier, and lane stay the same.
+        "RAPID_MLX_QWEN4_NATIVE_GDN_PREFILL",
+        # Kill switch for Inkling2 counting-sort prefill and fp32 combine.
+        "RAPID_MLX_INKLING2_MOE_PREFILL_FUSED",
         # Opt-out of eager decoder-layer submission for the qualified
         # Qwen3.5-family 35B-A3B shape. It changes only when an already-built
         # lazy graph is handed to Metal; model, parser, tier, and lane stay the
@@ -317,16 +351,33 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # bit-exact kernel for an already-selected model and falls back for
         # unsupported shapes; it does not select a model, parser, or lane.
         "RAPID_MLX_QWEN4_FUSED_GDN_DECODE",
+        # Fused Qwen4 single-token attention decode kill switch (default on);
+        # same model and arithmetic, never selects a model, parser, or lane.
+        "RAPID_MLX_QWEN4_FUSED_QSA_DECODE",
+        # Inkling 2 fused single-token decode kernels (default on). Setting it
+        # to 0 restores the unfused path for an already-selected model; it does
+        # not select a model, parser, engine, or lane.
+        "RAPID_MLX_INKLING2_FAST_DECODE",
+        # Kill switch for the default-on static prefill convolution kernel.
+        "RAPID_MLX_INKLING2_STATIC_PREFILL_CONV",
         # Opt-in fp32-input fast RMSNorm for narrow Qwen4 decode/verify. This
         # changes only the normalization implementation after model selection;
         # prefill and other model families retain their existing path.
         "RAPID_MLX_QWEN4_FAST_RMSNORM",
+        # Opt-out of packed/compiled HC decode for an already-selected model.
+        "RAPID_MLX_QWEN4_FUSED_HC",
         # Opt-in file-backed storage and bounded row-cache size for the PLE
         # table of an already-selected Qwen4 checkpoint. The sidecar is bound
         # to that checkpoint's exact index, geometry, and sampled contents; it
         # cannot select a model, parser, tier, or serving lane.
         "RAPID_MLX_QWEN4_PLE_NVME",
         "RAPID_MLX_QWEN4_PLE_CACHE_BYTES",
+        # Set by the explicit --ssd-offload flag: keep an already-selected
+        # Qwen4 checkpoint's PLE tables memory-mapped on SSD instead of RAM.
+        "RAPID_MLX_QWEN4_PLE_OFFLOAD",
+        # Opt-out of the load-time per-head PLE table packing for an
+        # already-selected Qwen4 checkpoint; lookups are bit-identical either way.
+        "RAPID_MLX_QWEN4_PLE_COLUMNS",
         # Opt-in re-quantization of the lm_head when serving fp8-block
         # checkpoints through the load-time mxfp8 repack
         # (rapid_mlx/fp8_repack.py). A precision/speed knob on an
@@ -382,6 +433,9 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         "RAPID_MLX_BASE_URL",
         # Telemetry consent toggle (off/on), not engine routing.
         "RAPID_MLX_TELEMETRY",
+        # Set only in the agents --setup LaunchAgent plist; makes serve exit 0
+        # when its port is already taken. Lifecycle, not engine routing.
+        "RAPID_MLX_BACKGROUND",
         # Telemetry debug log toggle (stderr trace of v2 internals). Pure
         # observability, not engine routing.
         "RAPID_MLX_TELEMETRY_DEBUG",

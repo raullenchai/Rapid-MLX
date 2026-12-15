@@ -30,6 +30,7 @@ _ALIASES = {
     "opencv-python": "cv2",
     "tomli-w": "tomli_w",
     "mlx-video-with-audio": "mlx_video",
+    "opentelemetry-api": "opentelemetry",
 }
 
 

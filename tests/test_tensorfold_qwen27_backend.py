@@ -163,7 +163,7 @@ def test_pair_and_runtime_failure_contracts(monkeypatch, tmp_path) -> None:
     with (
         patch.object(adapter.sys, "platform", "darwin"),
         patch.object(adapter.platform, "machine", return_value="arm64"),
-        pytest.raises(TensorFoldUnavailable, match="mlx=="),
+        pytest.raises(TensorFoldUnavailable, match="requires MLX"),
     ):
         require_environment()
 

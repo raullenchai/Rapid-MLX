@@ -28,17 +28,29 @@ records the serving evidence for that checkpoint.
 
 ## Text and vision
 
-LFM3 1.7B (`lfm3-1.7b-8bit`) handles text, and LFM3-VL 2B
-(`lfm3-vl-2b-8bit`) accepts images as well as text. Both use pinned 8-bit
-checkpoints and are available in Desktop. Start either from the CLI:
+LFM3 1.7B handles text, and LFM3-VL 2B accepts images as well as text.
+Both are available in Desktop with pinned 4-bit and 8-bit checkpoints.
+The 4-bit downloads are about 0.99 GB for text and 1.61 GB for vision.
+Both have an 8 GB system memory requirement.
 
 ```bash
-rapid-mlx serve lfm3-1.7b-8bit
+rapid-mlx serve lfm3-1.7b-4bit
 # Or, for image understanding:
-rapid-mlx serve lfm3-vl-2b-8bit
+rapid-mlx serve lfm3-vl-2b-4bit
 ```
 
+Use `lfm3-1.7b-8bit` or `lfm3-vl-2b-8bit` for the 8-bit checkpoints.
 Send images using the [multimodal request format](../guides/multimodal.md).
+
+Ternary Bonsai 2.5 27B (`bonsai2.5-27b-2bit`) is a 2-bit build that accepts
+images as well as text and downloads about 8.9 GB. It replaces the weights of
+`bonsai2-27b-2bit` and keeps the same named XML tool format, thinking controls
+and sampling defaults. The optional draft head published with the model is not
+used yet.
+
+```bash
+rapid-mlx serve bonsai2.5-27b-2bit
+```
 
 ### Open an existing checkpoint in Desktop
 
@@ -79,7 +91,7 @@ The flag may be repeated for up to 32 directories and requires `--json`; it cann
 be combined with `--cached`, `--search` or `--modality`. Ordinary `models --json`
 and existing collection-root discovery retain their behavior.
 
-Run `rapid-mlx models` to browse current text and vision aliases. Start a recommended text model with `rapid-mlx chat` or `rapid-mlx serve <alias>`. For images in a request, follow the [multimodal guide](../guides/multimodal.md).
+Run `rapid-mlx models --all` to browse current text and vision aliases. Start a recommended text model with `rapid-mlx chat` or `rapid-mlx serve <alias>`. For images in a request, follow the [multimodal guide](../guides/multimodal.md).
 
 ## DeepSeek V4.1 Flash 1017
 
@@ -159,8 +171,13 @@ TensorFold; use a curl or Python install for these profiles. See the
 [Share Compute runtime setup](../guides/share-compute.md) for details:
 
 ```bash
-~/.rapid-mlx/bin/python -m pip install "mlx==0.32.3" "mlx-audio==0.5.3" "tensorfold @ git+https://github.com/ashhart/TensorFold.git@cb2ebf0540f42604e2759b2ddef497861e928248"
+~/.rapid-mlx/bin/python -m pip install 'mlx>=0.32.4,<=0.32.5' 'mlx-audio==0.5.3'
+~/.rapid-mlx/bin/python -m pip install --no-deps \
+  'tensorfold @ git+https://github.com/ashhart/TensorFold.git@cb2ebf0540f42604e2759b2ddef497861e928248'
 ```
+
+Install the pinned runtime after its dependencies. TensorFold 0.6.6 declares
+`mlx<0.32.4` on macOS, so the source install uses `--no-deps`.
 
 This dependency remains an explicit opt-in because it is not available as an
 indexed wheel. The normal `rapid-mlx` package and its extras do not install it.

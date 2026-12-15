@@ -201,3 +201,154 @@ def test_normalized_custom_repo_keeps_existing_telemetry_privacy(monkeypatch):
     monkeypatch.setattr(model_id, "is_proven_public", lambda ref: False)
     repo = normalize_model_reference("https://hf.co/private-owner/private-model")
     assert model_id.telemetry_model_id(repo) == model_id.CUSTOM
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("qwen3.5:4b", "qwen3.5-4b"),
+        ("qwen3.5:latest", "qwen3.5"),
+        ("mlx-community/Qwen3.5-4B-4bit:latest", "mlx-community/Qwen3.5-4B-4bit"),
+        ("mlx-community/Qwen3.5-4B-4bit:4b", "mlx-community/Qwen3.5-4B-4bit"),
+        ("https://hf.co/org/name:tag", None),
+        ("/abs/path:tag", None),
+        ("./rel:tag", None),
+        ("~/m:tag", None),
+        ("a:b:c", None),
+        ("C:\\models\\x", None),
+        ("C:/models/x", None),
+        ("qwen3.5-4b-4bit", None),
+        (":tag", None),
+        ("name:", None),
+    ],
+)
+def test_tag_suffix_candidate(name, expected):
+    from rapid_mlx.model_reference import tag_suffix_candidate
+
+    assert tag_suffix_candidate(name) == expected
+
+
+def test_tag_suffix_candidate_ignores_existing_path(tmp_path, monkeypatch):
+    from rapid_mlx.model_reference import tag_suffix_candidate
+
+    (tmp_path / "m:tag").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert tag_suffix_candidate("m:tag") is None
+
+
+def test_tag_suffix_candidate_skips_path_under_existing_dir(tmp_path, monkeypatch):
+    from rapid_mlx.model_reference import tag_suffix_candidate
+
+    (tmp_path / "models").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert tag_suffix_candidate("models/foo:bar") is None
+    assert tag_suffix_candidate("org/foo:bar") == "org/foo"
+
+
+def test_tag_suffix_help_cli(capsys):
+    from rapid_mlx import cli
+
+    assert cli._print_tag_suffix_help("qwen3.5:4b")
+    out = capsys.readouterr().out
+    assert "has a ':tag' suffix" in out
+    assert "Did you mean: qwen3.5-4b-4bit" in out
+
+    assert cli._print_tag_suffix_help("mlx-community/Qwen3.5-4B-4bit:latest")
+    out = capsys.readouterr().out
+    assert "Use: mlx-community/Qwen3.5-4B-4bit\n" in out
+
+    assert not cli._print_tag_suffix_help("qwen3.5-4b-4bitt")
+    assert capsys.readouterr().out == ""
+
+
+def test_tag_suffix_help_offers_closest_alias_when_size_is_unknown(capsys):
+    from rapid_mlx import cli
+
+    assert cli._print_tag_suffix_help("llama3:8b")
+    assert "llama-3.1-8b-4bit" in capsys.readouterr().out
+
+
+def test_model_load_error_explains_tag_suffix(capsys):
+    from types import SimpleNamespace
+
+    from rapid_mlx import cli
+
+    cli._print_model_load_error(
+        SimpleNamespace(model="org/name:latest"), OSError("missing")
+    )
+    assert "Use: org/name\n" in capsys.readouterr().err
+
+
+def test_serve_explains_tag_suffix_on_repo_id(tmp_path, monkeypatch, capsys):
+    from rapid_mlx import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RAPID_MLX_TELEMETRY", "0")
+    monkeypatch.setattr(
+        sys, "argv", ["rapid-mlx", "serve", "org/name:latest", "--port", "18931"]
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert "has a ':tag' suffix" in err
+    assert "Local model path" not in err
+
+
+def test_alias_typed_in_another_case_resolves_to_the_alias(capsys):
+    from rapid_mlx import cli, model_aliases
+
+    assert model_aliases.alias_ignoring_case("Qwen4-35B") == "qwen4-35b"
+    assert model_aliases.alias_ignoring_case(" QWEN3.5-4B-4BIT ") == "qwen3.5-4b-4bit"
+    assert cli._alias_in_canonical_case("Qwen4-35B") == "qwen4-35b"
+    assert "using qwen4-35b" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "qwen4-35b",  # already an alias
+        "Qwen4-35",  # a typo, not a case difference
+        "rapid-mlx/Qwen4-35B-A3B-4bit-MTP",  # a repository id
+        "./Qwen4-35B",  # a path spelling
+        None,
+    ],
+)
+def test_alias_case_match_leaves_everything_else_alone(name, capsys):
+    from rapid_mlx import cli, model_aliases
+
+    assert model_aliases.alias_ignoring_case(name) is None
+    if isinstance(name, str):
+        assert cli._alias_in_canonical_case(name) == name
+        assert capsys.readouterr().out == ""
+
+
+def test_alias_case_match_refuses_an_ambiguous_name(monkeypatch):
+    from rapid_mlx import model_aliases
+
+    monkeypatch.setattr(
+        model_aliases, "list_aliases", lambda: {"mymodel": "a/b", "MyModel": "c/d"}
+    )
+    assert model_aliases.alias_ignoring_case("MYMODEL") is None
+
+
+def test_alias_case_match_prefers_an_existing_local_folder(
+    tmp_path, monkeypatch, capsys
+):
+    from rapid_mlx import cli
+
+    (tmp_path / "Qwen4-35B").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli._alias_in_canonical_case("Qwen4-35B") == "Qwen4-35B"
+    assert capsys.readouterr().out == ""
+
+
+def test_alias_case_match_leaves_a_broken_user_alias_file_to_the_resolver(monkeypatch):
+    from rapid_mlx import cli, model_aliases
+    from rapid_mlx.user_aliases import UserAliasError
+
+    def broken(_name):
+        raise UserAliasError("bad file")
+
+    monkeypatch.setattr(model_aliases, "alias_ignoring_case", broken)
+    assert cli._alias_in_canonical_case("Qwen4-35B") == "Qwen4-35B"

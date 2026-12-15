@@ -1852,7 +1852,7 @@ struct QuickstartView: View {
 
                 OnboardingActionLane {
                     Button {
-                        advanceToModelChoice()
+                        chooseWelcomeIntent(.chat)
                     } label: {
                         Text(Self.welcomePrimaryTitle(resuming: coordinator.isResumingIncompleteSetup))
                     }
@@ -1864,6 +1864,17 @@ struct QuickstartView: View {
                             ? String(localized: "Continue setup — choose your first model")
                             : String(localized: "Get started — choose your first model")
                     )
+
+                    // Intent choice (growth decision 0001): the same model-choice
+                    // path, but the finished setup lands on Launch (agents)
+                    // instead of Chat. Deliberately low emphasis — Get started
+                    // stays the one primary action.
+                    Button("Set up for coding agents") {
+                        chooseWelcomeIntent(.agents)
+                    }
+                    .buttonStyle(.onboardingQuiet)
+                    .accessibilityIdentifier("Quickstart.AgentIntent")
+                    .accessibilityLabel(String(localized: "Set up for coding agents — choose your first model"))
 
                     // #549 (§16 wayfinding): the hero must answer "how do I
                     // get out?" — before this the only exit was the "Browse
@@ -1926,6 +1937,14 @@ struct QuickstartView: View {
             catalog: catalogLoaded ? cachedModels : []
         )
         onSkip()
+    }
+
+    /// Welcome-screen choice: remember where setup should land, count the
+    /// choice once, then continue to the shared model-choice step.
+    private func chooseWelcomeIntent(_ intent: OnboardingIntent) {
+        intent.save()
+        enqueueVisibleFunnelMilestone(intent.funnelMilestone)
+        advanceToModelChoice()
     }
 
     /// Child views can appear before the shell's onAppear enrolls the flow.
@@ -3912,7 +3931,7 @@ struct QuickstartView: View {
             VStack(spacing: 0) {
                 downloadFact(
                     String(localized: "LEAVING"),
-                    String(localized: "Keep this window open. Setup finishes on its own and opens chat as soon as the files land."),
+                    OnboardingIntent.load().downloadLeavingFact,
                     isFirst: true
                 )
                 downloadFact(
@@ -4106,7 +4125,7 @@ struct QuickstartView: View {
             message: String(localized: "It is loaded on this Mac and answering locally. Online tools such as web search send only what they need to their service.")
         ) {
             OnboardingActionLane {
-                Button("Start chatting") {
+                Button(OnboardingIntent.load().readyButtonTitle) {
                     completeOnboarding()
                 }
                 .buttonStyle(.onboardingPrimary)
@@ -4115,7 +4134,7 @@ struct QuickstartView: View {
                 // AppKit's ordinary button semantics.
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("Quickstart.Ready.StartChatting")
-                .accessibilityLabel(String(localized: "Start chatting with \(coordinator.selection.displayName)"))
+                .accessibilityLabel(OnboardingIntent.load().readyAccessibilityLabel(displayName: coordinator.selection.displayName))
             }
         }
     }

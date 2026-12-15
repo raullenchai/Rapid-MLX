@@ -554,6 +554,22 @@ def _add_serve_parser(
         "model", nargs="?", type=str, help="Model to serve"
     ).completer = alias_completer
     serve_parser.add_argument(
+        "--loop",
+        type=int,
+        default=None,
+        help="Qwen4-Exp core passes (1 disables looping, including any bundled loop adapter). Disables speculative decoding and prefix reuse when active.",
+    )
+    serve_parser.add_argument(
+        "--loop-adapter",
+        help="Loop adapter directory or HF repo[:subdir] (default: MLX pack for the selected pass count).",
+    )
+    serve_parser.add_argument(
+        "--loop-adaptive",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable 4-stream HC syndrome adaptive early-exit when serving a Qwen4 loop adapter (default: follow adapter manifest).",
+    )
+    serve_parser.add_argument(
         "--cua-only",
         action="store_true",
         help=(
@@ -1468,6 +1484,16 @@ def _add_serve_parser(
     # any local user). Inline value still works for backwards-compat
     # with existing scripts; if both are set, the inline value wins.
     serve_parser.add_argument(
+        "--ssd-offload",
+        action="store_true",
+        default=False,
+        help=(
+            "SSD mode: keep large embedding tables on SSD and read only the "
+            "rows each token needs. Cuts memory (Qwen4-35B-A3B: ~32 GB -> "
+            "~20 GB, runs on 32 GB Macs) at a small decode-speed cost"
+        ),
+    )
+    serve_parser.add_argument(
         "--allow-unauthenticated-public",
         action="store_true",
         help="Explicitly allow network serving without an API key (e.g. an authenticated proxy)",
@@ -1502,14 +1528,12 @@ def _add_serve_parser(
         default=None,
         metavar="HOST",
         help=(
-            "Host-header allowlist (DNS-rebinding protection): only "
-            "requests whose Host header matches one of these values are "
-            "accepted; everything else gets 400. Default: localhost, "
-            "127.0.0.1, [::1], *.localhost. For LAN/proxy access set the "
-            "expected hostname explicitly. Values replace defaults and may be "
-            "space- or comma-separated. Example: --trusted-hosts localhost "
-            "127.0.0.1 (also settable via "
-            "RAPID_MLX_TRUSTED_HOSTS)."
+            "Additional allowed Host headers for DNS-rebinding protection. "
+            "Values extend the loopback defaults (localhost, 127.0.0.1, "
+            "[::1], *.localhost). Unmatched hosts get HTTP 400. "
+            "Use space- or comma-separated hostnames, for example "
+            "--trusted-hosts host.docker.internal. Also settable via "
+            "RAPID_MLX_TRUSTED_HOSTS (comma-separated)."
         ),
     )
     serve_parser.add_argument(
@@ -2452,6 +2476,14 @@ def _add_models_parser(
     # muscle-memory entry points, one underlying impl.
     models_parser = subparsers.add_parser("models", help="List available model aliases")
     models_parser.add_argument(
+        "--all",
+        action="store_true",
+        default=False,
+        help="Show the full catalog table. Without it, a terminal shows only "
+        "the recommended models that fit this Mac; piped output always "
+        "prints the full table.",
+    )
+    models_parser.add_argument(
         "--cached",
         action="store_true",
         default=False,
@@ -2487,7 +2519,7 @@ def _add_models_parser(
         choices=("text", "video-gen", "image-gen", "audio"),
         default=None,
         help="Show only models of this modality (text, audio, video-gen, "
-        "image-gen). Omit the flag to show the full catalog: the text chat "
+        "image-gen). With --all and no --modality, the full catalog: the text chat "
         "table plus every tagged section. Applies to the human "
         "available-models table; cannot be combined with --json or --cached.",
     )
@@ -2532,6 +2564,35 @@ def _add_help_parser(
     help_parser.add_argument(
         "subcommand", nargs="?", help="Subcommand to show help for (omit for top-level)"
     )
+
+
+def _add_finetune_parser(subparsers) -> None:
+    parser = subparsers.add_parser(
+        "finetune", aliases=["lora"], help="LoRA fine-tuning for local text models"
+    )
+    parser.add_argument(
+        "model", help="Model alias, Hub repo, or local checkpoint"
+    ).completer = alias_completer
+    parser.add_argument(
+        "--data", required=True, help="JSONL file or train/valid directory"
+    )
+    parser.add_argument(
+        "--out",
+        help="New adapter directory (default: ~/.rapid-mlx/adapters/<model>-<timestamp>)",
+    )
+    # mlx-lm 0.31.3 lora.CONFIG_DEFAULTS (keep the CLI import free of MLX).
+    parser.add_argument(
+        "--iters",
+        type=int,
+        help="Training iterations (default: 3 epochs, up to 1000 iterations)",
+    )
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument(
+        "--num-layers", type=int, default=16, help="Layers to adapt (-1 for all)"
+    )
+    parser.add_argument("--learning-rate", type=float, default=1e-5)
+    parser.add_argument("--max-seq-length", type=int, default=2048)
+    parser.add_argument("--resume", help="Path to existing LoRA safetensors weights")
 
 
 def _add_pull_parser(
@@ -2681,6 +2742,16 @@ def _add_alias_parser(
     status_parser.add_argument(
         "--port", type=_port_arg, help="Select a supervised instance by port"
     )
+    log_parser = subparsers.add_parser("log", help="Show recent serve API calls")
+    log_parser.add_argument("--port", type=_port_arg, help="Select a serve by port")
+    log_parser.add_argument("--limit", type=int, default=50, help="Calls (max 1000)")
+    log_parser.add_argument("--json", action="store_true", help="Print calls as JSON")
+    jobs = subparsers.add_parser("jobs", help="Show serve jobs")
+    jobs.add_argument("--port", type=_port_arg, help="Select a serve by port")
+    jobs.add_argument("--json", action="store_true", help="Print jobs as JSON")
+    cancel = jobs.add_subparsers(dest="jobs_action").add_parser("cancel")
+    cancel.add_argument("id", help="Job ID")
+    cancel.add_argument("--port", type=_port_arg, default=argparse.SUPPRESS)
     ps_parser = subparsers.add_parser("ps", help="List running rapid-mlx servers")
     ps_parser.add_argument(
         "--json",
@@ -3058,9 +3129,7 @@ def _add_doctor_parser(
     # Model-validation tiers (smoke/check/full/benchmark) moved to
     # ``rapid-mlx bench --tier ...`` as of v0.7.22.
     #
-    # The legacy positional ``tier`` plus ``--model``, ``--models``, and
-    # ``--update-baselines`` are intentionally retained (SUPPRESSed from
-    # --help) for one release so users hitting the old form
+    # Keep parsing the legacy tier and its flags so users hitting the old form
     # ``rapid-mlx doctor check --model qwen3.5-9b-4bit`` get the actionable
     # bench redirect from ``doctor_command`` instead of an argparse
     # ``unrecognized arguments`` wall. Codex review round 1 flagged this:
@@ -3099,7 +3168,13 @@ def _add_doctor_parser(
         action="store_true",
         help="Run opt-in dependency, DNS, and route probes (up to 75 seconds)",
     )
-    doctor_parser.add_argument(
+    doctor_mode = doctor_parser.add_mutually_exclusive_group()
+    doctor_mode.add_argument(
+        "--speed",
+        action="store_true",
+        help="Measure model speed and compare it with similar Macs",
+    )
+    doctor_mode.add_argument(
         "--fix",
         action="store_true",
         help=(
@@ -3129,6 +3204,7 @@ def _add_doctor_parser(
         "tools.optional",
         "agents",
         "service",
+        "speed",
         "deep",
     )
     doctor_parser.add_argument(
@@ -3145,13 +3221,12 @@ def _add_doctor_parser(
         metavar="SECTION",
         help="Skip this section ID (repeatable)",
     )
-    # Legacy compatibility shims — accepted-but-ignored so the redirect
-    # message in ``doctor_command`` can fire (see comment above).
     doctor_parser.add_argument(
         "--model",
-        default=None,
-        help=argparse.SUPPRESS,
+        metavar="ALIAS",
+        help="With --speed, choose the model to measure",
     )
+    # Legacy compatibility shims for the removed tiers.
     doctor_parser.add_argument(
         "--models",
         default=None,
@@ -3161,6 +3236,27 @@ def _add_doctor_parser(
         "--update-baselines",
         action="store_true",
         help=argparse.SUPPRESS,
+    )
+
+
+def _add_background_parser(
+    subparsers: "argparse._SubParsersAction[_PortContextArgumentParser]",
+) -> None:
+    """Register ``background`` (manage the agents --setup LaunchAgent)."""
+    background_parser = subparsers.add_parser(
+        "background", help="Manage the background API service"
+    )
+    background_subparsers = background_parser.add_subparsers(
+        dest="background_action", required=True
+    )
+    background_subparsers.add_parser(
+        "stop", help="Stop and remove the background LaunchAgent"
+    )
+    status_parser = background_subparsers.add_parser(
+        "status", help="Show whether the background service is installed and running"
+    )
+    status_parser.add_argument(
+        "--json", action="store_true", help="Print the status as JSON"
     )
 
 
@@ -3268,6 +3364,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_recipe_parser(subparsers)
     _add_help_parser(subparsers)
     _add_pull_parser(subparsers)
+    _add_finetune_parser(subparsers)
     _add_import_parser(subparsers)
     _add_rm_parser(subparsers)
     _add_alias_parser(subparsers)
@@ -3285,6 +3382,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_connect_parser(subparsers)
     _add_doctor_parser(subparsers)
     _add_telemetry_parser(subparsers)
+    _add_background_parser(subparsers)
     _add_feedback_parser(subparsers)
 
     # Share subcommand — expose a local serve behind a public rapidmlx.com URL.

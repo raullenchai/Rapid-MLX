@@ -130,6 +130,12 @@ class SamplingParams:
     # Request-local scoring result, populated on the MLX worker during prefill.
     prompt_logprobs: Any | None = None
 
+    # Internal: token-routed streams retain immediate stop-prefix emission.
+    stop_holdback: bool = True
+
+    # Retain RAM reuse, but exclude request-derived entries from disk writes.
+    cache_persist: bool = True
+
     def __post_init__(self):
         if self.stop is None:
             self.stop = []
@@ -179,6 +185,8 @@ class Request:
     num_computed_tokens: int = 0
     output_token_ids: list[int] = field(default_factory=list)
     output_text: str = ""
+    # Text already streamed while a stop-prefix holdback is active.
+    stop_text_len: int | None = None
     # Terminal metrics idempotency belongs to this request lifetime, not a
     # bounded global ID cache that can forget delayed duplicate delivery.
     _performance_recorded: bool = field(default=False, init=False, repr=False)
@@ -494,11 +502,23 @@ def model_load_error_payload(exc: BaseException, *, model_ref: object = None) ->
     ``message`` is a fixed safe string per code.
     """
     if classify_engine_abort(exc) == ENGINE_ABORT_CODE_INSUFFICIENT_MEMORY:
+        try:
+            from .recommendations import memory_tier_recommendation
+
+            alias = (
+                memory_tier_recommendation(exclude=model_ref)
+                if isinstance(model_ref, str) and model_ref
+                else None
+            )
+        except Exception:
+            alias = None
+        remedy = (
+            f"Free up memory or try a smaller model such as `{alias}`."
+            if alias
+            else "Free up memory or choose a smaller model."
+        )
         return {
-            "message": (
-                "The model ran out of memory while loading. "
-                "Free up memory or choose a smaller model."
-            ),
+            "message": f"The model ran out of memory while loading. {remedy}",
             "type": "server_error",
             "code": ENGINE_ABORT_CODE_INSUFFICIENT_MEMORY,
             "param": None,

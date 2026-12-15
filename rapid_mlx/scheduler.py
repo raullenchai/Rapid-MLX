@@ -265,6 +265,15 @@ def _common_prefix_len(a: list[int], b: list[int]) -> int:
     return low
 
 
+def _cache_persist_kwargs(request: Request) -> dict[str, Any]:
+    """Keep existing store defaults unless the request opts out."""
+    return (
+        {}
+        if getattr(request.sampling_params, "cache_persist", True)
+        else {"cache_persist": False}
+    )
+
+
 def _skip_prefix_cache(request: Request) -> bool:
     scoring = getattr(
         getattr(request, "sampling_params", None), "prompt_logprobs", None
@@ -2811,7 +2820,7 @@ def _install_mtp_vendored(
         The singleton verifier owns the generation batch exclusively, so a
         request that arrives a moment after another used to wait for that
         whole generation.  At a token boundary the owner's target cache holds
-        exactly ``prompt + emitted[:-1]``: a prefix-cache hit whose remaining
+        exactly ``prompt + output[:-1]``: a prefix-cache hit whose remaining
         prompt is the last emitted token.  mlx-lm resumes that without replay
         -- its prompt step feeds the token and samples the next one -- so the
         owner can join the waiting requests in one batch.  A request that is
@@ -2834,7 +2843,12 @@ def _install_mtp_vendored(
             request_id = uid_to_request_id.get(owner)
             request = requests.get(request_id) if request_id is not None else None
         prompt_ids = getattr(request, "prompt_token_ids", None)
-        if emitted < 1 or remaining < 1 or not prompt_ids:
+        # ``emitted`` and ``remaining`` are relative to this row: a resumed
+        # row restarts its count at zero with the budget that was left.  The
+        # cache is not: it keeps every token since the original prompt, which
+        # only the request's own output record counts.
+        output_ids = getattr(request, "output_token_ids", None)
+        if emitted < 1 or remaining < 1 or not prompt_ids or not output_ids:
             return False
         # The verifier launches its next draft chain before yielding a
         # round's last token, consuming request-local RNG keys.  A seeded
@@ -2852,9 +2866,9 @@ def _install_mtp_vendored(
             logger.debug("[MTP-vendored] singleton cache extract refused: %s", exc)
             return False
         # Fail closed unless the cache provably ends at the boundary: every
-        # positional (attention) layer holds exactly prompt + emitted - 1
+        # positional (attention) layer holds exactly prompt + output - 1
         # positions, and there is at least one such layer to check.
-        expected_offset = len(prompt_ids) + emitted - 1
+        expected_offset = len(prompt_ids) + len(output_ids) - 1
         offsets = _positional_offsets(cache)
         if not offsets or any(
             isinstance(offset, bool)
@@ -2987,6 +3001,7 @@ def _config_vetted_mtp_supports_spec_decode(model_type: str | None) -> bool:
         "qwen3_5_moe",
         "hy_v3",
         "qwen4_exp",
+        "qwen4_moe",
         "gemma4",
         "gemma4_unified",
     }
@@ -4680,6 +4695,10 @@ class Scheduler:
         # (Initialised before the prefix cache: its agent-session floor is
         # derived from this cap — see ``_prefix_cache_session_floor_bytes``.)
 
+        if getattr(self.model, "supports_prefix_cache", True) is False:
+            logger.info("Prefix cache disabled by the model's cache capability")
+            self.config = replace(self.config, enable_prefix_cache=False)
+
         # Prefix cache for KV state reuse
         self.prefix_cache: PrefixCacheManager | None = None
         self.memory_aware_cache: MemoryAwarePrefixCache | None = None
@@ -5810,7 +5829,10 @@ class Scheduler:
             # that future requests with the same prefix but different
             # suffix get a prefix cache hit (critical for agentic multi-turn).
             stored = self.memory_aware_cache.store(
-                prompt_tokens, extracted_cache, evict_prefixes=False
+                prompt_tokens,
+                extracted_cache,
+                evict_prefixes=False,
+                **_cache_persist_kwargs(request),
             )
             _dt = _time.monotonic() - _t0
             if stored:
@@ -6334,6 +6356,7 @@ class Scheduler:
                     reconstructed,
                     evict_prefixes=False,
                     message_boundary=True,
+                    **_cache_persist_kwargs(request),
                 )
             except Exception as exc:
                 logger.debug(
@@ -6404,7 +6427,7 @@ class Scheduler:
                         try:
                             # Replace containers, never mutate shared cache layers:
                             # valid prefix entries may still own those layers.
-                            for field in (
+                            for attr_name in (
                                 "prompt_cache",
                                 "tokens",
                                 "uids",
@@ -6418,11 +6441,11 @@ class Scheduler:
                                 "_num_tokens",
                                 "_matcher_states",
                             ):
-                                _replace_attr(batch, field, [])
-                            for field in ("_current_tokens", "_next_tokens"):
-                                _replace_attr(batch, field, None)
-                            for field in ("_step", "next", "filter"):
-                                _take_attr(batch, field)
+                                _replace_attr(batch, attr_name, [])
+                            for attr_name in ("_current_tokens", "_next_tokens"):
+                                _replace_attr(batch, attr_name, None)
+                            for attr_name in ("_step", "next", "filter"):
+                                _take_attr(batch, attr_name)
                         except Exception as exc:
                             logger.debug(
                                 "Error clearing retired generator batch: %s", exc
@@ -7484,7 +7507,12 @@ class Scheduler:
         sliding_slot_bytes = 0
         sliding_window = 0
         try:
-            model_config = getattr(self.model, "config", None)
+            loop_config = getattr(self.model, "_loop_cache_config", None)
+            model_config = (
+                loop_config
+                if isinstance(loop_config, dict)
+                else getattr(self.model, "config", None)
+            )
             if getattr(self, "_mllm_context_accounting", False):
                 model_config = None
             if model_config is not None:
@@ -9827,6 +9855,7 @@ class Scheduler:
                     list((request.prompt_token_ids or [])[:position]),
                     reconstructed,
                     evict_prefixes=False,
+                    **_cache_persist_kwargs(request),
                 )
             except Exception as exc:
                 logger.debug("[shared_prefix_snapshot] store failed: %s", exc)
@@ -11289,6 +11318,16 @@ class Scheduler:
 
             # Decode the new token using IncrementalDecoder for multi-byte
             # safety (emoji, CJK). Skip stop tokens — they are not content.
+            stop_holdback = request.sampling_params.stop_holdback
+            if (
+                stop_holdback
+                and request.sampling_params.stop
+                and request.stop_text_len is None
+            ):
+                decoder = getattr(request, "_decoder", None)
+                request.stop_text_len = (
+                    len(decoder.prev_text) if decoder else len(request.output_text)
+                )
             if response.finish_reason == "stop":
                 new_text = ""
             else:
@@ -11396,7 +11435,17 @@ class Scheduler:
             terminal_scoped_check = (
                 reasoning_stop_scope is not None and response.finish_reason is not None
             )
-            if stop_params and (finish_reason is None or terminal_scoped_check):
+            if stop_params and (
+                finish_reason is None
+                or (
+                    # Effective reason: a terminal stop or length step gets a
+                    # final scan before the held tail is released. (Only the
+                    # repetition guard above changes it, to "abort".)
+                    finish_reason in ("stop", "length")
+                    if stop_holdback
+                    else terminal_scoped_check
+                )
+            ):
                 decoder = getattr(request, "_decoder", None)
                 if decoder is not None:
                     decoded_so_far = decoder.get_full_text()
@@ -11445,7 +11494,13 @@ class Scheduler:
                             break
                 if stop_match is not None:
                     stop_str, idx = stop_match
-                    finish_reason = "stop"
+                    # A length limit already reported by the generator
+                    # sticks; the stop string is still trimmed from the text.
+                    length_wins = (
+                        finish_reason == "length" and not terminal_scoped_check
+                    )
+                    if not length_wins:
+                        finish_reason = "stop"
                     # H-03: pin WHICH user-supplied stop fired so
                     # the Anthropic adapter can surface
                     # ``stop_reason="stop_sequence"`` +
@@ -11453,7 +11508,8 @@ class Scheduler:
                     # OpenAI's ``finish_reason="stop"`` bucket
                     # already lumps EOS and stop-string together so
                     # the OpenAI surface ignores this field.
-                    output.matched_stop = stop_str
+                    if not length_wins:
+                        output.matched_stop = stop_str
                     trimmed_total = decoded_so_far[:idx]
                     request.output_text = trimmed_total
                     stop_trimmed = True
@@ -11484,6 +11540,36 @@ class Scheduler:
                         output.new_text = trimmed_total[len(prev_text) :]
                     else:
                         output.new_text = ""
+
+            if stop_params and stop_holdback:
+                # Mirror the multimodal stop tail with a separate emitted boundary.
+                # Only ``new_text`` needs the boundary: non-terminal outputs
+                # carry no cumulative ``output_text``; the terminal one is set
+                # below from the full (or stop-trimmed) text.
+                decoder = getattr(request, "_decoder", None)
+                if stop_trimmed:
+                    text = request.output_text
+                elif decoder is None:
+                    text = self._decode_tokens(request.output_token_ids)
+                elif finish_reason is not None:
+                    text = decoder.get_full_text()
+                else:
+                    text = decoder.prev_text
+                safe_upto = len(text)
+                if finish_reason is None:
+                    keep = max(len(s) for s in stop_params) - 1
+                    for size in range(min(keep, len(text)), 0, -1):
+                        if any(s.startswith(text[-size:]) for s in stop_params):
+                            safe_upto -= size
+                            break
+                # Character offsets follow the decoder's own contract:
+                # ``IncrementalDecoder.add_token`` already streams
+                # ``full_text[len(prev_text):]``, so the emitted surface is
+                # treated as append-only there too; this boundary adds no
+                # new assumption about revised prefixes.
+                emitted = request.stop_text_len or 0
+                output.new_text = text[emitted:safe_upto]
+                request.stop_text_len = safe_upto
 
             # Check if finished
             if finish_reason is not None:
@@ -11724,6 +11810,8 @@ class Scheduler:
         Any failure is swallowed with a debug log; the caller wraps this
         whole method in a broad try/except as belt-and-suspenders.
         """
+        if not getattr(request.sampling_params, "cache_persist", True):
+            return
         if request.sampling_params.prompt_logprobs is not None:
             return
         interval = getattr(self.config, "kv_disk_checkpoint_interval", 0)
@@ -11810,6 +11898,7 @@ class Scheduler:
             kv_dtype=state.kv_dtype,
             requires_full_checkpoint=state.requires_full_checkpoint,
             model_name=state.model_name,
+            **_cache_persist_kwargs(request),
         )
         state.last_checkpoint_at = new_offset
         if _path is None:
@@ -11910,6 +11999,7 @@ class Scheduler:
                                 full_token_sequence,
                                 request._extracted_cache,
                                 evict_prefixes=False,
+                                **_cache_persist_kwargs(request),
                             )
                             self._touch_boundary_entry(request)
                             _store_dt = _time.monotonic() - _store_t0
@@ -12525,6 +12615,7 @@ class Scheduler:
             return 0
 
         states = []
+        padding = []
         for layer in cache:
             is_trimmable = getattr(layer, "is_trimmable", None)
             if callable(is_trimmable):
@@ -12545,6 +12636,24 @@ class Scheduler:
                 state = getattr(layer, "state", None)
                 if state is not None:
                     states.append(state)
+                # mlx-lm ``ArraysCache.advance()`` decrements ``left_padding``
+                # / ``lengths`` lazily on every forward, but ``state`` excludes
+                # them and only the first GDN layer's copy feeds the mask. The
+                # other layers' copies grow a one-scalar-per-step chain that
+                # exhausted Metal's 499000-buffer limit on long Qwen4 decodes
+                # (ml-explore/mlx-lm#1845).
+                # CacheList children (e.g. Falcon-H1's Mamba ArraysCache) are
+                # walked too: CacheList.state omits their metadata as well.
+                pending = [layer]
+                while pending:
+                    node = pending.pop()
+                    for name in ("left_padding", "lengths"):
+                        value = getattr(node, name, None)
+                        if isinstance(value, mx.array):
+                            padding.append(value)
+                    children = getattr(node, "caches", None)
+                    if isinstance(children, (list, tuple)):
+                        pending.extend(children)
         if not states:
             # No recurrent state to materialize (all-trimmable/dense lane): the
             # output-chain failure counter is scoped to an ACTIVE recurrent
@@ -12587,7 +12696,8 @@ class Scheduler:
         # already drained from the first. Dense lanes never reach here, so no
         # per-token eval is added to a dense batch.
         outputs, collection_error = self._collect_recurrent_outputs(generation_batch)
-        mx.eval(states)  # mA: unguarded, immediately-propagating cache barrier
+        # mA: unguarded, immediately-propagating cache barrier
+        mx.eval(states + padding if padding else states)
         self._retry_materialize_output_chain(outputs, collection_error=collection_error)
         return len(states)
 

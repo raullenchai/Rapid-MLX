@@ -84,7 +84,7 @@ def test_setup_discovers_server_before_it_binds(tmp_path):
             timeout=30,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-        config = json.loads((tmp_path / ".config/opencode/opencode.json").read_text())
+        config = json.loads((tmp_path / "config/opencode/opencode.json").read_text())
         assert f"localhost:{port}" in json.dumps(config)
         assert "qwen3-0.6b-4bit" in json.dumps(config)
     finally:

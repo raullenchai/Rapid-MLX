@@ -20,6 +20,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from email.message import Message
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any
 
@@ -544,6 +545,83 @@ def test_optional_assets_and_in_flight_sync_severity(monkeypatch, tmp_path):
     assert reports["stable"].findings[0].severity == "error"
 
 
+@pytest.mark.parametrize(
+    "current, retired, catalog_aliases, catalog_repo, expected_status",
+    [
+        (False, True, ["org/model"], "org/model", "status-0"),
+        (False, True, [], "org/model", None),
+        (True, False, ["org/model"], "org/model", None),
+        (True, True, ["org/model"], "org/model", None),
+        (False, True, ["other", "org/model"], "org/model", "status-1"),
+        (False, True, ["org/model", "other"], "org/model", "status-0"),
+        (False, True, ["first", "second"], "org/model", "status-0"),
+        (False, True, ["org/Model"], "org/Model", None),
+        (False, True, ["model", "org/model"], "org/model", "status-0"),
+    ],
+)
+def test_retired_alias_catalog_lookup(
+    monkeypatch,
+    tmp_path,
+    current,
+    retired,
+    catalog_aliases,
+    catalog_repo,
+    expected_status,
+):
+    main = tmp_path / "aliases.json"
+    audio = tmp_path / "audio.json"
+    profile = {"model": {"hf_path": "org/model"}}
+    main.write_text(json.dumps(profile if current else {}))
+    audio.write_text("{}")
+    if retired:
+        (tmp_path / "repo_profiles.json").write_text(json.dumps(profile))
+    specs = drift._load_aliases(main, audio)
+    assert all(spec.source == "main" for spec in specs)
+    assert all(spec.retired == (retired and not current) for spec in specs)
+    entries = [
+        {"alias": alias, "hf_path": catalog_repo, "status": f"status-{index}"}
+        for index, alias in enumerate(catalog_aliases)
+    ]
+    monkeypatch.setattr(drift, "_catalog_entries", lambda: entries)
+    monkeypatch.setattr(drift, "_maybe_r2_client", lambda: None)
+    monkeypatch.setattr(drift, "_hf_repo", lambda _repo: drift.HfRepo("rev", []))
+
+    reports = drift.audit(main, audio, aliases={"model"}, only_used=True)
+
+    assert len(reports) == len(specs)
+    for report in reports:
+        assert report.catalog_status == expected_status
+        assert report.catalog_present == (expected_status is not None)
+        assert any(f.kind == "not_in_catalog" for f in report.findings) == (
+            expected_status is None
+        )
+
+
+def test_current_audio_alias_in_repo_profiles_uses_strict_lookup(monkeypatch, tmp_path):
+    main = tmp_path / "aliases.json"
+    audio = tmp_path / "audio.json"
+    main.write_text("{}")
+    audio.write_text(json.dumps({"speech": {"hf_id": "audio/speech"}}))
+    (tmp_path / "repo_profiles.json").write_text(
+        json.dumps({"speech": {"hf_path": "audio/speech"}})
+    )
+    entries = [
+        {"alias": "audio/speech", "hf_path": "audio/speech", "status": "mirrored"}
+    ]
+    monkeypatch.setattr(drift, "_catalog_entries", lambda: entries)
+    monkeypatch.setattr(drift, "_maybe_r2_client", lambda: None)
+    monkeypatch.setattr(drift, "_hf_repo", lambda _repo: drift.HfRepo("rev", []))
+
+    reports = drift.audit(main, audio, aliases={"speech"}, only_used=True)
+
+    assert len(reports) == 2
+    for report in reports:
+        assert report.catalog_status is None
+        assert not report.catalog_present
+        assert any(f.kind == "not_in_catalog" for f in report.findings)
+    assert all(not spec.retired for spec in drift._load_aliases(main, audio))
+
+
 def test_hf_failure_is_reported_without_aborting(monkeypatch, tmp_path):
     main = tmp_path / "main.json"
     audio = tmp_path / "audio.json"
@@ -716,6 +794,33 @@ def test_probe_size_fallback_timestamps_and_etags(monkeypatch):
     assert not drift._recent_timestamp("invalid", now)
     assert drift._etag_sha256(f'W/"{"a" * 64}"') == "a" * 64
     assert drift._etag_sha256('"not-a-sha"') is None
+
+
+class _StalledBody(Response):
+    def __init__(self, error: Exception):
+        super().__init__(200)
+        self.error = error
+
+    def read(self, amount: int | None = None) -> bytes:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [TimeoutError("The read operation timed out"), IncompleteRead(b"{")]
+)
+def test_stalled_body_read_is_requested_again(monkeypatch, error):
+    """A body that stalls after the headers arrived is transient, not drift."""
+    body = b"{}"
+    item = drift.HfFile("config.json", len(body), None, "x" * 40)
+    responses = [_StalledBody(error), Response(200, body)]
+    monkeypatch.setattr(drift, "_request", lambda *_a, **_k: responses.pop(0))
+    probe = drift._public_probe("org/repo", item)
+    assert (probe.size, probe.blob_oid) == (len(body), drift._git_blob_oid(body))
+    assert responses == []
+
+    monkeypatch.setattr(drift, "_request", lambda *_a, **_k: _StalledBody(error))
+    with pytest.raises(type(error)):
+        drift._public_probe("org/repo", item)
 
 
 def test_catalog_shapes(monkeypatch):

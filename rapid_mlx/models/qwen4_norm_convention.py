@@ -11,6 +11,8 @@ from __future__ import annotations
 import mlx.core as mx
 
 _FP32_ABSOLUTE_ROUNDING_BUDGET = 4 * 2**-23
+# Largest share of zero-centered anchors allowed above 0.5.
+_CROSSING_TOLERANCE = 0.15
 
 
 def _norm_targets(model, norm_type, prefix=""):
@@ -108,12 +110,14 @@ def normalize_qwen4_checkpoint(model, weights, norm_type):
     n = len(ordered)
     median = (ordered[(n - 1) // 2] + ordered[n // 2]) / 2
     ones_vote = sum(value > 0.5 for value in means) / n
-    # Trained zero-centered anchors can cross 0.5 (the immutable public
-    # Flash-Next artifact has one such layer out of 48). Require a 95% producer
-    # consensus plus the robust median band, rather than unanimity of means.
+    # Trained zero-centered anchors can cross 0.5: the public Flash-Next
+    # artifact has 1 of 48, and Qwen4-35B-A3B has 4 of 40 (layers 30, 33, 36,
+    # 37; #6036). Direct-gamma anchors would need a zero-centered gain below
+    # -0.5 to cross, which no released artifact has, so that side keeps the
+    # strict 95% consensus. Both sides also need the robust median band.
     if ones_vote >= 0.95 and 0.75 <= median <= 1.5:
         convention = "direct_gamma"
-    elif ones_vote <= 0.05 and -0.5 <= median <= 0.25:
+    elif ones_vote <= _CROSSING_TOLERANCE and -0.5 <= median <= 0.25:
         convention = "zero_centered"
     else:
         raise ValueError(

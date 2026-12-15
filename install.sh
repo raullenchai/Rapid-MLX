@@ -3,6 +3,12 @@
 # Usage: curl -fsSL https://rapidmlx.com/install.sh | bash
 #        curl ... | bash -s -- 0.12.15     # specific version
 #        RAPID_MLX_GIT_COMMIT=<full SHA> bash install.sh latest # reviewed source
+# Bash invoked as sh still sets BASH_VERSION, but disables process substitution.
+if [ -z "${BASH_VERSION:-}" ] || shopt -oq posix; then
+    printf '%s\n' "install.sh needs bash. Run: curl -fsSL https://rapidmlx.com/install.sh | bash" >&2
+    exit 1
+fi
+
 set -euo pipefail
 
 TARGET="${1:-stable}"  # stable (PyPI) | latest (explicit Git commit) | x.y.z (specific version)
@@ -691,7 +697,48 @@ leaderboard_mac_url() {   # leaderboard_mac_url <cpu brand string> <ram GiB>
     fi
 }
 
+path_has_executable() {
+    local name="$1" rest="${PATH:-}" dir candidate
+    [ -n "$rest" ] || return 1
+    while :; do
+        case "$rest" in
+            *:*) dir="${rest%%:*}"; rest="${rest#*:}" ;;
+            *)   dir="$rest"; rest="" ;;
+        esac
+        if [ -n "$dir" ]; then
+            candidate="${dir%/}/$name"
+            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+                return 0
+            fi
+        fi
+        [ -n "$rest" ] || break
+    done
+    return 1
+}
+
+detect_coding_agents() {
+    local bin names="" first=""
+    for bin in opencode codex claude pi hermes crush; do
+        if path_has_executable "$bin"; then
+            names="${names:+${names}, }${bin}"
+            [ -n "$first" ] || first="$bin"
+        fi
+    done
+    [ -n "$first" ] || return 1
+    case "$first" in
+        claude) first="claude-code" ;;
+    esac
+    printf '%s|%s\n' "$names" "$first"
+}
+
 print_quick_start_commands() {
+    local detected_agents agent_names first_agent
+    if detected_agents="$(detect_coding_agents)"; then
+        agent_names="${detected_agents%%|*}"
+        first_agent="${detected_agents#*|}"
+        info "Detected coding agents (${agent_names}) — connect with: rapid-mlx launch ${first_agent}"
+        echo ""
+    fi
     info "Quick start:"
     echo ""
     echo "    rapid-mlx chat ${RECOMMENDED_MODEL}${RECOMMENDED_FLAGS}    # starts its own server"

@@ -741,7 +741,7 @@ def _detect_mistral_family_config(model_path: str) -> ModelConfig | None:
     Classifies on the MODEL-NAME SEGMENT (via ``_extract_model_name_segment``
     so HF cache layouts like ``models--<org>--<name>/snapshots/<sha>``
     resolve to the canonical name), NOT the full path. This is deliberate:
-    the generic ``_MODEL_PATTERNS`` loop uses ``pattern.search(full_path)``,
+    the generic ``_MODEL_PATTERNS`` loop searches ``<parent>/<name>``,
     which would mis-route a model that merely lives under a family-named
     PARENT directory / org (``/cache/mistral/models/Llama-…``,
     ``ministral-labs/Llama-…``). Doing the Mistral-family classification on
@@ -1267,7 +1267,27 @@ def _detect_metadata_config(
         )
     )
 
-    if "raon1_nano" in model_types:
+    if "hy_v4_flash" in model_types:
+        settings.update(
+            tool_call_parser="hy_v4",
+            reasoning_parser="hy_v4",
+            is_moe=True,
+            supports_spec_decode=False,
+            is_text_only=True,
+        )
+        reasons.append("Hy4 Flash text runtime")
+    elif "inkling2_loop" in model_types:
+        settings.update(
+            tool_call_parser="inkling",
+            reasoning_parser="inkling",
+            is_hybrid=True,
+            is_hybrid_explicit=True,
+            is_moe=True,
+            is_text_only=True,
+            supports_spec_decode=False,
+        )
+        reasons.append("Inkling 2 looped text architecture with convolution state")
+    elif "raon1_nano" in model_types:
         settings.update(
             tool_call_parser="raon_1",
             reasoning_parser="raon_1",
@@ -1310,7 +1330,7 @@ def _detect_metadata_config(
             reasoning_parser="qwen3",
         )
         reasons.append("Nemotron Puzzle text architecture")
-    elif "qwen4_exp" in model_types:
+    elif model_types & {"qwen4_exp", "qwen4_moe", "qwen4_moe_text"}:
         settings.update(
             is_hybrid=True,
             is_hybrid_explicit=True,
@@ -1423,7 +1443,7 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
        (``mlx-community/Qwen3.5-4B-MLX-4bit``), return that profile's
        config directly. This guarantees per-alias granularity for any
        optimization that varies by size/quant within a family.
-    Flint checkpoint metadata takes precedence over name-family fallbacks;
+    Flint and Inkling checkpoint metadata precede name-family fallbacks;
     alias profiles above remain authoritative. Other architectures retain
     the existing family-first precedence.
 
@@ -1472,10 +1492,12 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
     metadata_cfg = _detect_metadata_config(model_path, log_resolution=False)
     if metadata_cfg is not None:
         metadata = read_model_metadata(model_path)
-        if metadata is not None and "flint" in _metadata_model_types(
-            metadata.config or {}
-        ):
-            # Flint's wire contract belongs to the checkpoint, even when a
+        if metadata is not None and _metadata_model_types(metadata.config or {}) & {
+            "flint",
+            "hy_v4_flash",
+            "inkling2_loop",
+        }:
+            # These wire contracts belong to the checkpoint, even when a
             # renamed directory or parent matches another parser family.
             return metadata_cfg
 
@@ -1561,10 +1583,11 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
         cfg = _with_checkpoint_architecture(cfg, metadata_cfg)
         return cfg
 
+    family_path = _family_match_path(model_path)
     for pattern, config in _MODEL_PATTERNS:
         # Qwen family markers belong to the checkpoint name; an organization
         # or storage parent can mention Qwen without changing the checkpoint.
-        match_path = name_segment if pattern.pattern.startswith("qwen") else model_path
+        match_path = name_segment if pattern.pattern.startswith("qwen") else family_path
         if not pattern.search(match_path):
             continue
         if config is _R1_DISTILL_FAMILY_SENTINEL:
@@ -1614,6 +1637,24 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
             f"supports_spec_decode={resolved.supports_spec_decode}",
         )
         return resolved
+    catalog_parsers = _catalog_parsers_for_checkpoint(model_path)
+    if catalog_parsers is not None and (
+        metadata_cfg is None
+        or not (metadata_cfg.tool_call_parser or metadata_cfg.reasoning_parser)
+    ):
+        # No name family and no metadata parser: a local directory whose
+        # config.json names a catalog architecture gets the parsers every
+        # catalog alias of that architecture already shares (#6117).
+        tool_parser, reasoning_parser = catalog_parsers
+        metadata_cfg = (
+            ModelConfig(tool_call_parser=tool_parser, reasoning_parser=reasoning_parser)
+            if metadata_cfg is None
+            else replace(
+                metadata_cfg,
+                tool_call_parser=tool_parser,
+                reasoning_parser=reasoning_parser,
+            )
+        )
     if metadata_cfg is not None:
         _log_resolution_once(
             model_path,
@@ -1623,6 +1664,35 @@ def detect_model_config(model_path: str) -> ModelConfig | None:
             f"is_hybrid={metadata_cfg.is_hybrid}",
         )
     return metadata_cfg
+
+
+def _catalog_parsers_by_model_type() -> dict[str, tuple[str | None, str | None]]:
+    """``model_type`` -> (tool, reasoning) parsers, only where every catalog
+    alias recording that ``model_type`` agrees and at least one parser is set."""
+    from .model_aliases import _load
+
+    seen: dict[str, set[tuple[str | None, str | None]]] = {}
+    for profile in _load().values():
+        if profile.model_type:
+            seen.setdefault(profile.model_type.lower(), set()).add(
+                (profile.tool_call_parser, profile.reasoning_parser)
+            )
+    return {
+        model_type: next(iter(pairs))
+        for model_type, pairs in seen.items()
+        if len(pairs) == 1 and any(next(iter(pairs)))
+    }
+
+
+def _catalog_parsers_for_checkpoint(
+    model_path: str,
+) -> tuple[str | None, str | None] | None:
+    """Catalog parsers for a local checkpoint's top-level ``model_type``."""
+    metadata = read_model_metadata(model_path)
+    model_type = (metadata.config or {}).get("model_type") if metadata else None
+    if not isinstance(model_type, str):
+        return None
+    return _catalog_parsers_by_model_type().get(model_type.lower())
 
 
 # DeepSeek V3-template wire-shape parsers, by the sub-family each one
@@ -1716,6 +1786,36 @@ def _extract_model_name_segment(path: str) -> str:
     if candidate.startswith("models--") and "--" in candidate[len("models--") :]:
         candidate = candidate.rsplit("--", 1)[-1]
     return candidate
+
+
+def _family_match_path(model_path: str) -> str:
+    """Return the string the generic family patterns should search.
+
+    A repo id or alias name is searched whole. For a filesystem path only
+    ``<parent>/<name>`` is searched, so a distant ancestor directory such as
+    ``/Users/x/.hermes/models/Foo`` cannot choose the model family. The
+    parent is the org for an HF-cache layout, else the directory directly
+    above the name; this keeps the ``org/name`` shape of a repo id. A family
+    word that appears only two or more levels above the last segment (an org
+    above ``<name>/<variant>``) is deliberately not searched.
+    """
+    parts = [p for p in model_path.rstrip("/").split("/") if p]
+    is_fs_path = model_path.startswith(("/", "~", "./", "../")) or any(
+        p in _HF_CACHE_INTERMEDIATE_SEGMENTS or p.startswith("models--") for p in parts
+    )
+    if not is_fs_path:
+        return model_path
+    name = _extract_model_name_segment(model_path)
+    for seg in parts:
+        if seg.startswith("models--") and seg.count("--") >= 2:
+            # The cache directory names the repo wherever it sits in the
+            # path; a variant subfolder below the snapshot stays attached.
+            org, repo = seg[len("models--") :].rsplit("--", 1)
+            return f"{org}/{repo}" if name == repo else f"{org}/{repo}/{name}"
+    for i in range(len(parts) - 1, 0, -1):
+        if parts[i] == name:
+            return f"{parts[i - 1]}/{name}"
+    return name
 
 
 # DeepSeek-Coder-V2 / V2-Lite name test — operates on an already-extracted

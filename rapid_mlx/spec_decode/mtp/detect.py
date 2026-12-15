@@ -82,6 +82,9 @@ _SUPPORTED_MODEL_TYPES: frozenset[str] = frozenset(
         # Qwen3.8 Flash-Next. The outer checkpoint advertises qwen4_exp;
         # its nested text_config carries mtp_num_hidden_layers.
         "qwen4_exp",
+        # Qwen4 MoE (35B-A3B) loads through the same native qwen4_exp class
+        # and carries the same one-layer ``mtp.*`` head.
+        "qwen4_moe",
     }
 )
 

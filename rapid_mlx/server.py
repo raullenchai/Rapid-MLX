@@ -825,6 +825,7 @@ async def lifespan(app: FastAPI):
     """FastAPI lifespan for startup/shutdown events."""
 
     global _engine, _mcp_manager, _primary_model_lifecycle
+    global _primary_idle_unload_seconds
 
     from .routes.agents import start_agent_service_lifecycle
     from .startup_progress import startup_progress
@@ -886,12 +887,22 @@ async def lifespan(app: FastAPI):
             and callable(getattr(_engine, "start", None))
             and callable(getattr(_engine, "stop", None))
         ):
-            raise RuntimeError(
-                "--lazy-load and --idle-unload-seconds currently support "
-                "text and vision-language serving engines only"
+            if _primary_lazy_load:
+                raise RuntimeError(
+                    "--lazy-load and --idle-unload-seconds currently support "
+                    "text and vision-language serving engines only"
+                )
+            # Image and video engines have no unload lifecycle. An idle
+            # interval alone must not stop them from starting.
+            logger.warning(
+                "--idle-unload-seconds is ignored for this model: its engine "
+                "does not support idle unload and stays loaded until the "
+                "server stops"
             )
-        _primary_model_lifecycle = _build_primary_model_lifecycle(_engine)
-        get_config().primary_model_lifecycle = _primary_model_lifecycle
+            _primary_idle_unload_seconds = 0.0
+        else:
+            _primary_model_lifecycle = _build_primary_model_lifecycle(_engine)
+            get_config().primary_model_lifecycle = _primary_model_lifecycle
 
     startup_progress.begin(_model_name or "")
 
@@ -942,6 +953,9 @@ async def lifespan(app: FastAPI):
             if detail := startup_error_lines(_start_exc, _model_alias or _model_path):
                 print(f"  Cause: {detail[0]}", file=sys.stderr)
                 print(f"  Next step: {detail[1]}", file=sys.stderr)
+                from rapid_mlx.local_serve_diagnostics import note_startup_lines_shown
+
+                note_startup_lines_shown()
                 from rapid_mlx._uvicorn import suppress_next_lifespan_traceback
 
                 suppress_next_lifespan_traceback(_start_exc)
@@ -1196,6 +1210,9 @@ async def lifespan(app: FastAPI):
     _flush_v2_telemetry()
 
 
+_CODING_AGENTS_HINT_SHOWN = False
+
+
 def print_ready_banner(*, update_notice_shown: bool = False) -> None:
     """Print the connection banner after the Uvicorn listener exists.
 
@@ -1205,7 +1222,12 @@ def print_ready_banner(*, update_notice_shown: bool = False) -> None:
     """
 
     _cfg = get_config()
-    from rapid_mlx.connect import endpoints_from_bind, render_banner, render_serve_next
+    from rapid_mlx.connect import (
+        endpoints_from_bind,
+        render_banner,
+        render_coding_agents_hint,
+        render_serve_next,
+    )
 
     _banner_model = (
         _cfg.model_name
@@ -1250,16 +1272,39 @@ def print_ready_banner(*, update_notice_shown: bool = False) -> None:
             and not is_audio_name(_cfg.model_alias or _cfg.model_name)
         )
         if interactive and _ep.listen_fd is None and _ep.model:
+            from rapid_mlx._env import env_truthy
             from rapid_mlx.first_run import claim_serve_next_tip
+            from rapid_mlx.onboarding import detected_launch_agents
+            from rapid_mlx.telemetry.consent_decision import ProcessRole
+            from rapid_mlx.telemetry.consent_runtime import detect_role
 
             note = _text_lane_image_note(_cfg)
-            next_step = render_serve_next(_ep, api_key=_cfg.api_key)
+            # Resolve agent profiles before printing ``Ready:`` so any one-time
+            # profile-load INFO log lands above the readiness line.
+            detected_agents = detected_launch_agents()
+            next_step = render_serve_next(
+                _ep, api_key=_cfg.api_key, agents=detected_agents
+            )
+            global _CODING_AGENTS_HINT_SHOWN
+            agents_hint = (
+                ""
+                if _CODING_AGENTS_HINT_SHOWN
+                or detect_role() is ProcessRole.SIDECAR
+                or env_truthy("RAPID_MLX_NO_BANNER")
+                or getattr(_cfg, "json_output", False)
+                else render_coding_agents_hint(detected_agents)
+            )
             print(f"  Ready: {_ep.base_url}")
             if note:
                 print(f"  Images: off. {note}")
             if claim_serve_next_tip():
+                # The once-per-install Next block already lists every launch
+                # command; the one-line hint takes over from the next start.
                 print(next_step, end="", flush=True)
                 track_next_step()
+            elif agents_hint:
+                _CODING_AGENTS_HINT_SHOWN = True
+                print(agents_hint, end="", flush=True)
         else:
             print(
                 render_banner(
@@ -1780,7 +1825,7 @@ def _parse_csv(value: str) -> list[str]:
 
 
 def configure_trusted_hosts(cli_hosts: list[str] | None = None) -> list[str]:
-    """Enforce local-only Hosts by default; explicit CLI/env values override."""
+    """Install the Host allowlist with loopback defaults and any CLI/env additions."""
     from .middleware import browser_security
     from .middleware.browser_security import (
         BrowserSecurityMiddleware,
@@ -2316,6 +2361,7 @@ def _prefetch_routing_metadata(model_name: str) -> str:
             allow_patterns=[
                 f"{prefix}config.json",
                 f"{prefix}model.safetensors.index.json",
+                f"{prefix}loop_adapter_mlx.json",
             ],
         )
     except Exception as exc:  # noqa: BLE001 - mirror owns recovery, as above
@@ -2562,7 +2608,11 @@ def _resolve_serving_checkpoint(
         vision_min_memory_gb=(
             profile.vision_min_memory_gb if profile is not None else None
         ),
-        requested_spec_decode=requested_spec_decode,
+        requested_spec_decode=(
+            "none"
+            if profile is not None and profile.is_text_only
+            else requested_spec_decode
+        ),
     )
     return _ServingCheckpoint(
         model_path=model_path,
@@ -2584,6 +2634,9 @@ def load_model(
     prefill_step_size: int | None = None,
     *,
     adapter_path: str | None = None,
+    loop: tuple[int, str | None] | None = None,
+    allow_bundled_loop: bool = True,
+    loop_adaptive: bool | None = None,
     served_model_name: str | None = None,
     mtp: bool = False,
     max_tokens_is_explicit: bool | None = None,
@@ -2652,7 +2705,11 @@ def load_model(
     """
     adapter = None
     if adapter_path is not None:
-        from .lora_adapter import reject_adapter_options, validate_adapter
+        from .lora_adapter import (
+            reject_adapter_options,
+            validate_adapter,
+            validate_adapter_checkpoint,
+        )
 
         reject_adapter_options(
             mllm=force_mllm,
@@ -2663,6 +2720,11 @@ def load_model(
             lazy=_primary_lazy_load or _primary_idle_unload_seconds > 0,
         )
         adapter = validate_adapter(adapter_path, model_name)
+        if not force_text and validate_adapter_checkpoint(model_name, strict=True):
+            force_text = True
+            print(
+                "Serving text-only because --adapter is set; image inputs are disabled"
+            )
         no_spec_decode = True
 
     if force_mllm and force_text:
@@ -2766,6 +2828,10 @@ def load_model(
         if scheduler_config is not None
         else "none"
     )
+    if requested_spec_decode in (None, "none") and getattr(
+        scheduler_config, "enable_suffix_decoding", False
+    ):
+        requested_spec_decode = "suffix"
     if force_mllm and requested_spec_decode not in (None, "none"):
         raise ValueError(
             "force_mllm is mutually exclusive with speculative decoding "
@@ -2996,6 +3062,16 @@ def load_model(
             requested_spec_decode=requested_spec_decode,
         )
         _engine_model_path = _serving_checkpoint.load_path
+        if (
+            adapter is not None
+            and _engine_model_path != model_name
+            and not Path(model_name).is_dir()
+        ):
+            from ._download_gate import _snapshot_is_complete
+
+            # Keep the Hub reference so the loader can retry an incomplete pull.
+            if not _snapshot_is_complete(_engine_model_path):
+                _engine_model_path = effective_model_alias or model_name
         _auto_text_fallback = _serving_checkpoint.auto_text_fallback
         _serving_lane_reason = _serving_checkpoint.lane_reason
         # Desktop and direct ``server.load_model`` callers bypass cli.py's
@@ -3096,6 +3172,110 @@ def load_model(
     # already-resolved alias profile so the same call (alias-name or
     # full HF path) lands on the right lane without re-resolving.
     _profile_modality = _profile.modality if _profile is not None else "text"
+    if loop is None and allow_bundled_loop and _profile_modality == "text":
+        import json
+
+        from .models.qwen4_loop import (
+            BUNDLED_ADAPTER_WEIGHTS,
+            LOOP_MODEL_TYPES,
+            read_bundled_loop_passes,
+        )
+
+        is_user_local_dir = Path(model_name).expanduser().is_dir()
+        bundled_passes = read_bundled_loop_passes(
+            _engine_model_path, require_weights=is_user_local_dir
+        )
+        if bundled_passes is not None:
+            cfg_path = Path(_engine_model_path).expanduser() / "config.json"
+            bundled_model_type = None
+            if cfg_path.is_file():
+                try:
+                    bundled_model_type = json.loads(cfg_path.read_text()).get(
+                        "model_type"
+                    )
+                except (OSError, ValueError):
+                    bundled_model_type = None
+            if bundled_model_type in LOOP_MODEL_TYPES:
+                if (
+                    force_mllm
+                    or force_spec_decode
+                    or mtp
+                    or (
+                        scheduler_config is not None
+                        and (
+                            getattr(scheduler_config, "spec_decode", "none")
+                            not in (None, "none")
+                            or getattr(
+                                scheduler_config, "enable_suffix_decoding", False
+                            )
+                        )
+                    )
+                ):
+                    raise ValueError(
+                        "--loop requires text-only serving without speculative decoding"
+                    )
+                bundled_source = (
+                    _engine_model_path
+                    if (
+                        Path(_engine_model_path).expanduser() / BUNDLED_ADAPTER_WEIGHTS
+                    ).is_file()
+                    else (effective_model_alias or model_name)
+                )
+                loop = (bundled_passes, bundled_source)
+                _effective_force_text = True
+                no_spec_decode = True
+                logger.info(
+                    "Auto-enabled bundled Qwen4 loop adapter (%d passes) from %s",
+                    bundled_passes,
+                    bundled_source,
+                )
+    if loop is not None:
+        if _profile_modality != "text" or not _effective_force_text:
+            raise ValueError("--loop requires the qwen4_exp text lane")
+        from .runtime.effective_config import (
+            EffectiveRuntimeConfig,
+            EffectiveRuntimeValue,
+            RuntimeField,
+            RuntimeReasonCode,
+            RuntimeTraceAction,
+            RuntimeTraceEntry,
+            RuntimeValueSource,
+        )
+
+        if scheduler_config is not None:
+            scheduler_config.enable_prefix_cache = False
+            scheduler_config.use_paged_cache = False
+        _prefix_entry = effective_runtime_config.get(RuntimeField.ENABLE_PREFIX_CACHE)
+        if _prefix_entry.value is not False:
+            _fallback_trace = (
+                *_prefix_entry.trace,
+                RuntimeTraceEntry(
+                    value=False,
+                    source=RuntimeValueSource.COMPATIBILITY,
+                    source_id="model:qwen4-loop-compatibility",
+                    reason_code=RuntimeReasonCode.COMPATIBILITY_FALLBACK,
+                    action=RuntimeTraceAction.FALLBACK,
+                ),
+            )
+            effective_runtime_config = EffectiveRuntimeConfig(
+                fields=tuple(
+                    EffectiveRuntimeValue(
+                        field=RuntimeField.ENABLE_PREFIX_CACHE,
+                        value=False,
+                        source=RuntimeValueSource.COMPATIBILITY,
+                        source_id="model:qwen4-loop-compatibility",
+                        reason_code=RuntimeReasonCode.COMPATIBILITY_FALLBACK,
+                        trace=_fallback_trace,
+                    )
+                    if item.field is RuntimeField.ENABLE_PREFIX_CACHE
+                    else item
+                    for item in effective_runtime_config.fields
+                )
+            )
+    if loop is None and loop_adaptive is not None:
+        raise ValueError(
+            "--loop-adaptive/--no-loop-adaptive requires --loop or a bundled loop adapter"
+        )
     if adapter is not None:
         if _profile_modality != "text":
             raise ValueError(
@@ -3171,6 +3351,12 @@ def load_model(
         )
         _engine = BatchedEngine(
             **({"adapter_path": adapter.path} if adapter is not None else {}),
+            **({"loop": loop} if loop is not None else {}),
+            **(
+                {"loop_adaptive": loop_adaptive}
+                if loop is not None and loop_adaptive is not None
+                else {}
+            ),
             model_name=_engine_model_path,
             profile_name=effective_model_alias,
             chat_template_id=(

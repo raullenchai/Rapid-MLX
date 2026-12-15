@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 
 from ..engine_startup_errors import startup_failure_boundary
+from ..lora_adapter import _read_num_mtp_layers
 from ..model_load_errors import (
     IncompatibleWeights,
     TokenizerLoadFailed,
@@ -682,7 +683,7 @@ _VENDORED_MODEL_TYPES: set[str] = {"deepseek_v4"}
 # still rely on checkpoint-specific loading behavior and must not inherit the
 # stricter "weights/tokenizer only" trust boundary implicitly.
 _RAPID_OWNED_RUNTIME_MODEL_TYPES: frozenset[str] = frozenset(
-    {"k2_horizon", "lfm3", "raon1_nano"}
+    {"hy_v4_flash", "inkling2_loop", "k2_horizon", "lfm3", "raon1_nano"}
 )
 
 
@@ -694,6 +695,18 @@ def _register_vendored_archs() -> None:
     sys.modules under that path lets it find them transparently. Idempotent.
     """
     import sys
+
+    if "mlx_lm.models.hy_v4_flash" not in sys.modules:
+        try:
+            from ..models import hy_v4_flash
+
+            sys.modules.setdefault("mlx_lm.models.hy_v4_flash", hy_v4_flash)
+        except Exception as e:
+            logger.debug(f"hy_v4_flash vendored module unavailable: {e}")
+        else:
+            _VENDORED_MODEL_TYPES.add("hy_v4_flash")
+    elif sys.modules.get("mlx_lm.models.hy_v4_flash") is not None:
+        _VENDORED_MODEL_TYPES.add("hy_v4_flash")
 
     if "mlx_lm.models.deepseek_v4" not in sys.modules:
         try:
@@ -718,6 +731,16 @@ def _register_vendored_archs() -> None:
             )
         else:
             _VENDORED_MODEL_TYPES.add("cohere2_moe")
+
+    if "mlx_lm.models.minicpm5_moe" not in sys.modules:
+        try:
+            from ..models import minicpm5_moe
+
+            sys.modules.setdefault("mlx_lm.models.minicpm5_moe", minicpm5_moe)
+        except Exception as e:
+            logger.warning("minicpm5_moe vendored module failed to register: %s", e)
+        else:
+            _VENDORED_MODEL_TYPES.add("minicpm5_moe")
 
     if "mlx_lm.models.hy_v3" not in sys.modules:
         # If mlx-lm ever ships native ``hy_v3`` support (upstream PR #1211
@@ -800,6 +823,15 @@ def _register_vendored_archs() -> None:
                 _VENDORED_MODEL_TYPES.add("muse_glimmer")
         else:
             _VENDORED_MODEL_TYPES.add("muse_glimmer")
+
+    try:
+        from ..models import inkling2 as _inkling2
+
+        sys.modules["mlx_lm.models.inkling2_loop"] = _inkling2
+    except Exception as e:
+        logger.warning("inkling2_loop vendored module failed to register: %s", e)
+    else:
+        _VENDORED_MODEL_TYPES.add("inkling2_loop")
 
     # Raon's checkpoint declares model_file. Always own the architecture and
     # suppress that selector through _rapid_owned_model_config, even if an
@@ -1034,6 +1066,14 @@ def _register_vendored_archs() -> None:
         else:
             _VENDORED_MODEL_TYPES.add("qwen4_exp")
 
+    if "qwen4_exp" in _VENDORED_MODEL_TYPES:
+        from mlx_lm.utils import MODEL_REMAPPING
+
+        # Both wrapper and standalone text configs use the same decoder.
+        MODEL_REMAPPING.setdefault("qwen4_moe", "qwen4_exp")
+        MODEL_REMAPPING.setdefault("qwen4_moe_text", "qwen4_exp")
+        _VENDORED_MODEL_TYPES.update({"qwen4_moe", "qwen4_moe_text"})
+
     if "mlx_lm.models.k2_horizon" not in sys.modules:
         # K2 Horizon dense text models use Rapid's standard language lane.
         # Keep the adapter independent of mlx-vlm and defer automatically when
@@ -1205,7 +1245,9 @@ def _post_load_ubc_evict(model_name: str) -> None:
         logger.debug(f"Defect 4 post-load UBC evict skipped (non-fatal): {e}")
 
 
-def _local_snapshot_if_cached(model_name: str) -> str:
+def _local_snapshot_if_cached(
+    model_name: str, *, require_complete: bool = False
+) -> str:
     """Resolve a verified-complete cached repo id to its on-disk snapshot dir,
     so the loader is handed a local path and never makes a network round-trip.
 
@@ -1224,7 +1266,8 @@ def _local_snapshot_if_cached(model_name: str) -> str:
     Gated on ``is_repo_cached`` — the same completeness signal the pre-download
     gate trusts to skip fetching. On anything else (cold cache, not a repo id, a
     local path, or a resolve failure) return ``model_name`` unchanged so the
-    normal online pull still runs.
+    normal online pull still runs. With ``require_complete``, fallback cache
+    paths must also have all their weight files before they can replace a repo id.
     """
     try:
         from .._download_gate import is_repo_cached
@@ -1237,6 +1280,11 @@ def _local_snapshot_if_cached(model_name: str) -> str:
             snapshot = resolve_unreferenced_cached_snapshot(model_name)
             if snapshot is None:
                 snapshot = resolve_offline_cached_snapshot(model_name)
+            if snapshot is not None and require_complete:
+                from .._download_gate import _snapshot_is_complete
+
+                if not _snapshot_is_complete(str(snapshot)):
+                    return model_name
             return str(snapshot) if snapshot is not None else model_name
     except Exception:
         return model_name
@@ -1536,7 +1584,10 @@ def load_model_with_fallback(
     # so mlx_lm's own ``snapshot_download`` never fires the online metadata
     # round-trip that hangs a start on a poisoned-DNS network. No-op for a cold
     # cache or an already-local path (see the helper).
-    model_name = _local_snapshot_if_cached(model_name)
+    if adapter is not None:
+        model_name = _local_snapshot_if_cached(model_name, require_complete=True)
+    else:
+        model_name = _local_snapshot_if_cached(model_name)
 
     # Pin remote repositories to the concrete snapshot that THIS load will
     # consume. Persisted KV identity must never be derived later from mutable
@@ -1545,6 +1596,11 @@ def load_model_with_fallback(
         resolved_snapshot = _resolve_model_path(model_name)
         if resolved_snapshot is not None:
             model_name = str(resolved_snapshot)
+
+    if adapter is not None:
+        from ..lora_adapter import validate_adapter_checkpoint
+
+        validate_adapter_checkpoint(model_name, strict=True, require_weights=True)
 
     validate_model_config_file(model_name)
 
@@ -1571,9 +1627,6 @@ def load_model_with_fallback(
     if adapter is not None:
         from mlx_lm import load as _mlx_lm_load
 
-        from ..lora_adapter import validate_adapter_checkpoint
-
-        validate_adapter_checkpoint(model_name)
         tokenizer_config = _neutralize_unbundled_template_types(
             model_name, tokenizer_config
         )
@@ -1715,6 +1768,12 @@ def load_model_with_fallback(
             "lazy": True,
             "return_config": return_config,
         }
+        ple_offload_cfg, active_before = _ple_offload_overlay(model_name)
+        if ple_offload_cfg:
+            rapid_owned_model_config = {
+                **(rapid_owned_model_config or {}),
+                **ple_offload_cfg,
+            }
         if rapid_owned_model_config is not None:
             # Keep the historical call shape for ordinary models and pass the
             # security overlay only for reviewed runtimes. Rapid's supported
@@ -1741,6 +1800,7 @@ def load_model_with_fallback(
         else:
             result = _mlx_lm_load(model_name, **lazy_load_kwargs)
         model, tokenizer = result[0], result[1]
+        _log_ple_offload(model, ple_offload_cfg, active_before)
 
         # The four fixups below are pure post-load tokenizer/generation-
         # config/model-attribute adjustments: each one reads the already-
@@ -1760,6 +1820,7 @@ def load_model_with_fallback(
         # and run to max_tokens instead, the same checkpoint stopping
         # correctly without the flag.
         _try_inject_mtp_post_load(model, model_name)
+        _try_inject_inkling2_harmonic_post_load(model, model_name)
         if not getattr(tokenizer, "chat_template", None):
             mp = _resolve_model_path(model_name)
             if mp is not None:
@@ -1801,6 +1862,7 @@ def load_model_with_fallback(
         # Preserve the historical two-argument call shape for downstream
         # wrappers and tests that instrument this internal dispatch boundary.
         result = _load_model_with_fallback_impl(model_name, tokenizer_config)
+    _try_inject_inkling2_harmonic_post_load(result[0], model_name)
     _resolve_loaded_template(result)
     # Defect 4: evict UBC mirror of safetensors shards on Darwin so
     # the (mmap mirror + materialised weights) burst does not double
@@ -2115,6 +2177,7 @@ def _load_model_with_fallback_impl(
         # layers and the model came back without a .mtp attribute;
         # if so, re-inject from the safetensors on disk.
         _try_inject_mtp_post_load(model, model_name)
+        _try_inject_inkling2_harmonic_post_load(model, model_name)
         # Sidecar chat-template recovery: AutoTokenizer doesn't merge
         # ``chat_template.json`` on transformers ≤5.6, leaving
         # ``tokenizer.chat_template`` None for newer mlx-community repos
@@ -2233,12 +2296,15 @@ def _load_strict_false(
             f"Model has extra/missing parameters (likely VLM / MTP weights), "
             f"retrying with strict=False: {load_error}"
         )
+    ple_offload_cfg, active_before = _ple_offload_overlay(model_path)
     model, config = load_model_checked(
         load_model,
         model_path,
         strict=False,
+        **({"model_config": ple_offload_cfg} if ple_offload_cfg else {}),
         trust_remote_code=(tokenizer_config or {}).get("trust_remote_code"),
     )
+    _log_ple_offload(model, ple_offload_cfg, active_before)
     tokenizer = load_tokenizer_checked(
         load_tokenizer,
         model_path,
@@ -2247,22 +2313,119 @@ def _load_strict_false(
     )
     # Inject MTP support if model has MTP config + weights
     _try_inject_mtp(model, model_path, config)
+    _try_inject_inkling2_harmonic(model, model_path, config)
     _apply_chat_template_sidecar(model_path, tokenizer)
     augment_eos_token_ids_from_generation_config(tokenizer, str(model_path))
     repair_byte_level_decoder(tokenizer)
     return model, tokenizer
 
 
-def _read_num_mtp_layers(config: dict) -> int:
-    """Read num_nextn_predict_layers from config, checking text_config too.
+def _try_inject_inkling2_harmonic(model, model_path, config):
+    """Auto-load bundled Orbit-2 harmonic sidecar for Inkling-2 looped repos."""
+    if config.get("model_type") != "inkling2_loop":
+        return
+    if os.environ.get("RAPID_MLX_DISABLE_INKLING2_HARMONIC", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return
+    lm = getattr(getattr(model, "model", None), "language_model", None)
+    if lm is not None and getattr(lm, "harmonic_loop", None) is not None:
+        return
+    from ..models.inkling2.harmonic_loop import (
+        BUNDLED_ADAPTER_MANIFEST,
+        BUNDLED_ADAPTER_WEIGHTS,
+        has_bundled_inkling2_harmonic,
+        load_inkling2_harmonic_adapter,
+    )
 
-    Multimodal checkpoints (VLM + MTP) store this under text_config,
-    while text-only checkpoints put it at the top level.  Fixes #121.
-    """
-    n = config.get("num_nextn_predict_layers", 0)
-    if n == 0:
-        n = config.get("text_config", {}).get("num_nextn_predict_layers", 0)
-    return n
+    root = Path(model_path).expanduser()
+    if (root / BUNDLED_ADAPTER_MANIFEST).is_file() and not (
+        root / BUNDLED_ADAPTER_WEIGHTS
+    ).is_file():
+        raise FileNotFoundError(
+            f"Inkling-2 harmonic manifest {BUNDLED_ADAPTER_MANIFEST} is present in {root}, "
+            f"but weights {BUNDLED_ADAPTER_WEIGHTS} are missing"
+        )
+    if has_bundled_inkling2_harmonic(root):
+        raw_mode = (
+            os.environ.get("RAPID_MLX_INKLING2_HARMONIC_MODE", "").strip().lower()
+        )
+        if raw_mode in ("stock_t3", "off", "disabled", "none", "0", "false"):
+            return
+        mode_override: str | None = None
+        if raw_mode:
+            mode_override = "adaptive_fast" if raw_mode == "adaptive" else raw_mode
+        raw_tau3 = os.environ.get("RAPID_MLX_INKLING2_HARMONIC_TAU3", "").strip()
+        tau3_override: float | None = None
+        if raw_tau3:
+            try:
+                tau3_override = float(raw_tau3)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid RAPID_MLX_INKLING2_HARMONIC_TAU3={raw_tau3!r}; expected finite float"
+                ) from exc
+        loop = load_inkling2_harmonic_adapter(
+            model,
+            root,
+            mode=mode_override,
+            tau3=tau3_override,
+        )
+        logger.info(
+            "[inkling2] Auto-loaded bundled Orbit-2 harmonic sidecar (mode=%s, adaptive=%s, tau3=%s) from %s",
+            loop.mode,
+            loop.adaptive,
+            loop.tau3,
+            root,
+        )
+
+
+def _resolve_inkling2_harmonic_snapshot(model_name: str) -> Path | None:
+    """Resolve local snapshot without extra Hub calls for stock Inkling-2; pull sidecar weights only when manifest exists."""
+    from ..models.inkling2.harmonic_loop import (
+        BUNDLED_ADAPTER_MANIFEST,
+        BUNDLED_ADAPTER_WEIGHTS,
+    )
+
+    local = Path(model_name).expanduser()
+    if local.is_dir():
+        return local
+    from rapid_mlx.model_downloads import snapshot_download
+
+    try:
+        cached_dir = Path(snapshot_download(model_name, local_files_only=True))
+    except Exception:
+        return None
+    if not (cached_dir / BUNDLED_ADAPTER_MANIFEST).is_file():
+        return cached_dir
+    if not (cached_dir / BUNDLED_ADAPTER_WEIGHTS).is_file():
+        cached_dir = Path(
+            snapshot_download(
+                model_name,
+                allow_patterns=[BUNDLED_ADAPTER_MANIFEST, BUNDLED_ADAPTER_WEIGHTS],
+            )
+        )
+    return cached_dir
+
+
+def _try_inject_inkling2_harmonic_post_load(model, model_name):
+    """Auto-load bundled Orbit-2 harmonic sidecar after mlx_lm.load() returns."""
+    if getattr(model, "model_type", None) != "inkling2_loop":
+        return
+    if os.environ.get("RAPID_MLX_DISABLE_INKLING2_HARMONIC", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return
+    lm = getattr(getattr(model, "model", None), "language_model", None)
+    if lm is not None and getattr(lm, "harmonic_loop", None) is not None:
+        return
+    model_path = _resolve_inkling2_harmonic_snapshot(str(model_name))
+    if model_path is None:
+        return
+    _try_inject_inkling2_harmonic(model, model_path, {"model_type": "inkling2_loop"})
 
 
 def _try_inject_mtp(model, model_path, config):
@@ -2338,6 +2501,16 @@ def _load_with_tokenizer_fallback(
         model_path, enable_dspark=enable_dspark
     )
     model_config = {**(detected_model_config or {}), **(model_config or {})}
+    qwen4_effective_cfg = {
+        **(_read_model_config_json(str(model_path)) or {}),
+        **model_config,
+    }
+    qwen4_override = _qwen4_quantization_override(qwen4_effective_cfg)
+    ple_offload_cfg, active_before = _ple_offload_overlay(
+        model_path, qwen4_effective_cfg
+    )
+    model_config.update(ple_offload_cfg)
+    model_config.update(qwen4_override or {})
     if _uses_rapid_owned_runtime(str(model_path)):
         # A vendored architecture is an explicit trust boundary: weights and
         # tokenizer assets come from the checkpoint, executable model code
@@ -2357,7 +2530,23 @@ def _load_with_tokenizer_fallback(
     # ``rapid_mlx/fp8_repack.py``).
     from ..fp8_repack import is_fp8_block_checkpoint, load_fp8_model_online
 
-    if is_fp8_block_checkpoint(model_path):
+    if (_read_model_config_json(str(model_path)) or {}).get(
+        "model_type"
+    ) == "hy_v4_flash":
+        from ..models.hy_v4_flash_config import checkpoint_quantization
+
+        quant = checkpoint_quantization(_read_model_config_json(str(model_path)) or {})
+        if quant.get("quant_method") == "fp8":
+            raise IncompatibleWeights(
+                "Hy4 Flash FP8 weights require offline conversion before serving. "
+                f"Run: rapid-mlx import {model_path} --quantize 4 --name hy4-4bit; "
+                "then rapid-mlx serve hy4-4bit. "
+                "See docs/development/hy4-flash.md."
+            )
+        from ..models.hy_v4_flash_load import load as load_hy4
+
+        model, _ = load_hy4(model_path)
+    elif is_fp8_block_checkpoint(model_path):
         logger.info("fp8 block checkpoint detected — online mxfp8 repack")
         model = load_fp8_model_online(model_path)
     else:
@@ -2369,6 +2558,7 @@ def _load_with_tokenizer_fallback(
             trust_remote_code=trust_remote_code,
         )
 
+    _log_ple_offload(model, ple_offload_cfg, active_before)
     # Try to load tokenizer from tokenizer.json directly
     tokenizer_json = model_path / "tokenizer.json"
     if tokenizer_json.exists():
@@ -2452,8 +2642,90 @@ def _load_with_tokenizer_fallback(
         _apply_chat_template_sidecar(model_path, tokenizer)
         augment_eos_token_ids_from_generation_config(tokenizer, str(model_path))
     else:
-        raise ValueError(f"No tokenizer.json found in {model_path}")
+        raise ValueError(_missing_tokenizer_json_message(model_path, trust_remote_code))
     return model, tokenizer
+
+
+def _missing_tokenizer_json_message(
+    model_path: Path, trust_remote_code: bool | None
+) -> str:
+    """Say why a checkpoint without ``tokenizer.json`` cannot load, and what to do.
+
+    Some conversions define their tokenizer in repository Python (declared via
+    ``auto_map``) over a raw vocabulary file instead of shipping
+    ``tokenizer.json``. Repository code is not run without consent, so the bare
+    "not found" message left users with no cause and no next step (#6132).
+    """
+    message = f"No tokenizer.json found in {model_path}"
+    try:
+        tok_cfg = _read_tokenizer_config_json(str(model_path)) or {}
+    except Exception:  # noqa: BLE001 — the hint must never mask the real error
+        tok_cfg = {}
+    custom_code = isinstance(tok_cfg, dict) and bool(tok_cfg.get("auto_map"))
+    if not custom_code or remote_code_enabled(trust_remote_code):
+        return message
+    return (
+        f"{message}. Cause: this checkpoint's tokenizer is implemented by Python "
+        "code in the model repository instead of a tokenizer.json, and "
+        "repository code is not run unless you opt in. Next step: add "
+        "tokenizer.json, tokenizer_config.json and the chat template from a "
+        "conversion of the same model that ships them, or review the "
+        "repository's tokenizer code and start again with "
+        "RAPID_MLX_TRUST_REMOTE_CODE=1."
+    )
+
+
+def _qwen4_quantization_override(config: dict) -> dict | None:
+    """Align mixed-precision paths with the Qwen4 wrapper and PLE shards."""
+    if config.get("model_type") not in ("qwen4_moe", "qwen4_moe_text", "qwen4_exp"):
+        return None
+    quantization = config.get("quantization")
+    if not isinstance(quantization, dict) or not any(
+        key not in ("bits", "group_size", "mode") for key in quantization
+    ):
+        return None
+
+    translated = {}
+    per_head_tables = set()
+    for path, value in quantization.items():
+        if path.startswith("model.") or path == "lm_head":
+            path = "language_model." + path
+        translated[path] = value
+        if path.endswith("hyper_connection.input_mix_weight_down"):
+            # Converted checkpoints fuse block_inject_weight into these rows;
+            # sanitize splits it back out, so it shares the fused setting.
+            block = path.removesuffix("input_mix_weight_down")
+            translated.setdefault(block + "block_inject_weight", value)
+        prefix, _, head = path.rpartition(".")
+        if prefix.endswith(".ple.ple_embedding.ngram_embedding") and head.isdecimal():
+            per_head_tables.add(prefix)
+
+    text_config = config.get("text_config", config)
+    defaults = {
+        "bits": quantization["bits"],
+        "group_size": quantization["group_size"],
+        "mode": quantization.get("mode", "affine"),
+    }
+    for prefix in per_head_tables:
+        heads = (text_config.get("ngram_size", 3) - 1) * text_config.get(
+            "heads_per_ngram", 8
+        )
+        settings = []
+        for head in range(heads):
+            value = translated.pop(f"{prefix}.{head}", True)
+            settings.append(
+                False
+                if value is False
+                else defaults | (value if isinstance(value, dict) else {})
+            )
+        if any(value != settings[0] for value in settings[1:]):
+            raise ValueError(
+                f"Qwen4 PLE {prefix}: all heads must agree on quantization "
+                "bits, group_size, and mode before mapping to shards"
+            )
+        for shard in range(text_config.get("split_ngram_parts", 128)):
+            translated[f"{prefix}.shards.{shard}"] = settings[0]
+    return {"quantization": translated}
 
 
 def _deepseek_v4_quantization_override(
@@ -2512,3 +2784,46 @@ def _deepseek_v4_quantization_override(
             }
         )
     return overlay
+
+
+def _ple_offload_overlay(model_path, config=None):
+    from .._env import env_truthy
+
+    if not env_truthy("RAPID_MLX_QWEN4_PLE_OFFLOAD"):
+        return {}, 0
+    if not Path(model_path).expanduser().is_dir():
+        # Hub repo id (lazy load path): use the already-downloaded snapshot.
+        try:
+            from rapid_mlx.model_downloads import snapshot_download
+
+            model_path = snapshot_download(str(model_path), local_files_only=True)
+        except Exception as exc:
+            # Admission already counted the smaller SSD-mode footprint, so a
+            # silent full in-memory load here could exhaust memory.
+            raise RuntimeError(
+                f"SSD mode (--ssd-offload) needs {model_path} on disk before "
+                f"it loads; run `rapid-mlx pull {model_path}` first."
+            ) from exc
+    model_path = Path(model_path).expanduser()
+    import mlx.core as mx
+
+    from ..models.qwen4_ple_offload import ple_offload_model_config
+
+    config = config if config is not None else _read_model_config_json(str(model_path))
+    overlay = ple_offload_model_config(model_path, config)
+    return overlay, mx.get_active_memory() if overlay else 0
+
+
+def _log_ple_offload(model, ple_offload_cfg, active_before):
+    if ple_offload_cfg:
+        from ..models.qwen4_ple_offload import log_ple_offload_memory
+
+        log_ple_offload_memory(model, active_before)
+        return
+    from .._env import env_truthy
+
+    if env_truthy("RAPID_MLX_QWEN4_PLE_OFFLOAD"):
+        logger.warning(
+            "SSD mode (--ssd-offload) was requested, but this model has no "
+            "embedding tables it can keep on SSD; loading fully into memory."
+        )

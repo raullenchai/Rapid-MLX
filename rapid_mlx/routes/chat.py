@@ -5286,7 +5286,9 @@ async def _create_chat_completion_impl(
     # instead use the scheduler's existing reasoning-gated grammar processor.
     _response_schema = extract_json_schema_for_guided(response_format)
     if getattr(response_format, "type", None) == "json_object":
-        _response_schema = {"type": ["object", "array"]}
+        # OpenAI's json_object contract is a JSON *object* at the root; a bare
+        # array (or scalar) is not a valid reply, and clients reject it.
+        _response_schema = {"type": "object"}
     _schema_processor = None
     guided_warning = None
     _schema_reasoning = (
@@ -6935,6 +6937,12 @@ async def _create_chat_completion_impl(
             structured_tool_calls=engine_tool_calls,
             channels_owned=channels_owned,
             finish_reason=output.finish_reason,
+            output_token_ids=(
+                (getattr(output, "tokens", None) or None)
+                if (output.raw_text or output.text) == output.text
+                and not getattr(output, "matched_stop", None)
+                else None
+            ),
         )
     undeclared_tool_dropped = _was_undeclared_tool_dropped()
 
@@ -7428,6 +7436,13 @@ async def _create_chat_completion_impl(
         cleaned_text=cleaned_text,
         tool_calls=tool_calls,
         reasoning_parser=cfg.reasoning_parser,
+        output_token_ids=(
+            (getattr(output, "tokens", None) or None)
+            if not undeclared_tool_dropped
+            and _raw_text_for_reasoning == output.text
+            and not getattr(output, "matched_stop", None)
+            else None
+        ),
         engine_reasoning_text=getattr(output, "reasoning_text", "") or "",
         # #575 — chat-template-injected ``<think>`` means the model
         # never emits the start tag; pass the *effective* flag (with
@@ -7530,7 +7545,17 @@ async def _create_chat_completion_impl(
         if channels_owned:
             final_content = strip_special_tokens(cleaned_text)
         else:
-            final_content = strip_thinking_tags(clean_output_text(cleaned_text))
+            clean_context = getattr(output, "prompt_parse_context", None)
+            final_content = strip_thinking_tags(
+                clean_output_text(
+                    cleaned_text,
+                    reasoning_parser=cfg.reasoning_parser,
+                    enable_thinking=resolved_thinking,
+                    prompt_thinking_active=bool(
+                        clean_context and clean_context.initial_channel == "reasoning"
+                    ),
+                )
+            )
             final_content = sanitize_output(final_content)
         if response_format and final_content:
             final_content = extract_json_from_response(final_content)
@@ -7626,6 +7651,7 @@ async def _create_chat_completion_impl(
                 finish_reason=finish_reason,
                 raw_text=output.raw_text or output.text,
                 reasoning_is_case4=reasoning_is_case4,
+                reasoning_parser=cfg.reasoning_parser,
                 matched_stop=getattr(output, "matched_stop", None),
                 prompt_thinking_active=prompt_thinking_active,
                 implicit_reasoning_until_close=bool(
@@ -8298,6 +8324,17 @@ async def stream_chat_completion(
         # D-STOP-THINK leak this PR is supposed to gate at the parser
         # boundary.
         stream_matched_stop: str | None = None
+        # Sticky evidence that the parser's answer boundary was streamed
+        # (#5996). Only a marker-length tail is kept between chunks so a
+        # marker split across delta chunks is still found.
+        stream_answer_started = False
+        stream_raw_tail = ""
+        _rp_for_marker = processor.reasoning_parser
+        stream_answer_marker = getattr(
+            _rp_for_marker, "answer_start_str", None
+        ) or getattr(_rp_for_marker, "reasoning_end_str", None)
+        if not isinstance(stream_answer_marker, str) or not stream_answer_marker:
+            stream_answer_marker = None
 
         # Stream content — PostProcessor handles reasoning/tool/sanitize.
         # ``is_streaming=True`` is consumed by DiffusionEngine to disable
@@ -8360,6 +8397,11 @@ async def stream_chat_completion(
             _chunk_matched_stop = getattr(output, "matched_stop", None)
             if _chunk_matched_stop:
                 stream_matched_stop = _chunk_matched_stop
+            _raw_chunk = output.raw_text or output.text
+            if _raw_chunk and stream_answer_marker and not stream_answer_started:
+                _probe = stream_raw_tail + _raw_chunk
+                stream_answer_started = stream_answer_marker in _probe
+                stream_raw_tail = _probe[-(len(stream_answer_marker) - 1) :]
 
             _consumed_before = processor.content_consumed
             _chunk_events = processor.process_chunk(output)
@@ -9145,7 +9187,9 @@ async def stream_chat_completion(
                         None,
                         finish_reason=finish_event.finish_reason,
                         raw_text=synthetic_raw,
+                        answer_started=stream_answer_started,
                         reasoning_is_case4=reasoning_is_case4_stream,
+                        reasoning_parser=processor.reasoning_parser,
                         matched_stop=_effective_matched_stop,
                         prompt_thinking_active=prompt_thinking_active_stream,
                         implicit_reasoning_until_close=bool(

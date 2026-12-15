@@ -15,6 +15,7 @@ from importlib.metadata import PackageNotFoundError, version
 from packaging.version import InvalidVersion, Version
 
 from ..model_aliases import resolve_profile
+from ..model_auto_config import _metadata_model_types
 from ..model_metadata import (
     checkpoint_has_multimodal_weights,
     config_indicates_multimodal,
@@ -716,7 +717,14 @@ def _clean_gpt_oss_output(text: str) -> str:
     return cleaned.strip()
 
 
-def clean_output_text(text: str, *, muse_wire: bool = False) -> str:
+def clean_output_text(
+    text: str,
+    *,
+    muse_wire: bool = False,
+    reasoning_parser: object | None = None,
+    enable_thinking: bool | None = None,
+    prompt_thinking_active: bool = False,
+) -> str:
     """
     Clean model output by removing special tokens.
 
@@ -728,6 +736,10 @@ def clean_output_text(text: str, *, muse_wire: bool = False) -> str:
 
     Args:
         text: Raw model output
+        reasoning_parser: Active parser; only the exact Qwen3 parser opts in
+            to thinking-off content handling (subclasses retain legacy behavior).
+        enable_thinking: False disables implicit opener synthesis for Qwen3 only.
+        prompt_thinking_active: Preserve synthesis if the prompt opened reasoning.
         muse_wire: True when the SERVING MODEL is muse_glimmer (resolved
             from the checkpoint's model_type by the caller, never from
             output bytes). Gates the ATEM channel demux below so a
@@ -763,9 +775,19 @@ def clean_output_text(text: str, *, muse_wire: bool = False) -> str:
     text = SPECIAL_TOKENS_PATTERN.sub("", text)
     text = text.strip()
 
+    from ..reasoning.qwen3_parser import Qwen3ReasoningParser
+
     # Add opening <think> tag if response has closing but not opening
     # This happens when enable_thinking=True in the chat template
-    if "</think>" in text and not text.lstrip().startswith("<think>"):
+    if (
+        (
+            type(reasoning_parser) is not Qwen3ReasoningParser
+            or enable_thinking is not False
+            or prompt_thinking_active
+        )
+        and "</think>" in text
+        and not text.lstrip().startswith("<think>")
+    ):
         text = "<think>" + text
 
     return text
@@ -1336,6 +1358,8 @@ def is_mllm_model(model_name: str) -> bool:
     metadata = read_model_metadata(model_name)
     config = metadata.config if metadata is not None else None
     if config is not None:
+        if "hy_v4_flash" in _metadata_model_types(config):
+            return False
         # Spark 2.5 is a causal text checkpoint whose MLX implementation
         # currently lives only in mlx-vlm. Route it through that loader even
         # though its config has no vision tower or multimodal architecture.
@@ -1401,7 +1425,14 @@ is_vlm_model = is_mllm_model
 # multimodal routing automatically once a dependency bump ships support —
 # no code change needed here (remove the entry when the vendored backbone
 # itself is retired).
-_VENDORED_TEXT_FALLBACK_MODEL_TYPES = ("muse_glimmer", "qwen4_exp", "lfm3")
+_VENDORED_TEXT_FALLBACK_MODEL_TYPES = (
+    "muse_glimmer",
+    "qwen4_exp",
+    "qwen4_moe",
+    "qwen4_moe_text",
+    "lfm3",
+    "inkling2_loop",
+)
 
 
 def mllm_arch_unsupported_but_text_vendored(model_name: str) -> bool:
@@ -1416,7 +1447,9 @@ def mllm_arch_unsupported_but_text_vendored(model_name: str) -> bool:
        package (including mlx-vlm not installed at all) — so the MLLM
        lane would crash at load.
 
-    Once mlx-vlm ships the arch (e.g. Blaizzy/mlx-vlm#1838 for
+    Explicitly text-only ports (lfm3 and Qwen4 MoE) retain text routing even
+    when a vision implementation is installed. For other fallback types,
+    once mlx-vlm ships the arch (e.g. Blaizzy/mlx-vlm#1838 for
     ``muse_glimmer``) the ``find_spec`` probe finds the package and this
     returns False, restoring normal multimodal routing without a code
     change.
@@ -1427,7 +1460,7 @@ def mllm_arch_unsupported_but_text_vendored(model_name: str) -> bool:
         return False
     if config.get("model_type") not in _VENDORED_TEXT_FALLBACK_MODEL_TYPES:
         return False
-    if config["model_type"] == "lfm3":
+    if config["model_type"] in {"lfm3", "qwen4_moe", "qwen4_moe_text"}:
         return True
     import importlib.util as _importlib_util
 
@@ -1647,7 +1680,10 @@ def resolve_serving_lane_decision(
     while ``_start_mllm`` never reads it — so on a vision-capable checkpoint a
     requested spec_decode would silently be dropped and throughput would regress
     vs the text lane. Route such a model back onto the text lane (where the
-    requested decoder is honoured) with reason ``text_lane_speculative_decode``.
+    requested decoder is honoured) with reason ``text_lane_speculative_decode``,
+    including when ``force_text`` is also set (as Desktop does alongside
+    ``--speculative-config``). Plain ``force_text`` without a speculative
+    decoder, or on a text checkpoint, still reports ``text_lane_forced``.
 
     Precedence is explicit text, incompatible requested speculative decoding,
     hard resource admission, explicit MLLM, then automatic capability
@@ -1656,6 +1692,10 @@ def resolve_serving_lane_decision(
     measured physical-memory floor.
     """
     if force_text:
+        if requested_spec_decode not in (None, "none") and is_mllm_model(model_name):
+            return ServingLaneDecision(
+                False, "text_lane_speculative_decode", auto_text_fallback=True
+            )
         return ServingLaneDecision(False, "text_lane_forced")
     # A requested speculative decoder is only honoured by the text lane
     # (``_start_llm`` consumes ``scheduler_config.spec_decode``; ``_start_mllm``

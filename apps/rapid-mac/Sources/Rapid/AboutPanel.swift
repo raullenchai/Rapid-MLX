@@ -66,7 +66,7 @@ enum AboutPanel {
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         win.isMovableByWindowBackground = true
-        win.title = String(localized: "About Rapid-MLX")
+        win.title = String(localized: "About Rapid-MLX Desktop")
         win.setContentSize(NSSize(width: 360, height: 340))
         win.center()
         win.isReleasedWhenClosed = false
@@ -178,7 +178,7 @@ private struct AboutView: View {
             }
             .padding(.top, 8)
 
-            Text("Rapid-MLX")
+            Text("Rapid-MLX Desktop")
                 .font(.rapid(.title2).weight(.bold))
 
             Text(versionLine)

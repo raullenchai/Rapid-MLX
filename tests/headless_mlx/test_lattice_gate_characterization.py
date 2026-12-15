@@ -443,7 +443,7 @@ def test_affine8_runtime_qualification(monkeypatch, chip, version, os_version):
     module._qualified_runtime.cache_clear()
     try:
         qualified = (
-            chip == "Apple M3 Ultra" and version == "0.32.3" and os_version == "26.5.2"
+            chip == "Apple M3 Ultra" and version == "0.32.4" and os_version == "26.5.2"
         )
         assert module._qualified_runtime() == qualified
         mx.metal.is_available.return_value = False

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rapid-mlx"
-version = "1.0.5"
+version = "1.1.8"
 description = "Rapid-MLX is an open-source (Apache 2.0) OpenAI- and Anthropic-compatible LLM inference server for Apple Silicon, built on MLX, focused on reliable tool calling for coding agents; up to 4× faster decoding than Apple's MLX (mlx-lm) on the same weights."
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -52,7 +52,7 @@ dependencies = [
     # recorded in the accompanying performance report; retain the next-minor
     # cap so another runtime change cannot arrive unswept. Raising either bound
     # is a gated coherence event — see scripts/check_mlx_bound_move.py.
-    "mlx>=0.32.1,<0.33",
+    "mlx>=0.32.4,<0.33",
     "mlx-lm>=0.31.3,<0.32",  # 0.31.1+ required for presence_penalty/frequency_penalty kwargs on make_logits_processors (#512); 0.31.3 added thread-local generation_stream but cross-thread eval is still broken (see shim sites). Upper cap <0.32 (#1248).
     #
     # transformers 5.13.0 tightened
@@ -84,6 +84,15 @@ dependencies = [
     "tokenizers>=0.19.0,<0.23",
     "huggingface-hub>=1.1.0,<2",
     "numpy>=1.24.0,<3",
+    # JSON encoder for /v1/embeddings: CPython's `json` needs ~39 ms to format a
+    # 256x768 float batch because it repr()s every value at float64 precision;
+    # orjson writes the same numbers in ~3 ms. Imported directly by
+    # `rapid_mlx/routes/embeddings.py`, which falls back to `json` when the
+    # package is missing so an exotic install degrades to the old behaviour.
+    # The floor is the recursion-depth advisory fix (GHSA-hx9q-6w63-j58v,
+    # PYSEC-2026-107): this route only serializes and never parses, but a lower
+    # floor leaves pip-audit red on every lockfile that resolves it.
+    "orjson>=3.11.6,<4",
     # Imported directly by the vendored LTX-2.5 runtime; also a transitive
     # dependency of mlx-lm, but the runtime contract is declared here.
     "safetensors>=0.4.0,<0.9",
@@ -105,6 +114,9 @@ dependencies = [
     "tabulate>=0.9.0,<0.11",
     "psutil>=5.9.0,<8",
     "fastapi>=0.100.0,<0.163",
+    # fastapi 0.162.7 telemetry calls the pre-1.46 get_logger signature;
+    # opentelemetry-api 1.46.0 turns every request into a 500.
+    "opentelemetry-api>=1.44.0,<1.46",
     "uvicorn>=0.23.0,<0.55",
     "mcp>=1.9.3,<2",  # ClientSessionGroup: official multi-server lifecycle for chat
     "jsonschema>=4.18.0,<5",
@@ -407,6 +419,9 @@ ci-linux = [
     # tests/test_ci_apple_coverage_union.py fails closed on any gap).
     "pydantic",
     "fastapi>=0.100.0,<0.163",
+    # fastapi 0.162.7 telemetry calls the pre-1.46 get_logger signature;
+    # opentelemetry-api 1.46.0 turns every request into a 500.
+    "opentelemetry-api>=1.44.0,<1.46",
     "jsonschema>=4.18.0,<5",
     "referencing>=0.28.4,<0.38",
     "psutil>=5.9.0,<8",
@@ -724,6 +739,8 @@ rapid_mlx = [
     "models/embedding_gemma2/LICENSE",
     "models/embedding_gemma2/NOTICE",
     "models/NOTICE-RAON",
+    "models/inkling2/LICENSE",
+    "models/inkling2/NOTICE",
 ]
 videox_fun_mlx = ["LICENSE", "NOTICE"]
 # Vendored LTX-2.5 runtime (scripts/vendor_ltx25.py). The provenance file and

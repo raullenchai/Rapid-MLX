@@ -1,0 +1,14 @@
+{
+  "rows": [
+    {"chip":"Apple M5 Pro","memory_gib":48,"repo_id":"mlx-community/qwen3.5-9b-4bit","case_id":"pp2048-tg512","decode_tps":{"median":18},"contributor_decode":[{"key":"a","median":18}],"n_contributors":1,"n_runs":20,"execution":{"speculative_method":"mtp"}},
+    {"chip":"Apple M5 Pro","memory_gib":48,"repo_id":"mlx-community/Qwen3.5-9B-4bit","case_id":"pp2048-tg512","decode_tps":{"median":17},"contributor_decode":[{"key":"a","median":16},{"key":"b","median":20}],"n_contributors":2,"n_runs":10,"execution":{"speculative_method":"mtp"}},
+    {"chip":"Apple M5 Pro","memory_gib":64,"repo_id":"mlx-community/Qwen3.5-9B-4bit","case_id":"pp2048-tg512","contributor_decode":[{"key":"c","median":90}]},
+    {"chip":"Apple M5 Max","memory_gib":48,"repo_id":"mlx-community/Qwen3.5-9B-4bit","case_id":"pp2048-tg512","contributor_decode":[{"key":"d","median":100}]},
+    {"chip":"Apple M5 Pro","memory_gib":48,"repo_id":"mlx-community/Qwen3.6-35B-A3B-4bit","case_id":"pp2048-tg512","contributor_decode":[{"key":"a","median":103},{"key":"b","median":134}]},
+    {"chip":"Apple M5 Pro","memory_gib":48,"repo_id":"mlx-community/Qwen3.5-4B-MLX-4bit","case_id":"pp2048-tg512","contributor_decode":[{"key":"c","median":100}]},
+    {"chip":"Apple M5 Pro","memory_gib":48,"repo_id":"other/unknown","case_id":"pp2048-tg512","contributor_decode":[{"key":"a","median":400}]},
+    {"chip":"Apple M5 Pro","memory_gib":48,"repo_id":"mlx-community/LFM2.5-1.2B-Instruct-4bit","case_id":"pp2048-tg512","contributor_decode":[{"key":"a","median":60}]},
+    {"chip":"Apple M5 Pro","memory_gib":48,"repo_id":"mlx-community/Qwen3.5-4B-MLX-4bit","case_id":"pp512-tg128","contributor_decode":[{"key":"a","median":800}]},
+    {"chip":"Apple M5 Pro","memory_gib":64,"repo_id":"mlx-community/Qwen3.5-4B-MLX-4bit","case_id":"pp2048-tg512","contributor_decode":[{"key":"a","median":900}]}
+  ]
+}

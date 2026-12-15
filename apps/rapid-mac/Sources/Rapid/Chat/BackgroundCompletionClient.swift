@@ -48,6 +48,9 @@ struct BackgroundCompletionClient {
     /// ``ChatStreamClient``'s shared ephemeral session.
     var session: URLSession?
 
+    /// Nil keeps the server default; temporary chats explicitly disable disk caching.
+    var cachePersist: Bool? = nil
+
     /// The reply text, or nil.
     ///
     /// `deadline` is a ceiling on the whole call, separate from the client's
@@ -82,7 +85,8 @@ struct BackgroundCompletionClient {
             // ``SamplingConfig`` documents. Both features would be
             // permanently dead on Qwen 3.x and its relatives.
             enableThinking: false,
-            forcedTool: nil
+            forcedTool: nil,
+            cachePersist: cachePersist
         )
         // Note what is NOT here: any stop sequence. ``Request`` cannot express
         // one, which is the point — the engine's batch-compatibility key is

@@ -43,6 +43,11 @@
         "extras": []
       }
     },
+    "qwen4": {
+      "coherence_model": "qwen4-35b",
+      "coverage_class": "hybrid_moe",
+      "scopes": ["release", "toolchain"]
+    },
     "gptoss": {
       "coherence_model": "gpt-oss-20b-mxfp4-q8",
       "coverage_class": "large_moe",

@@ -288,6 +288,36 @@ def test_routes_normalize_sampling_before_lane_dispatch(
             "mtp",
             (False, "text_lane_speculative_decode", True),
         ),
+        (
+            True,
+            None,
+            "0.7.1",
+            False,
+            True,
+            64.0,
+            "mtp",
+            (False, "text_lane_speculative_decode", True),
+        ),
+        (
+            True,
+            None,
+            "0.7.1",
+            False,
+            True,
+            64.0,
+            "none",
+            (False, "text_lane_forced", False),
+        ),
+        (
+            False,
+            None,
+            "0.7.1",
+            False,
+            True,
+            64.0,
+            "mtp",
+            (False, "text_lane_forced", False),
+        ),
     ],
     ids=[
         "text-checkpoint",
@@ -299,6 +329,9 @@ def test_routes_normalize_sampling_before_lane_dispatch(
         "force-vision-before-runtime-fallback",
         "force-text-precedence",
         "spec-decode-precedence",
+        "force-text-spec-vision",
+        "force-text-plain-vision",
+        "force-text-spec-text",
     ],
 )
 def test_lane_selection_precedence_and_runtime_matrix(
@@ -516,6 +549,7 @@ def _engine(*, is_mllm: bool) -> tuple[BatchedEngine, Any]:
 def _request_semantics() -> tuple[dict[str, Any], tuple[object, object, object]]:
     processors = (object(), object(), object(), object())
     kwargs = {
+        "cache_persist": False,
         "repetition_penalty": 1.4,
         "repetition_context_size": 64,
         "presence_penalty": 0.3,
@@ -539,6 +573,7 @@ def _assert_shared_semantics(
     if lane == "multimodal":
         assert captured["logits_processors"] == list(processors)
         assert {key: captured[key] for key in _LANE_PARITY_SAMPLING_KEYS} == {
+            "cache_persist": False,
             "repetition_penalty": 1.4,
             "repetition_context_size": 64,
             "presence_penalty": 0.3,
@@ -555,6 +590,7 @@ def _assert_shared_semantics(
 
     params = captured["sampling_params"]
     assert {key: getattr(params, key) for key in _LANE_PARITY_SAMPLING_KEYS} == {
+        "cache_persist": False,
         "repetition_penalty": 1.4,
         "repetition_context_size": 64,
         "presence_penalty": 0.3,

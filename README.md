@@ -6,8 +6,38 @@
 
 <p align="center"><strong>Run Codex, Claude Code, OpenCode, Pi, Hermes, Crush or Goose with a local model on Mac:</strong><br><code>rapid-mlx launch &lt;agent&gt;</code></p>
 
-Install on a stock Apple Silicon Mac with `curl -fsSL https://rapidmlx.com/install.sh | bash`, restart your terminal (or run `export PATH="$HOME/.local/bin:$PATH"`), then install your chosen coding agent and run, for example, `rapid-mlx launch codex`. Run the same command tomorrow; `rapid-mlx launch codex --remove` removes Rapid's private profile without changing your existing Codex settings. [One-command guides for each agent](https://rapidmlx.com/docs/agents/). A first reply can take longer while a model downloads, loads, or processes the agent's opening prompt.
+**1. Install** — the guided installer handles Python and picks a model for your Mac:
 
+```bash
+curl -fsSL https://rapidmlx.com/install.sh | bash
+```
+
+Restart your terminal or run `export PATH="$HOME/.local/bin:$PATH"`.
+Prefer [pip (Python 3.12+)](#alternative-install-methods) or Homebrew (`brew install rapid-mlx`)? Both install the same CLI.
+
+**2. Launch your coding agent** — install your chosen agent, then run one of:
+
+Using an SDK instead? [Jump to the Python quickstart](#python-quickstart).
+
+```bash
+rapid-mlx launch claude-code
+rapid-mlx launch opencode
+rapid-mlx launch codex
+```
+
+`rapid-mlx launch <agent>` creates a private profile, starts the server, and launches the agent. Run the same command tomorrow; `rapid-mlx launch claude-code --remove` removes Rapid's private profile without changing your existing Claude Code settings. [One-command guides for each agent](https://rapidmlx.com/docs/agents/). A first reply can take longer while a model downloads, loads, or processes the agent's opening prompt.
+
+For other tools, use `rapid-mlx agents <tool> --setup`, for example `rapid-mlx agents cline --setup`.
+
+**Two ways to use Rapid-MLX**
+
+| | Engine & Agents | Rapid-MLX Desktop |
+|---|---|---|
+| **For** | Developers running coding agents, SDK apps or any OpenAI- or Anthropic-compatible client | People who want to chat with a local model on their Mac |
+| **Start** | The one-line installer above, then `rapid-mlx launch <agent>` or `rapid-mlx serve <model>` | [Download the app](https://rapidmlx.com/desktop); no terminal needed |
+| **Read** | [CLI](https://rapidmlx.com/docs/cli) · [Agents](https://rapidmlx.com/docs/agents/) · [API](https://rapidmlx.com/docs/api) | [Desktop](#desktop--macos-apple-silicon) |
+
+Both run the same engine. Most of this README covers the engine, the CLI and the API.
 
 <p align="center">
   <strong>Rapid-MLX is an open-source (Apache 2.0) OpenAI- and Anthropic-compatible LLM inference server for Apple Silicon, built on MLX, focused on reliable tool calling for coding agents.</strong>
@@ -34,6 +64,40 @@ oMLX 0.7.0 and LM Studio, using the same base 4-bit weights for each model.
 
 <sub>Single run per engine; default serving modes with Rapid's MTP text mode, oMLX's SSD cache, and LM Studio's configured context and four parallel slots. [Full results and raw data](https://rapidmlx.com/compare).</sub>
 
+<a id="python-quickstart"></a>
+
+**Or use the OpenAI / Anthropic SDK**
+
+Start a local server, then run the Python examples below from a separate terminal:
+
+```bash
+rapid-mlx serve qwen3.5-4b-4bit --port 8000
+```
+
+On first run, this command downloads a ~3 GB 4B model if it is not already cached. Without `--port`, the server picks the first free port in `8000`–`8009`; these examples pin `8000`. Install your SDK with `pip install openai` or `pip install anthropic`.
+
+OpenAI Python — base URL includes `/v1`:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
+print(client.chat.completions.create(
+    model="default", messages=[{"role": "user", "content": "Say hello"}],
+).choices[0].message.content)
+```
+
+Anthropic Python — base URL is the host; the SDK calls `/v1/messages`:
+
+```python
+from anthropic import Anthropic
+client = Anthropic(base_url="http://localhost:8000", api_key="not-needed")
+msg = client.messages.create(
+    model="default", max_tokens=256,
+    messages=[{"role": "user", "content": "Say hello"}],
+)
+print("".join(b.text for b in msg.content if b.type == "text"))
+```
+
 <p align="center">
   <a href="https://pypi.org/project/rapid-mlx/"><img src="https://img.shields.io/pypi/v/rapid-mlx?color=blue&label=PyPI" alt="PyPI"></a>
   <a href="https://formulae.brew.sh/formula/rapid-mlx"><img src="https://img.shields.io/badge/Homebrew-core-orange?logo=homebrew" alt="Homebrew core"></a>
@@ -56,7 +120,7 @@ oMLX 0.7.0 and LM Studio, using the same base 4-bit weights for each model.
     <a href="https://rapidmlx.com"><b>rapidmlx.com</b></a> ·
     <a href="https://rapidmlx.com/docs/">Docs</a> ·
     <a href="https://models.rapidmlx.com/">Model mirror</a> ·
-    <a href="https://rapidmlx.com/desktop">Desktop app</a> ·
+    <a href="https://rapidmlx.com/desktop">Rapid-MLX Desktop</a> ·
     <a href="https://discord.gg/nZcXkUjY5R">Discord</a>
   </sub>
 </p>
@@ -104,6 +168,7 @@ For Claude Desktop, [set up its in-app Gateway](https://rapidmlx.com/docs/claude
   <a href="https://github.com/QwenLM/qwen-code"><img src="https://img.shields.io/badge/Qwen_Code-F3F4F6?style=flat&amp;logo=alibabacloud&amp;logoColor=111827" alt="Qwen Code"></a>
   <a href="https://github.com/All-Hands-AI/OpenHands"><img src="https://img.shields.io/badge/OpenHands-F3F4F6?style=flat&amp;logo=github&amp;logoColor=111827" alt="OpenHands"></a>
   <a href="https://github.com/NousResearch/hermes-agent"><img src="https://img.shields.io/badge/Hermes_Agent-F3F4F6?style=flat&amp;logo=github&amp;logoColor=111827" alt="Hermes Agent"></a>
+  <a href="https://github.com/ShenSeanChen/waku-agent"><img src="https://img.shields.io/badge/Waku_Agent-F3F4F6?style=flat&amp;logo=github&amp;logoColor=111827" alt="Waku Agent"></a>
   <a href="https://aider.chat"><img src="https://img.shields.io/badge/Aider-F3F4F6?style=flat&amp;logo=git&amp;logoColor=111827" alt="Aider"></a>
   <a href="https://github.com/Kilo-Org/kilocode"><img src="https://img.shields.io/badge/Kilo_Code-F3F4F6?style=flat&amp;logo=github&amp;logoColor=111827" alt="Kilo Code"></a>
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/DeepSeek_Harness-F3F4F6?style=flat&amp;logo=github&amp;logoColor=111827" alt="DeepSeek Harness"></a>
@@ -113,6 +178,7 @@ For Claude Desktop, [set up its in-app Gateway](https://rapidmlx.com/docs/claude
   <a href="https://langchain.com"><img src="https://img.shields.io/badge/LangChain-F3F4F6?style=flat&amp;logo=langchain&amp;logoColor=111827" alt="LangChain"></a>
   <a href="https://ai.pydantic.dev"><img src="https://img.shields.io/badge/PydanticAI-F3F4F6?style=flat&amp;logo=pydantic&amp;logoColor=111827" alt="PydanticAI"></a>
   <a href="https://github.com/huggingface/smolagents"><img src="https://img.shields.io/badge/smolagents-F3F4F6?style=flat&amp;logo=huggingface&amp;logoColor=111827" alt="smolagents"></a>
+  <a href="https://docker.github.io/docker-agent/providers/rapid-mlx/"><img src="https://img.shields.io/badge/Docker_Agent-F3F4F6?style=flat&amp;logo=docker&amp;logoColor=111827" alt="Docker Agent"></a>
   <img src="https://img.shields.io/badge/%2B_any_local--endpoint_client-F3F4F6?style=flat" alt="Any local-endpoint client">
 </p>
 
@@ -120,29 +186,13 @@ Five Tier-1 agents are exercised end-to-end on real weights before release.
 See the [tested compatibility matrix](https://rapidmlx.com/docs/matrix.html)
 for exact API coverage and setup status.
 
+Docker Agent documents Rapid-MLX as a local provider; see the
+[Docker Agent setup page](https://docker.github.io/docker-agent/providers/rapid-mlx/)
+for the provider definition.
+
 ---
 
 ## Install
-
-### Desktop — macOS (Apple Silicon)
-
-The easiest way to chat locally, manage models, and use vision, files, voice,
-and image generation from one app.
-
-- [Download Rapid-MLX Desktop](https://rapidmlx.com/desktop)
-- [Browse signed Desktop releases](https://github.com/raullenchai/Rapid-MLX/releases?q=rapid-mac-v)
-- Requires an M-series Mac; Windows and Linux desktop builds are not available yet
-- [Share Compute setup and credit ledger](https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/share-compute.md)
-
-In **Settings → Performance**, inspect system memory, engine Metal allocations,
-prefix-cache usage, running and waiting requests, and a recent memory trend.
-Engine allocations overlap system totals; do not add them together. Missing
-measurements appear as a dash.
-
-After a chat reply, expand **Generation details** for saved execution facts and
-timing. Model recommendations, `rapid-mlx models`, and `rapid-mlx doctor` show
-measured speed references when a matching chip, RAM, and configuration are
-available. These references describe measured workloads, not guaranteed speed.
 
 ### CLI and server — macOS (Apple Silicon)
 
@@ -163,6 +213,26 @@ it fits the RAM tier. Otherwise its quick first-chat download is
 `lfm2.5-2.6b-4bit` at 8 GB or above, with `lfm2.5-1b-4bit` for smaller or
 unknown RAM. Larger quality picks remain available through `rapid-mlx recipe`
 and the model picker.
+
+### Desktop — macOS (Apple Silicon)
+
+The easiest way to chat locally, manage models, and use vision, files, voice,
+and image generation from one app.
+
+- [Download Rapid-MLX Desktop](https://rapidmlx.com/desktop)
+- [Browse signed Desktop releases](https://github.com/raullenchai/Rapid-MLX/releases?q=rapid-mac-v)
+- Requires an M-series Mac; Windows and Linux desktop builds are not available yet
+- [Share Compute setup and credit ledger](https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/share-compute.md)
+
+In **Settings → Performance**, inspect system memory, engine Metal allocations,
+prefix-cache usage, running and waiting requests, and a recent memory trend.
+Engine allocations overlap system totals; do not add them together. Missing
+measurements appear as a dash.
+
+After a chat reply, expand **Generation details** for saved execution facts and
+timing. Model recommendations, `rapid-mlx models --all`, and `rapid-mlx doctor` show
+measured speed references when a matching chip, RAM, and configuration are
+available. These references describe measured workloads, not guaranteed speed.
 
 ---
 
@@ -240,6 +310,36 @@ This saves a private Claude Code profile, starts a local server if needed, and l
 </p>
 
 <sub>Real session on a Mac mini (M2 Pro, 32 GB), idle waits shortened. Recording: <a href="https://github.com/raullenchai/Rapid-MLX/blob/main/docs/assets/demo.cast">docs/assets/demo.cast</a>.</sub>
+
+---
+
+## Fine-tune a model on your Mac
+
+`rapid-mlx finetune` trains a LoRA adapter on your own JSONL data, and
+`rapid-mlx serve --adapter` serves the result through the same OpenAI- and
+Anthropic-compatible API.
+
+```bash
+rapid-mlx finetune qwen3.5-9b-4bit --data ./examples.jsonl --out ./my-adapter --batch-size 1
+rapid-mlx serve qwen3.5-9b-4bit --adapter ./my-adapter
+```
+
+Qwen3.5 trains through MLX's native gated-delta kernel. Measured on an M3 Ultra
+with 4-bit weights, batch size 1, 16 adapted layers and a 1,024-token maximum
+sequence length (steady-state speed, every row filling the 1,024 tokens):
+
+| Checkpoint | Path | Peak memory | Steps/s |
+| --- | --- | ---: | ---: |
+| Qwen3.5-9B | Stock mlx-lm 0.31.3 | 85.9 GB | 0.11 |
+| Qwen3.5-9B | Rapid-MLX | 15.4 GB | 0.45 |
+| Qwen3.5-27B | Rapid-MLX | 26.3 GB | 0.20 |
+
+The default batch size is 4, which peaked at 35.2 GB on Qwen3.5-9B in the
+same setup; pass `--batch-size 1` on Macs with less memory.
+
+Adapters are text only: image inputs return HTTP 400 while an adapter is
+loaded. See the [fine-tuning guide](https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/finetune.md)
+for data formats, defaults and limits.
 
 ---
 

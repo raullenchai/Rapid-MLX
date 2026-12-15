@@ -49,6 +49,7 @@ from ..prompt_token_reuse import (
 )
 from ..utils.chat_template import apply_chat_template as shared_apply_chat_template
 from .base import BaseEngine, GenerationOutput
+from .routed_stop_buffer import RoutedStopBuffer
 
 ADMISSION_ORPHAN_GRACE_SECONDS = 2.0
 TOOL_GRAMMAR_DRAIN_SECONDS = 5.0
@@ -169,6 +170,7 @@ _HARMONY_NO_THINKING_SUFFIX_TOKENS = (
 # processors as an ordered list. A route or engine refactor must therefore
 # update one contract instead of four independent generate/stream branches.
 _LANE_PARITY_SAMPLING_KEYS = (
+    "cache_persist",
     "repetition_penalty",
     "repetition_context_size",
     "presence_penalty",
@@ -369,10 +371,9 @@ def _run_dispatch_mtp_inject(
         )
         return _DISPATCH_ATTACHED
 
-    logger.warning(
+    logger.info(
         "[MTP-vendored] dispatch_mtp_inject returned False for "
-        "model_type=%r sidecar=%r; family injector rejected. "
-        "MTP speculative config will be a hard-fail at boot.",
+        "model_type=%r sidecar=%r; family injector rejected.",
         model_type,
         mtp_sidecar,
     )
@@ -466,6 +467,10 @@ def _log_mtp_dispatch_timeout(timeout_sec: float) -> None:
         "to 0 to opt out of the safety net.",
         timeout_sec,
     )
+
+
+class _MTPDraftNotAttachedError(RuntimeError):
+    """The dispatch finished without attaching a draft; nothing is in flight."""
 
 
 def _decide_mtp_dispatch_action(
@@ -569,7 +574,7 @@ def _apply_mtp_dispatch(
 
     preferred_mt = getattr(scheduler_config, "mtp_model_type", None)
     sidecar = getattr(scheduler_config, "mtp_sidecar", None)
-    if preferred_mt == "qwen4_exp" and sidecar is None:
+    if preferred_mt in {"qwen4_exp", "qwen4_moe"} and sidecar is None:
         # Flash-Next stores its native MTP tensors beside the target tensors.
         # Use the exact immutable snapshot selected by this load rather than
         # resolving the mutable alias a second time or requiring users to pass
@@ -631,7 +636,7 @@ def _apply_mtp_dispatch(
         cli_vetted_model_type=preferred_mt,
     )
     if action == "raise":
-        raise RuntimeError(err_msg)
+        raise _MTPDraftNotAttachedError(err_msg)
     if action == "continue":
         logger.info(
             "[MTP-vendored] dispatch soft-skipped (result=%r); "
@@ -1165,6 +1170,8 @@ class BatchedEngine(BaseEngine):
         gpu_memory_utilization: float | None = None,
         *,
         adapter_path: str | None = None,
+        loop: tuple[int, str | None] | None = None,
+        loop_adaptive: bool | None = None,
         force_text: bool = False,
         force_hybrid: bool = False,
         no_hybrid: bool = False,
@@ -1225,6 +1232,30 @@ class BatchedEngine(BaseEngine):
                 serving-lane decision. Kept on the live engine so model and
                 residency APIs report the decision that was actually loaded.
         """
+        self._loop = loop
+        self._loop_adaptive = loop_adaptive
+        if loop is not None:
+            from ..pflash import PFlashConfig
+            from ..scheduler import SchedulerConfig
+
+            sc = scheduler_config or SchedulerConfig()
+            if (
+                force_mllm
+                or force_spec_decode
+                or sc.spec_decode != "none"
+                or sc.enable_suffix_decoding
+            ):
+                raise ValueError(
+                    "--loop requires text-only serving without speculative decoding"
+                )
+            force_text = no_spec_decode = True
+            scheduler_config = replace(
+                sc,
+                enable_prefix_cache=False,
+                use_paged_cache=False,
+                pflash_config=PFlashConfig(),
+                kv_disk_checkpoint_interval=0,
+            )
         self._adapter = None
         self._adapter_cache_scope: ExitStack | None = None
         if adapter_path is not None:
@@ -1417,6 +1448,14 @@ class BatchedEngine(BaseEngine):
         if scheduler is not None:
             return getattr(getattr(scheduler, "config", None), "max_num_seqs", 1) > 1
         return None
+
+    @property
+    def startup_fallback(self) -> str | None:
+        """Closed token for an optional startup step that was skipped."""
+        core = getattr(getattr(self, "_engine", None), "engine", None)
+        return getattr(self, "_startup_fallback", None) or getattr(
+            core, "startup_fallback", None
+        )
 
     @property
     def serving_lane_reason(self) -> str | None:
@@ -1878,7 +1917,10 @@ class BatchedEngine(BaseEngine):
             return
 
         scope = getattr(self, "_adapter_cache_scope", None)
-        if getattr(self, "_adapter", None) is not None and scope is None:
+        if (
+            getattr(self, "_adapter", None) is not None
+            or getattr(self, "_loop", None) is not None
+        ) and scope is None:
             from .. import disk_caches, response_cache
 
             scope = ExitStack()
@@ -2529,6 +2571,14 @@ class BatchedEngine(BaseEngine):
                     install_qwen35_fused_gdn_decode, self._model
                 ).result()
 
+            # Qwen4 PLE: one table per hash head so decode lookups stay on
+            # the device (no per-token host sync). Bit-identical rows.
+            from ..models.qwen4_exp import install_qwen4_ple_column_tables
+
+            self._model_load_executor.submit(  # type: ignore[attr-defined]
+                install_qwen4_ple_column_tables, self._model
+            ).result()
+
             from ..dense_decode_fusion import install_dense_decode_fusion
 
             self._model_load_executor.submit(  # type: ignore[attr-defined]
@@ -2537,23 +2587,42 @@ class BatchedEngine(BaseEngine):
                 spec_decode=getattr(self._scheduler_config, "spec_decode", "none"),
             ).result()
 
+        if loop := getattr(self, "_loop", None):
+            from ..models.qwen4_loop import load_loop_adapter
+
+            loop_adaptive = getattr(self, "_loop_adaptive", None)
+            with startup_failure_boundary("weights_load"):
+                if loop_adaptive is None:
+                    self._model_load_executor.submit(  # type: ignore[attr-defined]
+                        load_loop_adapter, self._model, *loop
+                    ).result()
+                else:
+                    self._model_load_executor.submit(  # type: ignore[attr-defined]
+                        functools.partial(
+                            load_loop_adapter, syndrome_early_exit=loop_adaptive
+                        ),
+                        self._model,
+                        *loop,
+                    ).result()
+
         # Capture persistence identity from the exact immutable snapshot
         # selected by the loader before this engine is published through
         # ServerConfig and concurrent cache load/save tasks can observe it.
         # This is deliberately outside the eager branch so disk-stream engines
         # receive the same single, immutable namespace.
-        from ..runtime.cache import pin_prefix_cache_identity
+        from ..runtime.cache import inkling2_gear_law, pin_prefix_cache_identity
 
         kv_dtype = str(
             getattr(self._scheduler_config, "kv_cache_dtype", None) or "bf16"
         )
         lane = getattr(self, "_lane_matmul_receipt", None)
+        laws = [lane["law_id"] if lane else None, inkling2_gear_law(self._model)]
         pin_prefix_cache_identity(
             self,
             raw_model_name=self.model_name,
             checkpoint_source=checkpoint_source,
             kv_dtype=kv_dtype,
-            numerical_law=lane["law_id"] if lane else None,
+            numerical_law="+".join(law for law in laws if law) or None,
         )
 
         # 0.9.13 PR-A: new-arch MTP inject dispatcher (Gemma 4 external
@@ -2576,7 +2645,7 @@ class BatchedEngine(BaseEngine):
         # traceback.
         sc = self._scheduler_config
         _new_arch_mtp = sc is not None and getattr(sc, "spec_decode", "none") == "mtp"
-        if _new_arch_mtp:
+        if sc is not None and _new_arch_mtp:
             # Codex round-G NIT #4 + BLOCKING #3: entire dispatch
             # gate now lives in :func:`_apply_mtp_dispatch` so tests
             # can exercise it end-to-end (not just via a source
@@ -2584,13 +2653,32 @@ class BatchedEngine(BaseEngine):
             # timeout that converts a stuck HF/DNS load into a
             # clean startup ``RuntimeError`` instead of an
             # indefinite hang.
-            with startup_failure_boundary("draft_attach"):
-                _apply_mtp_dispatch(
-                    model=self._model,
-                    model_name=self._model_name,
-                    scheduler_config=sc,
-                    executor=self._model_load_executor,
-                    checkpoint_source=checkpoint_source,
+            try:
+                with startup_failure_boundary("draft_attach"):
+                    _apply_mtp_dispatch(
+                        model=self._model,
+                        model_name=self._model_name,
+                        scheduler_config=sc,
+                        executor=self._model_load_executor,
+                        checkpoint_source=checkpoint_source,
+                    )
+            except _MTPDraftNotAttachedError:
+                # The draft is an optimization (#6098): serve without it.
+                # A timed-out dispatch may still be mutating the model, so
+                # it keeps aborting startup. Clearing the request on this
+                # engine's own config keeps the scheduler from reading any
+                # draft surface off the model.
+                self._scheduler_config = replace(
+                    sc,
+                    spec_decode="none",
+                    enable_mtp=False,
+                    mtp_continuous_batching=False,
+                    mtp_allow_dynamic_membership=False,
+                )
+                self._startup_fallback = "draft_attach"
+                logger.warning(
+                    "The requested MTP draft was not attached; serving with "
+                    "plain decode. Pass --no-spec-decode to skip the attempt."
                 )
 
         # Resolve the per-model Metal budget on the model-owning worker
@@ -2613,6 +2701,7 @@ class BatchedEngine(BaseEngine):
             no_hybrid=self._no_hybrid,
             force_spec_decode=self._force_spec_decode,
             no_spec_decode=self._no_spec_decode,
+            prefix_cache_fallback=True,
         )
 
         # Create async engine and hand it the EXISTING model-load executor
@@ -3584,6 +3673,11 @@ class BatchedEngine(BaseEngine):
                 admission_token, clear_context=owns_admission
             )
 
+        from ..config import get_config
+
+        clean_reasoning_parser = get_config().reasoning_parser
+        clean_enable_thinking: bool | None = kwargs.pop("_clean_enable_thinking", None)
+        clean_prompt_active: bool = kwargs.pop("_clean_prompt_active", False)
         continue_final_message = kwargs.pop("_continue_final_message", False)
         initial_channel = kwargs.pop("_output_router_initial_channel", None)
         request_prompt_tokens = kwargs.pop("_prompt_tokens", None)
@@ -3662,7 +3756,12 @@ class BatchedEngine(BaseEngine):
 
             reasoning, content, tool_calls = self._route_tokens_for_channels(
                 output.output_token_ids,
-                fallback_text=clean_output_text(mllm_full_text),
+                fallback_text=clean_output_text(
+                    mllm_full_text,
+                    reasoning_parser=clean_reasoning_parser,
+                    enable_thinking=clean_enable_thinking,
+                    prompt_thinking_active=clean_prompt_active,
+                ),
                 initial_channel=(initial_channel or "content")
                 if continue_final_message
                 else None,
@@ -3672,7 +3771,10 @@ class BatchedEngine(BaseEngine):
                 reasoning_text=reasoning,
                 tool_calls=tool_calls,
                 raw_text=mllm_full_text,
-                tokens=output.output_token_ids,
+                tokens=output.output_token_ids
+                if not mllm_assistant_text_prefix
+                and not getattr(output, "matched_stop", None)
+                else [],
                 prompt_tokens=output.prompt_tokens,
                 completion_tokens=output.completion_tokens,
                 cached_tokens=getattr(output, "cached_tokens", 0),
@@ -3788,7 +3890,13 @@ class BatchedEngine(BaseEngine):
             # parser sees the complete wire envelope.
             output_text = assistant_text_prefix + (output.output_text or "")
             output.output_text = output_text
-        text = clean_output_text(output.output_text, muse_wire=self._muse_wire_model())
+        text = clean_output_text(
+            output.output_text,
+            muse_wire=self._muse_wire_model(),
+            reasoning_parser=clean_reasoning_parser,
+            enable_thinking=clean_enable_thinking,
+            prompt_thinking_active=clean_prompt_active,
+        )
         # Token-level channel extraction via ``OutputRouter`` — the SAME
         # state machine the streaming path already uses
         # (``_stream_with_output_router``). For non-streaming we feed the
@@ -3815,6 +3923,9 @@ class BatchedEngine(BaseEngine):
         return GenerationOutput(
             text=text,
             raw_text=output.output_text,
+            tokens=output.output_token_ids
+            if not assistant_text_prefix and not getattr(output, "matched_stop", None)
+            else [],
             reasoning_text=reasoning_text,
             prompt_tokens=output.prompt_tokens,
             completion_tokens=output.completion_tokens,
@@ -3900,6 +4011,11 @@ class BatchedEngine(BaseEngine):
         # disconnect_guard can force-abort the scheduler on client
         # disconnect. Popped from kwargs so it never reaches the
         # scheduler's add_request (which would reject unknown kwargs).
+        from ..config import get_config
+
+        clean_reasoning_parser = get_config().reasoning_parser
+        clean_enable_thinking: bool | None = kwargs.pop("_clean_enable_thinking", None)
+        clean_prompt_active: bool = kwargs.pop("_clean_prompt_active", False)
         request_id_holder = kwargs.pop("request_id_holder", None)
         admission_token, owns_admission = self._ensure_generation_admission()
         request_committed = False
@@ -3993,7 +4109,11 @@ class BatchedEngine(BaseEngine):
                 # ``logprobs=true, top_logprobs=K``.
                 yield GenerationOutput(
                     text=clean_output_text(
-                        output.output_text, muse_wire=self._muse_wire_model()
+                        output.output_text,
+                        muse_wire=self._muse_wire_model(),
+                        reasoning_parser=clean_reasoning_parser,
+                        enable_thinking=clean_enable_thinking,
+                        prompt_thinking_active=clean_prompt_active,
                     ),
                     new_text=output.new_text,
                     tokens=output.new_token_ids,
@@ -4029,6 +4149,7 @@ class BatchedEngine(BaseEngine):
                 top_p=top_p,
                 stop=stop or [],
                 prompt_logprobs=kwargs.pop("_prompt_logprobs", None),
+                stop_holdback=kwargs.pop("_stop_holdback", True),
                 **_sp_kwargs,
             )
 
@@ -4114,7 +4235,11 @@ class BatchedEngine(BaseEngine):
         try:
             async for output in self._engine.stream_outputs(request_id):
                 text = clean_output_text(
-                    output.output_text, muse_wire=self._muse_wire_model()
+                    output.output_text,
+                    muse_wire=self._muse_wire_model(),
+                    reasoning_parser=clean_reasoning_parser,
+                    enable_thinking=clean_enable_thinking,
+                    prompt_thinking_active=clean_prompt_active,
                 )
 
                 yield GenerationOutput(
@@ -4412,6 +4537,10 @@ class BatchedEngine(BaseEngine):
                     request_prompt_tokens,
                 )
 
+        kwargs["_clean_enable_thinking"] = enable_thinking
+        kwargs["_clean_prompt_active"] = (
+            context is not None and context.initial_channel == "reasoning"
+        )
         output = await self.generate(
             prompt=prompt,
             max_tokens=max_tokens,
@@ -5085,27 +5214,29 @@ class BatchedEngine(BaseEngine):
         self,
         outputs: AsyncIterator[GenerationOutput],
         router: OutputRouter | None,
+        *,
+        stop_buffer: RoutedStopBuffer | None = None,
     ) -> AsyncIterator[GenerationOutput]:
         """Attach semantic channels to streamed chat tokens when supported.
 
         This intentionally emits one GenerationOutput per routed token, even
         when an upstream flush contains multiple tokens, so downstream
         postprocessing sees clean channel boundaries. For the common
-        stream_interval=1 case, preserve the scheduler's incremental
-        detokenizer text instead of re-decoding the token in the router.
+        stream_interval=1 case without stops, preserve the scheduler's
+        incremental detokenizer text. Stop-enabled requests consistently use
+        router text, including deferred events and finalization.
         """
-        if router is None:
-            async for output in outputs:
-                yield output
-            return
-
         async for output in outputs:
             if router is None:
-                yield output
+                if stop_buffer is None:
+                    yield output
+                else:
+                    for buffered in stop_buffer.feed(output):
+                        yield buffered
                 continue
 
             token_ids = output.tokens
-            if not token_ids:
+            if not token_ids and stop_buffer is None:
                 yield output
                 continue
 
@@ -5139,8 +5270,8 @@ class BatchedEngine(BaseEngine):
                     # router suppresses tokens during RouterState.TOOL_CALL and
                     # emits once on the end marker with event.text carrying the
                     # full decoded body. The single-token-flush optimization
-                    # (use output.new_text) is correct for one-token-in /
-                    # one-event-out channels (CONTENT, REASONING), but for
+                    # (use output.new_text) is retained without stops for
+                    # CONTENT/REASONING, but for
                     # TOOL_CALL it would override the accumulated body with
                     # just the end-marker token's text, dropping the body on
                     # the floor and breaking streaming tool calls for gemma4
@@ -5154,7 +5285,9 @@ class BatchedEngine(BaseEngine):
                         token_logprob = None
                     else:
                         event_text = (
-                            output.new_text if len(token_ids) == 1 else event.text
+                            output.new_text
+                            if len(token_ids) == 1 and stop_buffer is None
+                            else event.text
                         )
                         token_logprob = (
                             lps_per_step[tok_idx]
@@ -5177,16 +5310,22 @@ class BatchedEngine(BaseEngine):
                     "OutputRouter failed; falling back to legacy parsers: %s", e
                 )
                 router = None
-                yield output
-                continue
+                routed_outputs = [output]
 
             if not routed_outputs:
                 if output.finished:
-                    finalized = self._finalize_output_router(router, output)
-                    yield finalized or self._routed_finish_sentinel(output)
-                continue
+                    finalized = (
+                        self._finalize_output_router(router, output)
+                        if router is not None
+                        else None
+                    )
+                    routed_outputs.append(
+                        finalized or self._routed_finish_sentinel(output)
+                    )
+                else:
+                    continue
 
-            if output.finished:
+            elif output.finished and router is not None:
                 finalized = self._finalize_output_router(router, output)
                 if finalized is None:
                     routed_outputs[-1] = replace(
@@ -5201,7 +5340,11 @@ class BatchedEngine(BaseEngine):
                     routed_outputs.append(finalized)
 
             for routed in routed_outputs:
-                yield routed
+                if stop_buffer is None:
+                    yield routed
+                else:
+                    for buffered in stop_buffer.feed(routed):
+                        yield buffered
 
     async def stream_chat(
         self,
@@ -5423,6 +5566,12 @@ class BatchedEngine(BaseEngine):
 
         if forced_assistant_prefix and kwargs.get("request_admitted_event") is None:
             kwargs["request_admitted_event"] = asyncio.Event()
+        kwargs["_clean_enable_thinking"] = enable_thinking
+        kwargs["_clean_prompt_active"] = (
+            context is not None and context.initial_channel == "reasoning"
+        )
+        if router is not None:
+            kwargs["_stop_holdback"] = False
         stream = self.stream_generate(
             prompt=prompt,
             max_tokens=max_tokens,
@@ -5436,7 +5585,14 @@ class BatchedEngine(BaseEngine):
         # route publishes the public request id with its first SSE frame; if a
         # forced prefix were yielded first, an immediate cancel could race the
         # scheduler registration and return 404 for a live request.
-        routed_stream = self._stream_with_output_router(stream, router)
+        stop_options = {}
+        if router is not None and any(kwargs.get("stop") or ()):
+            stop_options["stop_buffer"] = RoutedStopBuffer(
+                kwargs["stop"],
+                harmony=router.map.format_tag == "harmony",
+                answer_scoped=kwargs.get("reasoning_stop_scope") is not None,
+            )
+        routed_stream = self._stream_with_output_router(stream, router, **stop_options)
 
         async def _first_engine_output() -> GenerationOutput | None:
             try:

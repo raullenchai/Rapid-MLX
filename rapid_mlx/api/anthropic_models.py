@@ -413,6 +413,11 @@ ANTHROPIC_EFFORT_TO_REASONING_MAX_TOKENS: dict[str, int | None] = {
 class AnthropicRequest(BaseModel):
     """Request for Anthropic Messages API."""
 
+    cache_persist: bool = Field(
+        default=True,
+        description="Allow this request to populate on-disk prefix/KV caches.",
+    )
+
     model: str
     # D-ANTHRO-VALIDATION F11 — ``messages`` must be a non-empty array.
     # Pre-fix, ``messages=[]`` fell through to the route handler which

@@ -389,8 +389,12 @@ def test_remove_hermes_refuses_invalid_lock_record(hermes_writer, record):
     assert root.exists()
 
 
-@pytest.mark.parametrize("pid", [0, 1, -1, os.getpid()])
+# "self" is resolved inside the test: a literal os.getpid() in the parametrize
+# list gives each pytest-xdist worker a different node id, so collection fails.
+@pytest.mark.parametrize("pid", [0, 1, -1, "self"])
 def test_remove_hermes_refuses_unsafe_pid(hermes_writer, pid):
+    if pid == "self":
+        pid = os.getpid()
     root, _ = hermes_writer
     lock = root / "profiles" / "rapid" / "gateway.lock"
     record = json.loads(lock.read_text())

@@ -8,6 +8,7 @@ from tests.test_tool_call_streaming_parity import PARITY_FIXTURES
 
 PROSE = "Working on it. "
 OPENERS = {
+    "inkling": "<|message_model|>",
     "minicpm": "<function name=",
     "muse": "<atem:function_calls>",
     "hermes": "<tool_call>",
@@ -15,6 +16,7 @@ OPENERS = {
     "qwen3_coder_xml": "<tool_call>",
     "raon_1": "<tool_call>",
     "hy_v3": "<tool_call:opensource>",
+    "hy_v4": "<tool_call:opensource>",
     "ui_tars": "Action:",
     "lfm": "[get_current_weather(",
     "deepseek_v4_flash": "<｜DSML｜tool_calls>",

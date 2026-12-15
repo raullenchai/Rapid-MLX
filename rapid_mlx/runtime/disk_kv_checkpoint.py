@@ -430,6 +430,7 @@ def write_checkpoint(
     model_name: str | None = None,
     extra_metadata: dict[str, Any] | None = None,
     radix_index: Any | None = None,
+    cache_persist: bool = True,
 ) -> str | None:
     """Write one cache snapshot to disk at ``token_offset`` atomically.
 
@@ -459,6 +460,7 @@ def write_checkpoint(
             ``mlx_lm.save_prompt_cache``. The caller is responsible for
             using cache objects that round-trip through the upstream
             ``mlx_lm`` serializer.
+        cache_persist: False skips this snapshot before any filesystem IO.
         root: directory containing per-request subdirs. Created on
             demand; survives across restarts.
         req_hash: short stable hash (see :func:`request_hash`).
@@ -486,6 +488,8 @@ def write_checkpoint(
     # The CLI / scheduler caller already gates on
     # :func:`should_checkpoint`; the guard here is a belt for the
     # in-process radix path that pokes ``write_checkpoint`` directly.
+    if not cache_persist:
+        return None
     if not isinstance(token_offset, int) or token_offset < 0:
         return None
     if cache is None or not cache:
@@ -639,6 +643,7 @@ def maybe_write_checkpoint(
     model_name: str | None = None,
     extra_metadata: dict[str, Any] | None = None,
     radix_index: Any | None = None,
+    cache_persist: bool = True,
 ) -> tuple[int, str | None]:
     """Convenience wrapper: gate via :func:`should_checkpoint`, then write.
 
@@ -672,6 +677,7 @@ def maybe_write_checkpoint(
         model_name=model_name,
         extra_metadata=extra_metadata,
         radix_index=radix_index,
+        cache_persist=cache_persist,
     )
     if path is None:
         # Don't advance the watermark when the write failed — the next

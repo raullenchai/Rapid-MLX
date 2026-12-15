@@ -443,6 +443,7 @@ def test_routing_metadata_prefetch_excludes_weight_shards(monkeypatch):
                 "allow_patterns": [
                     "4bit/config.json",
                     "4bit/model.safetensors.index.json",
+                    "4bit/loop_adapter_mlx.json",
                 ],
             },
         )

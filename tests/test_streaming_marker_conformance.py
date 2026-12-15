@@ -53,6 +53,9 @@ def request_result(
     surface, raw, chunks, parser=None, reasoning=None, names=(), body_updates=None
 ):
     cfg = reset_config()
+    # Each partition replays a stream. Skip chat's full heap collection after
+    # each request because the fake engine only emits decoded strings.
+    cfg.gc_control = False
     cfg.model_name = "test-model"
     cfg.no_thinking = reasoning is None
     cfg.reasoning_parser_name = reasoning

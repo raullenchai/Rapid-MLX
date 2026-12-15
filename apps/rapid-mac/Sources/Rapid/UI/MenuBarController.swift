@@ -138,6 +138,23 @@ final class MenuBarController: NSObject {
 
     // MARK: - Menu construction
 
+    /// Hosts the resource card at its content height and keeps the item's view
+    /// the same size as the card grows or shrinks (the monitor samples after
+    /// the menu opens).
+    static func hostResourceCard(server: ServerManager, monitor: MenuBarResourceMonitor,
+                                 item: NSMenuItem? = nil) -> NSHostingView<MenuBarResourceCard> {
+        let host = NSHostingView(rootView: MenuBarResourceCard(server: server, monitor: monitor))
+        host.rootView.onHeightChange = { [weak host, weak item] height in
+            guard let host, height > 0, abs(host.frame.height - height) > 0.5 else { return }
+            host.setFrameSize(NSSize(width: MenuBarResourceCard.width, height: height))
+            // Unverified: AppKit may not re-measure a custom item view once
+            // tracking has started; itemChanged asks the menu to lay out again.
+            if let item { item.menu?.itemChanged(item) }
+        }
+        host.frame = NSRect(x: 0, y: 0, width: MenuBarResourceCard.width, height: host.fittingSize.height)
+        return host
+    }
+
     /// Rebuild the whole menu from the pure ``MenuBarStatus.menuItems``
     /// description. Cheap (a dozen ``NSMenuItem`` allocations) and keeps
     /// the dynamic rows — status line, update call-to-action, the
@@ -150,7 +167,8 @@ final class MenuBarController: NSObject {
             hasUpdate: Self.hasAvailableUpdate(),
             updateVersion: AppDelegate.shared.updater?.availableUpdate?.version ?? "",
             checking: AppDelegate.shared.updater?.checking ?? false,
-            baseURL: Self.apiBaseURL()
+            baseURL: Self.apiBaseURL(),
+            cachedAliases: TrayModelSource.cachedAliases
         ) {
             switch item {
             case .separator:
@@ -164,11 +182,26 @@ final class MenuBarController: NSObject {
                 if let server = AppDelegate.shared.server {
                     let monitor = MenuBarResourceMonitor()
                     resourceMonitor = monitor
+                    monitor.seed(from: server)
                     let card = NSMenuItem()
-                    card.view = NSHostingView(rootView: MenuBarResourceCard(server: server, monitor: monitor))
-                    card.view?.frame = NSRect(x: 0, y: 0, width: 320, height: 236)
+                    card.view = Self.hostResourceCard(server: server, monitor: monitor, item: card)
                     menu.addItem(card)
                 }
+
+            case .modelSwitch(let title, let choices):
+                let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                let submenu = NSMenu(title: title)
+                submenu.autoenablesItems = false
+                for choice in choices {
+                    let row = NSMenuItem(title: choice.title, action: #selector(handleMenuAction(_:)), keyEquivalent: "")
+                    row.target = self
+                    row.tag = MenuBarStatus.MenuBarAction.switchModel.rawValue
+                    row.representedObject = choice.alias
+                    row.state = choice.isCurrent ? .on : .off
+                    submenu.addItem(row)
+                }
+                parent.submenu = submenu
+                menu.addItem(parent)
 
             case .button(let action, let title, let enabled, let shortcut):
                 let key = shortcut.map { String($0.key) } ?? ""
@@ -212,8 +245,15 @@ final class MenuBarController: NSObject {
         case .open:
             bringMainWindowForward()
         case .newChat:
-            // Start a fresh conversation and surface the window.
-            AppDelegate.shared.chat?.newConversation()
+            // Start a fresh conversation and surface the window. While
+            // temporary mode is on this goes through the same exit path as
+            // the sidebar, so the hidden normal chat is not reset.
+            let chat = AppDelegate.shared.chat
+            if let temporaryChat = AppDelegate.shared.temporaryChat {
+                temporaryChat.leave { chat?.newConversation() }
+            } else {
+                chat?.newConversation()
+            }
             bringMainWindowForward()
         case .update:
             Task { _ = await AppDelegate.shared.updater?.check() }
@@ -255,6 +295,16 @@ final class MenuBarController: NSObject {
             // open (``menuNeedsUpdate``), so this label self-heals back
             // to "Copy API endpoint" next time without a timer.
             sender.title = "Copied ✓"
+        case .connectAgent:
+            // Same target as the command palette's "Open Agent". The request
+            // is stored before the window is surfaced, so a main window that
+            // SwiftUI has to re-create still picks it up in ``onAppear``.
+            SidebarSectionRequest.request(.launch)
+            bringMainWindowForward()
+        case .switchModel:
+            guard let alias = sender.representedObject as? String else { return }
+            ModelSwitchRequest.request(alias)
+            bringMainWindowForward()
         case .about:
             if let server = AppDelegate.shared.server {
                 AboutPanel.show(server: server)

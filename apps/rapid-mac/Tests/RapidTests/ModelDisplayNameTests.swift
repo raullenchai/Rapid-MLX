@@ -150,7 +150,9 @@ struct ModelDisplayNameTests {
             ("llama-3.1-8b-8bit", "Llama 3.1"),
             ("gpt-oss-20b-4bit", "GPT-OSS"),
             ("devstral-24b-4bit", "Devstral"),
-            ("lfm3-1.7b-8bit", "LFM3")
+            ("lfm3-1.7b-4bit", "LFM3"),
+            ("lfm3-1.7b-8bit", "LFM3"),
+            ("lfm3-vl-2b-4bit", "LFM3 VL")
         ] {
             #expect(ModelBrandStyle.displayFamily(forAlias: alias) == expected)
         }

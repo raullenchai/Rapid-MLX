@@ -23,6 +23,7 @@ config:
     model = "{model_id}"
     model_provider = "rapid-mlx"
     model_context_window = {context_length}
+    model_auto_compact_token_limit = {context_compact}
     # A startup-local catalog avoids Codex's asynchronous remote-catalog race:
     # the first turn otherwise uses flagship fallback metadata before the
     # Rapid-MLX /models request completes.

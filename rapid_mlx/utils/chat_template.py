@@ -1232,7 +1232,9 @@ _NATIVE_LEVEL_TIERS: dict[str, str] = {"max": "xhigh"}
 #     derived name are path-constrained by the effort value and not searched;
 #   * the test is ``{% if <var> not in ('a', 'b') %}``, alone or ``or``-ed only
 #     with definedness guards on the same variable (Hy3's ``not
-#     reasoning_effort is defined or …``) — never under ``and`` / ``not`` and
+#     reasoning_effort is defined or …``), or conjoined with presence guards
+#     on that same variable (Qwen4's ``reasoning_effort is not none and …``),
+#     never under arbitrary ``and`` / ``not`` conditions and
 #     never with an unrelated disjunct that could enter the block for a valid
 #     value;
 #   * the block body — at its top level — is a bare ``{{ raise_exception(...) }}``
@@ -1330,9 +1332,23 @@ def _guaranteed_membership(test, nodes):
     """Return the single ``<x> not in <y>`` Compare whose failure alone enters
     the block: the whole test, or one disjunct of an ``or`` whose every other
     disjunct is a definedness guard on the same variable (Hy3's ``not
-    reasoning_effort is defined or reasoning_effort not in [...]``). ``and``,
-    ``not`` and unrelated disjuncts make the block reachable for valid values
-    or skippable for invalid ones, so they disqualify the test."""
+    reasoning_effort is defined or reasoning_effort not in [...]``). Presence
+    guards on the same variable may be conjoined: they are true for every
+    nonempty effort name. Other conditions can bypass validation."""
+    if isinstance(test, nodes.And):
+        parts = _conjuncts(test, nodes)
+        comparisons = [part for part in parts if isinstance(part, nodes.Compare)]
+        if len(comparisons) != 1:
+            return None
+        found = _guaranteed_membership(comparisons[0], nodes)
+        if found is None:
+            return None
+        compare, tested = found
+        if all(
+            part is compare or _is_presence_guard(part, tested, nodes) for part in parts
+        ):
+            return found
+        return None
     parts = _disjuncts(test, nodes)
     compares = [
         part
@@ -1729,6 +1745,88 @@ def _bound_names(stmt, nodes) -> set[str]:
     return names
 
 
+def _dict_reasoning_effort_levels(stmts, derived, dictionaries, nodes):
+    """Find string-key dictionary validation, including called effort macros.
+
+    Follow value-preserving aliases and presence defaults, entering only the
+    string arm of an effort type check. Other conditional bindings invalidate
+    aliases and dictionaries so unrelated maps cannot advertise effort levels.
+    """
+    derived, dictionaries = set(derived), dict(dictionaries)
+    macros = {}
+    for stmt in stmts:
+        if isinstance(stmt, nodes.Macro):
+            derived.discard(stmt.name)
+            dictionaries.pop(stmt.name, None)
+            macros.pop(stmt.name, None)
+            if not stmt.args:
+                macros[stmt.name] = stmt.body
+            continue
+        # Macro bodies read the bindings at the call, not at the definition.
+        # Inspect each body only at its first call-containing statement.
+        for call in stmt.find_all(nodes.Call):
+            if isinstance(call.node, nodes.Name) and call.node.name in macros:
+                levels = _dict_reasoning_effort_levels(
+                    macros.pop(call.node.name), derived, dictionaries, nodes
+                )
+                if levels:
+                    return levels
+        if isinstance(stmt, nodes.Assign) and isinstance(stmt.target, nodes.Name):
+            name, expr = stmt.target.name, stmt.node
+            macros.pop(name, None)
+            if isinstance(expr, nodes.CondExpr) and expr.expr2 is not None:
+                source = _value_preserving_source(expr.expr1, nodes)
+                if source in derived and all(
+                    _is_presence_guard(part, source, nodes)
+                    for part in _conjuncts(expr.test, nodes)
+                ):
+                    expr = expr.expr1
+            source = _value_preserving_source(expr, nodes)
+            if source in derived:
+                derived.add(name)
+            else:
+                derived.discard(name)
+            dictionaries.pop(name, None)
+            if isinstance(expr, nodes.Dict):
+                levels = _literal_levels(nodes.List([p.key for p in expr.items]), nodes)
+                if levels:
+                    dictionaries[name] = levels
+        elif isinstance(stmt, nodes.If):
+            found = _guaranteed_membership(stmt.test, nodes)
+            if found is not None:
+                compare, tested = found
+                container = compare.ops[0].expr
+                levels = dictionaries.get(
+                    container.name if isinstance(container, nodes.Name) else None
+                )
+                if (
+                    tested in derived
+                    and levels
+                    and _body_unconditionally_rejects_or_defaults(
+                        stmt.body, tested, levels, nodes
+                    )
+                ):
+                    return levels
+            if any(
+                _is_named_test(stmt.test, name, "string", nodes) for name in derived
+            ):
+                levels = _dict_reasoning_effort_levels(
+                    stmt.body, derived, dictionaries, nodes
+                )
+                if levels:
+                    return levels
+            forgotten: set[str] = set()
+            _forget_assignments_in([stmt], forgotten, nodes)
+            derived -= forgotten
+            for name in forgotten:
+                dictionaries.pop(name, None)
+        else:
+            for name in _bound_names(stmt, nodes):
+                derived.discard(name)
+                dictionaries.pop(name, None)
+    return None
+
+
 @functools.lru_cache(maxsize=64)
 def _native_reasoning_effort_levels_for_source(template: str) -> tuple[str, ...] | None:
     jinja2, nodes = _jinja_nodes()
@@ -1744,7 +1842,9 @@ def _native_reasoning_effort_levels_for_source(template: str) -> tuple[str, ...]
     # turn an apparent rejection block into an ordinary successful render.
     if _binds_name(tree, "raise_exception", nodes):
         return None
-    return _walk_for_validation(tree.body, {"reasoning_effort"}, set(), nodes)
+    return _walk_for_validation(
+        tree.body, {"reasoning_effort"}, set(), nodes
+    ) or _dict_reasoning_effort_levels(tree.body, {"reasoning_effort"}, {}, nodes)
 
 
 def _truthiness_tested_name(test, nodes) -> str | None:
@@ -2803,7 +2903,19 @@ def _render_chat_template(
         return prompt + "\nassistant:" if add_generation_prompt else prompt
 
     if enable_thinking is None:
-        enable_thinking = "coder" not in model_name.lower()
+        native_effort = (chat_template_kwargs or {}).get("reasoning_effort")
+        native_levels = (
+            detect_native_reasoning_effort_levels(
+                getattr(template_applicator, "chat_template", None), tools=tools
+            )
+            if native_effort == "off"
+            else None
+        )
+        enable_thinking = (
+            False
+            if native_levels and "off" in native_levels
+            else "coder" not in model_name.lower()
+        )
 
     template_kwargs: dict = {
         "tokenize": False,
@@ -2841,6 +2953,18 @@ def _render_chat_template(
         if key not in template_kwargs:
             template_kwargs[key] = value
 
+    # Hy4's nested validation does not expose a generic effort vocabulary.
+    # Recognize its native envelope so an off request reaches the template.
+    if enable_thinking is False and any(
+        "<tool_calls{}>" in source
+        and "</tool_call{}>" in source
+        and "'no_think'" in source
+        for source in _chat_template_strings(
+            getattr(template_applicator, "chat_template", None), tools=tools
+        )
+    ):
+        template_kwargs.setdefault("reasoning_effort", "no_think")
+
     # GPT-OSS / Harmony-style templates do not expose an on/off
     # ``enable_thinking`` switch; they expose ``reasoning_effort`` and default
     # it to ``medium``. When a route already resolved ``enable_thinking=False``
@@ -2854,6 +2978,19 @@ def _render_chat_template(
         )
     ):
         template_kwargs.setdefault("reasoning_effort", "low")
+
+    # Effort-only templates can expose a native off level instead of a boolean.
+    if enable_thinking is False:
+        for source in _chat_template_strings(
+            getattr(template_applicator, "chat_template", None), tools=tools
+        ):
+            reads, _ = _template_context_facts_for_source(source)
+            if (
+                "reasoning_effort" in reads
+                and "enable_thinking" not in reads
+                and "none" in (_native_reasoning_effort_levels_for_source(source) or ())
+            ):
+                template_kwargs.setdefault("reasoning_effort", "none")
 
     # Templates with their own boolean switch and no ``enable_thinking``
     # (Cohere North Mini Code reads ``reasoning``, default on): a resolved off

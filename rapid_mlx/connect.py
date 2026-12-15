@@ -162,9 +162,12 @@ class ServerEndpoints:
 
 # The agent launcher starts its own private server. The Python row connects to
 # this running server and therefore carries its actual OpenAI endpoint.
-_CONNECT_ROWS: list[tuple[str, str, bool]] = [
-    ("Coding agent", "rapid-mlx launch codex", False),
-    ("Python", "rapid-mlx connect openai-python", True),
+# The chat row comes first: it is the one way to send a first message that
+# needs nothing installed and no code, from a second terminal.
+_CONNECT_ROWS: list[tuple[str, str, str | None]] = [
+    ("Chat", "rapid-mlx chat", "base"),
+    ("Coding agent", "rapid-mlx launch codex", None),
+    ("Python", "rapid-mlx connect openai-python", "openai"),
 ]
 
 
@@ -229,26 +232,50 @@ def render_banner(
         rows = (
             _CONNECT_ROWS
             if chat
-            else [(label, cmd, False) for label, cmd in (lane_rows or [])]
+            else [(label, cmd, None) for label, cmd in (lane_rows or [])]
         )
         width = max((len(a) for a, _, _ in rows), default=0)
-        for app, cmd, needs_endpoint in rows:
+        for app, cmd, endpoint in rows:
             rendered = cmd
-            if needs_endpoint:
+            if endpoint == "openai":
                 rendered += f" --base-url {shlex.quote(ep.openai_url)}"
+            elif endpoint == "base":
+                rendered += f" --base-url {shlex.quote(ep.base_url)}"
             lines.append(f"    {app:<{width}}  {rendered}")
 
     return "\n".join(lines) + "\n"
 
 
-def render_serve_next(ep: ServerEndpoints, *, api_key: str | None = None) -> str:
+def render_coding_agents_hint(agents: list[str] | None = None) -> str:
+    """One-line discovery hint for installed coding agents on PATH.
+
+    Pure formatting over ``detected_launch_agents()`` (PATH binary lookup only:
+    nothing written to disk and no network calls).
+    """
+    if agents is None:
+        from rapid_mlx.onboarding import detected_launch_agents
+
+        agents = detected_launch_agents()
+    if not agents:
+        return ""
+    shown = ", ".join(agents)
+    return f"  Coding agents found: {shown} -> rapid-mlx launch {agents[0]}\n"
+
+
+def render_serve_next(
+    ep: ServerEndpoints,
+    *,
+    api_key: str | None = None,
+    agents: list[str] | None = None,
+) -> str:
     """Short, copyable next steps for an interactive, bound chat server."""
     if ep.listen_fd is not None or not ep.model:
         return ""
 
-    from rapid_mlx.onboarding import detected_launch_agents
+    if agents is None:
+        from rapid_mlx.onboarding import detected_launch_agents
 
-    agents = detected_launch_agents()
+        agents = detected_launch_agents()
     if agents:
         commands = " ; ".join(f"rapid-mlx launch {agent}" for agent in agents)
         return (

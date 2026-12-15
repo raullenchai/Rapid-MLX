@@ -504,6 +504,30 @@ def test_render_banner_connect_carries_remote_endpoint():
     assert "rapid-mlx connect openai-python --base-url http://mini.local:9000/v1" in out
 
 
+def test_render_banner_offers_chat_first_against_the_running_server():
+    """The first row sends a first message with nothing to install or write."""
+    out = connect.render_banner(connect.ServerEndpoints("mini.local", 9000, model="m1"))
+    rows = out.split("  Connect:\n", 1)[1].splitlines()
+    # ``chat --base-url`` takes the server root, not the OpenAI ``/v1`` path.
+    assert rows[0].split() == [
+        "Chat",
+        "rapid-mlx",
+        "chat",
+        "--base-url",
+        "http://mini.local:9000",
+    ]
+
+
+def test_render_banner_non_chat_lane_has_no_chat_row():
+    out = connect.render_banner(
+        connect.ServerEndpoints("localhost", 8000, model="m1"),
+        chat=False,
+        lane_rows=[("Images", "curl http://localhost:8000/v1/images/generations")],
+    )
+    assert "rapid-mlx chat" not in out
+    assert "Images" in out
+
+
 def test_render_banner_connect_carries_ipv6_endpoint():
     out = connect.render_banner(connect.ServerEndpoints("::1", 8000, model="m1"))
     # IPv6 literals contain '['/']', which shlex.quote wraps in single quotes.

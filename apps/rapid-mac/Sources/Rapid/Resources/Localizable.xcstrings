@@ -2,6 +2,36 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "In memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存中"
+          }
+        }
+      }
+    },
+    "No models in memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存中没有模型"
+          }
+        }
+      }
+    },
+    "%@ RAM" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 内存"
+          }
+        }
+      }
+    },
     "Powered by %@" : {
       "comment" : "Image model attribution beside the model picker.",
       "localizations" : {
@@ -231,6 +261,56 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "可复用提示词缓存预算。它与引擎内存重叠，不计入 Mac 或 Metal 的内存总量。短横线表示当前缓存模式未报告用量或容量上限。"
+          }
+        }
+      }
+    },
+    "Keep this window open. Setup finishes on its own and opens coding agent setup as soon as the files land." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请保持此窗口打开。设置会自动完成，文件下载完毕后立即打开编码智能体设置。"
+          }
+        }
+      }
+    },
+    "Set up coding agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置编码智能体"
+          }
+        }
+      }
+    },
+    "Set up coding agents with %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 %@ 设置编码智能体"
+          }
+        }
+      }
+    },
+    "Set up for coding agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为编程智能体设置"
+          }
+        }
+      }
+    },
+    "Set up for coding agents — choose your first model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为编程智能体设置——选择你的第一个模型"
           }
         }
       }
@@ -9438,6 +9518,116 @@
         }
       }
     },
+    "Temporary chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "临时对话"
+          }
+        }
+      }
+    },
+    "This chat won't appear in your history. Memory and instructions are off." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此对话不会出现在你的历史记录中，记忆和指令均已关闭。"
+          }
+        }
+      }
+    },
+    "Turn on temporary chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启临时对话"
+          }
+        }
+      }
+    },
+    "Turn off temporary chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭临时对话"
+          }
+        }
+      }
+    },
+    "Discard this temporary chat?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要丢弃此临时对话吗？"
+          }
+        }
+      }
+    },
+    "Temporary chats aren't saved. Turning this off deletes the conversation. Export it first to keep a copy." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "临时对话不会被保存。关闭后将删除此对话。如需保留副本，请先导出。"
+          }
+        }
+      }
+    },
+    "Discard Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "丢弃对话"
+          }
+        }
+      }
+    },
+    "Quit and discard this temporary chat?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要退出并丢弃此临时对话吗？"
+          }
+        }
+      }
+    },
+    "Temporary chats aren't saved. Quitting deletes the conversation. Export it first to keep a copy." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "临时对话不会被保存。退出后将删除此对话。如需保留副本，请先导出。"
+          }
+        }
+      }
+    },
+    "Quit and Discard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出并丢弃"
+          }
+        }
+      }
+    },
+    "Toggle temporary chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换临时对话"
+          }
+        }
+      }
+    },
     "Search chats" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9788,22 +9978,22 @@
         }
       }
     },
-    "About Rapid-MLX" : {
+    "About Rapid-MLX Desktop" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关于 Rapid-MLX"
+            "value" : "关于 Rapid-MLX Desktop"
           }
         }
       }
     },
-    "About Rapid-MLX…" : {
+    "About Rapid-MLX Desktop…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关于 Rapid-MLX…"
+            "value" : "关于 Rapid-MLX Desktop…"
           }
         }
       }
@@ -11636,6 +11826,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制"
+          }
+        }
+      }
+    },
+    "Connect a coding agent…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接编程智能体…"
           }
         }
       }
@@ -14032,12 +14232,12 @@
         }
       }
     },
-    "Open Rapid-MLX" : {
+    "Open Rapid-MLX Desktop" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开 Rapid-MLX"
+            "value" : "打开 Rapid-MLX Desktop"
           }
         }
       }
@@ -15768,6 +15968,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切换"
+          }
+        }
+      }
+    },
+    "Switch model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换模型"
           }
         }
       }
@@ -22223,6 +22433,16 @@
         }
       }
     },
+    "Rapid-MLX Desktop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid-MLX Desktop"
+          }
+        }
+      }
+    },
     "Rapid-MLX" : {
       "localizations" : {
         "zh-Hans" : {
@@ -25662,6 +25882,516 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开随此回答保存的片段"
+          }
+        }
+      }
+    },
+    "Artifacts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工件"
+          }
+        }
+      }
+    },
+    "Save source (.mmd)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存源码（.mmd）"
+          }
+        }
+      }
+    },
+    "Save image (PNG)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存图片（PNG）"
+          }
+        }
+      }
+    },
+    "Save as…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另存为…"
+          }
+        }
+      }
+    },
+    "No artifacts yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有工件"
+          }
+        }
+      }
+    },
+    "HTML pages, SVG images and diagrams in this conversation appear here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此对话中的 HTML 页面、SVG 图像和图表会显示在这里。"
+          }
+        }
+      }
+    },
+    "Online resources are blocked in previews." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览中已屏蔽在线资源。"
+          }
+        }
+      }
+    },
+    "This artifact can't be previewed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法预览此工件。"
+          }
+        }
+      }
+    },
+    "Resize artifacts panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整工件面板大小"
+          }
+        }
+      }
+    },
+    "%lld points wide" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "宽 %lld 点"
+          }
+        }
+      }
+    },
+    "HTML artifact" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HTML 工件"
+          }
+        }
+      }
+    },
+    "SVG image" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SVG 图像"
+          }
+        }
+      }
+    },
+    "Mermaid diagram" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mermaid 图表"
+          }
+        }
+      }
+    },
+    "Close artifacts panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭工件面板"
+          }
+        }
+      }
+    },
+    "Show at actual size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以实际大小显示"
+          }
+        }
+      }
+    },
+    "Zoom to fit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩放至适合"
+          }
+        }
+      }
+    },
+    "Copy source" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制源码"
+          }
+        }
+      }
+    },
+    "Reload preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新加载预览"
+          }
+        }
+      }
+    },
+    "Open in browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在浏览器中打开"
+          }
+        }
+      }
+    },
+    "Reload" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新加载"
+          }
+        }
+      }
+    },
+    "The preview sandbox couldn't be set up, so nothing was loaded." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法设置预览沙盒，因此未加载任何内容。"
+          }
+        }
+      }
+    },
+    "The preview couldn't be loaded." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载预览。"
+          }
+        }
+      }
+    },
+    "The preview took too long to load." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览加载时间过长。"
+          }
+        }
+      }
+    },
+    "The preview stopped responding." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览已停止响应。"
+          }
+        }
+      }
+    },
+    "The preview stopped unexpectedly." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览意外停止。"
+          }
+        }
+      }
+    },
+    "The image isn't ready to save yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图像尚未准备好保存。"
+          }
+        }
+      }
+    },
+    "Couldn't save the file: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存文件：%@"
+          }
+        }
+      }
+    },
+    "Open this page in your browser?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要在浏览器中打开此页面吗？"
+          }
+        }
+      }
+    },
+    "In the browser the page leaves Rapid's sandbox: its scripts can reach the internet and your browser's data. Only continue if you trust it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在浏览器中，页面将离开 Rapid 的沙盒：其脚本可以访问互联网和浏览器数据。仅在你信任它时继续。"
+          }
+        }
+      }
+    },
+    "Couldn't open the page: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法打开页面：%@"
+          }
+        }
+      }
+    },
+    "Open in panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在面板中打开"
+          }
+        }
+      }
+    },
+    "HTML · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HTML · %@"
+          }
+        }
+      }
+    },
+    "Open %@ in panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在面板中打开“%@”"
+          }
+        }
+      }
+    },
+    "Page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页面"
+          }
+        }
+      }
+    },
+    "SVG" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SVG"
+          }
+        }
+      }
+    },
+    "Diagram" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图表"
+          }
+        }
+      }
+    },
+    "Untitled chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未命名对话"
+          }
+        }
+      }
+    },
+    "Image generation · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图像生成 · %@"
+          }
+        }
+      }
+    },
+    "Speech · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音 · %@"
+          }
+        }
+      }
+    },
+    "Generated image" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "生成的图像"
+          }
+        }
+      }
+    },
+    "Generated speech" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "生成的语音"
+          }
+        }
+      }
+    },
+    "Pages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页面"
+          }
+        }
+      }
+    },
+    "Diagrams" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图表"
+          }
+        }
+      }
+    },
+    "Show" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示"
+          }
+        }
+      }
+    },
+    "Date" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日期"
+          }
+        }
+      }
+    },
+    "Open chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开对话"
+          }
+        }
+      }
+    },
+    "HTML pages, SVG images and diagrams from your chats, generated images and speech are kept here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自对话的 HTML 页面、SVG 图像和图表，以及生成的图像和语音会保存在这里。"
+          }
+        }
+      }
+    },
+    "Play" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "播放"
+          }
+        }
+      }
+    },
+    "Playback could not start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法开始播放。"
+          }
+        }
+      }
+    },
+    "Show chat beside the panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在面板旁显示对话"
+          }
+        }
+      }
+    },
+    "Make the panel full screen" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全屏显示面板"
           }
         }
       }

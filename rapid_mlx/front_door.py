@@ -435,7 +435,7 @@ def render_picker(entries: Sequence[tuple[str, str]]) -> str:
     lines = ["Choose a model (press its number · Esc to go back)"]
     for index, (alias, facts) in enumerate(entries, start=1):
         lines.append(f"  {index}  {alias:<{width}}{facts}")
-    lines.append("  More models: rapid-mlx models")
+    lines.append("  More models: rapid-mlx models --all")
     return "\n".join(lines)
 
 

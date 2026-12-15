@@ -720,6 +720,7 @@ class MLLMScheduler:
         frequency_penalty = _pop_penalty("frequency_penalty", 0.0)
         logits_processors = list(kwargs.pop("logits_processors", ()) or ())
         sampling_params = SamplingParams(
+            cache_persist=kwargs.pop("cache_persist", True),
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
@@ -1040,6 +1041,7 @@ class MLLMScheduler:
                 prompt=request.prompt,
                 images=request.images,
                 videos=request.videos,
+                cache_persist=getattr(request.sampling_params, "cache_persist", True),
                 max_tokens=request.sampling_params.max_tokens,
                 temperature=request.sampling_params.temperature,
                 top_p=request.sampling_params.top_p,

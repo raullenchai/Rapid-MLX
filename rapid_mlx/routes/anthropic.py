@@ -621,8 +621,12 @@ async def create_anthropic_message(
                             model_type_token,
                         )
 
+                        if _block_type == "image":
+                            _media_capability = "image_input_unsupported"
+                        else:
+                            _media_capability = "document_input_unsupported"
                         emit_capability_rejected(
-                            "image_input_unsupported",
+                            _media_capability,
                             model_type=model_type_token(engine),
                             model=_served_telemetry_id,
                             caller_agent=_caller_agent,
@@ -979,6 +983,12 @@ async def create_anthropic_message(
             structured_tool_calls=engine_tool_calls,
             channels_owned=channels_owned,
             finish_reason=output.finish_reason,
+            output_token_ids=(
+                (getattr(output, "tokens", None) or None)
+                if (output.raw_text or output.text) == output.text
+                and not getattr(output, "matched_stop", None)
+                else None
+            ),
         )
 
         # H-05: tool_choice={"type":"tool","name":X} pins WHICH tool the
@@ -1025,6 +1035,12 @@ async def create_anthropic_message(
             cleaned_text=cleaned_text,
             tool_calls=tool_calls,
             reasoning_parser=cfg.reasoning_parser,
+            output_token_ids=(
+                (getattr(output, "tokens", None) or None)
+                if (output.raw_text or output.text) == output.text
+                and not getattr(output, "matched_stop", None)
+                else None
+            ),
             engine_reasoning_text=getattr(output, "reasoning_text", "") or "",
             # #575 — mirror chat.py so the Anthropic non-stream surface
             # gets the same Case-4 fallback (codex R1 BLOCKING: the
@@ -1067,7 +1083,18 @@ async def create_anthropic_message(
             if channels_owned:
                 final_content = strip_special_tokens(cleaned_text)
             else:
-                final_content = strip_thinking_tags(clean_output_text(cleaned_text))
+                clean_context = getattr(output, "prompt_parse_context", None)
+                final_content = strip_thinking_tags(
+                    clean_output_text(
+                        cleaned_text,
+                        reasoning_parser=cfg.reasoning_parser,
+                        enable_thinking=resolved_thinking,
+                        prompt_thinking_active=bool(
+                            clean_context
+                            and clean_context.initial_channel == "reasoning"
+                        ),
+                    )
+                )
                 # Final defense against special-token / markup leakage — mirrors
                 # chat.py:669 so the two surfaces don't diverge on what they
                 # consider "sanitized" client-facing content. Pre-existing gap
@@ -1125,6 +1152,7 @@ async def create_anthropic_message(
                 finish_reason=finish_reason,
                 raw_text=output.raw_text or output.text,
                 reasoning_is_case4=reasoning_is_case4,
+                reasoning_parser=cfg.reasoning_parser,
                 matched_stop=getattr(output, "matched_stop", None),
                 prompt_thinking_active=prompt_thinking_active_ns,
                 implicit_reasoning_until_close=bool(
@@ -3000,13 +3028,7 @@ async def _stream_anthropic_messages(
     if _window_error is not None:
         error_event = {
             "type": "error",
-            "error": {
-                "type": "invalid_request_error",
-                "message": (
-                    f"prompt is too long: {_window_error.prompt_tokens} tokens > "
-                    f"{_window_error.limit} maximum"
-                ),
-            },
+            "error": _window_error.anthropic_error_payload(),
         }
         yield f"event: error\ndata: {json.dumps(error_event)}\n\n"
         return

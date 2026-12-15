@@ -304,6 +304,10 @@ class ModelProfile:
     # it, text models use the footprint check unless enforce_min_memory is set;
     # other modalities refuse uncached loads. None leaves admission to estimates.
     min_memory_gb: float | None = None
+    # Lower floor that applies only when the user explicitly passes
+    # ``serve --ssd-offload`` (large embedding tables stay on SSD).
+    ssd_offload_min_memory_gb: float | None = None
+    ssd_offload_resident_memory_gb: float | None = None
     # Qualified peak resident memory in GiB when weights are partly offloaded.
     resident_memory_gb: float | None = None
     # A small set of measured, experimental giant-model lanes must refuse

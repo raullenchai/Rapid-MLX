@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import signal
@@ -81,6 +82,7 @@ MAX_WORKERS = 32
 HF_MAX_WORKERS = 8
 DEFAULT_DEADLINE_SECONDS = 1500.0
 MAX_RETRY_AFTER_SECONDS = 300.0
+BODY_READ_ATTEMPTS = 3
 PROGRESS_INTERVAL_SECONDS = 30.0
 PROGRESS_REPO_INTERVAL = 10
 PROGRESS_PROBE_INTERVAL = 100
@@ -115,6 +117,7 @@ class AliasSpec:
     subfolder: str | None
     source: str
     revision: str | None = None
+    retired: bool = False
 
 
 @dataclass(frozen=True)
@@ -553,16 +556,19 @@ def _get_json(url: str) -> Any:
 
 def _load_aliases(main_path: Path, audio_path: Path) -> list[AliasSpec]:
     specs: list[AliasSpec] = []
+    current_aliases: set[str] = set()
     # Repo profiles keep pinned execution metadata for retired alias names,
     # so their repositories stay under mirror drift coverage.
     repo_profiles_path = main_path.with_name("repo_profiles.json")
     catalogs = [(main_path, "hf_path", "main"), (audio_path, "hf_id", "audio")]
     if repo_profiles_path.exists():
-        catalogs.insert(1, (repo_profiles_path, "hf_path", "main"))
+        catalogs.append((repo_profiles_path, "hf_path", "main"))
     for path, key, source in catalogs:
         payload = json.loads(path.read_text())
         if not isinstance(payload, dict):
             raise ValueError(f"{path} must contain a JSON object")
+        if path != repo_profiles_path:
+            current_aliases.update(payload)
         for alias, profile in payload.items():
             if not isinstance(profile, dict):
                 continue
@@ -584,6 +590,7 @@ def _load_aliases(main_path: Path, audio_path: Path) -> list[AliasSpec]:
                     subfolder=subfolder if isinstance(subfolder, str) else None,
                     source=source,
                     revision=revision,
+                    retired=path == repo_profiles_path and alias not in current_aliases,
                 )
             )
     by_repo: dict[str, set[str | None]] = {}
@@ -748,24 +755,35 @@ def _public_probe(repo_id: str, item: HfFile) -> MirrorProbe:
         _profile_counts[f"mirror_{method}_calls"] += 1
     _REQUEST_CONTEXT.kind = "mirror"
     try:
-        response = _request(_mirror_url(repo_id, item.path), method=method.upper())
-        with response:
-            status = int(getattr(response, "status", response.getcode()))
-            raw_size = response.headers.get("Content-Length")
-            size = int(raw_size) if raw_size and raw_size.isdigit() else None
-            body = (
-                response.read(SMALL_NON_LFS_MAX_BYTES + 1)
-                if fetch_body and 200 <= status < 300
-                else None
-            )
-            if body is not None and size is None:
-                size = len(body)
-            return MirrorProbe(
-                status=status,
-                size=size,
-                etag=response.headers.get("ETag"),
-                blob_oid=_git_blob_oid(body) if body is not None else None,
-            )
+        for attempt in range(BODY_READ_ATTEMPTS):
+            response = _request(_mirror_url(repo_id, item.path), method=method.upper())
+            try:
+                with response:
+                    status = int(getattr(response, "status", response.getcode()))
+                    raw_size = response.headers.get("Content-Length")
+                    body = (
+                        response.read(SMALL_NON_LFS_MAX_BYTES + 1)
+                        if fetch_body and 200 <= status < 300
+                        else None
+                    )
+                    headers = response.headers
+            except (OSError, http.client.HTTPException):
+                # The request retries cover connecting and headers only; a body
+                # that stalls mid-read is just as transient, so ask again.
+                if attempt == BODY_READ_ATTEMPTS - 1:
+                    raise
+                _record_mirror_retry("body_read", 0.0, None)
+                continue
+            break
+        size = int(raw_size) if raw_size and raw_size.isdigit() else None
+        if body is not None and size is None:
+            size = len(body)
+        return MirrorProbe(
+            status=status,
+            size=size,
+            etag=headers.get("ETag"),
+            blob_oid=_git_blob_oid(body) if body is not None else None,
+        )
     finally:
         _REQUEST_CONTEXT.kind = None
         with _COUNT_LOCK:
@@ -1082,6 +1100,17 @@ def audit(
     by_alias = {
         str(entry["alias"]).lower(): entry for entry in entries if entry.get("alias")
     }
+    by_hf_path: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        repo_id = entry.get("hf_path")
+        if isinstance(repo_id, str) and (
+            repo_id not in by_hf_path
+            or (
+                entry.get("alias") == repo_id
+                and by_hf_path[repo_id].get("alias") != repo_id
+            )
+        ):
+            by_hf_path[repo_id] = entry
     r2_client = _maybe_r2_client()
 
     # One paced model_info call per unique repository, fanned out to every alias.
@@ -1160,6 +1189,8 @@ def audit(
     ] = {}
     for spec in selected:
         entry = by_alias.get(spec.alias.lower())
+        if entry is None and spec.retired:
+            entry = by_hf_path.get(spec.hf_path)
         intentional = unmirrored.get(spec.hf_path)
         report = _new_report(spec, entry, r2_client is not None, intentional)
         files: list[HfFile]

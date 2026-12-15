@@ -150,12 +150,12 @@ Both pinned by `PBS_VERSION` / `PBS_TAG` in `scripts/build-sidecar.sh`.
 
 The root `pyproject.toml` `[project].dependencies` block, installed in
 full. The ranges below are the **root manifest's**; the sidecar build pins
-`mlx==0.32.2` and `transformers==5.15.1` at install time (step 2 of
+`mlx==0.32.4` and `transformers==5.15.1` at install time (step 2 of
 `scripts/build-sidecar.sh`) so the shipped vision stack is reproducible.
 
 | Component | Declared range | License | Project |
 | --- | --- | --- | --- |
-| mlx | `>=0.32.1,<0.33` | MIT | https://github.com/ml-explore/mlx |
+| mlx | `>=0.32.4,<0.33` | MIT | https://github.com/ml-explore/mlx |
 | mlx-lm | `>=0.31.3,<0.32` | MIT | https://github.com/ml-explore/mlx-lm |
 | transformers | `>=5.0.0,!=5.13.0,<5.16` | Apache-2.0 | https://github.com/huggingface/transformers |
 | tokenizers | `>=0.19.0` | Apache-2.0 | https://github.com/huggingface/tokenizers |

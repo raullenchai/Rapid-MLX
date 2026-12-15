@@ -41,7 +41,10 @@ def test_mllm_dispatches_bonsai2_to_owned_loader(monkeypatch, trust_remote_code)
         "rapid_mlx.utils.tokenizer.repair_byte_level_decoder", lambda *a, **kw: None
     )
     instance = MLXMultimodalLM("org/bonsai2", trust_remote_code=trust_remote_code)
+    install = Mock()
+    monkeypatch.setattr("rapid_mlx.gdn_prefill.install", install)
     instance.load()
+    install.assert_called_once_with(include_mllm=True)
 
     ordinary_load.assert_not_called()
     custom_load.assert_called_once_with("org/bonsai2", config)
@@ -188,6 +191,143 @@ def test_packed_install_and_strict_reload():
     assert model(mx.ones((1, 512), dtype=mx.float16)).shape == (1, 4)
 
 
+@pytest.mark.parametrize(
+    "parent_name,names,plain_gates",
+    [
+        ("mlp", ("gate_proj", "up_proj"), False),
+        ("self_attn", ("q_proj", "k_proj", "v_proj"), False),
+        ("linear_attn", ("in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"), True),
+        ("linear_attn", ("in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"), False),
+    ],
+)
+@pytest.mark.parametrize("mismatch", [None, "signs", "block", "dtype", "unrotated"])
+def test_packed_siblings_share_rotation(
+    monkeypatch, parent_name, names, plain_gates, mismatch
+):
+    import mlx.core as mx
+    from mlx import nn
+
+    from rapid_mlx.models import prism_hadamard_qwen35 as prism
+
+    class Siblings(nn.Module):
+        def __call__(self, x, *, other=None):
+            return tuple(
+                getattr(self, name)(other if i == 1 and other is not None else x)
+                for i, name in enumerate(names)
+            )
+
+    class DecoderLayer(nn.Module):
+        def __call__(self, x, *, other=None):
+            return getattr(self, parent_name)(x, other=other)
+
+    model = DecoderLayer()
+    parent = Siblings()
+    setattr(model, parent_name, parent)
+    records, weights = [], {}
+    for i, name in enumerate(names):
+        layer = nn.Linear(1024, 4 + i, bias=False)
+        setattr(parent, name, layer)
+        if plain_gates and i >= 2:
+            continue
+        path = f"{parent_name}.{name}"
+        prefix = f"language_model.{path}."
+        arrays = mx.quantize(layer.weight.astype(mx.float16), group_size=128, bits=2)
+        weights.update(
+            zip((prefix + s for s in ("weight", "scales", "biases")), arrays)
+        )
+        block = 1024 if i == 1 and mismatch == "block" else 512
+        if i == 1 and mismatch == "unrotated":
+            block = 0
+        if block:
+            weights[prefix + "signs"] = mx.full(
+                (1024,),
+                -1 if i == 1 and mismatch == "signs" else 1,
+                dtype=mx.float16 if i == 1 and mismatch == "dtype" else mx.float32,
+            )
+        records.append(
+            {"path": path, "block": block, "embedding": False, "dtype": "float16"}
+        )
+
+    prism._install_packed(model, {"modules": records}, weights)
+    model.load_weights(
+        [(key.removeprefix("language_model."), val) for key, val in weights.items()]
+        + [
+            (f"{parent_name}.{name}.weight", getattr(parent, name).weight)
+            for name in names[2:]
+            if plain_gates
+        ],
+        strict=True,
+    )
+    transform = Mock(wraps=prism._fwht)
+    monkeypatch.setattr(prism, "_fwht", transform)
+    assert type(parent) is Siblings
+    scope = Mock(wraps=model._rotation_scope) if mismatch is None else None
+    if scope is not None:
+        model._rotation_scope = scope
+    projections = [getattr(parent, name) for name in names]
+    standalone_calls = sum(bool(record["block"]) for record in records)
+    for length in (3, 1):
+        x = mx.random.normal((2, length, 1024)).astype(mx.float16)
+        for other in (None, None, -x):
+            if scope is not None:
+                scope.reset_mock()
+            transform.reset_mock()
+            actual = model(x=x, other=other) if other is not None else model(x)
+            expected_calls = (
+                standalone_calls if mismatch or length == 1 else 1 + (other is not None)
+            )
+            assert transform.call_count == expected_calls
+            if scope is not None:
+                assert scope.set.call_count == (length > 1)
+                assert scope.reset.call_count == (length > 1)
+            transform.reset_mock()
+            expected = [
+                p(other if i == 1 and other is not None else x)
+                for i, p in enumerate(projections)
+            ]
+            assert transform.call_count == standalone_calls
+            for a, b in zip(actual, expected):
+                assert a.dtype == b.dtype
+                assert mx.array_equal(a.view(mx.uint16), b.view(mx.uint16)).item()
+
+
+def test_decoder_layer_keeps_rotation_groups_separate(monkeypatch):
+    import mlx.core as mx
+    from mlx import nn
+
+    from rapid_mlx.models import prism_hadamard_qwen35 as prism
+
+    class DecoderLayer(nn.Module):
+        def __call__(self, x):
+            return (
+                self.mlp.gate_proj(x),
+                self.mlp.up_proj(x),
+                self.linear_attn.in_proj_qkv(x),
+                self.linear_attn.in_proj_z(x),
+            )
+
+    layer = DecoderLayer()
+    arrays = mx.quantize(nn.Linear(512, 4).weight, group_size=128, bits=2)
+    for kind, names in (
+        ("mlp", ("gate_proj", "up_proj")),
+        ("linear_attn", ("in_proj_qkv", "in_proj_z")),
+    ):
+        group = nn.Module()
+        signs = mx.full((512,), 1 if kind == "mlp" else -1, dtype=mx.float32)
+        for name in names:
+            setattr(group, name, prism.Packed(arrays, 512, signs, False))
+        setattr(layer, kind, group)
+    prism._share_sibling_rotations(dict(layer.named_modules()))
+    transform = Mock(wraps=prism._fwht)
+    monkeypatch.setattr(prism, "_fwht", transform)
+    x = mx.ones((1, 3, 512))
+    actual = layer(x)
+    assert transform.call_count == 2
+    expected = DecoderLayer.__call__(layer, x)
+    for a, b in zip(actual, expected):
+        assert mx.array_equal(a.view(mx.uint32), b.view(mx.uint32)).item()
+
+
 @pytest.mark.parametrize("schema_version", [1, 2])
 def test_loader_uses_only_data_and_validates_schema(
     monkeypatch, tmp_path, schema_version
@@ -322,8 +462,17 @@ def _install_metadata_stub(monkeypatch, config):
     )
 
 
-@pytest.mark.parametrize("size", [2, 4, 9, 27])
-def test_text_lane_guard_rejects_prism_pack(monkeypatch, size):
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "bonsai2-2b-2bit",
+        "bonsai2-4b-2bit",
+        "bonsai2-9b-2bit",
+        "bonsai2-27b-2bit",
+        "bonsai2.5-27b-2bit",
+    ],
+)
+def test_text_lane_guard_rejects_prism_pack(monkeypatch, alias):
     # A prism_hadamard_qwen35 pack routed to the text lane (base wheel with the
     # vision runtime present, or an explicit --no-mllm) must be rejected BEFORE
     # weights download, not left to crash deep in mlx-lm on an unknown arch.
@@ -337,9 +486,7 @@ def test_text_lane_guard_rejects_prism_pack(monkeypatch, size):
     )
 
     with pytest.raises(ValueError, match="multimodal lane"):
-        server._reject_text_lane_only_mllm_pack(
-            f"bonsai2-{size}b-2bit", "/snap/bonsai2"
-        )
+        server._reject_text_lane_only_mllm_pack(alias, "/snap/bonsai2")
 
 
 def test_text_lane_guard_surfaces_missing_vision_runtime_first(monkeypatch):
@@ -416,8 +563,17 @@ def test_text_lane_guard_passes_through_other_models(monkeypatch, config):
     server._reject_text_lane_only_mllm_pack("some-model", "/snap/other")
 
 
-@pytest.mark.parametrize("size", [2, 4, 9, 27])
-def test_preflight_requires_vision_for_prism_pack_before_download(monkeypatch, size):
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "bonsai2-2b-2bit",
+        "bonsai2-4b-2bit",
+        "bonsai2-9b-2bit",
+        "bonsai2-27b-2bit",
+        "bonsai2.5-27b-2bit",
+    ],
+)
+def test_preflight_requires_vision_for_prism_pack_before_download(monkeypatch, alias):
     # Cold default start (no --no-mllm): the config-only preflight must require
     # the vision runtime for a prism_hadamard_qwen35 pack BEFORE
     # _ensure_routing_config pulls the whole 8.6 GB checkpoint. is_mllm_model()
@@ -444,7 +600,7 @@ def test_preflight_requires_vision_for_prism_pack_before_download(monkeypatch, s
     monkeypatch.setattr("rapid_mlx.models.mllm._require_mlx_vlm", _raise)
 
     with pytest.raises(ImportError, match=r"rapid-mlx\[vision\]"):
-        server._preflight_vision_runtime(f"bonsai2-{size}b-2bit")
+        server._preflight_vision_runtime(alias)
     assert calls == ["/snap/pack"]
 
 
@@ -633,3 +789,91 @@ def test_small_bonsai2_catalog_contract(size):
     assert atomic["availability"]["desktop"] is True
     assert "image_understanding" in atomic["capabilities"]["operation_modes"]
     assert atomic["capabilities"]["tool_call_parser"] == "qwen3_coder_xml"
+
+
+@pytest.mark.parametrize("text", ["absent", "missing", "stock", "wrapped"])
+@pytest.mark.parametrize("vlm", ["absent", "missing", "stock", "wrapped"])
+@pytest.mark.parametrize("include", [False, True])
+@pytest.mark.parametrize("probe_ok", [False, True])
+def test_gdn_multimodal_install(monkeypatch, caplog, text, vlm, include, probe_ok):
+    import mlx_lm.models
+
+    from rapid_mlx import gdn_prefill as mod
+
+    caplog.set_level("DEBUG", logger=mod.__name__)
+    for prefix in ("", "_mllm"):
+        monkeypatch.setattr(mod, prefix + "_installed", False)
+        monkeypatch.setattr(mod, prefix + "_original_kernel", None)
+    monkeypatch.setenv("RAPID_MLX_GDN_PREFILL", "1")
+    monkeypatch.setattr(mod.mx.metal, "is_available", lambda: False)
+    assert not mod.install(include_mllm=include)
+    monkeypatch.setattr(mod.mx.metal, "is_available", lambda: True)
+    monkeypatch.setattr(mod.mx, "zeros", Mock())
+    monkeypatch.setattr(mod.mx, "eval", Mock())
+    probe = Mock(
+        return_value=(None, None), side_effect=None if probe_ok else RuntimeError
+    )
+    monkeypatch.setattr(mod, "gated_delta_blocked_seq", probe)
+    modules = []
+    for state in (text, vlm):
+        stock = Mock(_rapid_gdn_wrapper=False)
+        module = SimpleNamespace()
+        if state in {"stock", "wrapped"}:
+            module.gated_delta_kernel = (
+                mod._make_wrapper(stock) if state == "wrapped" else stock
+            )
+        modules.append(module)
+    monkeypatch.setattr(mlx_lm.models, "gated_delta", modules[0])
+    if text == "absent":
+        monkeypatch.delattr(mlx_lm.models, "gated_delta")
+        monkeypatch.setitem(sys.modules, "mlx_lm.models.gated_delta", None)
+    monkeypatch.delitem(sys.modules, mod._MLLM_GDN_MODULE, raising=False)
+    importer = Mock(side_effect=ImportError)
+    monkeypatch.setattr(mod.importlib, "import_module", importer)
+    if vlm != "absent":
+        monkeypatch.setitem(sys.modules, mod._MLLM_GDN_MODULE, modules[1])
+    expected = text == "wrapped" or (text == "stock" and probe_ok)
+    expected |= vlm == "wrapped" or (vlm == "stock" and probe_ok)
+    if "stock" in (text, vlm) and not probe_ok:
+        expected = False
+    before = getattr(modules[1], "gated_delta_kernel", None)
+    assert mod.install(include_mllm=include) is expected
+    if mod._mllm_installed:
+        wrapped = modules[1].gated_delta_kernel
+        assert wrapped._stock is mod._mllm_original_kernel
+        assert mod.install(include_mllm=include)
+        assert modules[1].gated_delta_kernel is wrapped
+    else:
+        assert getattr(modules[1], "gated_delta_kernel", None) is before
+    if not include:
+        importer.assert_not_called()
+    if importer.called or (vlm == "missing" and (text != "stock" or probe_ok)):
+        assert "unavailable" in caplog.text
+    assert probe.call_count <= 2
+    monkeypatch.setenv("RAPID_MLX_GDN_PREFILL", "0")
+    assert not mod.install(include_mllm=True)
+
+
+def test_gdn_wrapper_dispatch_and_lazy_mllm_import(monkeypatch):
+    from rapid_mlx import gdn_prefill as mod
+
+    stock = Mock(return_value="stock", _rapid_gdn_wrapper=False)
+    fast = Mock(side_effect=["fast", RuntimeError("jit")])
+    monkeypatch.setattr(mod, "gated_delta_blocked_seq", fast)
+    monkeypatch.setattr(mod, "_eligible", lambda *a: a[0])
+    wrapped = mod._make_wrapper(stock)
+    assert wrapped(True, 0, 0, 0, 0, None) == "fast"
+    assert wrapped(False, 0, 0, 0, 0, None) == "stock"
+    assert wrapped(True, 0, 0, 0, 0, None) == "stock"
+    assert wrapped(True, 0, 0, 0, 0, None) == "stock"
+    assert fast.call_count == 2 and stock.call_count == 3
+
+    for prefix in ("", "_mllm"):
+        monkeypatch.setattr(mod, prefix + "_installed", prefix == "")
+        monkeypatch.setattr(mod, prefix + "_original_kernel", None)
+    vlm_mod = SimpleNamespace(gated_delta_kernel=stock)
+    monkeypatch.delitem(sys.modules, mod._MLLM_GDN_MODULE, raising=False)
+    monkeypatch.setattr(mod.mx.metal, "is_available", lambda: True)
+    monkeypatch.setattr(mod.importlib, "import_module", lambda _n: vlm_mod)
+    assert mod.install(include_mllm=True) is True
+    assert vlm_mod.gated_delta_kernel._stock is stock

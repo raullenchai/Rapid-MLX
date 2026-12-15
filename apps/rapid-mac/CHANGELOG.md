@@ -17,6 +17,164 @@ can actually understand.
 
 ## [Unreleased]
 
+
+
+## [1.1.8] — 2026-12-11
+
+The bundled engine is 1.1.8. It adds `adaptive-harmonic-inkling-2-mini-4bit` with turnkey Orbit-2 harmonic test-time latent looping (`48 -> 84` effective layers across `T in {3, 6}`, `1x` KV/short-conv cache, and Period-3 phase-latched adaptive routing via `RAPID_MLX_INKLING2_HARMONIC_MODE`), fixes `rapid-mlx chat --think`, puts `rapid-mlx chat --base-url …` first in the ready banner, inherits catalog parsers for local model folders, and improves refusal messages and telemetry coverage.
+
+In **Rapid-MLX Desktop**, each coding agent on the **Connect an agent** page now shows its own bundled logo when its desktop app is not installed.
+
+### Added
+
+- **Agent logos on Connect an agent**: each supported coding agent on the **Connect an agent** page now displays its own bundled logo when no installed desktop app icon is found, keeping the letter badge only as a fallback for unbundled tools ([#6161](https://github.com/raullenchai/Rapid-MLX/pull/6161)).
+
+
+## [1.1.7] — 2026-12-09
+
+The bundled engine is 1.1.7. It adds `adaptive-looped-qwen4-35b-4bit`, native 1x-memory looped Qwen4-35B-A3B serving with adaptive hyper-connection early exit and `--no-loop-adaptive` max-depth control, and fixes for `rapid-mlx background stop` and `name:tag` model errors.
+
+In **Rapid-MLX Desktop**, the menu bar's memory card is now a single compact line when no model is loaded, and **Switch model** appears as soon as the app reads its model list.
+
+
+### Changed
+
+- The anonymous first-setup counters now include which welcome-screen button was pressed (chat or coding agents). Like the other setup counters, it carries only the app version and the counter name, and is sent at most once per install. See PRIVACY.md.
+
+### Fixed
+
+- The menu bar's memory card is now a single compact line when no model is loaded, instead of a mostly empty box with a disabled "free 0.00 GB" button. With models loaded it grows to fit their rows, and "Check for updates…" and "About" now sit together without a divider between them.
+- The menu bar's **Switch model** submenu now appears as soon as the app has read its model list. Before, it stayed hidden until the chat page had been opened once, for example after a first launch that ended on the Launch page.
+
+
+## [1.1.6] — 2026-12-08
+
+The bundled engine is 1.1.6. It sets up coding agents against configs you already have and adds an on-demand background service for them. It also gives clearer errors when a model fails to start, adds MiniCPM5 MoE and the LFM3 4-bit models, and makes Qwen4-35B-A3B and other models faster.
+
+
+The app is now called **Rapid-MLX Desktop** in its menus, About window and onboarding, and the menu bar gains **Switch model** and **Connect a coding agent…**.
+
+### Added
+
+- **Switch model from the menu bar**: when at least one model is downloaded, a **Switch model** submenu lists up to five downloaded chat models with the current one checked. Picking one opens Chat and switches exactly as picking it in the Chat model picker does, including the memory confirmation ([#6119](https://github.com/raullenchai/Rapid-MLX/pull/6119)).
+- **Connect a coding agent from the menu bar**: **Connect a coding agent…** opens the agent setup page directly ([#6100](https://github.com/raullenchai/Rapid-MLX/pull/6100)).
+- **First-launch choice**: the welcome screen offers **Set up for coding agents** next to the primary **Get started** button. Choosing it finishes setup on the agent setup page instead of the chat composer, and the download and Ready steps say so ([#6101](https://github.com/raullenchai/Rapid-MLX/pull/6101), [#6124](https://github.com/raullenchai/Rapid-MLX/pull/6124)).
+
+### Changed
+
+- **New name in the app**: the menu bar items, the app menu's About item, the About window and the onboarding header now say **Rapid-MLX Desktop**. The main window title, bundle and update channel are unchanged ([#6102](https://github.com/raullenchai/Rapid-MLX/pull/6102)).
+
+## [1.1.5] — 2026-12-05
+
+The bundled engine is 1.1.5, bringing faster Qwen4-35B-A3B generation, `--ssd-offload` for 32 GB and 36 GB Macs, and fixes for Qwen4 stability, checkpoint loading and image-attachment guidance when speculative decoding is on. The Desktop app itself has no UI changes in this release.
+
+### Performance
+
+- **Qwen4-35B-A3B**: single-request generation is faster across decode and prefill (measured through the server with a 4-bit text checkpoint, greedy decoding and 256 generated tokens). Compared with a pre-release build, on an M5 Max (32-core GPU, 36 GB, `--ssd-offload`) decode rose from 101 to 127 tok/s at a 512-token prompt and from 95 to 115 tok/s at a 4k prompt, while 4k prefill rose from 2,896 to 3,412 tok/s (time to first token 1.50 s to 1.28 s). On an M4 Pro (48 GB) decode rose from 72 to 85 tok/s at a 512-token prompt and from 58 to 78 tok/s at a 4k prompt ([#6031](https://github.com/raullenchai/Rapid-MLX/pull/6031), [#6038](https://github.com/raullenchai/Rapid-MLX/pull/6038), [#6039](https://github.com/raullenchai/Rapid-MLX/pull/6039), [#6042](https://github.com/raullenchai/Rapid-MLX/pull/6042), [#6047](https://github.com/raullenchai/Rapid-MLX/pull/6047), [#6048](https://github.com/raullenchai/Rapid-MLX/pull/6048), [#6049](https://github.com/raullenchai/Rapid-MLX/pull/6049)).
+
+### Features
+
+- **Qwen4-35B-A3B on 32 GB and 36 GB Macs**: the bundled engine adds `--ssd-offload`, which streams per-layer embedding tables from SSD so active memory drops from about 32 GB to about 20 GB. SSD mode is off by default and not exposed in the Desktop UI yet; start it from the command line with `rapid-mlx serve qwen4-35b --ssd-offload` ([#6035](https://github.com/raullenchai/Rapid-MLX/pull/6035)).
+
+### Bug fixes
+
+- **Image attachments with speculative decoding**: when speculative decoding is enabled on a vision model, attaching a photo now explains that speculative decoding keeps the model on the text lane and how to turn it off, instead of showing a generic message that vision is unavailable ([#6045](https://github.com/raullenchai/Rapid-MLX/pull/6045)).
+- **Long Qwen4 generations**: long Qwen4-35B-A3B decodes no longer crash with `[metal::malloc] Resource limit (499000) exceeded` and abort active requests with HTTP 503 ([#6041](https://github.com/raullenchai/Rapid-MLX/pull/6041)).
+- **Qwen4 checkpoints**: zero-centered Qwen4-35B-A3B conversions, including 8-bit community checkpoints, now load instead of failing with a norm-convention error ([#6037](https://github.com/raullenchai/Rapid-MLX/pull/6037)).
+
+
+## [1.1.4] — 2026-12-04
+
+The bundled engine is 1.1.4 and adds Qwen4-35B-A3B with native MTP on by default for `qwen4-35b`. In the app, temporary chats keep one-off conversations out of history, and the Artifacts library brings chat artifacts, generated images and speech together.
+
+### Performance
+
+- **Qwen4 decode optimizations**: measured server throughput without MTP increased from 41.0 to 48.0 tok/s on an M3 Ultra with greedy decoding and 512 generated tokens ([#6017](https://github.com/raullenchai/Rapid-MLX/pull/6017)).
+- **Qwen4-35B-A3B**: single-request decode with 4-bit weights went from 48 to 66.6 tokens per second on an M3 Ultra: native MTP brings it to 59.9, and the server's decode fast paths, now enabled for Qwen4 including the MTP draft and verify steps, add 11% more, measured through the server with a short prompt and 512 generated tokens. Long-prompt prefill is still slow: about 39 seconds to the first token at a 48k prompt on the same Mac ([#6019](https://github.com/raullenchai/Rapid-MLX/pull/6019), [#6027](https://github.com/raullenchai/Rapid-MLX/pull/6027)).
+
+### Features
+
+- **Qwen4-35B-A3B**: experimental support includes chat, tool calling and reasoning separated from the answer. Qwen4 aliases require at least 48 GB of memory. Native reasoning-effort settings are `xhigh`, `high`, `low` and `off`; set `chat_template_kwargs.reasoning_effort` to `off` to disable thinking. It is not in the app's model list yet; start it from the command line with `rapid-mlx serve qwen4-35b`, which downloads about 32 GB with the MTP head included. It supports text only; image input is not supported yet ([#6016](https://github.com/raullenchai/Rapid-MLX/pull/6016), [#6019](https://github.com/raullenchai/Rapid-MLX/pull/6019)).
+- **Temporary chat**: start an unsaved chat with memory and custom instructions off. Leaving a used temporary chat asks you to export it, discard it or cancel. Its prompt cache, including follow-up suggestions and titles, stays in memory only with the bundled engine ([#5938](https://github.com/raullenchai/Rapid-MLX/pull/5938), [#5999](https://github.com/raullenchai/Rapid-MLX/pull/5999), [#6004](https://github.com/raullenchai/Rapid-MLX/pull/6004), [#6025](https://github.com/raullenchai/Rapid-MLX/pull/6025)).
+- **Artifacts**: a sortable, filterable sidebar library lists chat artifacts, generated images and synthesized speech. Open HTML, SVG and Mermaid blocks in a resizable panel or full screen. HTML previews block network access, so external resources do not load. The latest 50 synthesized speech items are saved locally for replay ([#5929](https://github.com/raullenchai/Rapid-MLX/pull/5929)).
+- **Doctor speed check**: `rapid-mlx doctor --speed` compares generation speed with available community results for the same model. It prefers matching chip, memory and speculative method, and reports fallback comparisons. When comparable results exist, it reports whether speed is normal, suggests possible causes of slow performance and lists up to two faster models measured on Macs with the same chip and memory. Use `--model ALIAS` for a registered text benchmark; unsupported aliases report a fallback to `qwen3.5-9b-4bit` ([#6012](https://github.com/raullenchai/Rapid-MLX/pull/6012)).
+- **Speed sharing**: after a speed check, preview and explicitly approve sharing the result with the community leaderboard. Non-interactive and JSON runs only provide a share command ([#6018](https://github.com/raullenchai/Rapid-MLX/pull/6018)).
+- **Doctor checks**: plain `rapid-mlx doctor` checks power, thermal and memory conditions and competing inference processes without loading a model ([#6015](https://github.com/raullenchai/Rapid-MLX/pull/6015)).
+- **Prompt cache control**: API requests can set `cache_persist: false` to prevent prompt-cache and checkpoint writes while retaining text-prefix reuse in memory. Multimodal requests forgo exact-snapshot reuse ([#5999](https://github.com/raullenchai/Rapid-MLX/pull/5999)).
+
+### Bug fixes
+
+- **Model picker**: opening the picker while a reply streams is more responsive because streamed tokens no longer make the whole window update ([#6006](https://github.com/raullenchai/Rapid-MLX/pull/6006)).
+- **VoiceOver**: the artifact panel no longer exposes duplicate model pickers or hidden decorations when closed or docked ([#6003](https://github.com/raullenchai/Rapid-MLX/pull/6003)).
+- **PDF attachments**: text-layer PDFs with stray control characters no longer fail with "Binary content is not supported." Scanned and image-only PDFs are outside this fix ([#5986](https://github.com/raullenchai/Rapid-MLX/pull/5986)).
+- **Memory**: extraction uses only your messages as evidence and instructs the reviewer to exclude claims about the assistant's abilities and memories derived from attachment or tool failures. Previously saved memories remain available for manual deletion ([#5989](https://github.com/raullenchai/Rapid-MLX/pull/5989)).
+- **Stop strings**: Inkling 2 Mini matching begins at the first answer block; later reasoning blocks remain searchable. Streams hold back partial stop strings, including on output-routed chat streams. Answers removed entirely by a matched stop string remain empty instead of being replaced with reasoning ([#5994](https://github.com/raullenchai/Rapid-MLX/pull/5994), [#5995](https://github.com/raullenchai/Rapid-MLX/pull/5995), [#6000](https://github.com/raullenchai/Rapid-MLX/pull/6000), [#5997](https://github.com/raullenchai/Rapid-MLX/pull/5997)).
+- **Tool parsing**: the `hermes`, `nemotron` and `qwen3_coder_xml` parsers recover a trailing unfinished tool call at stream end when buffered parsing accepts it, even after earlier calls have been emitted ([#5993](https://github.com/raullenchai/Rapid-MLX/pull/5993)).
+- **Hy4 flash**: recognizes uppercase tool parameter types and attempts to evict weight shards from the page cache even when loading fails ([#5992](https://github.com/raullenchai/Rapid-MLX/pull/5992)).
+- **Qwen4 checkpoints**: per-module quantization overrides now load correctly, including the tested `unsloth/Qwen4-35B-A3B-MLX-4bit` conversion ([#6021](https://github.com/raullenchai/Rapid-MLX/pull/6021)).
+- **`rapid-mlx agents --test`**: no longer fails when a model returns a tool-call message with null content ([#6026](https://github.com/raullenchai/Rapid-MLX/pull/6026)).
+- **Server requests failing with HTTP 500 on fresh installs**: the `opentelemetry-api` 1.46.0 release made every request fail with the FastAPI version Rapid-MLX installs. Rapid-MLX now requires a compatible `opentelemetry-api` ([#6032](https://github.com/raullenchai/Rapid-MLX/pull/6032)).
+
+
+## [1.1.3] — 2026-11-29
+
+The bundled engine makes Inkling 2 Mini about 40% faster and adds local LoRA fine-tuning from the command line. In the app, image and video models are now released when idle.
+
+### Performance
+
+- **Inkling 2 Mini**: single-stream text generation went from 56 to 80 tokens per second on an M5 Max ([#5953](https://github.com/raullenchai/Rapid-MLX/pull/5953), [#5961](https://github.com/raullenchai/Rapid-MLX/pull/5961), [#5962](https://github.com/raullenchai/Rapid-MLX/pull/5962), [#5963](https://github.com/raullenchai/Rapid-MLX/pull/5963), [#5964](https://github.com/raullenchai/Rapid-MLX/pull/5964), [#5965](https://github.com/raullenchai/Rapid-MLX/pull/5965), [#5970](https://github.com/raullenchai/Rapid-MLX/pull/5970), [#5972](https://github.com/raullenchai/Rapid-MLX/pull/5972), [#5974](https://github.com/raullenchai/Rapid-MLX/pull/5974)).
+
+### Features
+
+- **Fine-tuning**: the bundled engine adds `rapid-mlx finetune` to train a LoRA adapter locally. Training and adapter serving with `rapid-mlx serve MODEL --adapter PATH` now support dense Qwen3.5 checkpoints ([#5955](https://github.com/raullenchai/Rapid-MLX/pull/5955), [#5971](https://github.com/raullenchai/Rapid-MLX/pull/5971)).
+
+### Bug fixes
+
+- **Idle release**: with "release the model when idle" on, image and video models are released after the idle interval by stopping the server. Chat models still unload with the server running ([#5958](https://github.com/raullenchai/Rapid-MLX/pull/5958)).
+- **Thinking off**: an answer that contained a stray closing thinking tag is no longer hidden from the chat ([#5966](https://github.com/raullenchai/Rapid-MLX/pull/5966)).
+- **Trusted hosts**: `--trusted-hosts` adds to the loopback defaults, so requests to `localhost` keep working ([#5973](https://github.com/raullenchai/Rapid-MLX/pull/5973)).
+
+
+## [1.1.2] — 2026-11-24
+
+The bundled engine adds Ternary Bonsai 2.5 27B, recovers from interrupted downloads, and its error messages name the fix. The only change to the app itself is the display name of the new model.
+
+### Models
+
+- **Ternary Bonsai 2.5 27B**: the bundled engine adds the alias `bonsai2.5-27b-2bit`, the successor to Bonsai 2 27B at the same size, shown as "Bonsai 2.5 · 27B · 2-bit" ([#5945](https://github.com/raullenchai/Rapid-MLX/pull/5945), [#5948](https://github.com/raullenchai/Rapid-MLX/pull/5948)).
+
+### Bug fixes
+
+- **Downloads**: a model download that hits a temporary network or server error is retried a few times before it fails ([#5943](https://github.com/raullenchai/Rapid-MLX/pull/5943)).
+- **Out-of-memory guidance**: when a model does not fit in memory, the engine suggests a smaller model that fits this Mac ([#5943](https://github.com/raullenchai/Rapid-MLX/pull/5943)).
+- **Context-length errors**: a prompt that is longer than the context window now gets an error that names the setting to raise ([#5943](https://github.com/raullenchai/Rapid-MLX/pull/5943)).
+- **Inkling 2 Mini**: third-party builds in a weight layout the engine cannot load are refused before the download starts ([#5940](https://github.com/raullenchai/Rapid-MLX/pull/5940)).
+
+## [1.1.1] — 2026-11-23
+
+Dictation stays enabled across an update, and the bundled engine adds Hy4 flash and faster Inkling 2 Mini decoding.
+
+### New features and improvements
+
+- **Hy4 flash**: the bundled engine serves Hy4 flash natively, text only, including a 4-bit build for Macs with 128 GB of memory ([#5880](https://github.com/raullenchai/Rapid-MLX/pull/5880), [#5922](https://github.com/raullenchai/Rapid-MLX/pull/5922)).
+- **Inkling 2 Mini**: decoding is faster, and the official checkpoint loads directly ([#5918](https://github.com/raullenchai/Rapid-MLX/pull/5918), [#5919](https://github.com/raullenchai/Rapid-MLX/pull/5919), [#5920](https://github.com/raullenchai/Rapid-MLX/pull/5920), [#5924](https://github.com/raullenchai/Rapid-MLX/pull/5924)).
+
+### Bug fixes
+
+- **Dictation**: the dictation hotkey stays enabled after the app relaunches for an update ([#5921](https://github.com/raullenchai/Rapid-MLX/pull/5921)).
+- **Inkling 2 Mini thinking**: turning thinking off now lowers the model to its minimum reasoning effort ([#5917](https://github.com/raullenchai/Rapid-MLX/pull/5917)).
+- **Image and video models with idle release**: image and video models start again when "release the model when idle" is turned on; they stay loaded until stopped or switched ([#5934](https://github.com/raullenchai/Rapid-MLX/pull/5934)).
+
+## [1.1.0] — 2026-11-20
+
+Desktop's bundled engine adds native Inkling 2 Mini support and continuation of a partial assistant message. The Desktop app itself is unchanged in this release.
+
+### New features and improvements
+
+- **Inkling 2 Mini**: the bundled engine serves Inkling 2 Mini natively, text only, with reasoning separated from the answer and OpenAI-style tool calls ([#5907](https://github.com/raullenchai/Rapid-MLX/pull/5907), [#5908](https://github.com/raullenchai/Rapid-MLX/pull/5908)).
+- **Assistant prefill**: chat completions accept `continue_final_message`, so the model continues a trailing assistant message ([#5898](https://github.com/raullenchai/Rapid-MLX/pull/5898)).
+- **Privacy notice**: anonymous telemetry from the bundled engine now sorts model download failures into fixed categories and counts document inputs separately from images; the privacy notice describes both ([#5903](https://github.com/raullenchai/Rapid-MLX/pull/5903)).
+
 ## [1.0.5] — 2026-11-19
 
 Desktop adds a menu bar resource card for resident models and server activity, keeps images across relaunch, and resumes interrupted downloads. Image progress, disk-space checks and memory admission on smaller Macs are fixed.
@@ -4671,7 +4829,16 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.0.5...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...HEAD
+[1.1.8]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...rapid-mac-v1.1.8
+[1.1.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...rapid-mac-v1.1.7
+[1.1.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...rapid-mac-v1.1.6
+[1.1.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.4...rapid-mac-v1.1.5
+[1.1.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.3...rapid-mac-v1.1.4
+[1.1.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.2...rapid-mac-v1.1.3
+[1.1.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.1...rapid-mac-v1.1.2
+[1.1.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.0...rapid-mac-v1.1.1
+[1.1.0]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.0.5...rapid-mac-v1.1.0
 [1.0.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.0.4...rapid-mac-v1.0.5
 [1.0.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.0.3...rapid-mac-v1.0.4
 [1.0.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.0.2...rapid-mac-v1.0.3

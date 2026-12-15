@@ -82,6 +82,7 @@
    "choices_help": {
     "agents": "List, configure, and test agent integrations",
     "alias": "Manage user-owned model aliases",
+    "background": "Manage the background API service",
     "bench": "Run benchmark",
     "benchmark": "Run or inspect reproducible local benchmarks",
     "chat": "Interactive chat REPL with a model",
@@ -89,10 +90,13 @@
     "cua": "Native-accessibility computer-use agent with configurable planner",
     "doctor": "Check environment health (Python, packages, HF cache, network, ...)",
     "feedback": "Tell us what you want from Rapid-MLX (opens the community Discord)",
+    "finetune": "LoRA fine-tuning for local text models",
     "help": "Show help for a subcommand",
     "import": "Convert a bf16/fp16 safetensors model to quantized MLX (explicit, cancel-safe)",
     "info": "Show the per-model profile for a model name or alias",
+    "jobs": "Show serve jobs",
     "launch": "Launch coding agents with private local profiles or configure editors",
+    "log": "Show recent serve API calls",
     "ls": "List models in the local HuggingFace cache (alias for `models --cached`)",
     "models": "List available model aliases",
     "ps": "List running rapid-mlx servers",
@@ -574,6 +578,168 @@
      ],
      "mutually_exclusive": [],
      "prog": "rapid-mlx alias"
+    },
+    "background": {
+     "actions": [
+      {
+       "class": "argparse._HelpAction",
+       "completer": null,
+       "const": null,
+       "default": "==SUPPRESS==",
+       "dest": "help",
+       "help": "show this help message and exit",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "choices_help": {
+        "status": "Show whether the background service is installed and running",
+        "stop": "Stop and remove the background LaunchAgent"
+       },
+       "class": "argparse._SubParsersAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "background_action",
+       "help": null,
+       "metavar": null,
+       "nargs": "A...",
+       "option_strings": [],
+       "subcommands": {
+        "status": {
+         "actions": [
+          {
+           "class": "argparse._HelpAction",
+           "completer": null,
+           "const": null,
+           "default": "==SUPPRESS==",
+           "dest": "help",
+           "help": "show this help message and exit",
+           "metavar": null,
+           "nargs": 0,
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "required": false,
+           "type": null
+          },
+          {
+           "class": "argparse._StoreTrueAction",
+           "completer": null,
+           "const": true,
+           "default": false,
+           "dest": "json",
+           "help": "Print the status as JSON",
+           "metavar": null,
+           "nargs": 0,
+           "option_strings": [
+            "--json"
+           ],
+           "required": false,
+           "type": null
+          }
+         ],
+         "allow_abbrev": true,
+         "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+         "defaults": {},
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse.HelpFormatter",
+         "groups": [
+          {
+           "description": null,
+           "dests": [],
+           "title": "positional arguments"
+          },
+          {
+           "description": null,
+           "dests": [
+            "help",
+            "json"
+           ],
+           "title": "options"
+          }
+         ],
+         "mutually_exclusive": [],
+         "prog": "rapid-mlx background status"
+        },
+        "stop": {
+         "actions": [
+          {
+           "class": "argparse._HelpAction",
+           "completer": null,
+           "const": null,
+           "default": "==SUPPRESS==",
+           "dest": "help",
+           "help": "show this help message and exit",
+           "metavar": null,
+           "nargs": 0,
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "required": false,
+           "type": null
+          }
+         ],
+         "allow_abbrev": true,
+         "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+         "defaults": {},
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse.HelpFormatter",
+         "groups": [
+          {
+           "description": null,
+           "dests": [],
+           "title": "positional arguments"
+          },
+          {
+           "description": null,
+           "dests": [
+            "help"
+           ],
+           "title": "options"
+          }
+         ],
+         "mutually_exclusive": [],
+         "prog": "rapid-mlx background stop"
+        }
+       },
+       "type": null
+      }
+     ],
+     "allow_abbrev": true,
+     "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+     "defaults": {},
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse.HelpFormatter",
+     "groups": [
+      {
+       "description": null,
+       "dests": [
+        "background_action"
+       ],
+       "title": "positional arguments"
+      },
+      {
+       "description": null,
+       "dests": [
+        "help"
+       ],
+       "title": "options"
+      }
+     ],
+     "mutually_exclusive": [],
+     "prog": "rapid-mlx background"
     },
     "bench": {
      "actions": [
@@ -2989,6 +3155,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "speed",
+       "help": "Measure model speed and compare it with similar Macs",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--speed"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "fix",
        "help": "Plan and apply only verified repairs (bounded stages may total up to 3 minutes)",
        "metavar": null,
@@ -3042,6 +3223,7 @@
         "tools.optional",
         "agents",
         "service",
+        "speed",
         "deep"
        ],
        "class": "argparse._AppendAction",
@@ -3071,6 +3253,7 @@
         "tools.optional",
         "agents",
         "service",
+        "speed",
         "deep"
        ],
        "class": "argparse._AppendAction",
@@ -3093,8 +3276,8 @@
        "const": null,
        "default": null,
        "dest": "model",
-       "help": "==SUPPRESS==",
-       "metavar": null,
+       "help": "With --speed, choose the model to measure",
+       "metavar": "ALIAS",
        "nargs": null,
        "option_strings": [
         "--model"
@@ -3155,6 +3338,7 @@
         "json",
         "summary",
         "deep",
+        "speed",
         "fix",
         "dry_run",
         "yes",
@@ -3173,6 +3357,13 @@
         "verbose",
         "json",
         "summary"
+       ],
+       "required": false
+      },
+      {
+       "dests": [
+        "speed",
+        "fix"
        ],
        "required": false
       }
@@ -3236,6 +3427,190 @@
      ],
      "mutually_exclusive": [],
      "prog": "rapid-mlx feedback"
+    },
+    "finetune": {
+     "actions": [
+      {
+       "class": "argparse._HelpAction",
+       "completer": null,
+       "const": null,
+       "default": "==SUPPRESS==",
+       "dest": "help",
+       "help": "show this help message and exit",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": "rapid_mlx._completion.alias_completer",
+       "const": null,
+       "default": null,
+       "dest": "model",
+       "help": "Model alias, Hub repo, or local checkpoint",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [],
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "data",
+       "help": "JSONL file or train/valid directory",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--data"
+       ],
+       "required": true,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "out",
+       "help": "New adapter directory (default: ~/.rapid-mlx/adapters/<model>-<timestamp>)",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--out"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "iters",
+       "help": "Training iterations (default: 3 epochs, up to 1000 iterations)",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--iters"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 4,
+       "dest": "batch_size",
+       "help": null,
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--batch-size"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 16,
+       "dest": "num_layers",
+       "help": "Layers to adapt (-1 for all)",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--num-layers"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 1e-05,
+       "dest": "learning_rate",
+       "help": null,
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--learning-rate"
+       ],
+       "required": false,
+       "type": "builtins.float"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 2048,
+       "dest": "max_seq_length",
+       "help": null,
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--max-seq-length"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "resume",
+       "help": "Path to existing LoRA safetensors weights",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--resume"
+       ],
+       "required": false,
+       "type": null
+      }
+     ],
+     "allow_abbrev": true,
+     "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+     "defaults": {},
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse.HelpFormatter",
+     "groups": [
+      {
+       "description": null,
+       "dests": [
+        "model"
+       ],
+       "title": "positional arguments"
+      },
+      {
+       "description": null,
+       "dests": [
+        "help",
+        "data",
+        "out",
+        "iters",
+        "batch_size",
+        "num_layers",
+        "learning_rate",
+        "max_seq_length",
+        "resume"
+       ],
+       "title": "options"
+      }
+     ],
+     "mutually_exclusive": [],
+     "prog": "rapid-mlx finetune"
     },
     "help": {
      "actions": [
@@ -3459,6 +3834,169 @@
      ],
      "mutually_exclusive": [],
      "prog": "rapid-mlx info"
+    },
+    "jobs": {
+     "actions": [
+      {
+       "class": "argparse._HelpAction",
+       "completer": null,
+       "const": null,
+       "default": "==SUPPRESS==",
+       "dest": "help",
+       "help": "show this help message and exit",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "port",
+       "help": "Select a serve by port",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--port"
+       ],
+       "required": false,
+       "type": "rapid_mlx.cli_parser._port_arg"
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
+       "dest": "json",
+       "help": "Print jobs as JSON",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--json"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "choices_help": {},
+       "class": "argparse._SubParsersAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "jobs_action",
+       "help": null,
+       "metavar": null,
+       "nargs": "A...",
+       "option_strings": [],
+       "subcommands": {
+        "cancel": {
+         "actions": [
+          {
+           "class": "argparse._HelpAction",
+           "completer": null,
+           "const": null,
+           "default": "==SUPPRESS==",
+           "dest": "help",
+           "help": "show this help message and exit",
+           "metavar": null,
+           "nargs": 0,
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "required": false,
+           "type": null
+          },
+          {
+           "class": "argparse._StoreAction",
+           "completer": null,
+           "const": null,
+           "default": null,
+           "dest": "id",
+           "help": "Job ID",
+           "metavar": null,
+           "nargs": null,
+           "option_strings": [],
+           "type": null
+          },
+          {
+           "class": "argparse._StoreAction",
+           "completer": null,
+           "const": null,
+           "default": "==SUPPRESS==",
+           "dest": "port",
+           "help": null,
+           "metavar": null,
+           "nargs": null,
+           "option_strings": [
+            "--port"
+           ],
+           "required": false,
+           "type": "rapid_mlx.cli_parser._port_arg"
+          }
+         ],
+         "allow_abbrev": true,
+         "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+         "defaults": {},
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse.HelpFormatter",
+         "groups": [
+          {
+           "description": null,
+           "dests": [
+            "id"
+           ],
+           "title": "positional arguments"
+          },
+          {
+           "description": null,
+           "dests": [
+            "help",
+            "port"
+           ],
+           "title": "options"
+          }
+         ],
+         "mutually_exclusive": [],
+         "prog": "rapid-mlx jobs cancel"
+        }
+       },
+       "type": null
+      }
+     ],
+     "allow_abbrev": true,
+     "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+     "defaults": {},
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse.HelpFormatter",
+     "groups": [
+      {
+       "description": null,
+       "dests": [
+        "jobs_action"
+       ],
+       "title": "positional arguments"
+      },
+      {
+       "description": null,
+       "dests": [
+        "help",
+        "port",
+        "json"
+       ],
+       "title": "options"
+      }
+     ],
+     "mutually_exclusive": [],
+     "prog": "rapid-mlx jobs"
     },
     "launch": {
      "actions": [
@@ -3772,6 +4310,280 @@
      "mutually_exclusive": [],
      "prog": "rapid-mlx launch"
     },
+    "log": {
+     "actions": [
+      {
+       "class": "argparse._HelpAction",
+       "completer": null,
+       "const": null,
+       "default": "==SUPPRESS==",
+       "dest": "help",
+       "help": "show this help message and exit",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "port",
+       "help": "Select a serve by port",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--port"
+       ],
+       "required": false,
+       "type": "rapid_mlx.cli_parser._port_arg"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 50,
+       "dest": "limit",
+       "help": "Calls (max 1000)",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--limit"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
+       "dest": "json",
+       "help": "Print calls as JSON",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--json"
+       ],
+       "required": false,
+       "type": null
+      }
+     ],
+     "allow_abbrev": true,
+     "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+     "defaults": {},
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse.HelpFormatter",
+     "groups": [
+      {
+       "description": null,
+       "dests": [],
+       "title": "positional arguments"
+      },
+      {
+       "description": null,
+       "dests": [
+        "help",
+        "port",
+        "limit",
+        "json"
+       ],
+       "title": "options"
+      }
+     ],
+     "mutually_exclusive": [],
+     "prog": "rapid-mlx log"
+    },
+    "lora": {
+     "actions": [
+      {
+       "class": "argparse._HelpAction",
+       "completer": null,
+       "const": null,
+       "default": "==SUPPRESS==",
+       "dest": "help",
+       "help": "show this help message and exit",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": "rapid_mlx._completion.alias_completer",
+       "const": null,
+       "default": null,
+       "dest": "model",
+       "help": "Model alias, Hub repo, or local checkpoint",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [],
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "data",
+       "help": "JSONL file or train/valid directory",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--data"
+       ],
+       "required": true,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "out",
+       "help": "New adapter directory (default: ~/.rapid-mlx/adapters/<model>-<timestamp>)",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--out"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "iters",
+       "help": "Training iterations (default: 3 epochs, up to 1000 iterations)",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--iters"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 4,
+       "dest": "batch_size",
+       "help": null,
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--batch-size"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 16,
+       "dest": "num_layers",
+       "help": "Layers to adapt (-1 for all)",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--num-layers"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 1e-05,
+       "dest": "learning_rate",
+       "help": null,
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--learning-rate"
+       ],
+       "required": false,
+       "type": "builtins.float"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 2048,
+       "dest": "max_seq_length",
+       "help": null,
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--max-seq-length"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "resume",
+       "help": "Path to existing LoRA safetensors weights",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--resume"
+       ],
+       "required": false,
+       "type": null
+      }
+     ],
+     "allow_abbrev": true,
+     "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
+     "defaults": {},
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse.HelpFormatter",
+     "groups": [
+      {
+       "description": null,
+       "dests": [
+        "model"
+       ],
+       "title": "positional arguments"
+      },
+      {
+       "description": null,
+       "dests": [
+        "help",
+        "data",
+        "out",
+        "iters",
+        "batch_size",
+        "num_layers",
+        "learning_rate",
+        "max_seq_length",
+        "resume"
+       ],
+       "title": "options"
+      }
+     ],
+     "mutually_exclusive": [],
+     "prog": "rapid-mlx finetune"
+    },
     "ls": {
      "actions": [
       {
@@ -3853,6 +4665,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "all",
+       "help": "Show the full catalog table. Without it, a terminal shows only the recommended models that fit this Mac; piped output always prints the full table.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--all"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "cached",
        "help": "Only list models that are downloaded to the local HuggingFace cache (alias, HF repo, size on disk, last modified).",
        "metavar": null,
@@ -3920,7 +4747,7 @@
        "const": null,
        "default": null,
        "dest": "modality",
-       "help": "Show only models of this modality (text, audio, video-gen, image-gen). Omit the flag to show the full catalog: the text chat table plus every tagged section. Applies to the human available-models table; cannot be combined with --json or --cached.",
+       "help": "Show only models of this modality (text, audio, video-gen, image-gen). With --all and no --modality, the full catalog: the text chat table plus every tagged section. Applies to the human available-models table; cannot be combined with --json or --cached.",
        "metavar": null,
        "nargs": null,
        "option_strings": [
@@ -3946,6 +4773,7 @@
        "description": null,
        "dests": [
         "help",
+        "all",
         "cached",
         "inspect_local",
         "json",
@@ -4797,6 +5625,52 @@
        "nargs": "?",
        "option_strings": [],
        "type": "builtins.str"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "loop",
+       "help": "Qwen4-Exp core passes (1 disables looping, including any bundled loop adapter). Disables speculative decoding and prefix reuse when active.",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--loop"
+       ],
+       "required": false,
+       "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "loop_adapter",
+       "help": "Loop adapter directory or HF repo[:subdir] (default: MLX pack for the selected pass count).",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--loop-adapter"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse.BooleanOptionalAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "loop_adaptive",
+       "help": "Enable or disable 4-stream HC syndrome adaptive early-exit when serving a Qwen4 loop adapter (default: follow adapter manifest).",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--loop-adaptive",
+        "--no-loop-adaptive"
+       ],
+       "required": false,
+       "type": null
       },
       {
        "class": "argparse._StoreTrueAction",
@@ -6309,6 +7183,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "ssd_offload",
+       "help": "SSD mode: keep large embedding tables on SSD and read only the rows each token needs. Cuts memory (Qwen4-35B-A3B: ~32 GB -> ~20 GB, runs on 32 GB Macs) at a small decode-speed cost",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--ssd-offload"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "allow_unauthenticated_public",
        "help": "Explicitly allow network serving without an API key (e.g. an authenticated proxy)",
        "metavar": null,
@@ -6355,7 +7244,7 @@
        "const": null,
        "default": null,
        "dest": "trusted_hosts",
-       "help": "Host-header allowlist (DNS-rebinding protection): only requests whose Host header matches one of these values are accepted; everything else gets 400. Default: localhost, 127.0.0.1, [::1], *.localhost. For LAN/proxy access set the expected hostname explicitly. Values replace defaults and may be space- or comma-separated. Example: --trusted-hosts localhost 127.0.0.1 (also settable via RAPID_MLX_TRUSTED_HOSTS).",
+       "help": "Additional allowed Host headers for DNS-rebinding protection. Values extend the loopback defaults (localhost, 127.0.0.1, [::1], *.localhost). Unmatched hosts get HTTP 400. Use space- or comma-separated hostnames, for example --trusted-hosts host.docker.internal. Also settable via RAPID_MLX_TRUSTED_HOSTS (comma-separated).",
        "metavar": "HOST",
        "nargs": "+",
        "option_strings": [
@@ -6486,10 +7375,12 @@
       },
       {
        "choices": [
+        "inkling",
         "gemma4",
         "raon_1",
         "qwen3",
         "hy_v3",
+        "hy_v4",
         "hy3",
         "k2_horizon",
         "deepseek_r1",
@@ -6511,7 +7402,7 @@
        "const": null,
        "default": null,
        "dest": "reasoning_parser",
-       "help": "Enable reasoning content extraction with specified parser. Extracts <think>...</think> tags into reasoning_content field. Options: gemma4, raon_1, qwen3, hy_v3, hy3, k2_horizon, deepseek_r1, deepseek_r1_distill, deepseek_v4, vibethinker, glm4, glm5, gpt_oss, harmony, minimax, muse, ui_tars, cohere_command4, north.",
+       "help": "Enable reasoning content extraction with specified parser. Extracts <think>...</think> tags into reasoning_content field. Options: inkling, gemma4, raon_1, qwen3, hy_v3, hy_v4, hy3, k2_horizon, deepseek_r1, deepseek_r1_distill, deepseek_v4, vibethinker, glm4, glm5, gpt_oss, harmony, minimax, muse, ui_tars, cohere_command4, north.",
        "metavar": null,
        "nargs": null,
        "option_strings": [
@@ -7307,6 +8198,9 @@
        "description": null,
        "dests": [
         "help",
+        "loop",
+        "loop_adapter",
+        "loop_adaptive",
         "cua_only",
         "yes",
         "served_model_name",
@@ -7403,6 +8297,7 @@
         "vision_min_pixels",
         "vision_max_pixels",
         "mcp_config",
+        "ssd_offload",
         "allow_unauthenticated_public",
         "api_key",
         "cors_origins",
@@ -10659,7 +11554,7 @@
  "allow_abbrev": true,
  "class": "rapid_mlx.cli_parser._PortContextArgumentParser",
  "defaults": {},
- "description": "Rapid-MLX — OpenAI- and Anthropic-compatible LLM server and Mac app for Apple\nSilicon, built on MLX, focused on reliable tool calling for coding agents.\n\nGET STARTED\n  chat (run)        Interactive chat REPL with a model\n  serve             Start OpenAI-compatible server\n  pull              Download a model to the HuggingFace cache (no server)\n  models            List available model aliases\n  recipe            Recommend the smart and fast models for this Mac\n  import            Convert a bf16/fp16 safetensors model to quantized MLX (explicit, cancel-safe)\n\nCODING AGENTS\n  agents            List, configure, and test agent integrations\n  launch            Launch coding agents with private local profiles or configure editors\n  start             Start an AI agent with a local model in one command\n  connect           Show the server's connection info and wire up a tool\n  share             Expose a local model behind a public URL via rapidmlx.com\n\nMANAGE\n  ls                List models in the local HuggingFace cache (alias for `models --cached`)\n  rm                Remove a cached model from the HuggingFace cache\n  alias             Manage user-owned model aliases\n  ps                List running rapid-mlx servers\n  status            Show local serve control status\n  top               Watch a local server (read-only)\n  info              Show the per-model profile for a model name or alias\n  upgrade (update)  Upgrade rapid-mlx to the latest version (brew / pip / install.sh)\n  doctor            Check environment health (Python, packages, HF cache, network, ...)\n  telemetry         Manage anonymous usage telemetry\n  feedback          Tell us what you want from Rapid-MLX (opens the community Discord)\n  version           Show version number\n  help              Show help for a subcommand\n\nADVANCED / EXPERIMENTAL\n  bench             Run benchmark\n  benchmark         Run or inspect reproducible local benchmarks\n  service           Headless macOS service lifecycle (system LaunchDaemon)\n  system-one        Serve a typed decision model\n  cua               Native-accessibility computer-use agent with configurable planner",
+ "description": "Rapid-MLX — OpenAI- and Anthropic-compatible LLM server and Mac app for Apple\nSilicon, built on MLX, focused on reliable tool calling for coding agents.\n\nGET STARTED\n  chat (run)        Interactive chat REPL with a model\n  serve             Start OpenAI-compatible server\n  pull              Download a model to the HuggingFace cache (no server)\n  models            List available model aliases\n  recipe            Recommend the smart and fast models for this Mac\n  import            Convert a bf16/fp16 safetensors model to quantized MLX (explicit, cancel-safe)\n\nCODING AGENTS\n  agents            List, configure, and test agent integrations\n  launch            Launch coding agents with private local profiles or configure editors\n  start             Start an AI agent with a local model in one command\n  connect           Show the server's connection info and wire up a tool\n  share             Expose a local model behind a public URL via rapidmlx.com\n\nMANAGE\n  ls                List models in the local HuggingFace cache (alias for `models --cached`)\n  rm                Remove a cached model from the HuggingFace cache\n  alias             Manage user-owned model aliases\n  ps                List running rapid-mlx servers\n  status            Show local serve control status\n  log               Show recent serve API calls\n  jobs              Show serve jobs\n  top               Watch a local server (read-only)\n  info              Show the per-model profile for a model name or alias\n  upgrade (update)  Upgrade rapid-mlx to the latest version (brew / pip / install.sh)\n  doctor            Check environment health (Python, packages, HF cache, network, ...)\n  background        Manage the background API service\n  telemetry         Manage anonymous usage telemetry\n  feedback          Tell us what you want from Rapid-MLX (opens the community Discord)\n  version           Show version number\n  help              Show help for a subcommand\n\nADVANCED / EXPERIMENTAL\n  bench             Run benchmark\n  benchmark         Run or inspect reproducible local benchmarks\n  finetune (lora)   LoRA fine-tuning for local text models\n  service           Headless macOS service lifecycle (system LaunchDaemon)\n  system-one        Serve a typed decision model\n  cua               Native-accessibility computer-use agent with configurable planner",
  "epilog": "Examples:\n  rapid-mlx                                   # guided start for this Mac\n  rapid-mlx chat qwen3.5-4b-4bit              # chat in the terminal\n  rapid-mlx serve qwen3.5-9b-4bit --port 8000 # OpenAI/Anthropic-compatible server\n  rapid-mlx launch claude-code --model qwen3.5-9b-4bit\n  rapid-mlx recipe                            # best smart + fast models for this Mac\n\nRun `rapid-mlx <command> --help` for a command's options.\nDocs: https://rapidmlx.com/docs/\nCommunity: https://discord.gg/nZcXkUjY5R\n",
  "formatter_class": "argparse.RawDescriptionHelpFormatter",
  "groups": [

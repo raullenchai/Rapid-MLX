@@ -8,6 +8,8 @@ and respect HF_HOME via huggingface_hub.constants.HF_HUB_CACHE.
 
 from __future__ import annotations
 
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -136,6 +138,53 @@ class TestDiskSpaceCheck:
         model_info.assert_called_once_with(
             "owner/giant-model", revision="pinned-sha", files_metadata=True
         )
+
+    def test_complete_cached_snapshot_skips_hub_metadata(self):
+        """A runnable pinned snapshot must not query Hub just to price a serve."""
+        model_info = MagicMock()
+        with (
+            patch("rapid_mlx.cli._cache_runnability", return_value=True),
+            patch("huggingface_hub.try_to_load_from_cache", return_value=None),
+            patch("huggingface_hub.model_info", model_info),
+            patch("os.statvfs", MagicMock()),
+        ):
+            _check_disk_space("rapid-mlx/Qwen4-35B-A3B-4bit-MTP")
+
+        model_info.assert_not_called()
+
+    def test_disabled_downloads_skip_hub_metadata(self):
+        """No download will happen, so the disk preflight needs no Hub call."""
+        model_info = MagicMock()
+        with (
+            patch("rapid_mlx.model_downloads.disabled", return_value=True),
+            patch("rapid_mlx.cli._cache_runnability", return_value=False),
+            patch("huggingface_hub.try_to_load_from_cache", return_value=None),
+            patch("huggingface_hub.model_info", model_info),
+        ):
+            _check_disk_space("rapid-mlx/Qwen4-35B-A3B-4bit-MTP")
+
+        model_info.assert_not_called()
+
+    def test_metadata_probe_has_startup_deadline(self):
+        """A blackholed metadata request must not hold up startup."""
+        release = threading.Event()
+
+        def blocked_metadata(*_args, **_kwargs):
+            release.wait(5)
+            return SimpleNamespace(sha=None, siblings=[])
+
+        started = time.monotonic()
+        try:
+            with (
+                patch("rapid_mlx._download_gate._HF_API_TIMEOUT_SECONDS", 0.01),
+                patch("huggingface_hub.try_to_load_from_cache", return_value=None),
+                patch("huggingface_hub.model_info", side_effect=blocked_metadata),
+            ):
+                _check_disk_space("mlx-community/Some-Model")
+        finally:
+            release.set()
+
+        assert time.monotonic() - started < 2.0
 
     def test_complete_mflux_cache_without_root_config_skips_gate(self, tmp_path):
         """A component-layout mflux repo has no root config.json.

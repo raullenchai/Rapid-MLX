@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 import urllib.error
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import ParamSpec, TypeAlias
 
@@ -119,12 +119,75 @@ def _exception_text(exc: BaseException) -> str:
 _PULL_PREFLIGHT_CLASSES = frozenset({"unsupported_format", "unsupported_architecture"})
 
 
-def pull_error_class(exc: BaseException) -> str:
+def _pull_exception_chain(
+    exc: BaseException, *, follow_context: bool = False
+) -> Iterator[BaseException]:
+    """Follow causes, optionally including unsuppressed context for telemetry."""
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    for _ in range(_EXCEPTION_CHAIN_LIMIT):
+        if current is None or id(current) in seen:
+            break
+        seen.add(id(current))
+        yield current
+        try:
+            cause = current.__cause__
+            current = (
+                current.__context__
+                if cause is None and follow_context and not current.__suppress_context__
+                else cause
+            )
+        except BaseException:
+            break
+
+
+def pull_failure_subtype(exc: BaseException) -> str:
+    """Refine ``other`` pull failures using only types and closed status ranges.
+
+    No message, URL, model reference, or arbitrary preflight value is emitted.
+    """
+    from huggingface_hub.errors import HfHubHTTPError, HFValidationError
+
+    from rapid_mlx._mirror import MirrorOnlyPullError, ResumableDownloadError
+    from rapid_mlx.byom.preflight import PreflightRejectedError
+
+    for current in _pull_exception_chain(exc, follow_context=True):
+        if isinstance(current, PreflightRejectedError):
+            return (
+                "insufficient_memory"
+                if current.failure_class == "insufficient_memory"
+                else "preflight_rejected"
+            )
+        if isinstance(current, HFValidationError):
+            return "invalid_model_ref"
+        if isinstance(current, MirrorOnlyPullError):
+            return "mirror_only"
+        if isinstance(current, ResumableDownloadError):
+            return "resumable_download"
+        status = None
+        if isinstance(current, HfHubHTTPError):
+            status = getattr(current.response, "status_code", None)
+        elif isinstance(current, urllib.error.HTTPError):
+            status = current.code
+        else:
+            continue
+        if isinstance(status, int):
+            if 500 <= status < 600:
+                return "http_server_error"
+            if 400 <= status < 500:
+                return "http_client_error"
+        return "http_error"
+    return "unknown"
+
+
+def pull_error_class(exc: BaseException, *, follow_context: bool = False) -> str:
     """Classify a pull exception without putting its message on the wire.
 
     An ``HfHubHTTPError`` for a 401/403 response is ``gated``; other HTTP
     responses, including 5xx, are ``other`` because the server answered.
     ``network`` is reserved for failures to obtain a response.
+    Behavioral callers follow explicit causes only; telemetry may opt into
+    unsuppressed context with ``follow_context=True``.
     """
     import httpx
     from huggingface_hub.errors import HfHubHTTPError, OfflineModeIsEnabled
@@ -137,21 +200,15 @@ def pull_error_class(exc: BaseException) -> str:
 
     from rapid_mlx.byom.preflight import PreflightRejectedError
 
-    if isinstance(exc, PreflightRejectedError):
-        # The preflight only refuses a pull for these two closed reasons.
-        return (
-            exc.failure_class
-            if exc.failure_class in _PULL_PREFLIGHT_CLASSES
-            else "other"
-        )
-    current: BaseException | None = exc
-    seen: set[int] = set()
-    for _ in range(_EXCEPTION_CHAIN_LIMIT):
-        if current is None:
-            break
-        if id(current) in seen:
-            break
-        seen.add(id(current))
+    for current in _pull_exception_chain(exc, follow_context=follow_context):
+        if isinstance(current, PreflightRejectedError) and (
+            current is exc or follow_context
+        ):
+            return (
+                current.failure_class
+                if current.failure_class in _PULL_PREFLIGHT_CLASSES
+                else "other"
+            )
         if isinstance(current, GatedRepoError):
             return "gated"
         if isinstance(current, HfHubHTTPError) and getattr(
@@ -183,7 +240,6 @@ def pull_error_class(exc: BaseException) -> str:
             ),
         ):
             return "network"
-        current = current.__cause__
     return "other"
 
 
@@ -405,6 +461,11 @@ def serve_error_class(exc: BaseException, *, model_ref: object = None) -> str:
                 re.IGNORECASE,
             ):
                 return "backend_load_failed"
+            if isinstance(current, RuntimeError) and re.fullmatch(
+                r"\[safetensor\] unsupported dtype .+", text
+            ):
+                # A tensor dtype this backend cannot hold, not a damaged file.
+                return "incompatible_weights"
             if "safetensor" in name or any(
                 marker in text.lower()
                 for marker in ("safetensor", "corrupt", "checksum", "size mismatch")
@@ -438,12 +499,7 @@ _STARTUP_EXCEPTION_SUBTYPES = {
 }
 
 
-def serve_failure_subtype(exc: BaseException) -> str:
-    """Classify an unclassified serve failure by boundary, then exception type.
-
-    Prefer an explicitly recorded startup boundary over the exception type.
-    Never inspect messages, filenames, model references, or traceback frames.
-    """
+def _explicit_cause_chain(exc: BaseException) -> list[BaseException]:
     chain: list[BaseException] = []
     current: BaseException | None = exc
     seen: set[int] = set()
@@ -456,13 +512,41 @@ def serve_failure_subtype(exc: BaseException) -> str:
             current = current.__cause__
         except BaseException:
             break
+    return chain
+
+
+def serve_failure_subtype(exc: BaseException) -> str:
+    """Classify an unclassified serve failure by boundary, then exception type.
+
+    Prefer an explicitly recorded startup boundary over the exception type.
+    Never inspect messages, filenames, model references, or traceback frames.
+    """
+    chain = _explicit_cause_chain(exc)
 
     from rapid_mlx.engine_startup_errors import startup_boundary_for
 
     for cause in chain:
         if boundary := startup_boundary_for(cause):
             return boundary
+    return _exception_subtype(chain)
 
+
+def serve_failure_exception(exc: BaseException) -> str | None:
+    """Exception-type token for a failure whose subtype is a startup boundary.
+
+    A boundary such as ``cache_setup`` names the step that failed but hides
+    whether it was a bad value, an unsupported cache layout or the runtime
+    giving up. Returns ``None`` when the subtype already is the exception type.
+    """
+    chain = _explicit_cause_chain(exc)
+    from rapid_mlx.engine_startup_errors import startup_boundary_for
+
+    if not any(startup_boundary_for(cause) for cause in chain):
+        return None
+    return _exception_subtype(chain)
+
+
+def _exception_subtype(chain: list[BaseException]) -> str:
     for cause in chain:
         for cls in type(cause).__mro__:
             subtype = _STARTUP_EXCEPTION_SUBTYPES.get(
@@ -584,7 +668,10 @@ def emit_model_pull_failed(
     from rapid_mlx.telemetry.model_id import telemetry_model_id
     from rapid_mlx.telemetry.track import track
 
-    props: dict[str, object] = {"error_class": pull_error_class(exc)}
+    error_class = pull_error_class(exc, follow_context=True)
+    props: dict[str, object] = {"error_class": error_class}
+    if error_class == "other":
+        props["failure_subtype"] = pull_failure_subtype(exc)
     if model_ref is not None:
         props["model"] = telemetry_model_id(model_ref)
         props["model_type"] = model_type(model_ref)
@@ -657,7 +744,7 @@ def _serve_props(
 ) -> dict[str, object]:
     from rapid_mlx.telemetry.model_id import engine_telemetry_id, telemetry_model_id
 
-    return {
+    props = {
         "model": (
             engine_telemetry_id(engine)
             if engine is not None
@@ -668,6 +755,11 @@ def _serve_props(
         "quant": _quant_for_ref(alias_or_path),
         **_byom_props(alias_or_path, failed=False),
     }
+    # Closed note for an optional startup step the engine skipped (#6098).
+    fallback = getattr(engine, "startup_fallback", None)
+    if isinstance(fallback, str) and fallback in ("draft_attach", "cache_setup"):
+        props["startup_fallback"] = fallback
+    return props
 
 
 def _record_model_served(
@@ -1019,6 +1111,9 @@ def emit_model_serve_failed(
     props: dict[str, object] = {"error_class": error_class}
     if error_class == "other":
         props["failure_subtype"] = serve_failure_subtype(exc)
+        failure_exception = serve_failure_exception(exc)
+        if failure_exception is not None:
+            props["failure_exception"] = failure_exception
     stage = _closed_failure_stage(failure_stage)
     if stage is not None:
         props["failure_stage"] = stage

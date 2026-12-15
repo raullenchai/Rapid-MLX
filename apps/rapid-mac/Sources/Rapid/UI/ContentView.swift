@@ -127,8 +127,10 @@ struct ContentView: View {
     @Environment(DownloadManager.self) private var downloads
     @Environment(ShareComputeManager.self) private var shareCompute
     @Environment(ChatViewModel.self) private var chat
+    @Environment(TemporaryChatController.self) private var temporaryChat
     @Environment(ImageGenViewModel.self) private var imageGen
     @Environment(AudioViewModel.self) private var audio
+    @State private var artifactLibrary = ArtifactLibrary()
     @Environment(VideoGenViewModel.self) private var video
     @Environment(DictationController.self) private var dictation
     @Environment(SamplingConfig.self) private var sampling
@@ -206,6 +208,8 @@ struct ContentView: View {
     /// catalogs would reintroduce exactly the drift ``ModelReadiness``
     /// exists to remove. Empty until the first refresh lands.
     @State private var catalogEntries: [ModelEntry] = []
+    /// Tray "Switch model" request that arrived before the catalog loaded.
+    @State private var pendingTrayModelSwitch: String?
     /// False until the first catalog refresh completes. Distinguishes
     /// "this alias is not downloaded" from "we don't know yet", which
     /// are different sentences and different next steps.
@@ -360,6 +364,17 @@ struct ContentView: View {
         .onAppear {
             showCommandPaletteFromRequest(commandPaletteRequest.requestID)
         }
+        .onAppear {
+            if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SidebarSectionRequest.didRequest)) { _ in
+            // Posted by the tray's "Connect a coding agent…" row.
+            if let requested = SidebarSectionRequest.consume() { section = requested }
+        }
+        .onAppear { handleTrayModelSwitch() }
+        .onReceive(NotificationCenter.default.publisher(for: ModelSwitchRequest.didRequest)) { _ in
+            handleTrayModelSwitch()
+        }
         .lifecycleModifiers(
             of: self,
             displayedMemoryWarning: displayedMemoryWarning,
@@ -401,6 +416,7 @@ struct ContentView: View {
             // the server reaches ``.ready`` again.
             if case .ready = newState {
                 chat.clearStaleErrorBanner()
+                temporaryChat.session?.chat.clearStaleErrorBanner()
                 if server.downloadProgress.hasObservedGrowth {
                     downloads.markCacheChanged()
                 }
@@ -557,6 +573,7 @@ struct ContentView: View {
         // the browse sheet above — an MCP server is an arbitrary local process,
         // so "may the model run this" is a decision that belongs on screen.
         .modifier(MCPToolApprovalDialog(store: mcpApproval))
+        .modifier(TemporaryChatExitDialog(controller: temporaryChat))
         .onAppear {
             githubStarPrompt.startMonitoringUserActivity()
             githubStarPrompt.updatePresentationContext(starPromptPresentationContext)
@@ -728,15 +745,19 @@ struct ContentView: View {
                     cuaViewModel: cuaServer.viewModel,
                     chat: chat,
                 onNewChat: {
-                    chat.newConversation()
-                    section = .chat
+                    temporaryChat.leave {
+                        chat.newConversation()
+                        section = .chat
+                    }
                 },
                 onSearchChats: {
                     openConversationSearch()
                 },
                 onSelectConversation: { id in
-                    chat.selectConversation(id)
-                    section = .chat
+                    temporaryChat.leave {
+                        chat.selectConversation(id)
+                        section = .chat
+                    }
                 },
                 server: server,
                 catalogEntries: catalogEntries,
@@ -890,6 +911,9 @@ struct ContentView: View {
         }
     }
 
+    /// The chat on screen: the unsaved one while temporary mode is on.
+    private var activeChat: ChatViewModel { temporaryChat.session?.chat ?? chat }
+
     private var hasActiveModelWork: Bool {
         let dictationIsBusy: Bool = switch dictation.phase {
         case .preparingModel, .starting, .recording, .transcribing: true
@@ -897,6 +921,7 @@ struct ContentView: View {
         }
 
         return chat.isStreaming
+            || (temporaryChat.session?.chat.isStreaming ?? false)
             || imageGen.isGenerating
             || audio.isBusy
             || video.hasLiveActiveJobs
@@ -950,8 +975,13 @@ struct ContentView: View {
         showCommandPalette = false
         switch command {
         case .newChat:
-            chat.newConversation()
+            temporaryChat.leave {
+                chat.newConversation()
+                section = .chat
+            }
+        case .toggleTemporaryChat:
             section = .chat
+            temporaryChat.toggle()
         case .searchChats:
             openConversationSearch()
         case .images:
@@ -1017,13 +1047,17 @@ struct ContentView: View {
                     now: Date(),
                     onNewChat: {
                         showConversationSearch = false
-                        chat.newConversation()
-                        section = .chat
+                        temporaryChat.leave {
+                            chat.newConversation()
+                            section = .chat
+                        }
                     },
                     onSelectConversation: { id in
                         showConversationSearch = false
-                        chat.selectConversation(id)
-                        section = .chat
+                        temporaryChat.leave {
+                            chat.selectConversation(id)
+                            section = .chat
+                        }
                     },
                     onDismiss: { showConversationSearch = false }
                 )
@@ -1111,15 +1145,15 @@ struct ContentView: View {
         if let load = server.residentLoadFailure(for: alias) {
             return ModelReadiness.Failure(message: load.message, alias: load.alias)
         }
-        return chat.lastError.map {
+        return activeChat.lastError.map {
             ModelReadiness.Failure(
                 message: $0,
-                kind: chat.lastFailureKind,
+                kind: activeChat.lastFailureKind,
                 // The alias the failure is ABOUT — not the one
                 // currently selected. Passing `alias` here is what
                 // let a failure follow the user onto whatever model
                 // they picked next.
-                alias: chat.lastFailureAlias
+                alias: activeChat.lastFailureAlias
             )
         }
     }
@@ -1232,8 +1266,20 @@ struct ContentView: View {
         }
         catalogDiscoveryFailure = failure
         catalogEntries = loaded
+        // The tray lists downloaded models even if the chat picker never loads
+        // (e.g. first launch that ends on the Launch page). A failed read
+        // keeps the last good list instead of hiding the submenu.
+        if failure == nil || !loaded.isEmpty {
+            TrayModelSource.publish(catalog: loaded)
+        }
         catalogGeneration = generation
         catalogLoaded = true
+        // Resolve a deferred tray switch on the first load either way, so a
+        // failed discovery cannot leave it to fire on a much later refresh.
+        if let target = pendingTrayModelSwitch {
+            pendingTrayModelSwitch = nil
+            if catalogDiscoveryFailure == nil { applyTrayModelSwitch(target) }
+        }
         if case .pendingCatalog = restoredChatAlias,
            catalogDiscoveryFailure == nil,
            !loaded.isEmpty || catalogRestoreRetryAttempted {
@@ -1258,6 +1304,9 @@ struct ContentView: View {
             // Re-enter the existing RAM-aware chooser. Model Management is a
             // cache inspector and cannot actually select or start a chat
             // model, so routing there would leave the no-model state intact.
+            // Recovery from Chat must finish in Chat, whatever was picked on
+            // the welcome screen before.
+            OnboardingIntent.chat.save()
             quickstart.returnToChooser()
             quickstartDismissedThisSession = false
             modelChoiceRecoveryRequested = true
@@ -1269,10 +1318,10 @@ struct ContentView: View {
             // Clear the failure first, or the banner would stay in its
             // failed state until the next server transition lands and
             // the user would read "Couldn't start X" while X is starting.
-            chat.clearStaleErrorBanner()
+            activeChat.clearStaleErrorBanner()
             startModel(target)
         case .restart(let target):
-            chat.clearStaleErrorBanner()
+            activeChat.clearStaleErrorBanner()
             restartModel(target)
         case .openStartupLog:
             showLogs = true
@@ -1284,13 +1333,14 @@ struct ContentView: View {
     }
 
     private func startModel(_ target: String) {
-        let intentID = chat.startAndSendIntent.pending.flatMap { $0.alias == target ? $0.id : nil }
+        let intentChat = activeChat
+        let intentID = intentChat.startAndSendIntent.pending.flatMap { $0.alias == target ? $0.id : nil }
         Task {
             let served = await serveReadinessModel(target)
             // ensureServing waits for its own memory decision and confirmed launch.
             // Completion while still needsStart therefore means declined/not started;
             // pendingMemoryWarning alone is unsafe (it disappears during confirmation).
-            if let intentID { chat.startAndSendIntent.finishStartAttempt(intentID, served: served) }
+            if let intentID { intentChat.startAndSendIntent.finishStartAttempt(intentID, served: served) }
         }
     }
 
@@ -1322,6 +1372,26 @@ struct ContentView: View {
     private func downloadModel(_ target: String) {
         let entry = catalogEntries.first(where: { $0.alias == target })
         _ = downloads.startDownload(alias: target, hfPath: entry?.hfRepo, totalBytes: entry?.displayedModelSize?.byteCount)
+    }
+
+    /// Tray "Switch model": behave exactly like picking the row in the Chat
+    /// picker (``selectChatModel`` swaps the resident assistant). Dropped while
+    /// onboarding is showing or when the model is no longer downloaded.
+    private func handleTrayModelSwitch() {
+        guard let target = ModelSwitchRequest.consume() else { return }
+        // A window reopened from the tray may not have its catalog yet; apply
+        // once it loads instead of reading "not downloaded" and dropping it.
+        guard catalogLoaded else { pendingTrayModelSwitch = target; return }
+        applyTrayModelSwitch(target)
+    }
+
+    private func applyTrayModelSwitch(_ target: String) {
+        guard !quickstartVisible,
+              catalogEntries.contains(where: { $0.alias == target && $0.cached })
+        else { return }
+        section = .chat
+        alias = target
+        selectChatModel(target)
     }
 
     private func selectChatModel(_ target: String) {
@@ -1390,6 +1460,15 @@ struct ContentView: View {
         switch section {
         case .chat:
             mainArea
+        case .artifacts:
+            ArtifactLibraryView(
+                library: artifactLibrary,
+                conversations: chat.conversations,
+                onOpenConversation: { id in
+                    chat.selectConversation(id)
+                    section = .chat
+                }
+            )
         case .search:
             if localSearchEnabled {
                 LocalSearchView(server: server, model: localSearch, onStartModel: {
@@ -1398,8 +1477,10 @@ struct ContentView: View {
                     settingsRouter.requestedCategory = .app
                     openWindow(id: "settings")
                 }, onAskFolder: { folder in
-                    chat.startFolderChat(folderID: folder.id, title: LocalSearchPath.folderTitle(folder.path))
-                    section = .chat
+                    temporaryChat.leave {
+                        chat.startFolderChat(folderID: folder.id, title: LocalSearchPath.folderTitle(folder.path))
+                        section = .chat
+                    }
                 }, folderChatAvailable: chat.folderChatAvailable, onFolderChatSettings: {
                     settingsRouter.requestedCategory = .experimentalFeatures
                     openWindow(id: "settings")
@@ -1506,7 +1587,7 @@ struct ContentView: View {
         case .chat:
             let imageAvailability = imageInputAvailability(for: alias)
             ChatView(
-                viewModel: chat,
+                viewModel: activeChat,
                 server: server,
                 alias: $alias,
                 knownNonChatAliases: knownNonChatAliases,
@@ -1517,8 +1598,17 @@ struct ContentView: View {
                 onUserModelSelection: selectChatModel,
                 onReadinessAction: performReadinessAction,
                 onOpenAgentSetup: { section = .launch },
-                composerFocusRequest: composerFocusRequest
+                composerFocusRequest: composerFocusRequest,
+                documentCache: temporaryChat.session?.documentCache ?? .shared,
+                allowsConversationInstructions: !temporaryChat.isActive,
+                isTemporary: temporaryChat.isActive,
+                retainedDraftOwners: temporaryChat.isActive
+                    ? Set(chat.conversations.map(\.id)).union([chat.activeConversationID])
+                    : []
             )
+            .overlay(alignment: .topTrailing) {
+                TemporaryChatToggleOverlay(chat: chat, controller: temporaryChat)
+            }
         case .missing:
             missingOverlay
         }
@@ -1618,7 +1708,13 @@ struct ContentView: View {
     /// user who hears the field described first never learns that the thing
     /// they just activated actually worked.
     private func finishOnboardingHandoff() {
-        section = .chat
+        let intent = OnboardingIntent.consume()
+        section = Self.handoffSection(for: intent)
+        if intent == .agents {
+            // Agent setup lives on Launch; there is no composer to focus.
+            VoiceOverAnnouncer.announce("Setup complete. Opening agent setup.")
+            return
+        }
         VoiceOverAnnouncer.announce("Setup complete. Opening your first chat.")
         composerFocusRequest &+= 1
     }
@@ -1688,6 +1784,12 @@ struct ContentView: View {
         case .idle, .dismissed:
             return false
         }
+    }
+
+    /// Where the onboarding handoff lands for the intent chosen on the
+    /// welcome screen.
+    static func handoffSection(for intent: OnboardingIntent) -> SidebarSection {
+        intent == .agents ? .launch : .chat
     }
 
     static func quickstartCanPresent(in section: SidebarSection) -> Bool {
@@ -1936,14 +2038,14 @@ struct ContentView: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 ServerStatusPill(state: server.state)
-                TokensPerSecondPill(messages: { chat.messages })
+                TokensPerSecondPill(messages: { activeChat.messages })
                 CPUPill()
                 GPUPill()
                 MemoryPill()
             }
             HStack(spacing: 8) {
                 ServerStatusPill(state: server.state)
-                TokensPerSecondPill(messages: { chat.messages })
+                TokensPerSecondPill(messages: { activeChat.messages })
             }
             ServerStatusPill(state: server.state)
             EmptyView()

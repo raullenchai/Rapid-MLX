@@ -34,7 +34,7 @@ import stat
 import struct
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .hybrid_state_checkpoints import (
@@ -1481,6 +1481,7 @@ class _CacheEntry:
     tokens: tuple[int, ...]
     cache: list[Any]
     memory_bytes: int
+    cache_persist: bool = field(default=True, kw_only=True)
     # #1103: True when any layer is a non-trimmable recurrent-state cache
     # (hybrid GatedDeltaNet / Mamba MoE). Computed once at creation so the
     # hybrid-bound eviction scan doesn't re-inspect layers per store.
@@ -1537,6 +1538,7 @@ class _CacheEntry:
         *,
         message_boundary: bool = False,
         message_boundary_sequence: int = 0,
+        cache_persist: bool = True,
     ) -> _CacheEntry:
         """Create a cache entry with memory estimation.
 
@@ -1551,6 +1553,7 @@ class _CacheEntry:
             tokens=tuple(tokens),
             cache=cache,
             memory_bytes=memory,
+            cache_persist=cache_persist,
             non_trimmable=_cache_has_non_trimmable(cache),
             message_boundary=message_boundary,
             message_boundary_sequence=message_boundary_sequence,
@@ -2324,6 +2327,9 @@ class MemoryAwarePrefixCache:
         #   _last_load_bytes: the exact KV byte total this load installed
         #     (0 on an aborted replace / empty load), computed under _lock.
         self._last_save_outcome: str = "empty"
+        # Keys committed to each snapshot directory (realpath), updated under
+        # _lock in the same critical section as that directory's rename.
+        self._committed_keys_by_dir: dict[str, frozenset[tuple[int, ...]]] = {}
         self._last_load_bytes: int = 0
 
         # Guards _entries / _sorted_keys mutations against concurrent
@@ -2812,6 +2818,7 @@ class MemoryAwarePrefixCache:
         evict_prefixes: bool = True,
         *,
         message_boundary: bool = False,
+        cache_persist: bool = True,
     ) -> bool:
         """
         Store KV cache for future reuse.
@@ -2828,6 +2835,8 @@ class MemoryAwarePrefixCache:
                 when storing prompt+output entries to preserve prompt-only
                 entries created by prompt_cache_save (those are the entries
                 that future requests will actually match).
+            cache_persist: False keeps this entry in RAM only. A later
+                duplicate store cannot re-enable persistence for that entry.
             message_boundary: Mark an exact conversational boundary. These
                 entries are preferred by deadline-limited disk persistence
                 because non-trimmable hybrid caches can only resume them at
@@ -2880,6 +2889,7 @@ class MemoryAwarePrefixCache:
         # Holds the lock briefly so the bump is consistent with concurrent fetch.
         with self._lock:
             if tokens_key in self._entries:
+                self._entries[tokens_key].cache_persist &= cache_persist
                 if message_boundary:
                     self._message_boundary_sequence += 1
                     existing = self._entries[tokens_key]
@@ -2912,7 +2922,12 @@ class MemoryAwarePrefixCache:
             )
 
         # Create entry and estimate memory (pure compute, no shared state).
-        entry = _CacheEntry.create(tokens, cache, message_boundary=message_boundary)
+        entry = _CacheEntry.create(
+            tokens,
+            cache,
+            message_boundary=message_boundary,
+            cache_persist=cache_persist,
+        )
 
         # Check if single entry exceeds limit
         if entry.memory_bytes > self._max_memory:
@@ -2927,6 +2942,7 @@ class MemoryAwarePrefixCache:
             # the same key while we were trimming/compressing outside the
             # lock. Just bump LRU and bail.
             if tokens_key in self._entries:
+                self._entries[tokens_key].cache_persist &= cache_persist
                 if message_boundary:
                     self._message_boundary_sequence += 1
                     existing = self._entries[tokens_key]
@@ -3305,12 +3321,17 @@ class MemoryAwarePrefixCache:
     # Disk persistence — survives server restarts
     # -----------------------------------------------------------------
 
+    def committed_keys(self, cache_dir: str) -> frozenset[tuple[int, ...]] | None:
+        """Keys in the snapshot this process last committed to ``cache_dir``."""
+        with self._lock:
+            return self._committed_keys_by_dir.get(os.path.realpath(cache_dir))
+
     def save_to_disk(
         self,
         cache_dir: str,
         should_abort=None,
     ) -> bool:
-        """Save all cache entries to disk using mlx_lm's safetensors format.
+        """Save disk-eligible cache entries using mlx_lm's safetensors format.
 
         The snapshot is committed via a directory-rename to make it
         all-or-nothing: writes go to ``<cache_dir>.new/``, then a
@@ -3376,9 +3397,16 @@ class MemoryAwarePrefixCache:
         # ``return False`` AFTER this point means we had entries but couldn't
         # commit them → "failed"; we default to that and flip to "committed"
         # only on the successful final return.
-        if not self._entries:
+        with self._lock:
+            entries_to_save = [
+                (key, entry)
+                for key, entry in self._entries.items()
+                if entry.cache_persist
+            ]
+            lru_rank = {key: rank for rank, key in enumerate(self._entries)}
+        if not entries_to_save:
             self._last_save_outcome = "empty"
-            logger.info("[cache_persist] nothing to save (0 entries)")
+            logger.info("[cache_persist] nothing to save (0 disk-eligible entries)")
             return False
 
         self._last_save_outcome = "failed"
@@ -3529,8 +3557,6 @@ class MemoryAwarePrefixCache:
         # docstring contract — auto-detect and adapt instead of
         # raising TypeError. Codex PR #667 round 3 BLOCKING-2.
         check_abort = _adapt_should_abort(should_abort)
-        entries_to_save = list(self._entries.items())
-        lru_rank = {tokens_key: rank for rank, tokens_key in enumerate(self._entries)}
         saved_lru_rank: dict[int, int] = {}
         if check_abort is not None:
             # For non-trimmable hybrid caches, a longer completion tail cannot
@@ -3647,6 +3673,8 @@ class MemoryAwarePrefixCache:
                             f"({free_bytes / _BYTES_PER_MB:.0f}MB free)"
                         )
                         continue
+                if not entry.cache_persist:
+                    continue
                 _save_prompt_cache_compat(
                     entry_path,
                     persist_cache,
@@ -4008,7 +4036,24 @@ class MemoryAwarePrefixCache:
         except OSError as exc:
             logger.warning("[cache_persist] cannot protect snapshot files: %s", exc)
             return False
+        # Serialize the final privacy check with duplicate stores through the
+        # swap (including recovery), without locking any entry writes.
+        committed_entries = [entries_to_save[e["index"]] for e in verified]
+        self._lock.acquire()
         try:
+            # Also check the live entry: a key evicted and re-stored as
+            # RAM-only during serialization holds a new entry object.
+            # A key that was merely evicted stays committable.
+            if any(
+                not entry.cache_persist
+                or not getattr(self._entries.get(key), "cache_persist", True)
+                for key, entry in committed_entries
+            ):
+                shutil.rmtree(new_dir, ignore_errors=True)
+                logger.warning(
+                    "[cache_persist] entry became RAM-only before commit; aborting save"
+                )
+                return False
             if os.path.exists(cache_dir):
                 os.rename(cache_dir, old_dir)
             os.rename(new_dir, cache_dir)
@@ -4051,6 +4096,12 @@ class MemoryAwarePrefixCache:
                     "[cache_persist] kept existing cache_dir, dropped "
                     "stale .new from failed rename"
                 )
+        finally:
+            if rename_committed:
+                self._committed_keys_by_dir[os.path.realpath(cache_dir)] = frozenset(
+                    key for key, _ in committed_entries
+                )
+            self._lock.release()
 
         # Drop the now-redundant .old — but ONLY if the new snapshot
         # made it into cache_dir. Codex round-1 BLOCKING: pre-fix this

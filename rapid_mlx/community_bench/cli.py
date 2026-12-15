@@ -378,6 +378,18 @@ def _run_model_label(run: dict[str, Any]) -> str:
     return "-"
 
 
+def decode_rates(samples: list[dict[str, Any]]) -> list[float]:
+    # The first output token lands at TTFT, outside the decode window.
+    return [
+        (s["output_tokens"] - 1) / (s["decode_duration_ms"] / 1000.0)
+        for s in samples
+        if isinstance(s.get("output_tokens"), int | float)
+        and s["output_tokens"] >= 1
+        and isinstance(s.get("decode_duration_ms"), int | float)
+        and s["decode_duration_ms"] > 0
+    ]
+
+
 def summarize_measurements(run: dict[str, Any]) -> list[str]:
     """One line per case with the numbers a user actually wants to see.
 
@@ -400,21 +412,7 @@ def summarize_measurements(run: dict[str, Any]) -> list[str]:
             by_case.setdefault(case_id, []).append(sample)
     lines: list[str] = []
     for case_id, samples in by_case.items():
-        # Same formula as the board (rapidmlx.com) and the standardized
-        # ``bench`` runner, applied literally: ``(output_tokens - 1) /
-        # decode_window`` — the first token lands at ``ttft_ms`` (llama.cpp
-        # ``tg`` / vLLM TPOT semantics). A one-token sample therefore reads
-        # 0.0 tok/s here exactly as it does on the board; only samples with
-        # no output tokens carry no rate at all. Printing ``N / window``
-        # made the CLI read 45.8 tok/s for a run the site showed as 45.5.
-        decode = [
-            (s["output_tokens"] - 1) / (s["decode_duration_ms"] / 1000.0)
-            for s in samples
-            if isinstance(s.get("output_tokens"), int | float)
-            and s["output_tokens"] >= 1
-            and isinstance(s.get("decode_duration_ms"), int | float)
-            and s["decode_duration_ms"] > 0
-        ]
+        decode = decode_rates(samples)
         ttft = [
             s["ttft_ms"] for s in samples if isinstance(s.get("ttft_ms"), int | float)
         ]

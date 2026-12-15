@@ -50,6 +50,11 @@ from ..errors import (
     MemoryContextExceededError,
     MetalMemoryBackpressureError,
 )
+from ..parsing.token_ids import (
+    extract_reasoning,
+    extract_tool_calls,
+    supports_token_method,
+)
 from ..tool_call_authorization import declared_names, log_drop, resolve_tool_names
 from ..tool_parsers import ToolParserManager
 from ..utils.chat_template import (
@@ -130,7 +135,10 @@ def _check_admission_or_503(engine) -> None:
         check()
     except MemoryContextExceededError as exc:
         raise memory_context_overflow(
-            exc.requested_tokens, exc.memory_ceiling, engine=engine
+            exc.prompt_tokens,
+            exc.memory_ceiling,
+            engine=engine,
+            requested_tokens=exc.requested_tokens,
         ) from exc
     except BackpressureError as exc:
         _raise_backpressure_503(exc)
@@ -281,6 +289,7 @@ def _finalize_content_and_reasoning(
     finish_reason: str | None = None,
     json_mode: bool = False,
     channels_owned: bool = False,
+    output_token_ids: list[int] | None = None,
 ) -> tuple[str, str | None]:
     """Compute final ``content`` + ``reasoning_text`` after tool parsing.
 
@@ -464,14 +473,31 @@ def _finalize_content_and_reasoning(
         extract_kwargs["prompt_thinking_active"] = prompt_thinking_active
     if _parser_accepts_parameter(reasoning_parser, "json_mode"):
         extract_kwargs["json_mode"] = json_mode
-    extract = lambda text: reasoning_parser.extract_reasoning(text, **extract_kwargs)
+    extract = lambda text: extract_reasoning(
+        reasoning_parser,
+        text,
+        token_ids=output_token_ids if text == raw_text else None,
+        **extract_kwargs,
+    )
     if tool_calls:
         reasoning_text, _ = extract(raw_text)
     else:
         # Preserve raw reasoning boundaries; suffix cleanup runs on the visible
         # content after this extraction in each buffered route.
         text_to_parse = cleaned_text or raw_text
-        new_reasoning, new_cleaned = extract(text_to_parse)
+        if (
+            output_token_ids
+            and text_to_parse != raw_text
+            and supports_token_method(reasoning_parser, "extract_reasoning_with_tokens")
+        ):
+            # A prior tool pass may have removed malformed or reasoning wire
+            # text. IDs still describe raw_text, so use them only to recover
+            # reasoning and keep the authoritative cleaned content.
+            new_reasoning, _ = extract(raw_text)
+            new_cleaned = cleaned_text
+            text_to_parse = raw_text
+        else:
+            new_reasoning, new_cleaned = extract(text_to_parse)
         # Capture the FIRST-parse Case-4 signal BEFORE the harmony
         # retry overwrites ``new_reasoning``. The leak plug below
         # MUST gate on what the parser routed when it saw the
@@ -1020,6 +1046,8 @@ def _rescue_silent_drop_from_reasoning(
     matched_stop: str | None = None,
     prompt_thinking_active: bool = False,
     implicit_reasoning_until_close: bool = False,
+    reasoning_parser=None,
+    answer_started: bool | None = None,
 ) -> str | None:
     """Issue #569: never silently drop an assistant turn.
 
@@ -1044,6 +1072,8 @@ def _rescue_silent_drop_from_reasoning(
     ``reasoning_text`` as ``content``. ``reasoning_content`` stays
     populated unchanged — duplication between the two fields is the
     lesser evil vs. a silently empty response.
+    A matched request stop preserves empty content when the raw output
+    contains the active parser's answer boundary (#5996).
 
     Cases that fall through unchanged:
 
@@ -1096,6 +1126,21 @@ def _rescue_silent_drop_from_reasoning(
         return final_content
     if not reasoning_text or not reasoning_text.strip():
         return final_content
+    # A stop can remove the entire answer after reasoning closes (#5996).
+    # Require the active parser's boundary: a matched stop alone can also
+    # truncate a real answer that was misclassified as reasoning (#569).
+    # Streaming callers pass ``answer_started`` tracked across chunks;
+    # otherwise ``raw_text`` is the complete output.
+    if finish_reason == "stop" and matched_stop is not None:
+        if answer_started is None and raw_text:
+            marker = getattr(reasoning_parser, "answer_start_str", None) or getattr(
+                reasoning_parser, "reasoning_end_str", None
+            )
+            answer_started = (
+                isinstance(marker, str) and bool(marker) and marker in raw_text
+            )
+        if answer_started:
+            return final_content
     # An implicit close positively identifies the private reasoning prefix.
     # An empty answer after it must not restore that prefix as visible text.
     if raw_text and "</think>" in raw_text and "<think>" not in raw_text:
@@ -1107,7 +1152,7 @@ def _rescue_silent_drop_from_reasoning(
     # is a known interrupted-thought shape; otherwise the same thought
     # bytes appear in both ``content`` and ``reasoning_content``.
     #
-    # Current suppression matrix:
+    # Interrupted-reasoning suppression matrix:
     #
     # finish | raw starts unclosed <think> | case4 | matched_stop | prompt think | suppress
     # length | yes                         | *     | *            | *            | yes
@@ -1778,6 +1823,12 @@ def _extract_thinking_from_request(request) -> bool | None:
                 return True
             if lowered == "false":
                 return False
+    if (
+        getattr(request, "enable_thinking", None) is None
+        and isinstance(ctk, dict)
+        and ctk.get("reasoning_effort") in ("no_think", "off")
+    ):
+        return False
     return getattr(request, "enable_thinking", None)
 
 
@@ -1891,8 +1942,8 @@ def maybe_auto_disable_thinking_for_tools(request) -> bool:
 
 def _client_signalled_reasoning_intent(*sources) -> bool:
     """True iff any source carries an explicit reasoning-intent signal:
-    ``reasoning_max_tokens``, top-level ``reasoning_effort``, or the native
-    Responses ``reasoning={"effort": <non-null>}`` dict.
+    ``reasoning_max_tokens``, top-level or template-kwarg ``reasoning_effort``,
+    or the native Responses ``reasoning={"effort": <non-null>}`` dict.
 
     Single source of truth shared by the tool + casual-chat auto-disable
     gates so "the client asked for reasoning" is detected identically across
@@ -1904,6 +1955,12 @@ def _client_signalled_reasoning_intent(*sources) -> bool:
     for src in sources:
         if src is None:
             continue
+        template_kwargs = getattr(src, "chat_template_kwargs", None)
+        if (
+            isinstance(template_kwargs, dict)
+            and template_kwargs.get("reasoning_effort") is not None
+        ):
+            return True
         if getattr(src, "reasoning_max_tokens", None) is not None:
             return True
         if getattr(src, "reasoning_effort", None) is not None:
@@ -2430,6 +2487,10 @@ def build_extended_sampling_kwargs(request) -> dict:
         value = resolver(getattr(request, name, None))
         if value is not None:
             kwargs[name] = value
+    if getattr(request, "cache_persist", True) is False:
+        kwargs["cache_persist"] = False
+    if getattr(request, "ignore_eos", False) is True:
+        kwargs["ignore_eos"] = True
     # SillyTavern's ``repetition_penalty_range`` (request-only, no cascade).
     window = getattr(request, "repetition_penalty_range", None)
     if isinstance(window, int) and not isinstance(window, bool):
@@ -2487,15 +2548,13 @@ def dry_sampling_kwargs(engine: Any, request: Any) -> dict:
 
 
 def reasoning_stop_scope_kwargs(engine: Any, request: Any) -> dict:
-    """Scope user ``stop`` strings to the answer of a ``<think>`` model.
+    """Scope user ``stop`` strings to a think-tag or Inkling model's answer.
 
     Returns ``{"reasoning_stop_scope": scope}`` for a chat-shaped request
-    that sets ``stop`` while a ``<think>``-tag reasoning parser is
-    configured, and ``{}`` otherwise. The schedulers then match stops only
-    after the reasoning close marker, so a stop string the model writes
-    while reasoning no longer ends the request with empty ``content``
-    (the ``<think>`` counterpart of the harmony final-channel scoping in
-    #1049).
+    that sets ``stop`` with a supported reasoning parser, and ``{}``
+    otherwise. Stops match after the reasoning close for think-tag models
+    or from the first typed text block for Inkling. This single answer-start
+    contract does not exclude reasoning blocks that appear later.
 
     Whether generation starts inside the reasoning block comes from
     ``_should_start_in_thinking``, the predicate the routes already use to
@@ -3396,6 +3455,7 @@ def _parse_tool_calls_with_parser(
     structured_tool_calls: list[dict] | None = None,
     channels_owned: bool = False,
     finish_reason: str | None = None,
+    output_token_ids: list[int] | None = None,
 ) -> tuple[str, list | None]:
     """Parse tool calls, then honor ``tool_choice="none"`` by dropping them.
 
@@ -3415,6 +3475,7 @@ def _parse_tool_calls_with_parser(
         request,
         structured_tool_calls=structured_tool_calls,
         channels_owned=channels_owned,
+        output_token_ids=output_token_ids,
     )
     if not structured_tool_calls and get_config().reasoning_parser is None:
         request_dict = request.model_dump() if request else None
@@ -3435,6 +3496,7 @@ def _run_tool_parser(
     *,
     structured_tool_calls: list[dict] | None = None,
     channels_owned: bool = False,
+    output_token_ids: list[int] | None = None,
 ) -> tuple[str, list | None]:
     """Parse tool calls from model output using the configured parser.
 
@@ -3501,7 +3563,9 @@ def _run_tool_parser(
                     parser_cls = ToolParserManager.get_tool_parser(inferred)
                     parser = parser_cls(tokenizer)
                     parser.reset()
-                    result = parser.extract_tool_calls(output_text, request_dict)
+                    result = extract_tool_calls(
+                        parser, output_text, request_dict, token_ids=output_token_ids
+                    )
                     _undeclared_tool_dropped_this_parse.set(
                         bool(parser._undeclared_dropped)
                     )
@@ -3537,7 +3601,9 @@ def _run_tool_parser(
 
     try:
         parser.reset()
-        result = parser.extract_tool_calls(output_text, request_dict)
+        result = extract_tool_calls(
+            parser, output_text, request_dict, token_ids=output_token_ids
+        )
         _undeclared_tool_dropped_this_parse.set(bool(parser._undeclared_dropped))
         if result.tools_called:
             tool_calls = [
@@ -4883,13 +4949,7 @@ async def _run_disconnect_guard(
                     if path == "/v1/messages":
                         event = {
                             "type": "error",
-                            "error": {
-                                "type": "invalid_request_error",
-                                "message": (
-                                    f"prompt is too long: {context_error.prompt_tokens} "
-                                    f"tokens > {context_error.limit} maximum"
-                                ),
-                            },
+                            "error": context_error.anthropic_error_payload(),
                         }
                         yield f"event: error\ndata: {_json.dumps(event)}\n\n"
                     elif path == "/v1/responses":
@@ -5299,7 +5359,10 @@ async def _wait_with_disconnect(
             raise
         except MemoryContextExceededError as exc:
             raise memory_context_overflow(
-                exc.requested_tokens, exc.memory_ceiling, engine=engine
+                exc.prompt_tokens,
+                exc.memory_ceiling,
+                engine=engine,
+                requested_tokens=exc.requested_tokens,
             ) from exc
         except BackpressureError as exc:
             _raise_backpressure_503(exc)
@@ -5319,7 +5382,10 @@ def context_overflow_from_memory_error(engine, exc):
         return exc
     if isinstance(exc, MemoryContextExceededError):
         return memory_context_overflow(
-            exc.requested_tokens, exc.memory_ceiling, engine=engine
+            exc.prompt_tokens,
+            exc.memory_ceiling,
+            engine=engine,
+            requested_tokens=exc.requested_tokens,
         )
     if not isinstance(exc, InferenceAbortedError):
         return None
@@ -5328,7 +5394,9 @@ def context_overflow_from_memory_error(engine, exc):
     ceiling = memory_context_ceiling(engine, enforce_cap=False)
     total_tokens = exc.prompt_tokens + exc.completion_tokens
     if ceiling is not None and total_tokens > ceiling:
-        return memory_context_overflow(total_tokens, ceiling, engine=engine)
+        return memory_context_overflow(
+            exc.prompt_tokens, ceiling, engine=engine, requested_tokens=total_tokens
+        )
     return None
 
 
@@ -5663,6 +5731,18 @@ class ContextLengthExceeded(HTTPException):
         )
         logger.info("context_length_exceeded: %s", message)
 
+    def anthropic_error_payload(self) -> dict[str, str]:
+        # Claude Code recognizes this prefix for compaction recovery. At
+        # equality the last token belongs to generation, not the prompt.
+        prompt_limit = min(self.limit, self.prompt_tokens - 1)
+        return {
+            "type": "invalid_request_error",
+            "message": (
+                f"prompt is too long: {self.prompt_tokens} tokens > {prompt_limit} maximum. "
+                f"{self.error_payload['message']}"
+            ),
+        }
+
 
 def context_overflow_from_client_error(
     exc: BaseException,
@@ -5693,21 +5773,26 @@ def context_overflow_from_client_error(
         )
     match = re.fullmatch(
         r"context_length_exceeded: prompt has (\d+) tokens after media "
-        r"expansion, (?:exceeding --context-length |reaching or exceeding "
+        r"expansion, (exceeding --context-length |reaching or exceeding "
         r"the context window of )(\d+)(?: tokens)?",
         str(exc),
     )
     if match is None:
         return None
-    prompt_tokens, limit = map(int, match.groups())
+    prompt_count, source, window = match.groups()
+    prompt_tokens, limit = int(prompt_count), int(window)
+    remedy = (
+        "raise --context-length if the model and available memory permit"
+        if "--context-length" in source or get_config().context_length == limit
+        else "use a model with a larger context window"
+    )
     return ContextLengthExceeded(
         prompt_tokens=prompt_tokens,
         limit=limit,
         message=(
             f"The prompt contains {prompt_tokens} tokens after media expansion, "
-            f"exceeding this server's {limit}-token context limit. Start a new "
-            "session or compact the conversation, or raise --context-length "
-            "if the model and available memory permit."
+            f"leaving no room in the server's {limit}-token context window. "
+            f"Start a new session, compact the conversation, or {remedy}."
         ),
     )
 
@@ -5723,7 +5808,8 @@ def context_window_exhausted(
         return None
     flag_remedy = (
         " This serving window is set by --context-length; raise that flag "
-        "if the model and available memory permit."
+        "if the model and available memory permit (higher context uses more "
+        "unified memory and may cause macOS to swap or run out of memory)."
         if get_config().context_length == limit
         else ""
     )
@@ -5783,6 +5869,7 @@ def memory_context_overflow(
     limit: int,
     *,
     engine=None,
+    requested_tokens: int | None = None,
     telemetry_model: str | None = None,
     caller_agent: str | None = None,
     caller_client: str | None = None,
@@ -5798,14 +5885,32 @@ def memory_context_overflow(
         caller_agent=caller_agent,
         caller_client=caller_client,
     )
+    native = get_model_native_max_context(engine) if engine is not None else None
+    up_to = (
+        f"up to this model's {native}-token limit"
+        if native is not None and limit < native < _FALLBACK_MAX_CONTEXT_TOKENS
+        else "up to the model's declared limit"
+    )
+    requested_tokens = prompt_tokens if requested_tokens is None else requested_tokens
+    request_size = (
+        f"However, your prompt contains {prompt_tokens} tokens. "
+        if requested_tokens == prompt_tokens
+        else f"However, you requested {requested_tokens} tokens including output, "
+        f"and your prompt contains {prompt_tokens} tokens. "
+    )
     return ContextLengthExceeded(
-        prompt_tokens=prompt_tokens,
+        prompt_tokens=requested_tokens,
         limit=limit,
         message=(
             f"This model's maximum context length is {limit} tokens. "
-            f"However, you requested {prompt_tokens} tokens. "
+            f"{request_size}"
             "This limit comes from available memory. Start a new session "
-            "or compact the conversation, or reduce the requested output."
+            "or compact the conversation, or reduce the requested output. "
+            f"To raise this window ({up_to}), restart the server with "
+            "--context-length <tokens>. If an explicit --gpu-memory-utilization "
+            "cap still binds, raise or remove that cap as memory permits. "
+            "Higher context uses more unified "
+            "memory and may cause macOS to swap or run out of memory."
         ),
     )
 
@@ -5864,7 +5969,8 @@ def enforce_context_length(
             "prompt; the limit is this server's --max-prompt-tokens flag, not "
             "the model's context window. Start a new session or compact the "
             "conversation, or raise --max-prompt-tokens if the model and "
-            "available memory permit."
+            "available memory permit (longer prompts use more unified memory "
+            "and may cause macOS to swap or run out of memory)."
         )
         reject_reason = "operational_cap"
     else:
@@ -5884,7 +5990,9 @@ def enforce_context_length(
             detail += (
                 f" This {max_context}-token window is set by the server's "
                 "--context-length flag, not by the model. Raise "
-                "--context-length if the model and available memory permit."
+                "--context-length if the model and available memory permit "
+                "(higher context uses more unified memory and may cause "
+                "macOS to swap or run out of memory)."
             )
         reject_reason = "prompt_over_window"
     from rapid_mlx.telemetry.inference import (
@@ -5921,6 +6029,11 @@ def _raise_prompt_count_unavailable(
         if cfg.max_prompt_tokens is not None
         else cfg.context_length
     )
+    flag = (
+        "--max-prompt-tokens"
+        if cfg.max_prompt_tokens is not None
+        else "--context-length"
+    )
     from rapid_mlx.telemetry.inference import emit_capability_rejected
 
     if code == "context_length_exceeded":
@@ -5931,7 +6044,7 @@ def _raise_prompt_count_unavailable(
             "error": {
                 "message": (
                     "This server could not determine the prompt token count "
-                    f"required to enforce its {cap}-token admission limit. "
+                    f"required to enforce its {cap}-token admission limit ({flag}). "
                     "The request was rejected before prefill."
                 ),
                 "type": "invalid_request_error",

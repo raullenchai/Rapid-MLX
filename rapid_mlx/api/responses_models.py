@@ -164,6 +164,11 @@ class ResponsesRequest(BaseModel):
     # completions / anthropic surfaces' ``_validate_model_name`` already
     # 400 on empty, so this just pulls the same rejection up to the
     # schema layer.
+    cache_persist: bool = Field(
+        default=True,
+        description="Allow this request to populate on-disk prefix/KV caches.",
+    )
+
     model: str = Field(..., min_length=1)
     # The Responses API allows either a bare prompt string OR an array
     # of polymorphic ``ResponsesInputItem`` blocks. Codex CLI sends the

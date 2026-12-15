@@ -93,6 +93,7 @@ def test_release_one_event_set_is_present():
         {
             "app_opened",
             "active_day",
+            "finetune_completed",
             "server_start_state",
             "model_ref_checked",
             "model_pulled",
@@ -539,6 +540,28 @@ def test_agent_configuration_server_state_is_closed(state):
     assert (
         reg.validate(
             "agent_configured", {**props, "server_state": "http://private-host"}
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "value", ["https://private.example/org/repo", "private/path", "arbitrary"]
+)
+def test_pull_failure_subtype_rejects_free_text(value):
+    assert (
+        reg.validate(
+            "model_pull_failed", {"error_class": "other", "failure_subtype": value}
+        )
+        is None
+    )
+
+
+def test_pull_failure_subtype_only_when_other():
+    assert (
+        reg.validate(
+            "model_pull_failed",
+            {"error_class": "network", "failure_subtype": "unknown"},
         )
         is None
     )

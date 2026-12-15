@@ -349,6 +349,50 @@ def test_normalize_caller_agent_buckets_known(ua, expected):
 @pytest.mark.parametrize(
     "ua,expected",
     [
+        # Runtime families: the last resort before "other".
+        ("ai-sdk/openai-compatible/1.0.22 runtime/bun/1.3.14", "ai-sdk"),
+        ("Bun/1.3.14", "bun"),
+        ("Deno/2.1.4", "deno"),
+        ("Dart/3.5 (dart:io)", "dart"),
+        ("MyChat/42 CFNetwork/1568.200.51 Darwin/24.1.0", "apple-app"),
+        ("node", "node-fetch"),
+        (" Node ", "node-fetch"),
+        (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+            "(KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+            "browser",
+        ),
+        (
+            "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) "
+            "SomeApp/1.2.3 Chrome/130.0 Electron/33.2.0 Safari/537.36",
+            "electron",
+        ),
+        # A named agent or SDK always beats its runtime family.
+        (
+            "opencode/1.18.34 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14",
+            "opencode",
+        ),
+        (
+            "Mozilla/5.0 (Macintosh) Cursor/0.42.1 Chrome/130.0 Electron/33.2.0",
+            "cursor",
+        ),
+        ("OpenAI/JS 4.95.1 Bun/1.3.14", "openai-node"),
+        # Not a family: the token must be the real one.
+        ("nodejs-thing/1.0", "other"),
+        ("standart/1.0", "other"),
+        ("libdeno/1", "other"),
+        ("Ubuntu/22.04 apt", "other"),
+        ("my-ai-sdk/2", "other"),
+        ("proxy via mozilla/5.0", "other"),
+    ],
+)
+def test_normalize_caller_agent_runtime_families(ua, expected):
+    assert normalize_caller_agent(ua) == expected
+
+
+@pytest.mark.parametrize(
+    "ua,expected",
+    [
         # Exact harness UAs captured by the 2026-10-02 harness-lab logging
         # proxy (ua-map.md) — every one landed in `other` before #4041.
         (
@@ -382,13 +426,19 @@ def test_normalize_caller_agent_buckets_real_harness_user_agents(ua, expected):
         "myapi (darwin 25.5.0; arm64)",
         "api/1.2 (something)",
         "pip/24.0",
-        # cline CLI 3.x carries NO product token — the existing `cline`
-        # marker cannot fire without body-based guessing (#4041).
-        "ai-sdk/openai-compatible/3.0.37 ai-sdk/provider-utils/5.0.30 runtime/bun/1.4.2",
     ],
 )
 def test_normalize_caller_agent_leaves_unattributable_uas_as_other(ua):
     assert normalize_caller_agent(ua) == "other"
+
+
+def test_cline_cli_is_its_sdk_family_never_guessed_as_cline():
+    # cline CLI 3.x carries NO product token — the `cline` marker cannot fire
+    # without body-based guessing (#4041). It is reported as the SDK it uses.
+    ua = (
+        "ai-sdk/openai-compatible/3.0.37 ai-sdk/provider-utils/5.0.30 runtime/bun/1.4.2"
+    )
+    assert normalize_caller_agent(ua) == "ai-sdk"
 
 
 @pytest.mark.parametrize(

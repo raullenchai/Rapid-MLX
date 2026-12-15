@@ -306,10 +306,10 @@ _MEMORY_PRESSURE_LEVELS: dict[int, str] = {
 _MIB = 1024 * 1024
 
 
-def _power_source() -> str:
+def _power_source(timeout_s: float = _PMSET_TIMEOUT_S) -> str:
     """``ac`` / ``battery`` from the first line of ``pmset -g batt``."""
     try:
-        first = _run(["/usr/bin/pmset", "-g", "batt"], _PMSET_TIMEOUT_S).splitlines()[0]
+        first = _run(["/usr/bin/pmset", "-g", "batt"], timeout_s).splitlines()[0]
     except (RuntimeError, IndexError):
         return "unknown"
     lowered = first.lower()
@@ -397,12 +397,12 @@ def _thermal_state() -> str:
     return _THERMAL_STATES.get(int(value), "unknown")
 
 
-def _memory_pressure() -> str:
+def _memory_pressure(timeout_s: float = _SYSCTL_TIMEOUT_S) -> str:
     try:
         raw = int(
             _run(
                 ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
-                _SYSCTL_TIMEOUT_S,
+                timeout_s,
             )
         )
     except (RuntimeError, ValueError):
@@ -410,7 +410,7 @@ def _memory_pressure() -> str:
     return _MEMORY_PRESSURE_LEVELS.get(raw, "unknown")
 
 
-def _available_memory_mib() -> int | None:
+def _available_memory_mib(timeout_s: float = _SYSCTL_TIMEOUT_S) -> int | None:
     """Free + speculative + purgeable pages, in MiB.
 
     A conservative reading of what a model load could claim without paging
@@ -427,7 +427,7 @@ def _available_memory_mib() -> int | None:
                 "vm.page_purgeable_count",
                 "hw.pagesize",
             ],
-            _SYSCTL_TIMEOUT_S,
+            timeout_s,
         )
         free, speculative, purgeable, page_size = (int(v) for v in out.split())
     except (RuntimeError, ValueError):
@@ -435,7 +435,9 @@ def _available_memory_mib() -> int | None:
     return (free + speculative + purgeable) * page_size // _MIB
 
 
-def run_conditions() -> dict[str, bool | int | str | None]:
+def run_conditions(
+    *, command_timeout_s: float = _SYSCTL_TIMEOUT_S
+) -> dict[str, bool | int | str | None]:
     """Snapshot the volatile conditions a run happens under.
 
     Returns a schema-valid ``runConditions`` object. Take one snapshot before
@@ -444,9 +446,9 @@ def run_conditions() -> dict[str, bool | int | str | None]:
     while the numbers were produced.
     """
     return {
-        "power_source": _power_source(),
+        "power_source": _power_source(command_timeout_s),
         "low_power_mode": _low_power_mode(),
         "thermal_state": _thermal_state(),
-        "memory_pressure": _memory_pressure(),
-        "available_memory_mib": _available_memory_mib(),
+        "memory_pressure": _memory_pressure(command_timeout_s),
+        "available_memory_mib": _available_memory_mib(command_timeout_s),
     }

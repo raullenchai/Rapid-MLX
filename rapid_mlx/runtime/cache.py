@@ -288,6 +288,15 @@ def _save_radix_index_after_cache(engine, cache_dir: str) -> None:
     if radix is None:
         return
     try:
+        committed_keys = getattr(cache, "committed_keys", None)
+        saved_keys = committed_keys(cache_dir) if committed_keys else None
+        if saved_keys is not None:
+            from .radix_index import RadixPrefixIndex
+
+            radix = RadixPrefixIndex()
+            radix.rebuild_from_keys(list(saved_keys))
+            radix.save(os.path.join(cache_dir, "radix.index"))
+            return
         radix.save(os.path.join(cache_dir, "radix.index"))
     except Exception as e:  # pragma: no cover — defensive
         logger.warning(f"[radix] save failed: {e}", exc_info=True)
@@ -483,6 +492,28 @@ def _semantic_cache_identity(cfg, raw_model_name: str) -> str:
             # this call; production BatchedEngine supports the lifetime pin.
             pass
     return identity
+
+
+def inkling2_gear_law(model) -> str | None:
+    """Name the loop gear a looped Inkling-2 model runs, for the cache identity.
+
+    The gear decides how many layer visits a cache holds (48 stock, 84 with
+    the bundled sidecar, plus a phase slot in ``phase_latch`` mode) and which
+    arithmetic produced the KV. A snapshot written in one gear is neither
+    structurally nor numerically valid in another, and the gear is selected by
+    environment overrides that the model revision does not capture.
+    """
+    lm = getattr(getattr(model, "model", None), "language_model", None)
+    if not isinstance(getattr(getattr(lm, "args", None), "loop_config", None), dict):
+        return None
+    harmonic = getattr(lm, "harmonic_loop", None)
+    if harmonic is None:
+        return "inkling2-gear-stock"
+    return (
+        f"inkling2-gear-orbit2-{getattr(harmonic, 'mode', None)}"
+        f"-adaptive={getattr(harmonic, 'adaptive', None)}"
+        f"-tau3={getattr(harmonic, 'tau3', None)}"
+    )
 
 
 def pin_prefix_cache_identity(

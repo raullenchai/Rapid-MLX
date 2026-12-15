@@ -164,8 +164,8 @@ def test_image_extra_tracks_mlx_032_compatible_mflux_line():
 
     assert len(core_specs) == 1
     assert len(image_specs) == 1
-    assert Version("0.32.1") in core_specs[0].specifier
-    assert Version("0.32.0") not in core_specs[0].specifier
+    assert Version("0.32.4") in core_specs[0].specifier
+    assert Version("0.32.3") not in core_specs[0].specifier
     assert Version("0.33.0") not in core_specs[0].specifier
     assert Version("0.23.0") in image_specs[0].specifier
     assert Version("0.24.0") not in image_specs[0].specifier
@@ -367,10 +367,10 @@ class TestDesktopManifestSynced:
                 f"{pkg} manifest {declared!r} != core {ranges!r}"
             )
 
-    def test_manifest_mlx_advertises_the_0321_floor(self):
-        """Regression anchor: the shipped bundle claims MLX >=0.32.1,<0.33."""
+    def test_manifest_mlx_advertises_the_core_floor(self):
+        """Regression anchor for the public MLX bounds reported by Desktop."""
         table = self._third_party_mlx_table()
         spec = SpecifierSet(table["mlx"])
-        assert Version("0.31.2") not in spec
-        assert Version("0.32.1") in spec
+        assert Version("0.32.3") not in spec
+        assert Version("0.32.4") in spec
         assert Version("0.33.0") not in spec

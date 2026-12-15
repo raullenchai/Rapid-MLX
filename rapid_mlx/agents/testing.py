@@ -304,7 +304,7 @@ def _test_plain_chat(base_url: str, model_id: str) -> TestResult:
             model_id,
             [{"role": "user", "content": "What is 2+2? Reply with just the number."}],
         )
-        content = r["choices"][0]["message"]["content"]
+        content = r["choices"][0]["message"]["content"] or ""
         # The number 4, not the digit anywhere in the string: "1234", "0.4",
         # "-4", "4.5" and a request id ending in 4 are none of them answers to
         # "what is 2+2" (#1981, sibling of the `_test_e2e_chat` false green).
@@ -451,7 +451,7 @@ def _test_multi_turn_tool(base_url: str, model_id: str) -> TestResult:
             ],
             tools=BASIC_TOOLS,
         )
-        content = r2["choices"][0]["message"]["content"]
+        content = r2["choices"][0]["message"]["content"] or ""
         if "127.0.0.1" in content or "localhost" in content:
             return TestResult(
                 "multi_turn_tool",
@@ -483,7 +483,7 @@ def _test_no_tool_leak(base_url: str, model_id: str) -> TestResult:
             [{"role": "user", "content": "Use the terminal to run 'echo test'"}],
             tools=BASIC_TOOLS,
         )
-        content = r["choices"][0]["message"].get("content", "")
+        content = r["choices"][0]["message"].get("content") or ""
         leaks = []
         for marker in ["<tool_call>", "<function=", "<|im_end|>", "<|tool_call|>"]:
             if marker in content:
@@ -636,7 +636,7 @@ def _test_no_tool_needed(base_url: str, model_id: str) -> TestResult:
             [{"role": "user", "content": "What is the capital of France?"}],
             tools=BASIC_TOOLS,
         )
-        content = r["choices"][0]["message"].get("content", "")
+        content = r["choices"][0]["message"].get("content") or ""
         if "paris" in content.lower():
             return TestResult(
                 "no_tool_needed", TestStatus.PASS, duration_ms=(time.time() - t0) * 1000
@@ -669,7 +669,7 @@ def _test_stress_no_leak(base_url: str, model_id: str, rounds: int = 5) -> TestR
                 tools=BASIC_TOOLS,
                 temperature=0.8,
             )
-            content = r["choices"][0]["message"].get("content", "")
+            content = r["choices"][0]["message"].get("content") or ""
             if "<tool_call>" in content or "<function=" in content:
                 leaked += 1
         if leaked:
@@ -1772,8 +1772,7 @@ class AgentTestRunner:
         # hermes config retained ``Qwen2.5-14B-Instruct`` and every
         # subsequent harness sweep's ``e2e_file_read`` failed with
         # ``Failed to initialize agent: Model mlx-community/Qwen2.5-14B-Instruct``.
-        # ``setup_agent_config`` is a no-op for env-var-style profiles
-        # (codex, opencode, aider) since those carry config via env only.
+        # Env-var-style profiles such as Aider have no config file to write.
         try:
             from .adapter import setup_agent_config
             from .context_budget import agent_context_budget
@@ -1783,6 +1782,12 @@ class AgentTestRunner:
             )
 
             redirected = {"HOME": isolated_config_home.name}
+            if self.profile.name == "opencode":
+                redirected.update(
+                    XDG_CONFIG_HOME=str(isolated_root / ".config"),
+                    OPENCODE_CONFIG="",
+                    OPENCODE_CONFIG_DIR="",
+                )
             if self.profile.name == "goose":
                 redirected["XDG_CONFIG_HOME"] = str(
                     Path(isolated_config_home.name) / ".config"

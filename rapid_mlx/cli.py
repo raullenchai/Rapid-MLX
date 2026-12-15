@@ -76,6 +76,8 @@ _MODEL_CONSENT_REQUIRED_MESSAGE = (
 DEFAULT_SERVE_PORT = 8000
 DEFAULT_SERVE_PORT_CANDIDATES = 10
 DEFAULT_SYSTEM_ONE_PORT = 8700
+# Pass counts with a published default loop adapter (mlx/default_t{N}).
+_DEFAULT_LOOP_ADAPTER_PASSES = (2, 3)
 # Darwin's TCP_CONNECTION_INFO returns ``struct tcp_connection_info``.
 # Request a full, future-tolerant buffer instead of the one byte that happens
 # to contain ``tcpi_state``; kernels may reject undersized option buffers.
@@ -393,6 +395,11 @@ def _exit_for_port_collision(
 ) -> NoReturn:
     """Emit the established preflight failure and terminate with rc 1."""
 
+    if os.environ.get("RAPID_MLX_BACKGROUND") == "1":
+        # LaunchAgent respawn: another server owns the port; exit 0 so
+        # launchd (KeepAlive SuccessfulExit=false) does not restart us.
+        print(f"  Port {port} already serving; background service not needed.")
+        sys.exit(0)
     from rapid_mlx.control.protocol import report
     from rapid_mlx.telemetry.server_start import failed
 
@@ -1030,8 +1037,53 @@ def _print_unknown_model_help(name: str, *, full_path_example: str) -> None:
     # only contradict the first header a user lands on (dogfood #2126:
     # this line said "182 aliases" while ``models`` opened with "172").
     # Let ``models`` be the single source of truth for the counts.
-    print("  Run `rapid-mlx models` to see all available aliases,")
+    print("  Run `rapid-mlx models --all` to see all available aliases,")
     print(f"  or pass a full path like: {full_path_example}")
+
+
+def _alias_in_canonical_case(model: str) -> str:
+    """Map ``Qwen4-35B`` to the alias ``qwen4-35b``; return anything else as is."""
+    if os.path.exists(model):
+        return model
+    from rapid_mlx.model_aliases import alias_ignoring_case
+    from rapid_mlx.user_aliases import UserAliasError
+
+    try:
+        canonical = alias_ignoring_case(model)
+    except UserAliasError:
+        return model  # the resolver reports a broken user alias file
+    if canonical is None:
+        return model
+    print(f"  Note: model aliases are lowercase; using {canonical}.")
+    return canonical
+
+
+def _print_tag_suffix_help(name: str, *, file=None) -> bool:
+    """Explain a ``name:tag`` reference; return False when ``name`` has no tag."""
+    from rapid_mlx.model_aliases import list_aliases, suggest_similar
+    from rapid_mlx.model_reference import tag_suffix_candidate
+
+    candidate = tag_suffix_candidate(name)
+    if candidate is None:
+        return False
+    print(
+        f"\n  Error: '{name}' has a ':tag' suffix. "
+        "Rapid-MLX model names do not use one.",
+        file=file,
+    )
+    if "/" in candidate:
+        print(f"  Use: {candidate}", file=file)
+        return True
+    known = list_aliases()
+    exact = [a for a in (candidate, f"{candidate}-4bit") if a in known]
+    similar = suggest_similar(candidate)
+    if not exact:
+        # No alias for that size: also offer what the typed name is closest to.
+        similar += suggest_similar(name)
+    suggestions = list(dict.fromkeys(exact + similar))[:4]
+    if suggestions:
+        print(f"  Did you mean: {', '.join(suggestions)}?", file=file)
+    return True
 
 
 def _print_model_load_error(args: argparse.Namespace, exc: BaseException) -> None:
@@ -1044,6 +1096,8 @@ def _print_model_load_error(args: argparse.Namespace, exc: BaseException) -> Non
     )
 
     model_ref = getattr(args, "_original_alias", None) or args.model
+    if _print_tag_suffix_help(model_ref, file=sys.stderr):
+        return
     local_message = local_model_failure_message(
         model_ref, exc, include_supplied_path=True
     )
@@ -1062,8 +1116,10 @@ def _print_model_load_error(args: argparse.Namespace, exc: BaseException) -> Non
         "other",
         "corrupt_weights",
         "incompatible_weights",
+        "quantization_mismatch",
         "invalid_config",
         "backend_load_failed",
+        "insufficient_memory",
     ) and (detail := startup_error_lines(exc, model_ref)):
         print(f"\n  Error loading model: {exc}", file=sys.stderr)
         print(f"  Cause: {detail[0]}", file=sys.stderr)
@@ -1711,9 +1767,14 @@ def _missing_download_bytes(
     revision_override: str | None = None,
     allow_patterns: list[str] | None = None,
 ) -> int:
-    """Estimate uncached selected bytes; return zero when size is unavailable."""
+    """Estimate uncached selected bytes; return zero when no download is needed."""
     # Skip if model is a local path that already exists.
     if os.path.exists(model_name):
+        return 0
+
+    from rapid_mlx import model_downloads
+
+    if model_downloads.disabled() or _cache_runnability(model_name) is True:
         return 0
 
     from rapid_mlx.model_aliases import resolve_hub_model, resolve_revision
@@ -1771,6 +1832,10 @@ def _missing_download_bytes(
     try:
         from huggingface_hub import model_info, try_to_load_from_cache
 
+        from rapid_mlx._download_gate import (
+            _HF_API_TIMEOUT_SECONDS,
+            call_with_deadline,
+        )
         from rapid_mlx._mirror import _packaged_digest_info
         from rapid_mlx.model_aliases import subfolder_allow_patterns
 
@@ -1785,10 +1850,14 @@ def _missing_download_bytes(
             else None
         )
         if info is None:
-            info = (
-                model_info(model_name, revision=revision_override, files_metadata=True)
-                if revision_override is not None
-                else model_info(model_name, files_metadata=True)
+            metadata_kwargs: dict[str, object] = {"files_metadata": True}
+            if revision_override is not None:
+                metadata_kwargs["revision"] = revision_override
+            info = call_with_deadline(
+                model_info,
+                _HF_API_TIMEOUT_SECONDS,
+                model_name,
+                **metadata_kwargs,
             )
         revision = getattr(info, "sha", None)
         if selection is not None:
@@ -2140,7 +2209,7 @@ def _apply_mtp_cli_model_type_reconciliation(
         print(f"error: {exc}", file=sys.stderr)
         _serve_usage_exit()
     if (
-        _eligibility_model_type == "qwen4_exp"
+        _eligibility_model_type in {"qwen4_exp", "qwen4_moe"}
         and explicit_depth
         and scheduler_config.mtp_max_k == 2
     ):
@@ -2158,19 +2227,37 @@ def _resolve_mtp_depth_for_model(
 ) -> int:
     """Return the validated native-MTP depth for a checkpoint family."""
 
-    if model_type != "qwen4_exp":
+    if model_type not in {"qwen4_exp", "qwen4_moe"}:
         return requested
     if not explicit:
         # Keep the production default at the previously qualified K=1.
         # K=2 is an explicit-only capability because its indexed-QSA speedup
         # is qualified at ultra-long context, not across shorter prompts.
         return 1
+    if model_type == "qwen4_moe":
+        # Only K=1 is qualified for Qwen4 MoE; the chained K=2 path was
+        # qualified on Flash-Next's long-context indexed-QSA workload only.
+        if requested != 1:
+            raise ValueError(
+                "Qwen4 native MTP currently supports num_speculative_tokens=1"
+            )
+        return requested
     if requested not in {1, 2}:
         raise ValueError(
             "Qwen3.8 Flash-Next native MTP currently supports "
             "num_speculative_tokens in [1, 2]"
         )
     return requested
+
+
+def _smaller_alias_for_this_mac(user_typed: str, total_ram_gb: float) -> str | None:
+    """Name a curated alias that fits this Mac, for a memory-floor refusal."""
+    try:
+        from .recommendations import memory_tier_recommendation
+
+        return memory_tier_recommendation(total_ram_gb, exclude=user_typed)
+    except Exception:
+        return None
 
 
 def _check_alias_min_memory(user_typed: str, *, stream=None) -> None:
@@ -2202,6 +2289,9 @@ def _check_alias_min_memory(user_typed: str, *, stream=None) -> None:
         return
     if profile is None:
         return
+    from .byom.preflight import effective_memory_profile, ssd_offload_hint
+
+    raw_profile, profile = profile, effective_memory_profile(profile)
     floor_gb = getattr(profile, "min_memory_gb", None)
     if floor_gb is None or floor_gb <= 0:
         return
@@ -2232,6 +2322,13 @@ def _check_alias_min_memory(user_typed: str, *, stream=None) -> None:
             "become unresponsive.\n",
             file=sys.stderr,
         )
+        if hint := ssd_offload_hint(raw_profile, user_typed, total_ram_bytes):
+            print(hint, file=sys.stderr)
+        # The curated picks are text models, so only offer one for a text alias.
+        is_text = getattr(raw_profile, "modality", "text") == "text"
+        fitting = _smaller_alias_for_this_mac(user_typed, total_ram_gb)
+        if is_text and fitting:
+            print(f"  A smaller model that fits this Mac: {fitting}", file=sys.stderr)
         print("  Pick a smaller model: rapid-mlx models", file=sys.stderr)
         from .memory_budget import MetalPreflightError
         from .telemetry.server_start import set_exit_reason
@@ -2319,6 +2416,15 @@ def _check_memory_capacity(model_name: str, *, alias: str | None = None) -> None
         # The preflight is best-effort. Unknown aliases retain the conservative
         # disk-derived fallback below.
         catalog_profile = None
+    if catalog_profile is not None:
+        from rapid_mlx.byom.preflight import effective_memory_profile
+
+        ssd_profile = effective_memory_profile(catalog_profile)
+        if ssd_profile is not catalog_profile:
+            # ``serve --ssd-offload``: embedding tables stay on SSD, so the
+            # working set is the measured SSD-mode resident footprint.
+            catalog_profile = ssd_profile
+            catalog_working_gb = ssd_profile.resident_memory_gb
 
     # Resolve model size in bytes — local path, then HF cache, then HF API.
     model_size_bytes = 0
@@ -2887,7 +2993,9 @@ def _hub_not_found_hint(model_id: str) -> str:
     return "  See catalog aliases with `rapid-mlx models`.\n"
 
 
-def render_hub_error(exc: BaseException, model_id: str) -> str | None:
+def render_hub_error(
+    exc: BaseException, model_id: str, *, retry_command: str | None = None
+) -> str | None:
     """Render an actionable Hub failure found on an explicit cause chain.
 
     Matching is type-based and deliberately ignores ``__context__`` and raw
@@ -2911,6 +3019,7 @@ def render_hub_error(exc: BaseException, model_id: str) -> str | None:
     from rapid_mlx._mirror import MirrorOnlyPullError
 
     rendered_model_id = _safe_hub_model_id(model_id)
+    retry_cmd = retry_command or f"rapid-mlx pull {shlex.quote(rendered_model_id)}"
     current: BaseException | None = exc
     seen: set[int] = set()
     for _ in range(32):
@@ -2985,16 +3094,23 @@ def render_hub_error(exc: BaseException, model_id: str) -> str | None:
             return (
                 f"  Error: Hugging Face is temporarily unavailable for "
                 f"'{rendered_model_id}'.\n"
-                "  Try `rapid-mlx pull` again when the service recovers; "
+                f"  Retry `{retry_cmd}` when the service recovers; "
                 "completed cached files will be reused."
             )
         if isinstance(current, urllib.error.HTTPError):
             return None
+        if isinstance(current, OfflineModeIsEnabled):
+            return (
+                f"  Error: could not reach Hugging Face for '{rendered_model_id}' "
+                "(offline mode is enabled, so no network request was made).\n"
+                "  Unset `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE`, then retry "
+                f"`{retry_cmd}`.\n"
+                "  You can also serve an already-cached model."
+            )
         if isinstance(
             current,
             (
                 LocalEntryNotFoundError,
-                OfflineModeIsEnabled,
                 requests_exceptions.ConnectionError,
                 requests_exceptions.Timeout,
                 requests_exceptions.ChunkedEncodingError,
@@ -3009,7 +3125,7 @@ def render_hub_error(exc: BaseException, model_id: str) -> str | None:
             return (
                 f"  Error: could not reach Hugging Face for '{rendered_model_id}'.\n"
                 "  Check your network connection and unset `HF_HUB_OFFLINE` "
-                "if offline mode is not intended.\n"
+                f"if offline mode is not intended, then retry `{retry_cmd}`.\n"
                 "  You can also serve an already-cached model."
             )
         try:
@@ -3140,6 +3256,10 @@ def _ensure_target_model_downloaded(
     if model_downloads.disabled():
         _refuse_model_download(model_name)
 
+    from rapid_mlx.byom.preflight import inform_if_footprint_exceeds_memory
+
+    inform_if_footprint_exceeds_memory(model_name)
+
     # Disk-space gate + mirror pull. Both the disk probe (HF ``model_info``)
     # and the mirror's own metadata + ``/api/models`` catalog round-trips run
     # BEFORE the first "Pulling"/"First-time download" line — up to a few
@@ -3195,7 +3315,12 @@ def _ensure_target_model_downloaded(
                     exc, model_ref=model_name, source=mirror_out.get("source")
                 )
                 spinner.stop()
-                print(f"\n{render_hub_error(exc, model_name)}\n", file=sys.stderr)
+                retry_cmd = f"rapid-mlx pull {shlex.quote(model_name)}"
+                fatal_text = render_hub_error(exc, model_name, retry_command=retry_cmd)
+                if fatal_text is None:
+                    # Rendered messages already carry the retry command.
+                    fatal_text = f"{exc}\n  Retry: {retry_cmd}"
+                print(f"\n{fatal_text}\n", file=sys.stderr)
                 raise SystemExit(1) from exc
             if _is_transient_hub_error(exc):
                 mirror_ok = False
@@ -7310,6 +7435,69 @@ def serve_command(args):
 
     from .models.deepseek_v41_native.lanes import serve_lanes
 
+    raw_loop = getattr(args, "loop", None)
+    allow_bundled_loop = raw_loop is None
+    loop_passes = 1 if raw_loop is None else raw_loop
+    loop_adapter = getattr(args, "loop_adapter", None)
+    loop_adaptive = getattr(args, "loop_adaptive", None)
+    if (
+        loop_passes < 1
+        or (loop_passes == 1 and loop_adapter is not None)
+        or (raw_loop == 1 and loop_adaptive is not None)
+    ):
+        print(
+            "error: --loop requires N >= 1 and --loop-adapter/--loop-adaptive require N > 1",
+            file=sys.stderr,
+        )
+        _serve_usage_exit()
+    if (
+        loop_passes > 1
+        and loop_adapter is None
+        and loop_passes not in _DEFAULT_LOOP_ADAPTER_PASSES
+    ):
+        supported = ", ".join(f"--loop {n}" for n in _DEFAULT_LOOP_ADAPTER_PASSES)
+        print(
+            f"error: --loop {loop_passes} has no published loop adapter; "
+            f"use {supported}, or pass your own with --loop-adapter",
+            file=sys.stderr,
+        )
+        _serve_usage_exit()
+    if loop_passes > 1:
+        from .api.utils import _prefetch_config_for_degrade_probe
+        from .model_aliases import resolve_model, resolve_revision
+        from .model_metadata import read_model_metadata
+
+        model_ref = args.model
+        alias = getattr(args, "_original_alias", None)
+        if model_ref:
+            model_ref = (
+                alias
+                if alias and not os.path.isdir(model_ref) and resolve_revision(alias)
+                else resolve_model(model_ref)
+            )
+            _prefetch_config_for_degrade_probe(model_ref)
+        metadata = read_model_metadata(model_ref) if model_ref else None
+        from .models.qwen4_loop import LOOP_MODEL_TYPES
+
+        if (
+            metadata is None
+            or (metadata.config or {}).get("model_type") not in LOOP_MODEL_TYPES
+        ):
+            print(
+                "error: --loop requires a model with model_type qwen4_exp",
+                file=sys.stderr,
+            )
+            _serve_usage_exit()
+        if getattr(args, "mllm", False) or getattr(args, "force_spec_decode", False):
+            print(
+                "error: --loop requires text-only serving without speculative decoding",
+                file=sys.stderr,
+            )
+            _serve_usage_exit()
+        args.no_mllm = args.no_spec_decode = args.disable_prefix_cache = True
+        args.use_paged_cache = False
+        args.pflash = "off"
+
     try:
         args.dsv41_lanes = serve_lanes(
             getattr(args, "dsv41_lanes", 1), getattr(args, "model", None)
@@ -7339,7 +7527,9 @@ def serve_command(args):
     from rapid_mlx.local_models import flush_serve_startup_notes
 
     flush_serve_startup_notes(args)
-    disk_caches.configure(getattr(args, "disable_disk_caches", False))
+    disk_caches.configure(
+        getattr(args, "disable_disk_caches", False) or loop_passes > 1
+    )
     from .server import _resolve_api_key
     from .server_exposure import normalize_bind_host, validate_server_exposure
 
@@ -9234,6 +9424,9 @@ def serve_command(args):
             enable_disk_stream=getattr(args, "disk_stream", False),
             disk_stream_cache_gb=getattr(args, "disk_stream_cache_gb", 1.0),
             adapter_path=getattr(args, "adapter", None),
+            loop=(loop_passes, loop_adapter) if loop_passes > 1 else None,
+            allow_bundled_loop=allow_bundled_loop,
+            loop_adaptive=loop_adaptive,
             effective_runtime_config=_effective_runtime_config,
         )
     except OptionalRuntimeMissing:
@@ -9608,7 +9801,7 @@ def _run_submit_flow(
         print(
             f"  Error: --submit requires the canonical alias key "
             f"(e.g. 'qwen3.5-9b-4bit'), not the resolved HF path "
-            f"'{user_typed}'. Run `rapid-mlx models` for the whitelist."
+            f"'{user_typed}'. Run `rapid-mlx models --all` for the whitelist."
         )
         return 2
     profile = resolve_profile(user_typed)
@@ -11200,6 +11393,11 @@ def recipe_command(args) -> None:
         else this_mac_url(round(ram_gb))
     )
     print(f"\nMeasured speeds on Macs like this one: {link}")
+    from rapid_mlx.first_run import start_here_hint
+
+    if hint := start_here_hint():
+        print()
+        print(hint)
 
 
 def _recipe_free_disk_gb() -> float | None:
@@ -11655,6 +11853,13 @@ def models_command(args):
 
     # JSON mode emits ONLY the payload on stdout — no staleness banner, no
     # table — so a caller can pipe it straight into a parser.
+    if getattr(args, "all", False) and getattr(args, "cached", False):
+        print(
+            "rapid-mlx models: --all lists the catalog and cannot be combined "
+            "with --cached",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     if getattr(args, "json", False):
         import json as _json
 
@@ -11665,6 +11870,24 @@ def models_command(args):
         return
 
     print_staleness_warning_if_any()
+
+    from rapid_mlx.models_view import short_view_lines, wants_short_view
+
+    if wants_short_view(args):
+        from rapid_mlx.decode_expectations import detected_chip
+        from rapid_mlx.recommendations import physical_ram_gb
+
+        try:
+            from rapid_mlx.first_run import start_here_hint
+
+            short = short_view_lines(
+                physical_ram_gb(), chip=detected_chip(), start_hint=start_here_hint()
+            )
+        except Exception:
+            short = None  # any policy problem falls back to the full table
+        if short is not None:
+            print("\n".join(short))
+            return
 
     if getattr(args, "cached", False):
         _print_cached_models()
@@ -11789,6 +12012,13 @@ def models_command(args):
         audio_entries = [e for e in _all_audio if search_term in e.alias.casefold()]
     else:
         audio_entries = _all_audio
+
+    from rapid_mlx.first_run import start_here_hint
+
+    hint = start_here_hint()
+    if hint:
+        print()
+        print(hint)
 
     print()
     title = "Available models"
@@ -12099,7 +12329,10 @@ def models_command(args):
         for name, target in sorted(user_aliases.items()):
             print(f"  {name} -> {target}")
     print()
-    _print_next_step()
+    if hint:
+        print(hint)
+    else:
+        _print_next_step()
 
 
 def _format_pull_duration(seconds: float) -> str:
@@ -12741,6 +12974,12 @@ def _pull_repository(
     # R2-first / HuggingFace-fallback per file. Default mirror is
     # ``https://models.rapidmlx.com``; set ``RAPID_MLX_MODEL_MIRROR=""``
     # to force HF only. The function prints its own progress + summary.
+    if _cache_runnability(repo_id) is not True:
+        from rapid_mlx.byom.preflight import inform_if_footprint_exceeds_memory
+
+        inform_if_footprint_exceeds_memory(
+            repo_id, original_alias=getattr(args, "_original_alias", None)
+        )
     try:
         # A pinned revision goes through the mirror too: the mirror accepts a
         # file for an exact commit only when its bytes are proven identical
@@ -13006,13 +13245,12 @@ def _pull_repository(
         from rapid_mlx.telemetry.model_events import pull_error_class
 
         error_class = pull_error_class(e)
-        rendered = render_hub_error(e, repo_id)
+        retry = getattr(args, "_pull_retry_command", None) or _pull_retry_command(args)
+        rendered = render_hub_error(e, repo_id, retry_command=retry)
         if rendered is not None and error_class != "not_found":
             print(f"\n{rendered}\n", file=sys.stderr)
-            retry = getattr(args, "_pull_retry_command", None) or _pull_retry_command(
-                args
-            )
-            print(f"  Retry: {retry}", file=sys.stderr)
+            if retry not in rendered:
+                print(f"  Retry: {retry}", file=sys.stderr)
             raise SystemExit(1) from None
         is_404 = isinstance(e, RepositoryNotFoundError) or (
             "404" in str(e) or "not found" in str(e).lower()
@@ -13165,6 +13403,7 @@ def pull_command(args):
             revision_override=artifact.target_revision,
         )
         resolve_product_paths(artifact, allow_local=False)
+        _print_pull_next_step(primary_args, primary_repo, profile)
         return
 
     mtp_plan = _automatic_mtp_sidecar_plan(primary_args, allow_deferred=True)
@@ -13375,6 +13614,32 @@ def pull_command(args):
 
     if guidance := draft_only_conflict(primary_repo):
         print(f"\n  Download complete. {guidance}")
+    else:
+        _print_pull_next_step(primary_args, primary_repo, profile)
+
+
+def _print_pull_next_step(primary_args, primary_repo: str, profile) -> None:
+    """Print the one follow-up command after pulling a catalog chat model.
+
+    Only built-in text aliases qualify: a user alias or bare repo can point
+    at an embedding, audio, or draft model that ``chat`` cannot run.
+    """
+    try:
+        if not sys.stdout.isatty():
+            return
+        from rapid_mlx.model_aliases import draft_only_conflict, list_profiles
+
+        display_name = getattr(primary_args, "_original_alias", None) or primary_repo
+        catalog_profile = list_profiles().get(display_name)
+        if (
+            catalog_profile is None
+            or (getattr(catalog_profile, "modality", "text") or "text") != "text"
+            or draft_only_conflict(primary_repo)
+        ):
+            return
+    except Exception:
+        return
+    print(f"\nNext: rapid-mlx chat {display_name}")
 
 
 _ROOT_CHECKPOINT_SUFFIXES = frozenset({".safetensors", ".gguf", ".npz", ".bin"})
@@ -15034,6 +15299,17 @@ def chat_command(args):
         except (RuntimeError, TimeoutError) as e:
             print(f"\n  {RED}Failed to start server:{RESET} {e}")
             sys.exit(1)
+        import contextlib
+
+        # The first-run hint marker must never break a chat.
+        with contextlib.suppress(Exception):
+            from rapid_mlx.onboarding import record_serve_success
+            from rapid_mlx.runtime.optional_runtime import (
+                _running_in_desktop_sidecar,
+            )
+
+            if not _running_in_desktop_sidecar():
+                record_serve_success()
         print(f"  {GREEN}✓ Ready.{RESET}\n")
 
     # When attaching without an explicit model, trust the server's advertised
@@ -15147,9 +15423,11 @@ def chat_command(args):
     # truncates the response — producing zero usable output for a brand-new
     # user. ``--think`` opts back in for users who explicitly want to see
     # reasoning traces; ``--no-think`` is preserved as the legacy form.
-    extra: dict = {}
-    if not args.think:
-        extra["enable_thinking"] = False
+    #
+    # ``--think`` sends an explicit True: with the field omitted the server
+    # treats a plain chat turn as having no thinking preference and turns
+    # reasoning off itself, so the flag would do nothing.
+    extra: dict = {"enable_thinking": bool(args.think)}
 
     import time
 
@@ -15773,7 +16051,12 @@ def info_command(args):
         print("  No pattern matched — runtime probe will run when the model loads.")
         print()
     if not getattr(args, "json", False):
-        _print_next_step(original_alias)
+        from rapid_mlx.first_run import start_here_hint
+
+        if hint := start_here_hint():
+            print(hint)
+        else:
+            _print_next_step(original_alias)
 
 
 def _print_next_step(alias: str | None = None) -> None:
@@ -16054,6 +16337,38 @@ def _agent_setup_retry_command(args, agent_name: str, base_url: str) -> str:
     return " ".join(parts)
 
 
+def _background_after_setup(requested_model, base_url, model_id) -> None:
+    """Install the local background service only for a loopback setup URL."""
+    from urllib.parse import urlparse
+
+    from rapid_mlx.background_agent import after_setup
+
+    try:
+        parsed = urlparse(base_url or "")
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return
+    if host not in ("localhost", "127.0.0.1", "::1"):
+        return
+    final = model_id if model_id not in (None, "", "default") else None
+    after_setup(requested_model or final, port or 8000, print)
+
+
+def background_command(args) -> None:
+    import json
+
+    from rapid_mlx.background_agent import describe, status, stop
+
+    if args.background_action == "status":
+        info = status()
+        if args.json:
+            print(json.dumps(info))
+        else:
+            print("\n".join(describe(info)))
+        return
+    print(stop())
+
+
 def agents_command(args):
     """List, configure, and test agent integrations."""
     from rapid_mlx.agents import get_profile, list_profiles
@@ -16204,10 +16519,8 @@ def agents_command(args):
         context_length = None
         cfg = profile.get_config_for_version(args.agent_version)
         needs_ctx = bool(cfg.template and "{context_length}" in cfg.template)
-        # Claude Code does not expose the context window in its static profile
-        # template, but its first-class settings plan uses the live value to
-        # avoid an unknown-local-model fallback warning.
-        if profile.name == "claude-code":
+        # These profiles write their model window in the setup plan.
+        if profile.name in {"claude-code", "continue"}:
             needs_ctx = True
 
         offline = False
@@ -16333,8 +16646,7 @@ def agents_command(args):
         # Cline, Claude Code, Continue, DSH, pi and Qwen Code have first-class setup
         # flows. They verify server readiness, preview an exact diff, require
         # consent, back up existing config, and write atomically. The generic
-        # profile writer below still lacks the diff/consent/backup half, but
-        # it does honour --dry-run, so a preview never writes on either path.
+        # profile writer below honours --dry-run without a consent prompt.
         if profile.name in FIRST_CLASS_SETUP_AGENTS:
             from rapid_mlx.agents.setup import (
                 apply_setup_plan,
@@ -16355,6 +16667,8 @@ def agents_command(args):
 
                 supports_reasoning = fetch_reasoning_support(base_url, model_id)
 
+            from rapid_mlx.launch._common import ConfigMergeError
+
             try:
                 plan = build_setup_plan(
                     profile.name,
@@ -16365,6 +16679,9 @@ def agents_command(args):
                     emit_telemetry=not args.dry_run,
                     agent_version=args.agent_version,
                 )
+            except ConfigMergeError as exc:
+                print(f"  {exc}")
+                sys.exit(1)
             except (OSError, ValueError) as exc:
                 print(f"\n  {profile.display_name} setup failed: {exc}")
                 print(
@@ -16416,6 +16733,7 @@ def agents_command(args):
                     os.environ.get("RAPID_MLX_API_KEY"),
                 ):
                     print(f"  {note}")
+            _background_after_setup(requested_model, base_url, model_id)
             print()
             return
 
@@ -16430,6 +16748,9 @@ def agents_command(args):
             dry_run=args.dry_run,
             **({"server_state": "not_running"} if offline else {}),
         )
+        if summary.startswith("Cannot configure OpenCode:"):
+            print(f"  {summary}")
+            sys.exit(1)
         if summary.startswith("Cannot"):
             print(f"\n  {profile.display_name} setup failed.")
             print(f"  {summary}")
@@ -16473,6 +16794,7 @@ def agents_command(args):
             from rapid_mlx.agents.server_hint import not_running_lines
 
             print("\n".join(not_running_lines(profile, base_url, model_id)))
+        _background_after_setup(requested_model, base_url, model_id)
         print()
         return
 
@@ -17206,7 +17528,21 @@ def _parse_args_with_share_passthrough(
     args = parser.parse_args(raw_argv)
     args._passthrough = []
     args._prefill_step_size_explicit = _argv_sets_prefill_step_size(raw_argv)
+    _apply_ssd_offload_flag(args)
     return args
+
+
+def _apply_ssd_offload_flag(args) -> None:
+    """Turn ``serve --ssd-offload`` into the loader switch before any check.
+
+    The environment carries the choice into memory admission, the model
+    loader, and spawned runner processes alike. Absent the flag, nothing
+    changes: SSD mode is never chosen automatically.
+    """
+    if getattr(args, "ssd_offload", False):
+        from .byom.preflight import SSD_OFFLOAD_ENV
+
+        os.environ[SSD_OFFLOAD_ENV] = "1"
 
 
 def _argv_sets_prefill_step_size(raw_argv: list[str]) -> bool:
@@ -17315,6 +17651,11 @@ def _print_unhandled_start_failure(exc: BaseException) -> None:
         and exc.__cause__ is None
         and exit_reason_for(exc) == "exception"
     ):
+        from rapid_mlx.local_serve_diagnostics import startup_lines_shown
+
+        if startup_lines_shown():
+            # The cause and its next step are already on screen.
+            return
         print(
             f"\n  Error: Server startup exited before listening (exit {exc.code}).",
             file=sys.stderr,
@@ -17524,8 +17865,22 @@ def main(*, _supervise=False):
             if flag == "help" and not any(
                 token in subparsers.choices for token in sys.argv[1:]
             ):
-                _print_next_step()
+                from rapid_mlx.first_run import start_here_hint
+
+                if hint := start_here_hint():
+                    print()
+                    print(hint)
+                else:
+                    _print_next_step()
         raise
+    if args.command == "jobs":
+        from rapid_mlx.control.protocol import jobs_command
+
+        raise SystemExit(jobs_command(args))
+    if args.command == "log":
+        from rapid_mlx.control.protocol import log_command
+
+        raise SystemExit(log_command(args))
     if args.command == "status":
         from rapid_mlx.control.protocol import status_command
 
@@ -17559,7 +17914,7 @@ def main(*, _supervise=False):
     if (
         getattr(args, "model", None)
         and not (args.command == "pull" and getattr(args, "check", False))
-        and args.command not in ("doctor", "service", "system-one")
+        and args.command not in ("doctor", "service", "system-one", "finetune", "lora")
     ):
         from rapid_mlx.model_reference import normalize_model_reference
 
@@ -17730,6 +18085,11 @@ def main(*, _supervise=False):
             "bare", no_telemetry=bool(getattr(args, "no_telemetry", False))
         )
 
+    if args.command in ("finetune", "lora"):
+        from rapid_mlx.finetune import finetune_command
+
+        raise SystemExit(finetune_command(args))
+
     if args.command == "pull" and getattr(args, "check", False):
         from rapid_mlx.byom.reference_check import check_command
 
@@ -17845,6 +18205,8 @@ def main(*, _supervise=False):
         from rapid_mlx.model_load_errors import InvalidModelConfig
         from rapid_mlx.user_aliases import UserAliasError
 
+        args.model = _alias_in_canonical_case(args.model)
+
         resolved = args.model
         validating_local_model = False
         try:
@@ -17887,6 +18249,8 @@ def main(*, _supervise=False):
                 from rapid_mlx.local_models import flush_serve_startup_notes
 
                 flush_serve_startup_notes(args)
+                if _print_tag_suffix_help(supplied_model, file=sys.stderr):
+                    raise SystemExit(1) from exc
                 if isinstance(exc, InvalidModelConfig):
                     from rapid_mlx.local_serve_diagnostics import startup_error_lines
 
@@ -17913,9 +18277,14 @@ def main(*, _supervise=False):
                             "Correct config.json, then retry `rapid-mlx serve /path/to/model`.",
                         )
                 else:
-                    cause, step = local_serve_preflight_lines(resolved, exc)
-                print(f"\n  Cause: {cause}\n  Next step: {step}", file=sys.stderr)
-            else:
+                    cause, step = local_serve_preflight_lines(
+                        resolved, exc, track_repeat=True
+                    )
+                if step:
+                    print(f"\n  Cause: {cause}\n  Next step: {step}", file=sys.stderr)
+                else:
+                    print(f"\n  Cause: {cause}", file=sys.stderr)
+            elif not _print_tag_suffix_help(supplied_model, file=sys.stderr):
                 message = local_model_failure_message(
                     supplied_model, exc, include_supplied_path=True
                 )
@@ -17934,7 +18303,17 @@ def main(*, _supervise=False):
                     f"  Note: ./{args.model} is not a model folder; using the "
                     f"catalog alias (pass ./{args.model} to force the local path)."
                 )
-            print(f"  Alias: {args.model} → {resolved}")
+            # ``chat --base-url``/``--port`` without a model talks to whatever
+            # the running server serves; naming the starter alias here would
+            # announce a model that this session never uses.
+            attaches_with_default_model = getattr(
+                args, "_model_was_explicit", True
+            ) is False and bool(
+                getattr(args, "base_url", None)
+                or getattr(args, "port", None) is not None
+            )
+            if not attaches_with_default_model:
+                print(f"  Alias: {args.model} → {resolved}")
             args._original_alias = args.model
             args.model = resolved
         elif "/" not in args.model and not os.path.exists(args.model):
@@ -17978,13 +18357,15 @@ def main(*, _supervise=False):
                 # local directory, not an audio alias — fail fast with
                 # suggestions instead of letting the request hit
                 # HuggingFace and 404 with a 30-line stack trace.
-                print(
-                    f"\n  Error: '{args.model}' is not a known alias or HuggingFace path.",
-                    file=sys.stderr if args.command == "pull" else sys.stdout,
-                )
-                _print_unknown_model_help(
-                    args.model, full_path_example="mlx-community/Qwen3.5-9B-4bit"
-                )
+                out = sys.stderr if args.command == "pull" else sys.stdout
+                if not _print_tag_suffix_help(args.model, file=out):
+                    print(
+                        f"\n  Error: '{args.model}' is not a known alias or HuggingFace path.",
+                        file=out,
+                    )
+                    _print_unknown_model_help(
+                        args.model, full_path_example="mlx-community/Qwen3.5-9B-4bit"
+                    )
                 from huggingface_hub.errors import HFValidationError
 
                 _serve_usage_exit(1, cause=HFValidationError("Unknown model alias"))
@@ -18256,7 +18637,13 @@ def main(*, _supervise=False):
         target = getattr(args, "subcommand", None)
         if not target:
             parser.print_help()
-            _print_next_step()
+            from rapid_mlx.first_run import start_here_hint
+
+            if hint := start_here_hint():
+                print()
+                print(hint)
+            else:
+                _print_next_step()
         elif target in subparsers.choices:
             subparsers.choices[target].print_help()
         else:
@@ -18320,6 +18707,8 @@ def main(*, _supervise=False):
         from rapid_mlx.doctor.cli import doctor_command  # pragma: no cover
 
         doctor_command(args)
+    elif args.command == "background":
+        background_command(args)
     elif args.command == "telemetry":
         telemetry_command(args)
     elif args.command == "feedback":

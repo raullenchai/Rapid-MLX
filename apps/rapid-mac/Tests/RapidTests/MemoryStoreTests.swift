@@ -201,7 +201,7 @@ struct MemoryStoreTests {
 
 @Suite("Memory extractor")
 struct MemoryExtractorTests {
-    @Test("buildTranscript filters tool and system messages")
+    @Test("buildTranscript includes only user messages")
     func transcriptFiltering() {
         let messages: [(role: String, content: String)] = [
             ("system", "You are helpful."),
@@ -211,9 +211,35 @@ struct MemoryExtractorTests {
         ]
         let transcript = MemoryExtractor.buildTranscript(from: messages)
         #expect(transcript.contains("user: Hello"))
-        #expect(transcript.contains("assistant: Hi there!"))
+        #expect(!transcript.contains("Hi there!"))
         #expect(!transcript.contains("system"))
         #expect(!transcript.contains("tool"))
+    }
+
+    @Test("buildTranscript excludes assistant refusals after attachment failures")
+    func transcriptExcludesAssistantRefusal() {
+        let refusal = "I cannot read PDF documents..."
+        let messages: [(role: String, content: String)] = [
+            ("user", "Please summarize the attached PDF."),
+            ("assistant", refusal),
+            ("user", "I prefer concise summaries.")
+        ]
+        let transcript = MemoryExtractor.buildTranscript(from: messages)
+        #expect(!transcript.contains(refusal))
+        #expect(transcript.contains("user: I prefer concise summaries."))
+        let prompt = MemoryExtractor.reviewPrompt(transcript: transcript)
+        #expect(prompt.contains("Never derive memories from attachment or tool failures or troubleshooting."))
+    }
+
+    @Test("buildTranscript limits the window to the latest 16 user messages")
+    func transcriptUserWindow() {
+        let messages: [(role: String, content: String)] = (0..<20).flatMap { index in
+            [("user", "Preference \(index)."), ("assistant", "Reply \(index).")]
+        }
+        let transcript = MemoryExtractor.buildTranscript(from: messages)
+        let expected = (4..<20).map { "user: Preference \($0)." }.joined(separator: "\n")
+        #expect(transcript == expected)
+        #expect(MemoryExtractor.buildTranscript(from: [("assistant", "Hello")]).isEmpty)
     }
 
     @Test("buildTranscript truncates long messages")
@@ -270,6 +296,9 @@ struct MemoryExtractorTests {
         #expect(prompt.contains("user: Hello"))
         #expect(prompt.contains("Return ONLY a JSON array"))
         #expect(prompt.contains("Do NOT save one-off"))
+        #expect(prompt.contains("Memories are facts about the user only."))
+        #expect(prompt.contains("Never save claims about the assistant's or model's abilities, limits, refusals or supported file types, even if the user repeats them."))
+        #expect(prompt.contains("Never derive memories from attachment or tool failures or troubleshooting."))
     }
 }
 

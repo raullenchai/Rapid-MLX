@@ -13,14 +13,34 @@ from __future__ import annotations
 import json
 import os
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from rapid_mlx.runtime.cache import (
     _cached_model_revision,
     _resolved_model_source,
     get_cache_dir,
+    inkling2_gear_law,
     pin_prefix_cache_identity,
 )
+
+
+@pytest.mark.parametrize("has_committed_keys", [False, True])
+def test_radix_save_without_committed_keys_uses_live_index(
+    tmp_path, monkeypatch, has_committed_keys
+):
+    from rapid_mlx.runtime import cache as runtime_cache
+    from rapid_mlx.runtime.radix_index import RadixPrefixIndex
+
+    radix = RadixPrefixIndex()
+    radix.insert([1, 2, 3])
+    cache = SimpleNamespace(_radix_index=radix)
+    if has_committed_keys:
+        cache.committed_keys = lambda _: None
+    monkeypatch.setattr(runtime_cache, "_resolve_memory_aware_cache", lambda _: cache)
+    runtime_cache._save_radix_index_after_cache(object(), str(tmp_path))
+    assert json.loads((tmp_path / "radix.index").read_text())["keys"] == [[1, 2, 3]]
 
 
 def _patched_cfg(name: str, kv_cache_dtype: str = "bf16"):
@@ -310,3 +330,58 @@ def test_normal_name_unchanged_aside_from_separator_swap_and_hash():
     p = _resolve("mlx-community/gemma-4-26b-a4b-it-4bit")
     leaf = os.path.basename(p)
     assert leaf.startswith("mlx-community--gemma-4-26b-a4b-it-4bit--")
+
+
+def _looped_inkling2(harmonic):
+    lm = SimpleNamespace(
+        args=SimpleNamespace(loop_config={"num_passes": 3}), harmonic_loop=harmonic
+    )
+    return SimpleNamespace(model=SimpleNamespace(language_model=lm))
+
+
+def test_inkling2_loop_gear_separates_persisted_cache_namespaces():
+    """Issue #6177: a snapshot written with the bundled sidecar holds 84 layer
+    visits; the same checkpoint served with the sidecar disabled expects 48.
+    Sharing one directory made every request abort on the slot-count check."""
+
+    def gear(mode, tau3):
+        return SimpleNamespace(mode=mode, adaptive=tau3 is not None, tau3=tau3)
+
+    models = [
+        _looped_inkling2(None),
+        _looped_inkling2(gear("adaptive_fast", 0.5)),
+        _looped_inkling2(gear("adaptive_fast", 0.25)),
+        _looped_inkling2(gear("phase_latch", 0.5)),
+        _looped_inkling2(gear("fixed_t6", None)),
+    ]
+    identities = {
+        pin_prefix_cache_identity(
+            SimpleNamespace(),
+            raw_model_name="org/model",
+            checkpoint_source="/nonexistent",
+            kv_dtype="bf16",
+            numerical_law=inkling2_gear_law(model),
+        )
+        for model in models
+    }
+    legacy = pin_prefix_cache_identity(
+        SimpleNamespace(),
+        raw_model_name="org/model",
+        checkpoint_source="/nonexistent",
+        kv_dtype="bf16",
+    )
+    assert len(identities) == len(models)
+    # Snapshots written before the gear was part of the identity are untagged;
+    # no gear may resolve to that namespace, including the stock one.
+    assert legacy not in identities
+
+
+def test_gear_law_ignores_models_without_a_loop():
+    plain = SimpleNamespace(
+        model=SimpleNamespace(
+            language_model=SimpleNamespace(args=SimpleNamespace(loop_config=None))
+        )
+    )
+    assert inkling2_gear_law(plain) is None
+    assert inkling2_gear_law(SimpleNamespace()) is None
+    assert inkling2_gear_law(MagicMock()) is None

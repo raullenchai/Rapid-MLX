@@ -1614,6 +1614,15 @@ class ChatCompletionRequest(BaseModel):
 
     local_search: LocalSearchGroundingRequest | None = None
 
+    cache_persist: bool = Field(
+        default=True,
+        description="Allow this request to populate on-disk prefix/KV caches.",
+    )
+    ignore_eos: bool = Field(
+        default=False,
+        description="Ignore model EOS tokens; user stop strings and max_tokens still apply.",
+    )
+
     model: str = "default"
     # D-ANTHRO-VALIDATION F11 (Anthropic sibling fix on OpenAI surface):
     # OpenAI's real ``/v1/chat/completions`` requires ``messages`` to be
@@ -2442,6 +2451,15 @@ class ChatCompletionResponse(BaseModel):
 
 class CompletionRequest(BaseModel):
     """Request for text completion."""
+
+    cache_persist: bool = Field(
+        default=True,
+        description="Allow this request to populate on-disk prefix/KV caches.",
+    )
+    ignore_eos: bool = Field(
+        default=False,
+        description="Ignore model EOS tokens; user stop strings and max_tokens still apply.",
+    )
 
     model: str = "default"
     prompt: str | list[str]

@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 @testable import Rapid
 
@@ -29,6 +30,65 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(calls[1] == .upload("c", "b.pdf.txt", Data("extracted".utf8)))
         if case .submit(let request, _) = calls[2] { #expect(request.attachmentIDs == ["attachment-id", "attachment-id"]) }
         else { Issue.record("Expected turn submission after uploads") }
+    }
+    @Test func pdfTextIsUsableInPlainChatAndHarness() async throws {
+        // Helvetica has no glyph for octal 001. PDFKit exposes it as a NUL
+        // in an otherwise readable text layer, which the upload rejects.
+        let stream = #"BT /F1 12 Tf 20 200 Td (Quarterly revenue\001is 100 dollars.) Tj ET"#
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Length \(stream.utf8.count) >>\nstream\n\(stream)\nendstream",
+        ]
+        var pdf = "%PDF-1.4\n"
+        var offsets = [Int]()
+        for (index, object) in objects.enumerated() {
+            offsets.append(pdf.utf8.count)
+            pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let xref = pdf.utf8.count
+        pdf += "xref\n0 6\n0000000000 65535 f \n"
+        for offset in offsets { pdf += String(format: "%010d 00000 n \n", offset) }
+        pdf += "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        let data = Data(pdf.utf8)
+        let document = try #require(PDFDocument(data: data))
+        let rawText = try #require(document.page(at: 0)?.string)
+        #expect(rawText.contains("\u{0000}"))
+
+        // Exercise the PDF extraction boundary directly, without requiring
+        // LaunchServices to classify a temporary file on the test host.
+        let extracted = PDFTextRecognizer.recognizePages(
+            of: document, range: 0..<1, recognizeScans: false
+        )
+        let attachment = try ChatFileAttachment(
+            filename: "report.pdf", kind: .pdf,
+            extractedText: ChatFileAttachment.collapsingLayoutNoise(extracted.text),
+            sourceByteCount: data.count, pageCount: 1
+        )
+        let expected = "Quarterly revenue is 100 dollars."
+        #expect(attachment.extractedText.contains(expected))
+        #expect(!attachment.extractedText.contains("\u{0000}"))
+
+        let plain = ChatMessage(role: .user, content: "Read this", fileAttachments: [attachment])
+        #expect(plain.modelContent.contains(expected))
+        #expect(!plain.modelContent.contains("\u{0000}"))
+
+        let config = config(); config.harnessEnabled = true
+        let client = try await fake()
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        model.send("Read this", alias: "model", fileAttachments: [attachment])
+        await model._testingWaitForCurrentTurn()
+        let calls = await client.calls
+        guard case .upload(let conversation, let name, let body) = calls.first else {
+            Issue.record("Expected PDF text upload"); return
+        }
+        #expect(conversation == "c")
+        #expect(name == "report.pdf.txt")
+        #expect(String(decoding: body, as: UTF8.self).contains(expected))
+        #expect(!body.contains(0))
+        #expect(calls.contains { if case .submit = $0 { true } else { false } })
     }
     @Test func imagesAndFilesUploadInOrder() async throws {
         let config = config(); config.chatBackend = .ownerV1

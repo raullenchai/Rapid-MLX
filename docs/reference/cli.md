@@ -20,7 +20,8 @@ rapid-mlx <command> --help
 - **Coding agent:** `rapid-mlx launch codex` selects a model, starts a local server if needed, and opens Codex with a private profile. Run it again next time. `rapid-mlx launch codex --remove` removes that profile.
 - **Terminal chat:** `rapid-mlx chat` downloads a starter model if needed and opens a chat session.
 - **Local API:** `rapid-mlx serve qwen3.5-4b-4bit` prints the server address. Use the printed `/v1` endpoint for compatible clients.
-- **Choose a model:** `rapid-mlx recipe` recommends models for this Mac; `rapid-mlx models` lists aliases; `rapid-mlx info <alias>` shows one model profile.
+- **LoRA fine-tuning** is available via `rapid-mlx finetune` (alias `rapid-mlx lora`). See [LoRA fine-tuning on your Mac](../guides/finetune.md).
+- **Choose a model:** `rapid-mlx recipe` recommends models for this Mac; `rapid-mlx models` shows the picks that fit this Mac (`--all` for every alias); `rapid-mlx info <alias>` shows one model profile.
 - **Check installation:** `rapid-mlx doctor` reports environment and dependency checks.
 
 ## `rapid-mlx pull --check`
@@ -100,7 +101,9 @@ rapid-mlx serve mlx-community/Qwen3-0.6B-4bit --adapter ./adapters --port 8613
 ```
 
 `PATH` must contain `adapter_config.json` and `adapters.safetensors`; its declared
-training base must match the served model. Only eager text serving is supported.
+base model must match the served model. The base recorded in
+`rapid_mlx_adapter.json` must also match when that file is present.
+Only eager text serving is supported.
 Vision/media/diffusion, disk streaming, fp8 repacking, MTP/speculative heads,
 lazy loading, idle unloading, and runtime replacement of the adapter primary fail
 with a clear error. Automatic speculative decoding is disabled for this mode.
@@ -109,6 +112,24 @@ The advertised model ID includes an adapter content hash. In-memory prefix
 caches are isolated per engine; persisted KV/prefix caches (including explicit
 import/export) and response caches are disabled. No hot swapping, multi-LoRA,
 or per-request adapter selection is provided. See [the server guide](../guides/server.md#serving-a-lora-adapter).
+
+### `serve --ssd-offload`
+
+SSD mode keeps a model's large embedding tables on SSD and reads only the rows
+each token needs, so the model fits on a smaller Mac:
+
+```bash
+rapid-mlx serve qwen4-35b --ssd-offload
+```
+
+| Model | Without SSD mode | With `--ssd-offload` |
+| --- | --- | --- |
+| `qwen4-35b`, `qwen4-35b-a3b-4bit` | 48 GB Mac (~32 GB resident) | 32 GB Mac (~20 GB resident) |
+
+SSD mode is never turned on automatically. On a Mac between the two floors,
+`serve` refuses the load without the flag and prints the command to rerun with
+it. Models without offloadable tables ignore the flag with a warning. Decode is
+slightly slower because embedding rows are read from disk each step.
 
 ### TensorFold request lanes
 

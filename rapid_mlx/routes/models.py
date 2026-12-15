@@ -93,9 +93,7 @@ def _scheduler_of(engine):
 
 
 def _resolve_max_model_len(model_id: str, native_context: int | None) -> int | None:
-    """Return the memory-aware served context ceiling for ``model_id`` (the
-    ``max_model_len`` card field), or ``None`` when no live engine is loaded or
-    the estimate can't be formed.
+    """Return the served context budget for a live engine (``max_model_len``).
 
     Delegates the arithmetic to ``Scheduler.projected_memory_max_context`` so
     the advertised number is the scheduler's own admission projection; here we
@@ -106,13 +104,22 @@ def _resolve_max_model_len(model_id: str, native_context: int | None) -> int | N
     engine = _engine_for(model_id)
     if engine is None:
         return None
-    configured = get_config().context_length
+    cfg = get_config()
+    configured = cfg.context_length
     scheduler = _scheduler_of(engine)
     configured_window = (
         (min(configured, native_context) if native_context else configured)
         if configured is not None
         else None
     )
+    if cfg.max_prompt_tokens is not None:
+        # This is a prompt-only cap. A client that accepts only a total
+        # context window can safely use it as a conservative budget.
+        configured_window = min(
+            bound
+            for bound in (configured_window, native_context, cfg.max_prompt_tokens)
+            if bound is not None
+        )
     if scheduler is None:
         return configured_window
     # A logical override may exceed an advisory estimate, but cannot promise
@@ -131,7 +138,7 @@ def _resolve_max_model_len(model_id: str, native_context: int | None) -> int | N
         logger.debug(
             "max_model_len probe failed for %s: %s", model_id, exc, exc_info=False
         )
-        return None
+        return configured_window
     if not isinstance(value, int) or value <= 0:
         return configured_window
     if configured_window is not None:

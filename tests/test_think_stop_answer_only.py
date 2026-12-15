@@ -119,7 +119,7 @@ def test_empty_stop_strings_are_ignored():
     assert find_stop_in_answer("x</think>a", ["", "a"], PROMPT_OPENED) == ("a", 9)
 
 
-def test_scope_built_only_for_think_tag_parsers():
+def test_scope_for_think_tag_parsers_and_unsupported_parsers():
     from rapid_mlx.reasoning import get_parser
 
     for name in ("qwen3", "deepseek_r1"):
@@ -144,6 +144,239 @@ def test_scope_rejects_a_think_parser_with_empty_markers():
     assert (
         build_reasoning_stop_scope(EmptyStartParser(), starts_in_reasoning=True) is None
     )
+
+
+@pytest.mark.parametrize("starts_in_reasoning", [False, True])
+def test_inkling_report_stop_matches_only_answer(starts_in_reasoning):
+    from rapid_mlx.reasoning.inkling_parser import (
+        END,
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    parser = InklingReasoningParser()
+    raw = THINKING + "Question: 17*23" + END + TEXT + "391"
+    assert parser.extract_reasoning(raw) == ("Question: 17*23", "391")
+    scope = build_reasoning_stop_scope(parser, starts_in_reasoning=starts_in_reasoning)
+    assert scope is not None
+    start = raw.index(TEXT) + len(TEXT)
+    for end in range(len(raw) + 1):
+        assert find_stop_in_answer(raw[:end], ["Question:"], scope) is None
+    assert answer_start(raw, scope) == start
+    assert find_stop_in_answer(raw + "Question: tail", ["Question:"], scope) == (
+        "Question:",
+        len(raw),
+    )
+
+
+@pytest.mark.parametrize("with_close", [False, True])
+def test_inkling_answer_starts_at_text_block_after_header(with_close):
+    from rapid_mlx.reasoning.inkling_parser import (
+        END,
+        MESSAGE,
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    raw = MESSAGE + "Question: header" + THINKING + "Question: reasoning"
+    if with_close:
+        raw += END + MESSAGE + "Question: next header"
+    for terminal in (False, True):
+        assert find_stop_in_answer(raw, ["Question:"], scope, terminal=terminal) is None
+        assert answer_start(raw + TEXT[:-1], scope, terminal=terminal) is None
+    raw += TEXT
+    assert answer_start(raw, scope) == len(raw)
+    assert find_stop_in_answer(raw + "Question:", ["Question:"], scope) == (
+        "Question:",
+        len(raw),
+    )
+    assert find_stop_in_answer(raw + "\nanswer", ["\n"], scope) == ("\n", len(raw))
+
+
+def test_inkling_quoted_tool_marker_does_not_start_answer():
+    from rapid_mlx.reasoning.inkling_parser import (
+        END,
+        TEXT,
+        TOOL,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    raw = TOOL + '{"value":"' + TEXT + 'Question:"}' + END
+    assert find_stop_in_answer(raw, ["Question:"], scope) is None
+    raw += TEXT
+    assert find_stop_in_answer(raw + "Question:", ["Question:"], scope) == (
+        "Question:",
+        len(raw),
+    )
+
+
+@pytest.mark.parametrize("suffix", ["", " tail"])
+@pytest.mark.parametrize("padding", ["", "x" * 1024])
+def test_inkling_non_prefix_replacement_resets_pending_parser(suffix, padding):
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    previous = THINKING + padding + TEXT[:-1] + "\ufffd"
+    assert answer_start(previous, scope) is None
+    replaced = THINKING + padding + TEXT + suffix
+    assert len(replaced) >= len(previous)
+    assert not replaced.startswith(previous)
+    start = len(THINKING + padding + TEXT)
+    assert answer_start(replaced, scope) == start
+    assert find_stop_in_answer(replaced + "STOP", ["STOP"], scope) == (
+        "STOP",
+        len(replaced),
+    )
+
+
+@pytest.mark.parametrize("suffix", ["", " tail"])
+def test_inkling_cached_answer_start_recomputes_when_marker_moves(suffix):
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    previous = THINKING + TEXT + " STOP"
+    start = len(THINKING + TEXT)
+    assert answer_start(previous, scope) == start
+    replaced = THINKING + "x" + TEXT + "STOP" + suffix
+    assert len(replaced) >= len(previous)
+    assert not replaced.startswith(previous)
+
+    # The marker moved, so the cached offset is stale and must be recomputed.
+    assert answer_start(replaced, scope) == start + 1
+    assert find_stop_in_answer(replaced, ["STOP"], scope) == ("STOP", start + 1)
+
+
+def test_inkling_scan_state_tracks_decoded_text_by_reference():
+    from rapid_mlx.reasoning.inkling_parser import THINKING, InklingReasoningParser
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    decoded = THINKING
+    for chunk in ("", "x" * 32, "y" * 1024, "z" * 100_000):
+        decoded += chunk
+        assert answer_start(decoded, scope) is None
+        state = scope._inkling_state
+        assert state.scanned == len(decoded)
+        assert state.scanned_text is decoded
+
+
+def test_inkling_answer_start_is_cached_after_text_marker(monkeypatch):
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingBlocks,
+        InklingReasoningParser,
+    )
+
+    fed = []
+    feed = InklingBlocks.feed
+
+    def counted_feed(self, text, final=False):
+        fed.append(len(text))
+        return feed(self, text, final=final)
+
+    monkeypatch.setattr(InklingBlocks, "feed", counted_feed)
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    raw = THINKING + "reasoning" + TEXT
+    start = len(raw)
+    assert answer_start(raw, scope) == start
+    initial_feeds = fed.copy()
+    raw += "x" * 100_000
+    for terminal in (False, True):
+        assert answer_start(raw, scope, terminal=terminal) == start
+        assert find_stop_in_answer(raw, ["STOP"], scope, terminal=terminal) is None
+        assert find_stop_in_answer(raw + "STOP", ["STOP"], scope) == ("STOP", len(raw))
+    assert fed == initial_feeds
+
+
+def test_inkling_answer_start_feeds_only_new_text_before_marker(monkeypatch):
+    from rapid_mlx.reasoning.inkling_parser import (
+        END,
+        TEXT,
+        THINKING,
+        TOOL,
+        InklingBlocks,
+        InklingReasoningParser,
+    )
+
+    fed = []
+    feed = InklingBlocks.feed
+
+    def counted_feed(self, text, final=False):
+        fed.append(text)
+        return feed(self, text, final=final)
+
+    monkeypatch.setattr(InklingBlocks, "feed", counted_feed)
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    raw = THINKING + "x" * 100_000 + END + TOOL + '{"value":"'
+    # Split the quoted marker and closing quote across calls as well.
+    chunks = [raw[i : i + 1024] for i in range(0, len(raw), 1024)]
+    chunks += list(TEXT + '"}' + END)
+    chunks += list(TEXT[:-1])
+    decoded = ""
+    for chunk in chunks:
+        decoded += chunk
+        assert answer_start(decoded, scope) is None
+    decoded += TEXT[-1]
+    assert answer_start(decoded, scope) == len(decoded)
+    assert "".join(fed) == decoded
+    assert max(map(len, fed)) <= 1024
+
+
+@pytest.mark.parametrize("parser_name", ["inkling", "qwen3", None])
+@pytest.mark.parametrize("registered", [False, True])
+def test_stop_scope_helper_supports_inkling_and_existing_parsers(
+    monkeypatch, parser_name, registered
+):
+    from rapid_mlx.reasoning import get_parser
+    from rapid_mlx.service import helpers
+
+    parser = get_parser(parser_name)() if parser_name else None
+    engine = SimpleNamespace(tokenizer=SimpleNamespace(chat_template=""))
+    entry = SimpleNamespace(engine=engine, reasoning_parser=parser_name)
+    cfg = SimpleNamespace(
+        no_thinking=False,
+        reasoning_parser=None if registered else parser,
+        model_registry=SimpleNamespace(get_entry=lambda _model: entry)
+        if registered
+        else None,
+        model_name="inkling-stop-test",
+        model_path="inkling-stop-test",
+    )
+    monkeypatch.setattr(helpers, "get_config", lambda: cfg)
+    request = SimpleNamespace(model="inkling-stop-test", stop=["Question:"])
+    expected = build_reasoning_stop_scope(parser, starts_in_reasoning=False)
+    result = helpers.reasoning_stop_scope_kwargs(engine, request)
+    assert result == ({"reasoning_stop_scope": expected} if parser else {})
+    if parser:
+        assert result["reasoning_stop_scope"] is not None
+    if parser_name == "qwen3":
+        assert expected == MODEL_OPENED
 
 
 # ---------------------------------------------------------------------------
@@ -412,3 +645,39 @@ def test_mllm_scope_uses_the_processor_template_rendered_by_the_engine():
         }
     finally:
         reset_config()
+
+
+def test_inkling_cached_answer_start_reparses_when_earlier_marker_appears():
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    previous = THINKING + "y" * len(TEXT) + TEXT + " x"
+    assert answer_start(previous, scope) == len(previous) - 2
+    # A revision keeps the old marker at the cached offset but exposes an
+    # earlier one; the answer now starts after the earlier marker.
+    replaced = THINKING + TEXT + TEXT + " x"
+    assert len(replaced) == len(previous)
+    assert answer_start(replaced, scope) == len(THINKING + TEXT)
+
+
+def test_inkling_same_length_rewrite_before_window_is_reparsed():
+    from rapid_mlx.reasoning.inkling_parser import (
+        TEXT,
+        THINKING,
+        InklingReasoningParser,
+    )
+
+    scope = build_reasoning_stop_scope(
+        InklingReasoningParser(), starts_in_reasoning=False
+    )
+    previous = THINKING + "y" * len(TEXT) + "z" * 200
+    assert answer_start(previous, scope) is None
+    # A same-length rewrite far before the tail exposes a complete marker.
+    replaced = THINKING + TEXT + "z" * 200
+    assert answer_start(replaced, scope) == len(THINKING + TEXT)

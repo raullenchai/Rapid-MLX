@@ -8,11 +8,12 @@ checkpoint bigger than the Mac) was discovered only after the full download.
 
 The preflight reads metadata only — one ``model_info`` call, plus a
 ``config.json`` fetch into a temporary directory when the summary suggests an
-unsupported architecture — and stops before any weight byte is fetched when it
-can PROVE the model cannot run. Every verdict is conservative: anything it
-cannot establish (network trouble, gated repo, unusual layout, unknown loader
-inventory) is "no verdict", and the existing download/load paths run exactly
-as before. Uncached catalog text models receive a local-only memory check.
+unsupported architecture or an Inkling 2 layout needs checking — and stops
+before any weight byte is fetched when it can PROVE the model cannot run.
+Every verdict is conservative: anything it cannot establish (network trouble,
+gated repo, unusual layout, unknown loader inventory) is "no verdict", and the
+existing download/load paths run exactly as before. Uncached catalog text
+models receive a local-only memory check.
 
 Telemetry: a rejection is raised as :class:`PreflightRejectedError`, whose closed
 ``failure_class`` the existing ``model_serve_failed`` / ``model_pull_failed``
@@ -64,15 +65,20 @@ RAPID_MODEL_TYPES: frozenset[str] = frozenset(
         "flint",
         "gpt_oss_puzzle",
         "hy_v3",
+        "hy_v4_flash",
         "raon1_nano",
+        "inkling2_loop",
         "k2_horizon",
         "lfm3",
         "lfm3_vl",
+        "minicpm5_moe",
         "minicpmv4_7",
         "muse_glimmer",
         "nemotron_h_puzzle",
         "nemotron_labs_diffusion",
         "qwen4_exp",
+        "qwen4_moe",
+        "qwen4_moe_text",
     }
 )
 
@@ -416,6 +422,23 @@ def _mlx_lm_version() -> str | None:
         return None
 
 
+def _unsupported_inkling2_layout(config: dict[str, Any]) -> bool:
+    if config.get("model_type") != "inkling2_loop":
+        return False
+    # Per-module quantization records the checkpoint's module paths. The
+    # loader accepts model.language_model.* or remaps official model.llm.*;
+    # model.embed and model.layers.* are left unchanged and cannot load.
+    for key in ("quantization", "quantization_config"):
+        quant = config.get(key)
+        if isinstance(quant, dict) and any(
+            isinstance(path, str)
+            and (path == "model.embed" or path.startswith("model.layers."))
+            for path in quant
+        ):
+            return True
+    return False
+
+
 def architecture_supported(
     config: dict[str, Any],
     supported: frozenset[str] | None,
@@ -426,6 +449,8 @@ def architecture_supported(
     model_type = config.get("model_type")
     if not isinstance(model_type, str) or not model_type or supported is None:
         return None
+    if _unsupported_inkling2_layout(config):
+        return False
     if model_type.lower() in supported or model_type in supported:
         return True
     # Repo-supplied model code and speculative-drafter configs are resolved
@@ -804,6 +829,11 @@ def render_architecture_guidance(
     ref: str, config: dict[str, Any], model_type: str | None
 ) -> list[str]:
     """Local-only help shared by preflight and a later loader failure."""
+    if _unsupported_inkling2_layout(config):
+        return [
+            "✗ This Inkling 2 weight layout is not supported.",
+            "  Use the supported build: rapid-mlx serve inkling-2-mini-4bit",
+        ]
     architecture = config.get("architectures")
     names = (
         [name for name in architecture if isinstance(name, str)]
@@ -1017,7 +1047,66 @@ class CatalogMemoryFit:
     floor_gib: float | None
 
 
+# ``serve --ssd-offload`` sets this switch before any admission check runs.
+SSD_OFFLOAD_ENV = "RAPID_MLX_QWEN4_PLE_OFFLOAD"
+
+
+def ssd_offload_requested() -> bool:
+    from rapid_mlx._env import env_truthy
+
+    return env_truthy(SSD_OFFLOAD_ENV)
+
+
+def effective_memory_profile(profile: Any) -> Any:
+    """Return ``profile`` with its SSD-offload floors when the user opted in."""
+    ssd_floor = getattr(profile, "ssd_offload_min_memory_gb", None)
+    if profile is None or ssd_floor is None or not ssd_offload_requested():
+        return profile
+    resident = getattr(profile, "ssd_offload_resident_memory_gb", None)
+    return replace(
+        profile,
+        min_memory_gb=ssd_floor,
+        resident_memory_gb=resident or profile.resident_memory_gb,
+    )
+
+
+def resident_inspection(
+    profile: Any, inspection: Inspection, ram_bytes: int | None
+) -> Inspection | None:
+    """Size ``inspection`` by what serve keeps in memory for a catalog alias.
+
+    A catalog entry with a qualified resident footprint keeps part of its
+    weights on SSD, so the on-disk payload overstates memory. ``None`` means
+    serve's enforced memory floor refuses this Mac. Other profiles are
+    returned unchanged.
+    """
+    profile = effective_memory_profile(profile)
+    resident = getattr(profile, "resident_memory_gb", None)
+    if resident is None:
+        return inspection
+    if _enforced_memory_floor(profile, ram_bytes):
+        return None
+    return replace(
+        inspection, weight_bytes=min(inspection.weight_bytes, int(resident * _GIB))
+    )
+
+
+def ssd_offload_hint(profile: Any, alias: str, ram_bytes: int | None) -> str | None:
+    """Tell a user on a mid-size Mac that ``--ssd-offload`` makes this fit."""
+    ssd_floor = getattr(profile, "ssd_offload_min_memory_gb", None)
+    if ssd_floor is None or ram_bytes is None or ssd_offload_requested():
+        return None
+    if ram_bytes < ssd_floor * _GIB:
+        return None
+    return (
+        f"  This Mac can run it in SSD mode (keeps large embedding tables on "
+        f"SSD, needs {ssd_floor:g} GB):\n"
+        f"    rapid-mlx serve {alias} --ssd-offload"
+    )
+
+
 def _enforced_memory_floor(profile: Any, ram_bytes: int | None) -> bool:
+    profile = effective_memory_profile(profile)
     floor = profile.min_memory_gb
     return bool(
         getattr(profile, "enforce_min_memory", False)
@@ -1051,7 +1140,7 @@ def catalog_memory_fit(
         from rapid_mlx.recommendations import recommendation_footprint_gb
         from rapid_mlx.runtime.resident_models import measured_image_estimate_bytes
 
-        profile = resolve_profile(alias)
+        profile = effective_memory_profile(resolve_profile(alias))
         if profile is None:
             return unknown
         budget = _working_set_budget(ram_bytes, recommended_working_set_bytes)
@@ -1133,7 +1222,7 @@ def catalog_memory_refusal(
         from rapid_mlx.model_aliases import resolve_profile
         from rapid_mlx.model_sizes import size_bytes
 
-        profile = resolve_profile(alias)
+        profile = effective_memory_profile(resolve_profile(alias))
         if profile is None:
             return None
         if _enforced_memory_floor(profile, ram_bytes):
@@ -1326,6 +1415,71 @@ def _same_task_fitting_pick(
         return None, None
 
 
+_FOOTPRINT_NOTICES_SHOWN: set[str] = set()
+
+
+def inform_if_footprint_exceeds_memory(
+    model_ref: str,
+    *,
+    original_alias: str | None = None,
+    estimated_bytes: int | None = None,
+    stream: Any = None,
+) -> bool:
+    """Print one informational line if estimated footprint exceeds physical RAM.
+
+    Never blocks, raises, or prompts. Printed at most once per model per
+    process, so preflight and the pull path cannot repeat it. Returns True
+    when a line was printed.
+    """
+    try:
+        shown = original_alias or model_ref
+        if shown in _FOOTPRINT_NOTICES_SHOWN:
+            return False
+        ram = physical_ram_bytes()
+        if not ram:
+            return False
+        est = estimated_bytes
+        if est is None:
+            lookup = original_alias or model_ref
+            fit = catalog_memory_fit(
+                lookup, ram_bytes=ram, recommended_working_set_bytes=None
+            )
+            est = fit.estimate_bytes
+            if est is None:
+                from rapid_mlx.model_sizes import size_bytes
+
+                weights = size_bytes(model_ref)
+                if weights is not None:
+                    est = int(
+                        weights * (1 + _SERVE_OVERHEAD_FRACTION) + _SERVE_OVERHEAD_BYTES
+                    )
+        if est is None or est <= ram:
+            return False
+        from rapid_mlx.recommendations import memory_tier_recommendation
+
+        _FOOTPRINT_NOTICES_SHOWN.add(shown)
+        rec = memory_tier_recommendation(
+            ram / _GIB, exclude=shown, max_footprint_gb=est / _GIB
+        )
+        target_stream = stream if stream is not None else sys.stderr
+        if rec:
+            print(
+                f"  Note: {shown} is estimated at ~{_gb(est)} of memory, exceeding "
+                f"this Mac's {_gb(ram)}; recommended for this Mac: "
+                f"`rapid-mlx serve {rec}` — continuing download.",
+                file=target_stream,
+            )
+        else:
+            print(
+                f"  Note: {shown} is estimated at ~{_gb(est)} of memory, exceeding "
+                f"this Mac's {_gb(ram)} — continuing download.",
+                file=target_stream,
+            )
+        return True
+    except Exception:
+        return False
+
+
 def _check_catalog_memory_fit(args: Any) -> None:
     try:
         if (
@@ -1375,6 +1529,8 @@ def _check_catalog_memory_fit(args: Any) -> None:
             f"of unified memory; this Mac has {_gb(ram)}.",
             file=sys.stderr,
         )
+        if hint := ssd_offload_hint(profile, alias, ram):
+            print(hint, file=sys.stderr)
     elif footprint is not None and budget is not None:
         print(
             f"\n  ✗ {alias} needs ~{_gb(footprint)} of GPU memory; "
@@ -1418,7 +1574,7 @@ def _check_catalog_memory_fit(args: Any) -> None:
             pass
     elif label is not None and label != "text":
         print(f"  No {label} model in the catalog fits this Mac.", file=sys.stderr)
-        print("  See every model and its size: rapid-mlx models", file=sys.stderr)
+        print("  See every model and its size: rapid-mlx models --all", file=sys.stderr)
     else:
         print(
             "  Pick a smaller or more quantized build: rapid-mlx models",
@@ -1442,7 +1598,7 @@ def _check_catalog_memory_fit(args: Any) -> None:
 def evaluate_inspection(
     inspection: Inspection, *, refuse_oversize: bool
 ) -> tuple[Inspection, Verdict | None]:
-    """Apply the shared verdict, confirming Hub architecture refusals from config."""
+    """Apply the verdict, checking Hub architecture and Inkling 2 layout from config."""
     supported = supported_model_types()
     verdict = evaluate(
         inspection,
@@ -1450,15 +1606,21 @@ def evaluate_inspection(
         supported=supported,
         ram_bytes=physical_ram_bytes(),
     )
-    if verdict.failure == UNSUPPORTED_ARCHITECTURE and not inspection.is_local:
+    if not inspection.is_local and (
+        verdict.failure == UNSUPPORTED_ARCHITECTURE
+        or verdict.model_type == "inkling2_loop"
+    ):
+        # Only an architecture refusal needs confirming. For the layout check
+        # an unavailable config leaves the first verdict (e.g. oversize) as is.
+        unconfirmed = None if verdict.failure == UNSUPPORTED_ARCHITECTURE else verdict
         full = _fetch_hub_config(inspection.ref, inspection.revision)
         if full is None:
-            return inspection, None
+            return inspection, unconfirmed
         confirmed = architecture_supported(
             full, supported, chat_template=inspection.has_chat_template
         )
         if confirmed is None:
-            return inspection, None
+            return inspection, unconfirmed
         inspection = replace(inspection, config=full)
         verdict = evaluate(
             inspection,
@@ -1559,6 +1721,18 @@ def run_cli_preflight(args: Any, *, spinner_factory: Callable[[str], Any]) -> No
             set_exit_reason("memory_refused", exc=exc)
         raise exc from PreflightRejectedError(verdict.failure)
     funnel.set_preflight("passed")
+    if (
+        not is_local
+        and args.command == "pull"
+        and verdict.est_memory_bytes is not None
+        and verdict.ram_bytes is not None
+        and verdict.est_memory_bytes > verdict.ram_bytes
+    ):
+        inform_if_footprint_exceeds_memory(
+            ref,
+            original_alias=getattr(args, "_original_alias", None),
+            estimated_bytes=verdict.est_memory_bytes,
+        )
     if not is_local and sys.stdout.isatty():
         print()
         for line in render_pass(inspection, verdict):

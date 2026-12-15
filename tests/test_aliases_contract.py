@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from rapid_mlx import model_sizes
+from rapid_mlx.catalog import build_legacy_catalog_snapshot
 from rapid_mlx.model_aliases import (
     POPULAR_ALIASES,
     VALID_PFLASH_TIERS,
@@ -103,6 +104,8 @@ ALLOWED_PROFILE_KEYS: frozenset[str] = frozenset(
         "ddtree_speculative_tokens",
         "ddtree_tree_budget",
         "min_memory_gb",
+        "ssd_offload_min_memory_gb",
+        "ssd_offload_resident_memory_gb",
         "resident_memory_gb",
         "enforce_min_memory",
         "vision_min_memory_gb",
@@ -244,13 +247,14 @@ def test_qwen38_27b_aliases_pin_the_native_named_xml_tool_contract() -> None:
         assert detect_model_config(profile.hf_path) == profile
 
 
-def test_bonsai2_27b_pins_the_published_multimodal_contract() -> None:
+@pytest.mark.parametrize("version", ["2", "2.5"])
+def test_bonsai2_27b_pins_the_published_multimodal_contract(version: str) -> None:
     """Bonsai 2 uses named XML tools and its published sampling defaults."""
 
-    alias = "bonsai2-27b-2bit"
+    alias = f"bonsai{version}-27b-2bit"
     profile = _execution_profiles()[alias]
 
-    assert profile.hf_path == "prism-ml/Ternary-Bonsai-2-27B-mlx-2bit"
+    assert profile.hf_path == f"prism-ml/Ternary-Bonsai-{version}-27B-mlx-2bit"
     assert profile.supports_image_input is True
     assert profile.is_text_only is False
     assert profile.tool_call_parser == "qwen3_coder_xml"
@@ -265,6 +269,14 @@ def test_bonsai2_27b_pins_the_published_multimodal_contract() -> None:
     }
     assert detect_model_config(alias) == profile
     assert detect_model_config(profile.hf_path) == profile
+    assert resolve_profile(alias) == profile
+    if version == "2.5":
+        baseline = dict(_raw_aliases()["bonsai2-27b-2bit"])
+        baseline.update(
+            hf_path=profile.hf_path,
+            revision="aa432fd0e17612f6684e728d4d3c42b6656bcabb",
+        )
+        assert _raw_aliases()[alias] == baseline
 
 
 def test_qwen38_27b_abliterated_alias_is_scoped_and_conservative() -> None:
@@ -409,6 +421,39 @@ def test_minicpm5_aliases_pin_the_verified_native_xml_contract() -> None:
         assert detect_model_config(profile.hf_path) == profile
 
     assert profiles["minicpm5-2b-4bit"].is_text_only is True
+
+
+def test_minicpm5_15b_alias_pins_the_moe_text_chat_contract() -> None:
+    alias = "minicpm5-15b-a2.5b-4bit"
+    profile = _execution_profiles()[alias]
+    assert profile.hf_path == "openbmb/MiniCPM5-15B-A2.5B-MLX"
+    assert profile.revision == "cbc210b38e5af5c0992ac159dd4814ddc68c9239"
+    assert profile.model_type == "minicpm5_moe"
+    assert profile.is_text_only is True
+    assert profile.tool_call_parser == "minicpm"
+    assert profile.reasoning_parser == "qwen3"
+    assert profile.is_hybrid is False
+    assert profile.is_moe is True
+    assert profile.supports_spec_decode is False
+    assert profile.total_params_b == 15
+    assert profile.active_params_b == 2.5
+    assert detect_model_config(alias) == profile
+    assert detect_model_config(profile.hf_path) == profile
+    assert resolve_profile(alias) == profile
+    assert model_sizes.size_bytes(profile.hf_path) == 9_230_748_500
+
+    snapshot = build_legacy_catalog_snapshot()
+    record = next(item for item in snapshot["aliases"] if item["alias"] == alias)
+    assert record["availability"]["server"] is True
+    assert record["availability"]["desktop"] is True
+    assert record["capabilities"]["task_types"] == ["text_generation"]
+    assert record["capabilities"]["operation_modes"] == ["chat"]
+    assert record["capabilities"]["runtime_adapter"] == "mlx_lm"
+    assert record["capabilities"]["is_text_only"] is True
+    assert record["capabilities"]["tool_call_parser"] == "minicpm"
+    assert record["capabilities"]["reasoning_parser"] == "qwen3"
+    assert record["presentation"]["total_params_million"] == 15_000
+    assert record["presentation"]["active_params_million"] == 2_500
 
 
 # =============================================================================
@@ -2359,3 +2404,70 @@ def test_bonsai_27b_ternary_routes_through_text_loader() -> None:
     assert profile.supports_spec_decode is False, (
         "bonsai-27b-2bit: no drafter benched for the ternary checkpoint."
     )
+
+
+def test_adaptive_looped_qwen4_35b_alias_pins_the_moe_text_chat_contract() -> None:
+    """Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX ships as an experimental text-only MoE."""
+
+    alias = "adaptive-looped-qwen4-35b-4bit"
+    profile = _execution_profiles()[alias]
+
+    assert profile.hf_path == "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX"
+    assert profile.revision == "839839f81b4032e5c6df73314e6331b006493480"
+    assert profile.model_type == "qwen4_moe"
+    assert profile.modality == "text"
+    assert profile.is_text_only is True
+    assert profile.experimental is True
+    assert profile.min_memory_gb == 48.0
+    assert profile.ssd_offload_min_memory_gb == 32.0
+    assert profile.ssd_offload_resident_memory_gb == 20.0
+    assert profile.enforce_min_memory is True
+    assert profile.tool_call_parser == "qwen3_coder_xml"
+    assert profile.reasoning_parser == "qwen3"
+    assert profile.is_hybrid is True
+    assert profile.is_hybrid_explicit is True
+    assert profile.is_moe is True
+    assert profile.supports_spec_decode is False
+    assert profile.supports_native_mtp is False
+    assert profile.mtp_default_enabled is False
+    assert profile.total_params_b == 35
+    assert profile.active_params_b == 3
+    assert detect_model_config(alias) == profile
+    assert detect_model_config(profile.hf_path) == profile
+    assert alias not in POPULAR_ALIASES
+
+
+def test_adaptive_harmonic_inkling_2_mini_alias_pins_the_moe_text_chat_contract() -> (
+    None
+):
+    """Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX ships as an experimental text-only looped MoE."""
+
+    alias = "adaptive-harmonic-inkling-2-mini-4bit"
+    profile = _execution_profiles()[alias]
+
+    assert profile.hf_path == "rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX"
+    assert profile.revision == "821718a25040a1ff0225a665af62cb28609a4b20"
+    assert profile.model_type == "inkling2_loop"
+    assert profile.modality == "text"
+    assert profile.is_text_only is True
+    assert profile.experimental is True
+    # Issue #6178: a 24 GiB Mac passed the old 24 GB floor and then ran out of
+    # GPU memory at an 8k prompt (weights 16.7 GB, ~20 GiB measured run peak,
+    # bf16 KV only). The floor must leave room for real context.
+    assert profile.min_memory_gb == 32.0
+    assert profile.ssd_offload_min_memory_gb is None
+    assert profile.ssd_offload_resident_memory_gb is None
+    assert profile.enforce_min_memory is True
+    assert profile.tool_call_parser == "inkling"
+    assert profile.reasoning_parser == "inkling"
+    assert profile.is_hybrid is True
+    assert profile.is_hybrid_explicit is True
+    assert profile.is_moe is True
+    assert profile.supports_spec_decode is False
+    assert profile.supports_native_mtp is False
+    assert profile.mtp_default_enabled is False
+    assert profile.total_params_b == 26
+    assert profile.active_params_b == 5
+    assert detect_model_config(alias) == profile
+    assert detect_model_config(profile.hf_path) == profile
+    assert alias not in POPULAR_ALIASES

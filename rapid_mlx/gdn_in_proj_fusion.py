@@ -51,6 +51,7 @@ from typing import Any
 import mlx.core as mx
 
 from .lattice.gdn import GDNPolicy
+from .qwen4_fastpath_stats import record
 
 logger = logging.getLogger(__name__)
 _POLICY = GDNPolicy(lambda: mx)
@@ -166,8 +167,10 @@ def _fused_projections(gdn: Any, inputs: mx.array):
         inputs.shape[0] * inputs.shape[1] <= max_rows
         and inputs.dtype in gdn._rapid_gdn_dtypes
     ):
+        record("gdn_projection", True)
         out = fused(inputs)
         return mx.split(out, bounds[:-1], axis=-1)
+    record("gdn_projection", False, "width_or_dtype")
     gs, bits = fused.group_size, fused.bits
     outs = []
     lo = 0
@@ -400,7 +403,7 @@ def _bytes_of(arr: mx.array) -> bytes:
 _PROBE_DTYPES = ("bfloat16", "float16")
 
 
-def _probe_projection_parity(gdn: Any) -> frozenset:
+def _probe_projection_parity(gdn: Any, *, max_rows: int = _FUSED_MAX_ROWS) -> frozenset:
     """Fused concat vs stock projections on this quartet's real weights,
     byte-compared per candidate dtype for every fused row count
     (``(1, M)`` for M=1.._FUSED_MAX_ROWS plus a multi-batch ``(2, 4)``
@@ -415,8 +418,8 @@ def _probe_projection_parity(gdn: Any) -> frozenset:
         total += p["weight"].shape[0]
         bounds.append(total)
     hidden = parts[0]["scales"].shape[1] * gs
-    shapes = [(1, rows) for rows in range(1, _FUSED_MAX_ROWS + 1)]
-    if _FUSED_MAX_ROWS >= 8:
+    shapes = [(1, rows) for rows in range(1, max_rows + 1)]
+    if max_rows >= 8:
         shapes.append((2, 4))
     passed = set()
     for dtype_name in _PROBE_DTYPES:
@@ -632,6 +635,41 @@ def _install(model: Any, *, retain_split: bool = False) -> int:
     for imports in (_gdn_imports(), _vlm_gdn_imports()):
         if imports is not None:
             committed += _install_family(model, *imports, retain_split=retain_split)
+    committed += _install_qwen4(model)
+    return committed
+
+
+def _install_qwen4(model: Any) -> int:
+    """Pack projections consumed by Qwen4's native, rollback-aware body."""
+    module = sys.modules.get("rapid_mlx.models.qwen4_exp")
+    gdn_cls = getattr(module, "GatedDeltaNet", None)
+    named = getattr(model, "named_modules", None)
+    if gdn_cls is None or not callable(named):
+        return 0
+    committed = 0
+    targets = [m for _, m in named() if type(m) is gdn_cls and _can_fuse(m)]
+    for gdn in targets:
+        max_rows = resolved_max_rows()
+        dtypes = _probe_projection_parity(gdn, max_rows=max_rows)
+        if not dtypes and max_rows > 1:
+            max_rows = 1
+            dtypes = _probe_projection_parity(gdn, max_rows=max_rows)
+        if not dtypes:
+            continue
+        # No copied layer body or class patch: Qwen4 consumes the helper in
+        # its native call. Keep split modules for rollback and runtime opt-out,
+        # rebinding them to views so there is only one resident weight bank.
+        _fuse_one(gdn, dtypes, retain_split=True)
+        gdn._rapid_gdn_max_rows = max_rows
+        lo = 0
+        for part, hi in zip(_proj_modules(gdn), gdn._rapid_gdn_bounds):
+            for name in ("weight", "scales", "biases"):
+                setattr(part, name, getattr(gdn.in_proj_fused, name)[lo:hi])
+            lo = hi
+        committed += 1
+        mx.clear_cache()
+    if committed:
+        logger.info("[gdn_fusion] packed %d Qwen4 projection quartets", committed)
     return committed
 
 

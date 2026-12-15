@@ -29,6 +29,11 @@ from ..parsing.prompt_owner import (
     served_model_identity,
 )
 from ..parsing.shadow import make_shadow
+from ..parsing.token_ids import (
+    extract_reasoning_streaming,
+    extract_tool_calls_streaming,
+    supports_token_method,
+)
 from ..streaming_markers import StreamingMarkerBuffer
 from ..tool_call_authorization import resolve_tool_names
 from ..tool_parsers.streaming import tool_openers
@@ -2528,6 +2533,7 @@ class StreamingPostProcessor:
         # so a re-used processor doesn't prepend the prior turn's held
         # ``<`` / ``<t`` into the new stream's first delta.
         self._ambiguous_prefix_held = ""
+        self._pending_reasoning_token_ids = []
         self._think_prefix_sent = False
         self._json_preamble_stripped = False
         self._json_preamble_buffer = ""
@@ -2741,8 +2747,25 @@ class StreamingPostProcessor:
 
     def _process_chunk_events(self, output: GenerationOutput) -> list[StreamEvent]:
         """Build events before resolving content held across a tool boundary."""
+        if not hasattr(self, "_pending_reasoning_token_ids"):
+            self._pending_reasoning_token_ids = []
         delta_text = output.new_text
+        original_delta_text = delta_text
+        token_ids = list(getattr(output, "tokens", ()) or ())
+        # Stop lookback can split a token before a match is reported. Keep
+        # stop-string requests text-only rather than attribute partial bytes.
+        if getattr(output, "matched_stop", None) or (
+            self.request.get("stop")
+            if isinstance(self.request, dict)
+            else getattr(self.request, "stop", None)
+        ):
+            token_ids = []
+            self._pending_reasoning_token_ids.clear()
         if not delta_text and not getattr(output, "tool_calls", None):
+            if token_ids and supports_token_method(
+                self.reasoning_parser, "extract_reasoning_streaming_with_tokens"
+            ):
+                self._pending_reasoning_token_ids.extend(token_ids)
             # Handle finish-only chunks
             if output.finished:
                 # #447 round-4 NIT (PR #948): if a stream emitted an
@@ -2847,6 +2870,7 @@ class StreamingPostProcessor:
         if self._ambiguous_prefix_held:
             delta_text = self._ambiguous_prefix_held + delta_text
             self._ambiguous_prefix_held = ""
+            self._pending_reasoning_token_ids.clear()
             output.new_text = delta_text
             if hasattr(output, "text"):
                 output.text = delta_text
@@ -2863,6 +2887,7 @@ class StreamingPostProcessor:
                 for _opener, _ in self._TOOL_ENVELOPE_OPENERS:
                     if _opener.startswith(_probe_head):
                         self._ambiguous_prefix_held = delta_text
+                        self._pending_reasoning_token_ids.clear()
                         return []
 
         # Step 1: Separate content from reasoning
@@ -2885,8 +2910,17 @@ class StreamingPostProcessor:
             # explicit wrapper here and re-enter the reasoning lane so
             # the gate splits BEFORE content emit. See
             # ``_should_route_through_reasoning`` for the policy.
-            events = self._process_with_reasoning(delta_text, output)
+            candidate_ids = self._pending_reasoning_token_ids + token_ids
+            self._pending_reasoning_token_ids.clear()
+            events = self._process_with_reasoning(
+                delta_text,
+                output,
+                token_ids=(candidate_ids or None)
+                if delta_text == original_delta_text
+                else None,
+            )
         else:
+            self._pending_reasoning_token_ids.clear()
             events = self._process_standard(delta_text, output)
 
         # H-07: ```json markdown-fence strip for streaming json_mode.
@@ -3285,7 +3319,7 @@ class StreamingPostProcessor:
         return events
 
     def _process_with_reasoning(
-        self, delta_text: str, output: GenerationOutput
+        self, delta_text: str, output: GenerationOutput, *, token_ids=None
     ) -> list[StreamEvent]:
         """Handle models with text-based reasoning parsers."""
         # If the reasoning cap fired on a prior chunk, splice ``</think>``
@@ -3319,8 +3353,17 @@ class StreamingPostProcessor:
             self.accumulated_text += original_delta_text
             parser_current = previous_text + parser_delta_text
         try:
-            delta_msg = self.reasoning_parser.extract_reasoning_streaming(
-                previous_text, parser_current, parser_delta_text
+            delta_msg = extract_reasoning_streaming(
+                self.reasoning_parser,
+                previous_text,
+                parser_current,
+                parser_delta_text,
+                delta_token_ids=(
+                    token_ids
+                    if parser_delta_text == original_delta_text
+                    and delta_text == getattr(output, "new_text", delta_text)
+                    else None
+                ),
             )
         except Exception:
             # Codex round-10 BLOCKING #1: if the parser raises on a
@@ -3507,7 +3550,14 @@ class StreamingPostProcessor:
 
         # Tool call detection
         if self.tool_parser and content:
-            result = self._detect_tool_calls(content)
+            content_token_ids = getattr(delta_msg, "content_token_ids", None)
+            if not content_token_ids or content != getattr(delta_msg, "content", None):
+                content_token_ids = None
+            result = (
+                self._detect_tool_calls(content, delta_token_ids=content_token_ids)
+                if content_token_ids is not None
+                else self._detect_tool_calls(content)
+            )
             if result is None:
                 # Suppressed (inside tool markup OR prefix-held). When
                 # also the finished chunk, emit finish so the chat
@@ -4096,6 +4146,11 @@ class StreamingPostProcessor:
             getattr(self.tool_parser, "STREAMING_REQUIRES_FINAL_EXTRACTION", False)
             is True
         )
+        _reconcile_xml_calls = self.cfg.tool_call_parser in (
+            "hermes",
+            "nemotron",
+            "qwen3_coder_xml",
+        ) and bool(self._admitted_tool_call_indices)
         _fallback_text = self.tool_accumulated_text or self.accumulated_text
         _has_plausible_markup = bool(_fallback_text) and (
             (
@@ -4118,7 +4173,7 @@ class StreamingPostProcessor:
         if (
             self.tool_parser
             and _fallback_text
-            and not self.tool_calls_detected
+            and (not self.tool_calls_detected or _reconcile_xml_calls)
             # Issue #1359 — once the suppression budget released the block as
             # content, don't re-surface it as a tool call at finalize.
             and not self._tool_suppression_released
@@ -4127,6 +4182,14 @@ class StreamingPostProcessor:
             result = self.tool_parser.extract_tool_calls(
                 _fallback_text, request=self.request
             )
+            if _reconcile_xml_calls:
+                # Buffered extraction owns EOF recovery. Preserve its indices
+                # and emit only calls that have not already reached the wire.
+                result.tool_calls = [
+                    {**tc, "index": index}
+                    for index, tc in enumerate(result.tool_calls)
+                    if index not in self._admitted_tool_call_indices
+                ]
             if result.tools_called:
                 # F-200: forced ``tool_choice`` filter on the finalize
                 # ``extract_tool_calls`` recovery path. The parser
@@ -4172,25 +4235,26 @@ class StreamingPostProcessor:
                     _filtered_calls = list(result.tool_calls)
                 _filtered_calls = self._filter_declared_calls(_filtered_calls)
                 if _filtered_calls:
-                    events.append(
-                        self._build_tool_call_event(
-                            {
-                                "id": tc["id"],
-                                "name": tc["name"],
-                                "arguments": tc["arguments"],
-                            }
-                            for tc in _filtered_calls
-                        )
+                    event = self._build_tool_call_event(
+                        _filtered_calls,
+                        apply_parallel_cap=_reconcile_xml_calls,
+                        preserve_indices=_reconcile_xml_calls,
                     )
-                    self.tool_calls_detected = True
+                    if event.tool_calls:
+                        events.append(event)
+                        self.tool_calls_detected = True
                     if _deferred_tool_extraction and result.content:
                         events.append(
                             StreamEvent(type="content", content=result.content)
                         )
-            elif not _deferred_tool_extraction and not (
-                getattr(self.tool_parser, "_undeclared_dropped", 0)
-                or getattr(self.tool_parser, "_ambiguous_parameter_rejected", False)
-                is True
+            elif (
+                not _reconcile_xml_calls
+                and not _deferred_tool_extraction
+                and not (
+                    getattr(self.tool_parser, "_undeclared_dropped", 0)
+                    or getattr(self.tool_parser, "_ambiguous_parameter_rejected", False)
+                    is True
+                )
             ):
                 # Deferred extraction already made the authoritative decision
                 # for the complete response. Other parsers may recover formats.
@@ -4432,12 +4496,15 @@ class StreamingPostProcessor:
 
         return events
 
-    def _build_tool_call_event(self, items) -> StreamEvent:
+    def _build_tool_call_event(
+        self, items, *, apply_parallel_cap=False, preserve_indices=False
+    ) -> StreamEvent:
         """Build a tool_call StreamEvent from an iterable of {id, name, arguments} dicts.
 
         Used by both finalize() branches (configured parser succeeded, and the
         cross-format ``parse_tool_calls`` fallback) so the two paths can't drift
-        in wire shape.
+        in wire shape. Only XML reconciliation preserves supplied indices to
+        follow calls already emitted on the wire; other paths use dense indices.
 
         R11-A: also bumps ``_tool_calls_emitted_to_wire`` so the finalize-
         recovered path satisfies the invariant
@@ -4450,13 +4517,16 @@ class StreamingPostProcessor:
         """
         tcs = [
             {
-                "index": i,
+                "index": tc.get("index", i) if preserve_indices else i,
                 "id": tc["id"],
                 "type": "function",
                 "function": {"name": tc["name"], "arguments": tc["arguments"]},
             }
             for i, tc in enumerate(items)
         ]
+        if apply_parallel_cap:
+            tcs = self._apply_forced_tool_choice_filter(tcs)
+            tcs = self._apply_parallel_cap(tcs)
         self._tool_calls_emitted_to_wire += len(tcs)
         return StreamEvent(
             type="tool_call",
@@ -4465,14 +4535,19 @@ class StreamingPostProcessor:
             tool_calls_detected=True,
         )
 
-    def _detect_tool_calls(self, content: str) -> dict | None:
+    def _detect_tool_calls(self, content: str, *, delta_token_ids=None) -> dict | None:
         """Run incremental tool call detection.
 
         Returns None if content is suppressed (inside tool markup).
         Returns {"tool_calls": [...]} if tool calls detected.
         Returns {"content": "..."} for normal content pass-through.
         """
-        content = self._tool_marker_buffer.process(content)
+        token_aware = supports_token_method(
+            self.tool_parser, "extract_tool_calls_streaming_with_tokens"
+        )
+        if not delta_token_ids or not token_aware or self._tool_marker_buffer.pending:
+            content = self._tool_marker_buffer.process(content)
+            delta_token_ids = None
         if not content:
             return None
 
@@ -4485,6 +4560,7 @@ class StreamingPostProcessor:
 
         if (
             not self.tool_markup_possible
+            and not (token_aware and delta_token_ids)
             and "<" not in content
             and "[" not in content
             and not any(
@@ -4526,11 +4602,13 @@ class StreamingPostProcessor:
 
         tool_previous = self.tool_accumulated_text
         self.tool_accumulated_text += content
-        tool_result = self.tool_parser.extract_tool_calls_streaming(
+        tool_result = extract_tool_calls_streaming(
+            self.tool_parser,
             tool_previous,
             self.tool_accumulated_text,
             content,
             request=self.request,
+            delta_token_ids=delta_token_ids,
         )
 
         if tool_result is None:

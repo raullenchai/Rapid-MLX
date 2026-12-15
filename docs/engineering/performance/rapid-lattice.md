@@ -133,6 +133,7 @@ Existing timing diagnostics retain `prompt_lookup_proposals`,
 
 | Knob | Default | Candidates | Environment override | Builtin policy |
 | --- | --- | --- | --- | --- |
+| `qwen4_eager_dispatch_interval` | `10` | `2`, `3`, `5`, `10` | `RAPID_MLX_QWEN4_EAGER_DISPATCH_INTERVAL` | `3` on generation 15 Ultra and generation 17 Max (1.5-6.5% faster decode); generation 16 Pro keeps `10` (4.5% slower at long context) |
 | `prefix_boundary_min_tokens` | `0` | `0`, `128`, `256`, `512` | `RAPID_MLX_PREFIX_BOUNDARY_MIN_TOKENS` | `256` for singleton MTP on M5 Max 36 GB, Qwen3.8-27B (hidden 5120) affine4/group64, MLX 0.32.4, macOS 27.0.1 ([evidence](2026-11-17-m5-short-request-ttft.md)) |
 | `admission_window_ms` | `8.0` | `0`, `8` | `RAPID_ADMISSION_WINDOW_MS` | `0` for the same measured batch-1 MTP cell ([evidence](2026-11-17-m5-short-request-ttft.md)) |
 
@@ -164,9 +165,12 @@ start can be 1 even for a burst. Disabling the hold can reduce alignment and
 batched throughput, a downside a single-request community benchmark cannot measure.
 The builtin batch-1 MTP cell remains eligible.
 
-The admission window resolves with the waiting count before each fresh-wave
-hold; `0` disables the hold, and the default retains the 8 ms tick and existing cap. The legacy
-environment variable retains its parsing and wins over the Lattice selection,
-including benchmark JSON; invalid/nonfinite values fall back to the selected
-window. Negative legacy values still disable the hold. Benchmark JSON wins
-over the prefix-threshold environment override under normal Lattice precedence.
+An idle engine admits a lone request immediately by default. When at least
+two requests are visible in the scheduler queue, engine request events, or
+HTTP activity tracker, the engine resolves the window with the scheduler's
+waiting count, using an 8 ms tick by default and the existing cap. A finite
+`RAPID_ADMISSION_WINDOW_MS` takes precedence over the burst check and Lattice
+selection. Positive values also hold lone requests, and zero or negative
+values disable the hold. Invalid and nonfinite values fall back to the
+automatic policy. Benchmark JSON wins over the prefix-threshold environment
+override under normal Lattice precedence.

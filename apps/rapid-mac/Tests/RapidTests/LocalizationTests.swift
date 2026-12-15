@@ -504,7 +504,7 @@ struct LocalizationTests {
             "Expected decode unavailable: below catalog RAM requirement",
             "%@ tok/s · %@ · %@",
             "; MTP-off reference %@ tok/s (%@)",
-            "About Rapid-MLX",
+            "About Rapid-MLX Desktop",
             "Ready",
             "Downloading",
             "Stopped"

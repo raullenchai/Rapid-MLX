@@ -545,9 +545,16 @@ struct ChatFileAttachment: Codable, Equatable, Hashable, Identifiable, Sendable 
         }
     }
 
-    /// Removes long dot leaders and rules while preserving ordinary punctuation.
+    /// Removes PDF control glyphs, long dot leaders and rules.
     static func collapsingLayoutNoise(_ text: String) -> String {
-        var out = text
+        // PDFKit can emit C0 controls for unmapped glyphs in a text layer.
+        // Replace them before caching or uploading the extract as UTF-8 text;
+        // the upload validator rejects binary controls. Keep text whitespace.
+        var out = text.replacingOccurrences(
+            of: #"[\x00-\x08\x0B\x0E-\x1F]"#,
+            with: " ",
+            options: .regularExpression
+        )
         for pattern in [
             #"(?:[ \t]*[.．][ \t]*){4,}"#,   // . . . .  and ....
             #"(?:[ \t]*[·‧][ \t]*){4,}"#,    // middle-dot leaders

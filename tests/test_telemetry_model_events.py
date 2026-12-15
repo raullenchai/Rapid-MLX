@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -252,6 +253,7 @@ def test_pull_error_classes_are_type_based():
     contextual = RuntimeError("outer private detail")
     contextual.__context__ = requests.ReadTimeout("inner private detail")
     assert model_events.pull_error_class(contextual) == "other"
+    assert model_events.pull_error_class(contextual, follow_context=True) == "network"
     cyclic = RuntimeError("cycle")
     cyclic.__cause__ = cyclic
     assert model_events.pull_error_class(cyclic) == "other"
@@ -1366,25 +1368,31 @@ def test_strict_false_loader_uses_typed_boundaries(tmp_path, monkeypatch):
     )
 
 
-def test_raw_tokenizer_fallback_uses_typed_boundaries(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model_type", ["synthetic", "hy_v4_flash"])
+def test_raw_tokenizer_fallback_uses_typed_boundaries(
+    tmp_path, monkeypatch, model_type
+):
     from rapid_mlx.utils import tokenizer
 
     (tmp_path / "config.json").write_text(
-        json.dumps({"model_type": "synthetic"}), encoding="utf-8"
+        json.dumps({"model_type": model_type}), encoding="utf-8"
     )
     (tmp_path / "tokenizer.json").write_text("{}", encoding="utf-8")
     model = object()
     loaded_tokenizer = SimpleNamespace(chat_template=None)
     utils = ModuleType("mlx_lm.utils")
-    utils.load_model = lambda _path, **_kwargs: (model, {})
+    utils.load_model = Mock(return_value=(model, {}))
     mlx_lm = ModuleType("mlx_lm")
     mlx_lm.utils = utils
     monkeypatch.setitem(sys.modules, "mlx_lm", mlx_lm)
     monkeypatch.setitem(sys.modules, "mlx_lm.utils", utils)
     fp8 = ModuleType("rapid_mlx.fp8_repack")
-    fp8.is_fp8_block_checkpoint = lambda _path: False
-    fp8.load_fp8_model_online = lambda _path: None
+    fp8.is_fp8_block_checkpoint = Mock(return_value=False)
+    fp8.load_fp8_model_online = Mock()
     monkeypatch.setitem(sys.modules, "rapid_mlx.fp8_repack", fp8)
+    hy4 = ModuleType("rapid_mlx.models.hy_v4_flash_load")
+    hy4.load = Mock(return_value=(model, {}))
+    monkeypatch.setitem(sys.modules, "rapid_mlx.models.hy_v4_flash_load", hy4)
     tokenizers = ModuleType("tokenizers")
     tokenizers.Tokenizer = SimpleNamespace(from_file=lambda _path: object())
     monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
@@ -1415,6 +1423,15 @@ def test_raw_tokenizer_fallback_uses_typed_boundaries(tmp_path, monkeypatch):
         model,
         loaded_tokenizer,
     )
+    if model_type == "hy_v4_flash":
+        hy4.load.assert_called_once_with(tmp_path)
+        utils.load_model.assert_not_called()
+        fp8.is_fp8_block_checkpoint.assert_not_called()
+    else:
+        hy4.load.assert_not_called()
+        utils.load_model.assert_called_once()
+        fp8.is_fp8_block_checkpoint.assert_called_once_with(tmp_path)
+    fp8.load_fp8_model_online.assert_not_called()
 
     (tmp_path / "tokenizer_config.json").write_text(
         json.dumps(
@@ -2569,7 +2586,11 @@ def test_startup_boundary_emission_is_closed_and_preserves_memory_class(
     if memory:
         expected["error_class"] = "insufficient_memory"
     else:
-        expected.update(error_class="other", failure_subtype=boundary)
+        expected.update(
+            error_class="other",
+            failure_subtype=boundary,
+            failure_exception="runtime_error",
+        )
     assert calls == [expected]
 
 
@@ -2608,8 +2629,202 @@ def test_emitted_properties_contain_only_closed_diagnostics(
             {
                 "error_class": "other",
                 "failure_subtype": boundary,
+                "failure_exception": "unknown",
                 "failure_stage": stage,
             },
         )
     ]
     assert registry.validate(*captured[0]) == captured[0][1]
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (ValueError("private"), "value_error"),
+        (OSError("private"), "io_error"),
+        (RuntimeError("private"), "runtime_error"),
+    ],
+)
+def test_boundary_failure_also_reports_its_exception_type(
+    monkeypatch, failure, expected
+):
+    # ``cache_setup`` alone cannot tell a rejected option from the runtime
+    # giving up; the exception type can, and it is still a closed token.
+    from rapid_mlx.engine_startup_errors import startup_failure_boundary
+
+    captured = []
+    _capture_accepted_events(
+        monkeypatch, lambda event, props: captured.append((event, props))
+    )
+    with pytest.raises(type(failure)), startup_failure_boundary("cache_setup"):
+        raise failure
+    model_events.emit_model_serve_failed(failure, failure_stage="engine_start")
+    assert captured[0][1] == {
+        "error_class": "other",
+        "failure_subtype": "cache_setup",
+        "failure_exception": expected,
+        "failure_stage": "engine_start",
+    }
+    assert registry.validate(*captured[0]) == captured[0][1]
+
+
+def test_failure_without_a_boundary_has_no_separate_exception_field():
+    assert model_events.serve_failure_exception(ValueError("private")) is None
+    assert model_events.serve_failure_subtype(ValueError("private")) == "value_error"
+
+
+@pytest.mark.parametrize(
+    "kind,expected",
+    [
+        ("hub_500", "http_server_error"),
+        ("hub_429", "http_client_error"),
+        ("hub_302", "http_error"),
+        ("urllib_503", "http_server_error"),
+        ("urllib_429", "http_client_error"),
+        ("urllib_302", "http_error"),
+        ("invalid_ref", "invalid_model_ref"),
+        ("mirror", "mirror_only"),
+        ("resume", "resumable_download"),
+        ("memory", "insufficient_memory"),
+        ("preflight", "preflight_rejected"),
+        ("unknown", "unknown"),
+    ],
+)
+@pytest.mark.parametrize("wrapper", [None, "__cause__", "__context__"])
+def test_pull_failure_subtypes_are_closed_and_emitted(
+    monkeypatch, kind, expected, wrapper
+):
+    from huggingface_hub.errors import HfHubHTTPError, HFValidationError
+
+    from rapid_mlx._mirror import MirrorOnlyPullError, ResumableDownloadError
+    from rapid_mlx.byom.preflight import PreflightRejectedError
+
+    private = "https://private.example/org/repo?token=secret /private/path"
+    if kind.startswith("hub_"):
+        code = kind.split("_")[1]
+        response = httpx.Response(int(code), request=httpx.Request("GET", private))
+        failure = HfHubHTTPError(private, response=response)
+    elif kind.startswith("urllib_"):
+        failure = urllib.error.HTTPError(
+            private, int(kind.split("_")[1]), private, {}, None
+        )
+    else:
+        failure = {
+            "invalid_ref": HFValidationError(private),
+            "mirror": MirrorOnlyPullError(private),
+            "resume": ResumableDownloadError(private),
+            "memory": PreflightRejectedError("insufficient_memory"),
+            "preflight": PreflightRejectedError(private),
+            "unknown": RuntimeError(private),
+        }[kind]
+    if wrapper:
+        outer = RuntimeError(private)
+        setattr(outer, wrapper, failure)
+        failure = outer
+    assert model_events.pull_error_class(failure) == "other"
+    assert model_events.pull_failure_subtype(failure) == expected
+    calls = []
+    monkeypatch.setattr(
+        track_module, "track", lambda event, props: calls.append((event, props))
+    )
+    model_events.emit_model_pull_failed(failure)
+    props = {"error_class": "other", "failure_subtype": expected}
+    assert calls == [("model_pull_failed", props)]
+    assert registry.validate("model_pull_failed", props) == props
+    assert "secret" not in json.dumps(calls)
+
+
+@pytest.mark.parametrize("link", ["__cause__", "__context__"])
+def test_pull_chain_is_bounded_and_cycle_safe(link):
+    failure = RuntimeError("private")
+    setattr(failure, link, failure)
+    assert model_events.pull_error_class(failure) == "other"
+    assert model_events.pull_error_class(failure, follow_context=True) == "other"
+    assert model_events.pull_failure_subtype(failure) == "unknown"
+    failure = TimeoutError("private")
+    for _ in range(model_events._EXCEPTION_CHAIN_LIMIT):
+        outer = RuntimeError("private")
+        setattr(outer, link, failure)
+        failure = outer
+    assert model_events.pull_error_class(failure) == "other"
+    assert model_events.pull_error_class(failure, follow_context=True) == "other"
+    assert model_events.pull_failure_subtype(failure) == "unknown"
+
+
+@pytest.mark.parametrize("reason", ["unsupported_format", "unsupported_architecture"])
+@pytest.mark.parametrize("link", ["__cause__", "__context__"])
+def test_wrapped_pull_preflight_only_refines_telemetry(reason, link):
+    from rapid_mlx.byom.preflight import PreflightRejectedError
+
+    failure = RuntimeError("private")
+    setattr(failure, link, PreflightRejectedError(reason))
+    assert model_events.pull_error_class(failure) == "other"
+    assert model_events.pull_error_class(failure, follow_context=True) == reason
+
+
+@pytest.mark.parametrize("link", ["__cause__", "__context__"])
+@pytest.mark.parametrize("suppress_context", [False, True])
+@pytest.mark.parametrize("kind", ["timeout", "invalid_ref"])
+def test_pull_telemetry_follows_visible_chains(
+    monkeypatch, link, suppress_context, kind
+):
+    from huggingface_hub.errors import HFValidationError
+
+    inner = (
+        TimeoutError("private") if kind == "timeout" else HFValidationError("private")
+    )
+    failure = RuntimeError("wrapper")
+    setattr(failure, link, inner)
+    failure.__suppress_context__ = suppress_context
+    visible = link == "__cause__" or not suppress_context
+    error_class = "network" if kind == "timeout" and visible else "other"
+    subtype = "invalid_model_ref" if kind == "invalid_ref" and visible else "unknown"
+
+    assert model_events.pull_error_class(failure, follow_context=True) == error_class
+    assert model_events.pull_failure_subtype(failure) == subtype
+    calls = []
+    monkeypatch.setattr(
+        track_module, "track", lambda event, props: calls.append((event, props))
+    )
+    model_events.emit_model_pull_failed(failure)
+    props = {"error_class": error_class}
+    if error_class == "other":
+        props["failure_subtype"] = subtype
+    assert calls == [("model_pull_failed", props)]
+    assert registry.validate("model_pull_failed", props) == props
+
+
+def test_pull_exception_chain_stops_when_cause_access_raises():
+    class HostileCauseError(Exception):
+        @property
+        def __cause__(self):  # type: ignore[override]
+            raise RuntimeError("hostile")
+
+    failure = HostileCauseError()
+    assert list(model_events._pull_exception_chain(failure)) == [failure]
+
+
+@pytest.mark.parametrize(
+    "fallback,expected",
+    [
+        ("draft_attach", "draft_attach"),
+        ("cache_setup", "cache_setup"),
+        (None, None),
+        ("/Users/secret/model", None),
+        (["draft_attach"], None),
+    ],
+)
+def test_model_served_carries_only_closed_startup_fallback(
+    monkeypatch, fallback, expected
+):
+    monkeypatch.setattr(model_id, "engine_telemetry_id", lambda _engine: "<local>")
+    monkeypatch.setattr(model_events, "model_type", lambda _name: "llm")
+    engine = SimpleNamespace(startup_fallback=fallback)
+    props = model_events._serve_props(engine, "/Users/secret/model", False)
+    assert props.get("startup_fallback") == expected
+    assert ("startup_fallback" in props) is (expected is not None)
+    assert registry.validate("model_served", props) == props
+    assert (
+        registry.validate("model_served", {**props, "startup_fallback": "private text"})
+        is None
+    )

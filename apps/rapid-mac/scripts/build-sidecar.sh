@@ -632,8 +632,7 @@ def save_video(frames: np.ndarray, output_path: str, fps: int = 16):
 print("==> mlx-video encoders routed through bundled FFmpeg: OK")
 PY
 
-# Every installed-to-installed dependency edge must satisfy its metadata (the
-# LTX-2.5 packages above are still embedded ``--no-deps``).
+# Check installed dependency edges, including the pinned TensorFold MLX exception.
 PYTHONPATH="$STAGE/site-packages" PYTHONNOUSERSITE=1 \
     "$STAGE/python/bin/python3.12" -s \
     "$REPO_ROOT/scripts/check-sidecar-distributions.py" \

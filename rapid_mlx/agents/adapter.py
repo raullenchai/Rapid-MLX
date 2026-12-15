@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .base import AgentProfile
-from .config_merge import is_id_list, merge_by_id, merge_patch_layers
+from .config_merge import check_merge_shape, is_id_list, merge_by_id, merge_patch_layers
 from .telemetry import track_agent_configure_failed, track_agent_configured
 
 logger = logging.getLogger(__name__)
@@ -277,6 +277,15 @@ def setup_agent_config(
         )
 
     try:
+        if profile.name == "codex" and context_length is None:
+            from .context_budget import agent_context_budget
+
+            # Reject a malformed root URL before any discovery request.
+            profile.normalize_base_url(base_url)
+
+            context_length = agent_context_budget(
+                profile.name, base_url, model_id, fallback=32768
+            )
         rendered = profile.render_config(
             base_url, model_id, agent_version, context_length=context_length
         )
@@ -321,9 +330,10 @@ def setup_agent_config(
         return summary
 
     if cfg.path:
+        opencode_json = profile.name == "opencode" and cfg.type == "json"
         try:
             config_path = _resolve_config_path(cfg)
-            if not dry_run:
+            if not dry_run and not opencode_json:
                 config_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             track_failure("config_write_failed")
@@ -331,6 +341,27 @@ def setup_agent_config(
         except Exception:
             track_failure("other")
             raise
+
+        if opencode_json and isinstance(rendered, str):
+            from rapid_mlx.launch._common import ConfigMergeError
+
+            try:
+                summary, changed = _setup_opencode(
+                    config_path,
+                    rendered,
+                    agent_version,
+                    dry_run=dry_run,
+                    discover=cfg.path == "~/.config/opencode/opencode.json",
+                )
+            except ConfigMergeError as exc:
+                track_failure(exc.error_class)
+                return f"Cannot configure OpenCode: {exc}"
+            if changed:
+                track_agent_configured(
+                    profile.name,
+                    **({"server_state": server_state} if server_state else {}),
+                )
+            return summary
 
         catalog_changed = False
         catalog_path = None
@@ -378,20 +409,6 @@ def setup_agent_config(
                 "Fix or remove it manually, then re-run --setup."
             )
 
-        if profile.name == "opencode":
-            import json
-
-            from .opencode_config import reconcile
-
-            try:
-                before = json.loads(merged_text)
-                merged = reconcile(json.loads(merged_text), agent_version)
-            except ValueError as exc:
-                track_failure("config_invalid")
-                return str(exc)
-            if merged != before:
-                merged_text = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
-
         if dry_run:
             if merged_text == rendered:
                 return f"Would write config to {config_path} (nothing written)"
@@ -432,6 +449,63 @@ def setup_agent_config(
 
     track_failure("other")
     return "No config to write (template not specified)"
+
+
+def _setup_opencode(
+    path: Path, rendered: str, version: str | None, *, dry_run: bool, discover: bool
+) -> tuple[str, bool]:
+    import json
+    from contextlib import nullcontext
+
+    from rapid_mlx.launch import _common, _ownership
+
+    from .opencode_config import config_path, reconcile
+
+    if discover:
+        path = config_path(path)
+    try:
+        path = path.resolve()
+        with nullcontext() if dry_run else _ownership.locked(path):
+            raw = _common.read_config_text(path)
+            before = _common.parse_jsonc_object(raw, path)
+            try:
+                template = json.loads(rendered)
+                if not isinstance(template, dict):
+                    raise ValueError("expected an object")
+            except ValueError as exc:
+                raise _common.ConfigMergeError(
+                    f"{path}: correct the JSON template in the OpenCode agent profile.",
+                    "other",
+                ) from exc
+            if "$schema" in before:
+                template.pop("$schema", None)
+            try:
+                base = (
+                    reconcile(dict(before), version)
+                    if version and version.startswith("1.")
+                    else before
+                )
+                check_merge_shape(base, template, path)
+                after = reconcile(_deep_merge(base, template), version)
+            except _common.ConfigMergeError:
+                raise
+            except ValueError as exc:
+                raise _common.ConfigMergeError(
+                    f"{path}: {exc}", "config_incompatible"
+                ) from exc
+            if after == before:
+                return f"Already configured at {path}; no file changes needed", False
+            if dry_run:
+                return f"Would merge config into {path} (nothing written)", False
+            _common.backup_existing(path)
+            _atomic_write(path, json.dumps(after, indent=2, ensure_ascii=False) + "\n")
+    except (OSError, RuntimeError) as exc:
+        raise _common.ConfigMergeError(
+            f"Cannot write {path}. Check the path and its permissions, then rerun setup.",
+            "config_write_failed",
+        ) from exc
+    action = "Merged config into" if raw else "Wrote config to"
+    return f"{action} {path}", True
 
 
 def _read_codex_config(profile: AgentProfile, agent_version: str | None):
