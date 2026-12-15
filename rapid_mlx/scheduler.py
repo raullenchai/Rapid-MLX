@@ -235,6 +235,14 @@ _RECURRENT_CACHE_MATERIALIZE_INTERVAL = 8
 # ~150× below the 499000-handle ceiling — only UNBOUNDED chains exhaust Metal.
 _RECURRENT_MATERIALIZE_HANDLE_BUDGET = 64
 _RECURRENT_MATERIALIZE_MAX_INTERVAL = 64
+# The widened interval assumes an unmaterialized chain costs handles, not
+# bytes. That does not hold for every recurrent layout: measured on a looped
+# hybrid model at a 9k-token context, each decode step left about 125 MB
+# reachable until the next barrier, so a 64-step chain carried 8 GB of
+# working memory that a barrier every 8 steps does not (peak 26.0 GB against
+# 19.5 GB, same decode rate; #6178). Once a chain has grown active memory by
+# this much the barrier fires at the every-8 floor instead of waiting.
+_RECURRENT_MATERIALIZE_BYTE_BUDGET = 512 * 1024 * 1024
 # Consecutive realize-failures of the per-step output chain (issue #2834) that
 # must be tolerated as a transient/missing-surface before the lane escalates.
 # A persistent failure means the very chain this barrier exists to bound is
@@ -4454,6 +4462,9 @@ class Scheduler:
     # a deep low-batch chain materializes immediately when concurrency rises
     # instead of waiting for the next global-step multiple.
     _recurrent_chain_depth = 0
+    # Metal active memory right after the last barrier, or ``None`` before the
+    # first one: the baseline the chain's byte growth is measured against.
+    _recurrent_chain_base_bytes: int | None = None
     # Consecutive realize-failures of the per-step decode output chain (issue
     # #2834). Reset on success; when it reaches
     # ``_RECURRENT_OUTPUT_CHAIN_FAILURE_LIMIT`` the lane escalates rather than
@@ -4553,6 +4564,7 @@ class Scheduler:
         # so the first decode step arms the barrier (materializes any
         # prefill-inherited recurrent graph) — see the class-level comment.
         self._recurrent_chain_depth = 0
+        self._recurrent_chain_base_bytes = None
         self._recurrent_prev_running = 0
 
         # Mapping between our request IDs and BatchGenerator UIDs
@@ -6479,6 +6491,7 @@ class Scheduler:
             self._recurrent_output_chain_batch = None
             self._recurrent_output_chain_failures = 0
             self._recurrent_chain_depth = 0
+            self._recurrent_chain_base_bytes = None
             self._recurrent_prev_running = 0
             # Checkpoints are keyed by this generator's UIDs, including during
             # cache-corruption retries and ordinary sampler-driven replacement.
@@ -12488,9 +12501,13 @@ class Scheduler:
                     if (
                         self._recurrent_chain_depth
                         >= self._recurrent_materialize_interval(_active_seqs)
+                        or self._recurrent_chain_over_byte_budget()
                     ):
                         self._materialize_active_recurrent_cache()
                         self._recurrent_chain_depth = 0
+                        self._recurrent_chain_base_bytes = (
+                            self._current_metal_active_bytes()
+                        )
                     output.has_work = True
 
                     # mlx-lm 0.31+ returns (prompt_responses, generation_responses) tuple
@@ -12664,6 +12681,27 @@ class Scheduler:
         if interval > _RECURRENT_MATERIALIZE_MAX_INTERVAL:
             return _RECURRENT_MATERIALIZE_MAX_INTERVAL
         return interval
+
+    def _recurrent_chain_over_byte_budget(self) -> bool:
+        """True when the chain since the last barrier holds too many bytes.
+
+        Checked only from the every-8 floor on, so the widened low-batch
+        interval keeps its fewer host syncs wherever a chain stays flat in
+        bytes, and a layout whose chain does hold memory is bounded to a few
+        steps of growth instead of ``MAX_INTERVAL`` steps.
+        """
+        base = self._recurrent_chain_base_bytes
+        if base is None:
+            return False
+        now = self._current_metal_active_bytes()
+        if now < base:
+            # Memory was released elsewhere (a finished request, an evicted
+            # cache entry): measure the chain from the lower level, or that
+            # drop would hide the same amount of chain growth.
+            self._recurrent_chain_base_bytes = base = now
+        if self._recurrent_chain_depth < _RECURRENT_CACHE_MATERIALIZE_INTERVAL:
+            return False
+        return now - base >= _RECURRENT_MATERIALIZE_BYTE_BUDGET
 
     def _materialize_active_recurrent_cache(self) -> int:
         """Detach lazy recurrent-cache updates from prior decode steps.
