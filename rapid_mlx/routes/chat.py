@@ -5286,7 +5286,9 @@ async def _create_chat_completion_impl(
     # instead use the scheduler's existing reasoning-gated grammar processor.
     _response_schema = extract_json_schema_for_guided(response_format)
     if getattr(response_format, "type", None) == "json_object":
-        _response_schema = {"type": ["object", "array"]}
+        # OpenAI's json_object contract is a JSON *object* at the root; a bare
+        # array (or scalar) is not a valid reply, and clients reject it.
+        _response_schema = {"type": "object"}
     _schema_processor = None
     guided_warning = None
     _schema_reasoning = (
