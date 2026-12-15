@@ -79,17 +79,18 @@ class _PortContextArgumentParser(argparse.ArgumentParser):
             ),
             None,
         )
-        command = next((arg for arg in argv if sub and arg in sub.choices), None)
+        choices = sub.choices if sub else {}
+        command = next((arg for arg in argv if arg in choices), None)
         if command is None:
             return ""
         flags = [
             t.split("=")[0] for t in message[len(prefix) :].split() if t[:1] == "-"
         ]
-        known = [f for act in sub.choices[command]._actions for f in act.option_strings]
+        known = [f for act in choices[command]._actions for f in act.option_strings]
         lines = []
         takes_model = any(
             act.dest == "model" and not act.option_strings
-            for act in sub.choices[command]._actions
+            for act in choices[command]._actions
         )
         if takes_model and any(flag in ("--model", "-m") for flag in flags):
             lines.append(
