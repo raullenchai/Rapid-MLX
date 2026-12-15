@@ -621,6 +621,7 @@ jobs:
             tests/test_chat_template_kwargs_passthrough.py \
             tests/test_anthropic_output_config.py \
             tests/test_response_format_json_schema_strict.py \
+            tests/test_json_object_root_6187.py \
             tests/test_mllm_cache.py \
             tests/test_mllm_cache_namespace_compat.py \
             tests/test_memory_cache.py \
