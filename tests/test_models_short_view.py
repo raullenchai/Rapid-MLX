@@ -110,3 +110,8 @@ def test_install_that_never_ran_a_model_gets_the_starter_command(monkeypatch, tm
     out = _run(_args(), _Terminal(), monkeypatch)
     assert "New here?" not in out
     assert "Start one:   rapid-mlx chat qwen3.8-27b-4bit" in out
+
+
+def test_picks_missing_from_the_catalog_fall_back_to_the_full_table(monkeypatch):
+    monkeypatch.setattr("rapid_mlx.model_aliases.resolve_profile", lambda _name: None)
+    assert mv.short_view_lines(36) is None

@@ -9798,7 +9798,7 @@ def _run_submit_flow(
             f"Only models listed in rapid_mlx/aliases.json can be submitted "
             f"(this keeps the comparison apples-to-apples)."
         )
-        print("  Run `rapid-mlx models --all` to see the full whitelist.")
+        print("  Run `rapid-mlx models` to see the full whitelist.")
         return 2
     alias = user_typed
     hf_path = profile.hf_path

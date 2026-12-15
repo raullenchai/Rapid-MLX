@@ -19,10 +19,7 @@ def wants_short_view(args) -> bool:
         getattr(args, name, None) for name in ("all", "search", "modality", "cached")
     ):
         return False
-    try:
-        return bool(sys.stdout.isatty())
-    except Exception:
-        return False
+    return bool(getattr(sys.stdout, "isatty", lambda: False)())
 
 
 def short_view_lines(
