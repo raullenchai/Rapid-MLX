@@ -7931,12 +7931,24 @@ class Scheduler:
         the cap here. The fixed and sliding terms stay charged in full. The
         entry is re-stored when the request stores its own state.
 
+        Only planned for a request that is alone and goes straight to the
+        normal prefix lookup. With other work queued or running, an entry
+        pinned on a waiting request could no longer yield to it, and a request
+        that skips the lookup (prompt logprobs, prompt compression) would
+        leave the entry resident next to a full prefill.
+
         The match is advisory: if the entry is gone by fetch time the request
         prefills in full under the prefill cohort gate.
         """
         cache = self.memory_aware_cache
         tokens = request.prompt_token_ids
         if cache is None or not tokens or active >= cap:
+            return False
+        if (
+            self.requests
+            or request.sampling_params.prompt_logprobs is not None
+            or self.config.pflash_config.mode != "off"
+        ):
             return False
         try:
             probe = cache.probe(list(tokens))
@@ -9042,16 +9054,23 @@ class Scheduler:
         prompt: list[int] = request.prompt_token_ids or []
         if prefetched is None:
             _fetch_t0 = _time.monotonic()
-            taken = (
-                store.take(prompt)
-                if getattr(request, "_take_prefix_entry", False)
-                else None
-            )
+            taken = None
+            if getattr(request, "_take_prefix_entry", False):
+                # One hand-over per request: a later lookup for the same
+                # request must not move a second entry out of the cache.
+                request._take_prefix_entry = False
+                taken = store.take(prompt)
             if taken is not None:
                 cache, remaining, match_type = taken
+                request._taken_prefix_tokens = len(prompt) - len(remaining)
             else:
                 cache, remaining = store.fetch(prompt)
                 match_type = store._last_match_type
+                owned = getattr(request, "_taken_prefix_tokens", 0)
+                if owned and (not cache or len(prompt) - len(remaining) <= owned):
+                    # The entry this request took over is no longer in the
+                    # cache to be found again; it already holds that state.
+                    return
             _fetch_dt = _time.monotonic() - _fetch_t0
         else:
             cache, remaining, _fetch_dt, match_type = prefetched

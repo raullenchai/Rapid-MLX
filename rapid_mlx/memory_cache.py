@@ -1376,8 +1376,8 @@ class PrefixProbe:
     matched_tokens: int
     match_type: str
     # True when ``take`` could hand this match over without a copy: a
-    # no-rewind match on an unprotected, uncompressed entry. Advisory, so it
-    # does not affect equality.
+    # no-rewind match on an unprotected, uncompressed entry whose arrays are
+    # already resident. Advisory, so it does not affect equality.
     takeable: bool = field(default=False, compare=False)
 
 
@@ -1528,6 +1528,9 @@ class _CacheEntry:
     # entry's standalone size; the cache ledger charges each shared array once.
     shared_arrays: tuple[tuple[Any, int], ...] = ()
     shared_bytes: int = 0
+    # True for an entry restored from disk: its arrays load lazily, so they
+    # are not resident in Metal memory until a request first reads them.
+    from_disk: bool = False
 
     def __post_init__(self) -> None:
         if not self.shared_arrays:
@@ -2481,7 +2484,7 @@ class MemoryAwarePrefixCache:
 
     def _takeable(self, entry: _CacheEntry) -> bool:
         compressed = self._config.kv_turboquant or self._config.kv_quantize
-        return not compressed and not entry.protected
+        return not compressed and not entry.protected and not entry.from_disk
 
     def take(self, tokens: list[int]) -> tuple[list[Any], list[int], str] | None:
         """Move the entry ``fetch(tokens)`` would clone out of the cache.
@@ -2509,9 +2512,10 @@ class MemoryAwarePrefixCache:
                 )[0]
             if entry is None or len(entry.tokens) != probe.matched_tokens:
                 return None
-            self._evict_entry_locked(entry.tokens, reason="takeover")
             # A hand-over is a hit, not an eviction.
-            self._stats.evictions -= 1
+            self._evict_entry_locked(
+                entry.tokens, reason="takeover", count_eviction=False
+            )
             self._stats.hits += 1
             self._stats.tokens_saved += probe.matched_tokens
             self._last_match_type = probe.match_type
@@ -3131,7 +3135,9 @@ class MemoryAwarePrefixCache:
         tokens_key = next(iter(self._entries))
         self._evict_entry_locked(tokens_key, reason="lru_evict")
 
-    def _evict_entry_locked(self, tokens_key: tuple[int, ...], reason: str) -> None:
+    def _evict_entry_locked(
+        self, tokens_key: tuple[int, ...], reason: str, *, count_eviction: bool = True
+    ) -> None:
         """Evict one entry by key with full index/ledger bookkeeping.
 
         Caller must hold ``self._lock`` and guarantee ``tokens_key`` is
@@ -3148,7 +3154,8 @@ class MemoryAwarePrefixCache:
                 )
         entry = self._entries.pop(tokens_key)
         self._ledger_remove(entry)
-        self._stats.evictions += 1
+        if count_eviction:
+            self._stats.evictions += 1
         self._stats.entry_count = len(self._entries)
         self._stats.current_memory_bytes = self._current_memory
 
@@ -4680,6 +4687,7 @@ class MemoryAwarePrefixCache:
                     tokens=tokens_key,
                     cache=cache,
                     memory_bytes=memory,
+                    from_disk=True,
                     # #1103: legacy on-disk snapshots (pre-#1075 saves) can
                     # carry hybrid recurrent-state entries; flag them so the
                     # non_trimmable_entries gauge sees them the same as freshly

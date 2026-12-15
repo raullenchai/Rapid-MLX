@@ -173,6 +173,16 @@ class TestTake:
         assert cache.take([1, 2, 3, 4]) is None
         assert list(cache._entries) == [(1, 2, 3)]
 
+    def test_disk_restored_entry_is_not_taken(self):
+        # Restored arrays load lazily: they are not resident yet, so admitting
+        # a request as if they were would under-count what it allocates.
+        cache = _cache()
+        cache.store([1, 2, 3], [_KV()])
+        cache._entries[(1, 2, 3)].from_disk = True
+
+        assert cache.probe([1, 2, 3, 4]).takeable is False
+        assert cache.take([1, 2, 3, 4]) is None
+
     def test_takeable_does_not_change_probe_equality(self):
         cache = _cache()
         cache.store([1, 2, 3], [_KV()])
@@ -309,6 +319,37 @@ class TestAdmissionTakeover:
         assert not getattr(request, "_take_prefix_entry", False)
         assert list(cache._entries) == [tuple(PREFIX)]
 
+    def _plan(self, sched, request) -> bool:
+        return sched._plan_prefix_takeover(
+            request, CAP - GB // 2, CAP, 1040 * PER_TOKEN
+        )
+
+    def test_not_planned_while_other_requests_are_queued_or_running(self, monkeypatch):
+        # An entry pinned on a waiting request cannot yield to the work ahead
+        # of it, so the eviction path keeps handling a busy server.
+        sched = _scheduler(monkeypatch, active=CAP - GB // 2)
+        sched.memory_aware_cache.store(PREFIX, [_KV()])
+        assert self._plan(sched, _request(FOLLOW_UP, rid="alone"))
+        sched.requests["other"] = _request(list(range(7000, 7010)), rid="other")
+
+        request = _request(FOLLOW_UP)
+        assert not self._plan(sched, request)
+        assert not getattr(request, "_take_prefix_entry", False)
+
+    def test_not_planned_for_requests_that_skip_the_prefix_lookup(self, monkeypatch):
+        sched = _scheduler(monkeypatch, active=CAP - GB // 2)
+        sched.memory_aware_cache.store(PREFIX, [_KV()])
+        logprobs = _request(FOLLOW_UP, rid="logprobs")
+        logprobs.sampling_params.prompt_logprobs = 5
+        assert not self._plan(sched, logprobs)
+
+        monkeypatch.setattr(
+            sched.config,
+            "pflash_config",
+            dataclasses.replace(sched.config.pflash_config, mode="auto"),
+        )
+        assert not self._plan(sched, _request(FOLLOW_UP, rid="compressed"))
+
     def test_active_at_the_cap_never_plans_a_takeover(self, monkeypatch):
         sched = _scheduler(monkeypatch, active=CAP)
         sched.memory_aware_cache.store(PREFIX, [_KV()])
@@ -334,6 +375,43 @@ class TestFetchTakeover:
         assert request.remaining_tokens == FOLLOW_UP[len(PREFIX) :]
         assert request.cache_hit_type == "prefix"
         assert not cache._entries
+
+    def test_second_lookup_keeps_the_taken_state_and_takes_nothing_more(
+        self, monkeypatch
+    ):
+        # A request released from a shared-prefix wait is looked up again.
+        sched = _scheduler(monkeypatch, active=CAP - 4 * GB)
+        cache = sched.memory_aware_cache
+        stored = [_KV()]
+        cache.store(PREFIX, stored)
+        request = _request(FOLLOW_UP)
+        request._take_prefix_entry = True
+        sched._fetch_memory_aware_prefix(request)
+        other = [_KV()]
+        cache.store(PREFIX[:500], other)
+
+        sched._fetch_memory_aware_prefix(request)
+
+        assert request.prompt_cache is stored
+        assert request.cached_tokens == len(PREFIX)
+        assert request.remaining_tokens == FOLLOW_UP[len(PREFIX) :]
+        assert cache._entries[tuple(PREFIX[:500])].cache is other
+
+    def test_second_lookup_adopts_a_longer_entry_as_a_copy(self, monkeypatch):
+        sched = _scheduler(monkeypatch, active=CAP - 4 * GB)
+        cache = sched.memory_aware_cache
+        cache.store(PREFIX, [_KV()])
+        request = _request(FOLLOW_UP)
+        request._take_prefix_entry = True
+        sched._fetch_memory_aware_prefix(request)
+        longer = [_KV()]
+        cache.store(FOLLOW_UP[:1010], longer)
+
+        sched._fetch_memory_aware_prefix(request)
+
+        assert request.cached_tokens == 1010
+        assert request.prompt_cache is not longer
+        assert list(cache._entries) == [tuple(FOLLOW_UP[:1010])]
 
     def test_unmarked_request_gets_a_copy_and_the_entry_stays(self, monkeypatch):
         sched = _scheduler(monkeypatch, active=CAP - 4 * GB)
