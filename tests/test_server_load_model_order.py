@@ -1514,3 +1514,32 @@ async def test_startup_and_runtime_engines_agree_on_native_tool_format(
 
     assert server._engine.preserve_native_tool_format is True
     assert runtime.engine.preserve_native_tool_format is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("server_parser", "model_parser", "expected"),
+    [("hermes", "lfm", False), ("lfm", "hermes", True), (None, "hermes", True)],
+)
+async def test_dynamic_resident_uses_its_own_parser_for_native_tool_format(
+    monkeypatch, scheduler_config_stub, server_parser, model_parser, expected
+):
+    """A catalog model loaded at runtime declares its own parser. Its template
+    renders the history, so the server-wide parser of the primary must not
+    decide the flag: a Hermes primary would otherwise switch native history on
+    for an LFM resident, whose template drops native tool messages."""
+    from rapid_mlx import server
+    from rapid_mlx.model_profile import ModelProfile
+
+    _stub_dynamic_text_load(monkeypatch, server)
+    monkeypatch.setattr(
+        "rapid_mlx.model_aliases.resolve_profile",
+        lambda _name: ModelProfile(is_hybrid=False, tool_call_parser=model_parser),
+    )
+    cfg = server.get_config()
+    cfg.enable_auto_tool_choice = server_parser is not None
+    cfg.tool_call_parser = server_parser
+
+    entry = await server._load_dynamic_resident_model("publisher/model", None)
+
+    assert entry.engine.preserve_native_tool_format is expected
