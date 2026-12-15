@@ -10,6 +10,7 @@ on this module (not on :mod:`rapid_mlx.cli`) to affect parser construction.
 
 import argparse
 import copy
+import difflib
 import sys
 import textwrap
 
@@ -64,9 +65,47 @@ def _stamp_port_explicit(args: argparse.Namespace) -> argparse.Namespace:
 class _PortContextArgumentParser(argparse.ArgumentParser):
     """Record bind-port provenance and explicit serve options after parsing."""
 
+    def _unrecognized_hint(self, message: str) -> str:
+        """Next step for an option the subcommand does not have."""
+        prefix = "unrecognized arguments: "
+        if not message.startswith(prefix):
+            return ""
+        argv = getattr(self, "_supplied_args", None) or sys.argv[1:]
+        sub = next(
+            (
+                action
+                for action in self._actions
+                if isinstance(action, argparse._SubParsersAction)
+            ),
+            None,
+        )
+        command = next((arg for arg in argv if sub and arg in sub.choices), None)
+        if command is None:
+            return ""
+        flags = [
+            t.split("=")[0] for t in message[len(prefix) :].split() if t[:1] == "-"
+        ]
+        known = [f for act in sub.choices[command]._actions for f in act.option_strings]
+        lines = []
+        takes_model = any(
+            act.dest == "model" and not act.option_strings
+            for act in sub.choices[command]._actions
+        )
+        if takes_model and any(flag in ("--model", "-m") for flag in flags):
+            lines.append(
+                f"The model is the first argument, not an option: "
+                f"rapid-mlx {command} <model>"
+            )
+        for flag in flags:
+            close = difflib.get_close_matches(flag, known, n=1, cutoff=0.75)
+            if close and flag not in ("--model", "-m"):
+                lines.append(f"Did you mean {close[0]}?")
+        lines.append(f"See the options for this command: rapid-mlx {command} --help")
+        return "\n  " + "\n  ".join(lines)
+
     def error(self, message):
         try:
-            super().error(message)
+            super().error(message + self._unrecognized_hint(message))
         except SystemExit as exc:
             from .telemetry.server_start import set_exit_reason
 
@@ -75,6 +114,7 @@ class _PortContextArgumentParser(argparse.ArgumentParser):
 
     def parse_args(self, args=None, namespace=None):
         supplied_args = sys.argv[1:] if args is None else list(args)
+        self._supplied_args = supplied_args
         if args is None and namespace is None:
             parsed = super().parse_args()
         elif namespace is None:
