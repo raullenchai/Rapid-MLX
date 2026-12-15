@@ -744,23 +744,47 @@ def build_json_schema_logits_processor(
 
 
 def build_json_object_logits_processor(
-    tokenizer, *, reasoning_parser=None, reasoning: bool = False
+    tokenizer,
+    *,
+    reasoning_parser=None,
+    thinking: bool | None = False,
+    starts_in_thinking: bool = False,
 ):
     """Best-effort object-root constraint for ``json_object`` output.
 
     Returns a request-local processor that constrains the answer to a JSON
-    object, or ``None`` when the constraint cannot be applied: llguidance or
-    the tokenizer is unavailable, or the model reasons first and its
-    reasoning-end marker is not a single token the grammar can wait for.
-    Callers then generate unconstrained, as before.
+    object, or ``None`` when that is not known to be safe; callers then
+    generate unconstrained, as before. It is applied only where the answer's
+    position in the output is unambiguous:
+
+    * no reasoning parser and a prompt that does not open a thinking block:
+      the grammar starts at the first token;
+    * a plain close-tag reasoning parser whose end marker is a single token:
+      the grammar starts at the first token when thinking is off, otherwise
+      after that marker.
+
+    Parsers that keep routing output as reasoning when thinking is off, or
+    that need an explicit answer opener after reasoning, are left alone: a
+    grammar that forbids their markers would strand the answer in the
+    reasoning channel.
     """
-    kwargs = {}
-    if reasoning:
-        end_id = resolve_schema_reasoning_end_id(tokenizer, reasoning_parser)
-        if end_id is None:
+    schema = {"type": "object"}
+    if reasoning_parser is None:
+        if starts_in_thinking:
             return None
-        kwargs["reasoning_end_id"] = end_id
-    return build_json_schema_logits_processor(tokenizer, {"type": "object"}, **kwargs)
+        return build_json_schema_logits_processor(tokenizer, schema)
+    if getattr(reasoning_parser, "implicit_reasoning_until_close", False) or getattr(
+        reasoning_parser, "sanitize_when_thinking_disabled", False
+    ):
+        return None
+    end_id = resolve_schema_reasoning_end_id(tokenizer, reasoning_parser)
+    if end_id is None:
+        return None
+    if thinking is False:
+        return build_json_schema_logits_processor(tokenizer, schema)
+    return build_json_schema_logits_processor(
+        tokenizer, schema, reasoning_end_id=end_id
+    )
 
 
 def generate_with_schema(

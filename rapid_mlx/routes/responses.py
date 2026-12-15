@@ -585,13 +585,17 @@ async def _attach_json_object_grammar(
         return
     from ..api.guided import build_json_object_logits_processor
 
+    tokenizer = getattr(engine, "tokenizer", None)
     reasoning = cfg.reasoning_parser is not None and resolved_thinking is not False
     try:
         processor = await asyncio.to_thread(
             build_json_object_logits_processor,
-            getattr(engine, "tokenizer", None),
+            tokenizer,
             reasoning_parser=cfg.reasoning_parser,
-            reasoning=reasoning,
+            thinking=resolved_thinking,
+            starts_in_thinking=_should_start_in_thinking(
+                getattr(tokenizer, "chat_template", "") or "", resolved_thinking
+            ),
         )
     except Exception:
         logger.warning("json_object constraint unavailable", exc_info=True)

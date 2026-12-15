@@ -141,7 +141,7 @@ async def _json_object_grammar_kwargs(engine, request) -> dict:
     """
     rf = request.response_format
     rf_type = rf.get("type") if isinstance(rf, dict) else getattr(rf, "type", None)
-    if rf_type != "json_object":
+    if rf_type != "json_object" or request.echo or request.logprobs is not None:
         return {}
     from ..api.guided import build_json_object_logits_processor
 

@@ -294,3 +294,45 @@ def test_completions_json_object_still_succeeds_when_grammar_unavailable(
 
     assert response.status_code == 200, response.text
     assert "grammar_logits_processor" not in engine.calls[0]
+
+
+class _Parser:
+    reasoning_end_str = "</think>"
+
+    def __init__(self, **flags):
+        for name, value in flags.items():
+            setattr(self, name, value)
+
+
+@pytest.mark.parametrize(
+    "parser, thinking, starts_in_thinking, atomic_end, expected",
+    [
+        (None, None, False, True, {}),
+        (None, None, True, True, None),  # prompt opens a thinking block
+        (_Parser(), False, False, True, {}),
+        (_Parser(), None, False, True, {"reasoning_end_id": 7}),
+        (_Parser(), True, False, True, {"reasoning_end_id": 7}),
+        (_Parser(), True, False, False, None),  # marker is not one token
+        (_Parser(), False, False, False, None),  # not a plain close-tag parser
+        (_Parser(implicit_reasoning_until_close=True), False, False, True, None),
+        (_Parser(sanitize_when_thinking_disabled=True), False, False, True, None),
+        (_Parser(sanitize_when_thinking_disabled=True), True, False, True, None),
+    ],
+)
+def test_constraint_only_where_the_answer_position_is_unambiguous(
+    built, parser, thinking, starts_in_thinking, atomic_end, expected
+):
+    processor = guided.build_json_object_logits_processor(
+        _Tokenizer(atomic_end=atomic_end),
+        reasoning_parser=parser,
+        thinking=thinking,
+        starts_in_thinking=starts_in_thinking,
+    )
+
+    if expected is None:
+        assert processor is None
+        assert built == []
+    else:
+        assert processor is built[0]["processor"]
+        assert built[0]["schema"] == _OBJECT_ROOT
+        assert built[0]["kwargs"] == expected
