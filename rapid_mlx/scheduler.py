@@ -12691,12 +12691,17 @@ class Scheduler:
         steps of growth instead of ``MAX_INTERVAL`` steps.
         """
         base = self._recurrent_chain_base_bytes
-        if base is None or (
-            self._recurrent_chain_depth < _RECURRENT_CACHE_MATERIALIZE_INTERVAL
-        ):
+        if base is None:
             return False
-        grown = self._current_metal_active_bytes() - base
-        return grown >= _RECURRENT_MATERIALIZE_BYTE_BUDGET
+        now = self._current_metal_active_bytes()
+        if now < base:
+            # Memory was released elsewhere (a finished request, an evicted
+            # cache entry): measure the chain from the lower level, or that
+            # drop would hide the same amount of chain growth.
+            self._recurrent_chain_base_bytes = base = now
+        if self._recurrent_chain_depth < _RECURRENT_CACHE_MATERIALIZE_INTERVAL:
+            return False
+        return now - base >= _RECURRENT_MATERIALIZE_BYTE_BUDGET
 
     def _materialize_active_recurrent_cache(self) -> int:
         """Detach lazy recurrent-cache updates from prior decode steps.

@@ -319,6 +319,37 @@ def test_step_barrier_keeps_the_wide_interval_when_bytes_stay_flat(monkeypatch):
         assert scheduler._recurrent_chain_base_bytes == 1000
 
 
+def test_step_barrier_byte_trigger_follows_a_fresh_request(monkeypatch):
+    """From idle the first step arms the barrier and records the baseline, so
+    the byte trigger is live for the rest of that request."""
+    events = []
+    scheduler = _make_step_scheduler(monkeypatch, {"r0": object()}, events)
+    scheduler._recurrent_prev_running = 0
+    _grow_active_memory(monkeypatch, scheduler, 125 * 1024 * 1024)
+
+    scheduler.step()
+    assert events.count("barrier") == 1
+    assert scheduler._recurrent_chain_base_bytes == 1000
+
+    for _ in range(8):
+        scheduler.step()
+    assert events.count("barrier") == 2
+
+
+def test_step_barrier_baseline_follows_memory_released_elsewhere(monkeypatch):
+    """Memory freed outside the chain lowers the baseline instead of hiding
+    the same amount of chain growth until the 64-step barrier."""
+    events = []
+    scheduler = _make_step_scheduler(monkeypatch, {"r0": object()}, events)
+    scheduler._recurrent_chain_base_bytes = 8 * 1024**3
+    _grow_active_memory(monkeypatch, scheduler, 125 * 1024 * 1024)
+
+    for _ in range(8):
+        scheduler.step()
+
+    assert events.count("barrier") == 1
+
+
 def test_step_barrier_fires_immediately_when_batch_grows(monkeypatch):
     """codex #1895: the barrier keys off live chain DEPTH, not the global
     step counter, so a deep B=1 chain materializes the moment concurrency
