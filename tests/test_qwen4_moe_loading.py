@@ -243,7 +243,9 @@ def test_qwen4_alias_metadata(alias):
     assert profile.is_text_only and profile.experimental
     assert profile.min_memory_gb == 48
     assert not profile.supports_spec_decode
-    assert profile.mtp_default_enabled is native_mtp
+    # The head stays available but is opt-in: its verify round costs more than
+    # the tokens it saves once plain decode runs the fused path.
+    assert profile.mtp_default_enabled is False
     assert profile.supports_native_mtp is native_mtp
     if native_mtp:
         assert aliases[alias]["mtp_speculative_tokens"] == 1
