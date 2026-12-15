@@ -2073,27 +2073,32 @@ from .middleware.auth import (
 install_exception_handlers(app)
 
 
-def _detect_native_tool_support() -> bool:
+def _detect_native_tool_support(parser_name: str | None = None) -> bool:
     """
     Detect if the active tool parser supports native tool format.
 
     Native format means role="tool" messages and tool_calls fields
     are preserved instead of being converted to text.
 
+    ``parser_name`` is the model's own parser when it declares one (a
+    runtime-loaded catalog model). Without it the server-wide parser applies.
+
     Returns:
         True if native format should be preserved
     """
     cfg = get_config()
-    if not cfg.enable_auto_tool_choice or not cfg.tool_call_parser:
-        return False
+    if parser_name is None:
+        if not cfg.enable_auto_tool_choice or not cfg.tool_call_parser:
+            return False
+        parser_name = cfg.tool_call_parser
 
     try:
-        parser_cls = ToolParserManager.get_tool_parser(cfg.tool_call_parser)
+        parser_cls = ToolParserManager.get_tool_parser(parser_name)
         return parser_cls.supports_native_format()
     except KeyError:
         # Parser not found - this is a configuration error, log as error
         logger.error(
-            f"Tool parser '{cfg.tool_call_parser}' not found. "
+            f"Tool parser '{parser_name}' not found. "
             f"Available parsers: {ToolParserManager.list_registered()}"
         )
         return False
@@ -2103,7 +2108,7 @@ def _detect_native_tool_support() -> bool:
         return False
 
 
-def _apply_native_tool_format(engine) -> bool:
+def _apply_native_tool_format(engine, parser_name: str | None = None) -> bool:
     """Set ``engine.preserve_native_tool_format`` from the active tool parser.
 
     Shared by primary startup (``load_model``) and runtime residency loads
@@ -2115,7 +2120,7 @@ def _apply_native_tool_format(engine) -> bool:
     Returns:
         True if native tool format is preserved for this engine.
     """
-    engine.preserve_native_tool_format = _detect_native_tool_support()
+    engine.preserve_native_tool_format = _detect_native_tool_support(parser_name)
     return engine.preserve_native_tool_format
 
 
@@ -3706,7 +3711,12 @@ async def _load_dynamic_resident_model(
         # Same as primary startup: without this the engine keeps the
         # ``BaseEngine`` default (False) and tool history is flattened to
         # ``[Calling tool: ...]`` text that the model then imitates.
-        if _apply_native_tool_format(engine):
+        # A catalog model declares its own parser, and its chat template is
+        # the one that has to render the history: a primary with a native
+        # parser must not switch this on for a resident whose template drops
+        # native tool messages (LFM), or that model loses its tool history.
+        own_parser = profile.tool_call_parser if profile is not None else None
+        if _apply_native_tool_format(engine, own_parser):
             logger.info("Native tool format enabled for resident model %s", model_name)
         try:
             with startup_failure_boundary("warmup"):
