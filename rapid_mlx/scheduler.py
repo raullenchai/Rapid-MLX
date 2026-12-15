@@ -5588,6 +5588,12 @@ class Scheduler:
         # ``__new__`` + a stub config (bypassing __init__), so these attributes
         # may be absent — treat missing as "no live quantization".
         self._live_kv_quant: tuple[int, int] | None = None
+        # A quantized prefix entry can be handed to a request as its live cache
+        # only while both use the same packed format; cleared first so a failed
+        # install cannot leave the previous generator's format behind.
+        prefix_store = getattr(self, "memory_aware_cache", None)
+        if prefix_store is not None:
+            prefix_store.live_quantization = None
         if (
             getattr(self.config, "kv_cache_quantization", False)
             and not getattr(self.config, "kv_cache_turboquant", None)
@@ -5619,9 +5625,6 @@ class Scheduler:
                     "Live continuous-batching cache stays bf16; upgrade mlx-lm "
                     "to quantize it."
                 )
-        # A quantized prefix entry can be handed to a request as its live cache
-        # only when both use the same packed format.
-        prefix_store = getattr(self, "memory_aware_cache", None)
         if prefix_store is not None:
             prefix_store.live_quantization = self._live_kv_quant
 

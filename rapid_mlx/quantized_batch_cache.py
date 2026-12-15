@@ -518,6 +518,10 @@ class QuantizedBatchKVCache(_BaseCache):
         over-estimated compatibility degrades to bf16 instead of aborting the
         request on the first write.
         """
+        # A packed row (a prefix handed over still quantized) sharing a batch
+        # with other rows has to be padded to their length, which is done in
+        # full precision like every other row.
+        caches = [c.to_plain() if isinstance(c, _PackedKVCache) else c for c in caches]
         lengths = [c.size() for c in caches]
         max_length = max(lengths)
 
@@ -931,30 +935,31 @@ class _PackedKVCache(QuantizedKVCache):
         )
         return packed
 
+    def size(self) -> int:
+        return int(self.offset)
+
     def to_plain(self) -> KVCache:
         """Full-precision copy, for the merges that cannot reuse the triples."""
         plain = KVCache()
-        keys, values = self.state
-        plain.keys = _dequantize(list(keys), self.group_size, self.bits)
-        plain.values = _dequantize(list(values), self.group_size, self.bits)
-        plain.offset = self.offset
+        if self.keys is not None:
+            keys, values = self.state
+            plain.keys = _dequantize(list(keys), self.group_size, self.bits)
+            plain.values = _dequantize(list(values), self.group_size, self.bits)
+            plain.offset = self.offset
         return plain
 
     @classmethod
     def merge(cls, caches):
         first = caches[0]
         if len(caches) != 1 or first.keys is None:
-            # More than one row needs padding to a common length, which is
-            # done in full precision by the shared merge.
             return QuantizedBatchKVCache.merge(
-                [c.to_plain() if c.keys is not None else c for c in caches],
-                group_size=first.group_size,
-                bits=first.bits,
+                caches, group_size=first.group_size, bits=first.bits
             )
         keys, values = first.state
         batch = QuantizedBatchKVCache([0], first.group_size, first.bits)
         # Contiguous triples only: see ``_dequantize`` for the strided-view
-        # defect. ``mx.contiguous`` does not copy an already contiguous array.
+        # defect. ``mx.contiguous`` does not copy an already contiguous array;
+        # a prefix trimmed below its stored length is copied once, packed.
         batch.keys = [mx.contiguous(x) for x in keys]
         batch.values = [mx.contiguous(x) for x in values]
         batch.offset += first.offset

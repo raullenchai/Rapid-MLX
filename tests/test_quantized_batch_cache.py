@@ -533,17 +533,47 @@ def test_packed_layer_trimmed_before_insertion_drops_the_tail():
     assert mx.array_equal(merged.keys[0], stored.keys[0][..., :9, :])
 
 
-def test_packed_layers_of_several_rows_merge_through_full_precision():
+def _restored_row(n, seed, bits=4):
+    """A normal prefix hit: full precision, quantized when the batch merges."""
+    row = _QuantizableKVCache(GS, bits)
+    row.keys, row.values = _kv(1, n, seed)
+    row.offset = n
+    return row
+
+
+@pytest.mark.parametrize("packed_first", [True, False])
+@pytest.mark.parametrize("other", ["packed", "restored", "fresh"])
+def test_packed_row_sharing_a_batch_keeps_its_prefix(packed_first, other):
+    # The merge is driven by whichever row comes first, so a packed row has to
+    # survive next to every kind of row in either position.
+    from mlx_lm.generate import _merge_caches
+
     from rapid_mlx.quantized_batch_cache import _PackedKVCache
 
-    rows = [_PackedKVCache.adopt(_stored_layer(n, n)) for n in (4, 6)]
-    merged = _PackedKVCache.merge(rows)
+    stored = _stored_layer(6, 1)
+    packed = _PackedKVCache.adopt(stored)
+    companion = {
+        "packed": lambda: _PackedKVCache.adopt(_stored_layer(4, 2)),
+        "restored": lambda: _restored_row(4, 2),
+        "fresh": lambda: _QuantizableKVCache(GS, 4),
+    }[other]()
+    rows = [packed, companion] if packed_first else [companion, packed]
+
+    (merged,) = _merge_caches([[row] for row in rows])
 
     assert isinstance(merged, QuantizedBatchKVCache)
-    assert merged.size() == 6 and merged.left_padding.tolist() == [2, 0]
-    assert merged.bits == 4
+    assert merged.size() == 6 and merged.bits == 4
+    row = 0 if packed_first else 1
+    assert merged.left_padding.tolist()[row] == 0
+    kept = _dequantize([m[row : row + 1] for m in merged.keys], GS, 4)
+    assert _max_abs(kept, _dequantize(list(stored.keys), GS, 4)) < 0.2
+
+
+def test_empty_packed_row_merges_to_an_empty_batch():
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
 
     empty = _PackedKVCache.merge([_PackedKVCache(GS, 4)])
+
     assert isinstance(empty, QuantizedBatchKVCache) and empty.empty()
 
 
