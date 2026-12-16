@@ -130,6 +130,8 @@ def test_second_envelope_waits_for_its_own_close(tool_parser):
     "wire",
     [
         WIRE.replace('string="false">2', 'string="false">invalid', 1),
+        WIRE.replace('string="false">2', 'string="false">NaN', 1),
+        WIRE.replace('string="false">2', 'string="false">-Infinity', 1),
         WIRE.replace('name="count"', 'name="items"', 1),
         WIRE.replace("</｜DSML｜ invoke>\n</｜DSML｜ calls>", "</｜DSML｜ calls>"),
     ],

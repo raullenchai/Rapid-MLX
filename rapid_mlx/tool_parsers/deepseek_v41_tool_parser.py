@@ -24,6 +24,11 @@ def _skip_whitespace(text: str, cursor: int) -> int:
     return cursor
 
 
+def _reject_constant(name: str) -> None:
+    # NaN and Infinity are not JSON; arguments must re-serialize as valid JSON.
+    raise ValueError(f"non-finite JSON constant: {name}")
+
+
 class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
     EXPECTED_WIRE_FORMATS = ("deepseek_v41_dsml",)
     START = "<｜DSML｜ calls>"
@@ -52,9 +57,11 @@ class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
                 value = parameter["value"]
                 try:
                     arguments[parameter["name"]] = (
-                        value if parameter["string"] == "true" else json.loads(value)
+                        value
+                        if parameter["string"] == "true"
+                        else json.loads(value, parse_constant=_reject_constant)
                     )
-                except json.JSONDecodeError:
+                except ValueError:
                     return None
                 cursor = _skip_whitespace(text, parameter.end())
             invokes.append((invoke["name"], arguments))
