@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from itertools import accumulate
+from typing import Any
 
 import numpy as np
 
@@ -198,9 +199,9 @@ def load_dense_gguf(args: ModelArgs, metadata, tensors, progress=None):
                 raise ValueError(
                     f"GGUF Engram {key} differs from the native hash layout"
                 )
-        model.engram_hasher = hasher
+        model.engram_hasher = hasher  # type: ignore[assignment]
 
-    affine_classes = {
+    affine_classes: dict[Any, Any] = {
         nn.Linear: GGUFLinear,
         nn.Embedding: GGUFEmbedding,
         GroupedOutputLinear: QuantizedMultiLinear,
