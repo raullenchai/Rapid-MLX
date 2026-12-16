@@ -191,6 +191,35 @@ def test_decoders_match_gguf(kind, block_bytes):
     np.testing.assert_array_equal(actual, expected)
 
 
+def test_mxfp4_decoder_all_exponents():
+    gguf = pytest.importorskip("gguf")
+    from gguf.quants import dequantize
+
+    blocks = _packed("MXFP4", (8, 32, 17))
+    blocks[..., 0] = np.arange(256, dtype=np.uint8).reshape(8, 32)
+    rows = blocks.reshape(8, -1)
+    with np.errstate(over="ignore"):
+        expected = dequantize(rows, gguf.GGMLQuantizationType.MXFP4)
+    actual = gguf_quants.dequantize_mxfp4(np.asfortranarray(rows))
+    np.testing.assert_array_equal(actual.view("u4"), expected.view("u4"))
+
+
+def test_mxfp4_repack_bits_and_scales():
+    codes = np.arange(16, dtype=np.uint8)
+    block = np.r_[np.uint8(0), codes | ((15 - codes) << 4)][None]
+    words, scales = gguf_quants.pack_mxfp4(block)
+    assert words.dtype == np.uint32
+    assert scales.dtype == np.uint8
+    np.testing.assert_array_equal(scales, [[0]])
+    qs = words.view("u1")
+    np.testing.assert_array_equal(
+        np.stack((qs & 15, qs >> 4), axis=-1).ravel(), np.r_[codes, codes[::-1]]
+    )
+    block[0, 0] = 255
+    with pytest.raises(ValueError, match="exponent 255"):
+        gguf_quants.pack_mxfp4(block)
+
+
 @pytest.fixture(params=[("Q8_0", 34, 8), ("Q5_K", 176, 5)], ids=["q8_0", "q5_k"])
 def affine_blocks(request):
     kind, block_bytes, bits = request.param
@@ -235,6 +264,31 @@ def mlx_backend():
     import mlx.core as mx
 
     return mx
+
+
+@pytest.mark.requires_mlx
+def test_mxfp4_repack_mlx_cpu(mlx_backend):
+    mx = mlx_backend
+    blocks = _packed("MXFP4", (2, 4, 17))
+    blocks[..., 0] = [[0, 1, 2, 128], [125, 126, 127, 129]]
+    rows = blocks.reshape(2, -1)
+    words, scales = gguf_quants.pack_mxfp4(rows)
+    expected = gguf_quants.dequantize_mxfp4(rows)
+    with mx.stream(mx.cpu):
+        weight = mx.array(words).reshape(2, 1, -1)
+        scale = mx.array(scales).reshape(2, 1, -1)
+        actual = mx.dequantize(weight, scale, mode="mxfp4", dtype=mx.float32)
+        np.testing.assert_array_equal(np.array(actual).reshape(2, -1), expected)
+        output = mx.gather_qmm(
+            mx.ones((1, 1, 128)),
+            weight,
+            scale,
+            rhs_indices=mx.array([1, 0]),
+            mode="mxfp4",
+        )
+        np.testing.assert_array_equal(
+            np.array(output).ravel(), expected.sum(axis=1)[::-1]
+        )
 
 
 @pytest.mark.requires_mlx

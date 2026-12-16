@@ -2,6 +2,10 @@
 
 import numpy as np
 
+_E2M1_DOUBLED = np.array(
+    [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12], dtype=np.float32
+)
+
 
 def _blocks(packed, size, values):
     if packed.ndim != 2 or packed.dtype != np.uint8 or packed.shape[-1] % size:
@@ -27,6 +31,32 @@ def dequantize_bf16(packed):
 def dequantize_q8_0(packed):
     blocks, shape = _blocks(packed, 34, 32)
     return (_half(blocks, 0) * blocks[:, 2:].view(np.int8)).reshape(shape)
+
+
+def dequantize_mxfp4(packed):
+    blocks, shape = _blocks(packed, 17, 32)
+    # GGML evaluates the half-scale even at exponent 255.
+    exponent = blocks[:, :1].astype(np.int16) - 128
+    half_scale = np.ldexp(np.float32(1), exponent)
+    qs = blocks[:, 1:]
+    codes = np.concatenate((qs & 15, qs >> 4), axis=1)
+    with np.errstate(over="ignore"):
+        return (half_scale * _E2M1_DOUBLED[codes]).reshape(shape)
+
+
+def pack_mxfp4(packed):
+    """Return MLX uint32 weights and uint8 group-32 scales without requantizing."""
+    blocks, shape = _blocks(packed, 17, 32)
+    scales = blocks[:, 0].copy()
+    if np.any(scales == 255):
+        raise ValueError("GGUF MXFP4 exponent 255 has no exact MLX representation")
+    # GGUF groups the first 16 codes in low nibbles and the next 16 in
+    # high nibbles. MLX puts consecutive codes in each byte, low first.
+    qs = blocks[:, 1:]
+    words = np.empty((len(blocks), 16), dtype=np.uint8)
+    words[:, :8] = (qs[:, ::2] & 15) | (qs[:, 1::2] << 4)
+    words[:, 8:] = (qs[:, ::2] >> 4) | (qs[:, 1::2] & 240)
+    return words.view("<u4").reshape(shape[0], -1), scales.reshape(shape[0], -1)
 
 
 def dequantize_q2_k(packed):
@@ -120,6 +150,7 @@ DENSE_DECODERS = {
     "F32": dequantize_f32,
     "BF16": dequantize_bf16,
     "Q8_0": dequantize_q8_0,
+    "MXFP4": dequantize_mxfp4,
     "Q2_K": dequantize_q2_k,
     "Q5_K": dequantize_q5_k,
     "Q6_K": dequantize_q6_k,
