@@ -12,7 +12,7 @@ def mlx():
 
 
 @pytest.fixture(
-    scope="module", params=["IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ1_S"]
+    scope="module", params=["IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ1_S", "Q2_K"]
 )
 def quant(request):
     pytest.importorskip("gguf")
@@ -20,6 +20,9 @@ def quant(request):
 
     name = request.param
     qtype = GGMLQuantizationType[name]
+    block_bytes = GGML_QUANT_SIZES[qtype][1]
+    if name == "Q2_K":
+        return qtype, block_bytes, None, None
     cls = getattr(quants, name)
     cls.init_grid()
     grid = cls.grid.reshape(cls.grid_shape).astype(
@@ -30,30 +33,35 @@ def quant(request):
         if name in ("IQ2_S", "IQ1_S")
         else np.frombuffer(quants.IQ2_XXS.ksigns, dtype=np.uint8)
     )
-    return qtype, GGML_QUANT_SIZES[qtype][1], grid, signs
+    return qtype, block_bytes, grid, signs
 
 
-def _packed(rng, experts, out, width, block_bytes):
+def _packed(rng, experts, out, width, qtype, block_bytes):
     blocks = rng.integers(
         0, 256, (experts, out, width // 256, block_bytes), dtype=np.uint8
     )
     # Every payload is valid. Supply finite fp16 scales with both signs.
-    blocks[..., :2] = (
-        rng.uniform(-1, 1, blocks.shape[:-1] + (1,)).astype("<f2").view(np.uint8)
+    scales = (blocks[..., 80:84] if qtype.name == "Q2_K" else blocks[..., :2]).view(
+        "<f2"
     )
+    scales[...] = rng.uniform(-1, 1, scales.shape)
+    if qtype.name == "IQ2_XS":
+        # The first 16-bit code selects grid entry 511 and sign entry 127.
+        blocks[..., 2:4] = 0xFF
     return blocks.reshape(experts, out, -1)
 
 
 def _decode(qtype, packed, grid, signs):
     decoder = getattr(iq_codebook, f"dequantize_{qtype.name.lower()}")
-    return decoder(packed, grid) if signs is None else decoder(packed, grid, signs)
+    tables = (table for table in (grid, signs) if table is not None)
+    return decoder(packed, *tables)
 
 
 def test_dequantize_matches_gguf(quant):
     from gguf.quants import dequantize
 
     qtype, block_bytes, grid, signs = quant
-    packed = _packed(np.random.default_rng(19), 1, 7, 768, block_bytes)[0]
+    packed = _packed(np.random.default_rng(19), 1, 7, 768, qtype, block_bytes)[0]
     expected = dequantize(packed, qtype)
     actual = _decode(qtype, np.asfortranarray(packed), grid, signs)
     assert actual.dtype == np.float32
@@ -70,7 +78,7 @@ def test_dequantize_rejects_partial_blocks(quant):
 def routed_case(quant, width):
     qtype, block_bytes, grid, signs = quant
     rng = np.random.default_rng(21)
-    packed = _packed(rng, 3, 9, width, block_bytes)
+    packed = _packed(rng, 3, 9, width, qtype, block_bytes)
     inputs = rng.standard_normal((2, width), dtype=np.float32)
     indices = np.array([[2, 0, 2], [1, 3, -1]], dtype=np.int32)
     dense = np.stack([_decode(qtype, w, grid, signs) for w in packed])
@@ -111,12 +119,13 @@ def test_metal_routes(mlx, routed_case, monkeypatch):
 
 
 @pytest.mark.parametrize("width", [256])
-def test_switch_and_layout(mlx, routed_case, monkeypatch):
+def test_switch_and_layout(mlx, routed_case, width, monkeypatch):
     mx = mlx
     monkeypatch.setenv("RAPID_MLX_DSV41_FUSED", "0")
-    (name, packed, inputs, indices, grid, signs), expected = routed_case
-    packed, inputs, indices, grid = map(mx.array, (packed, inputs, indices, grid))
-    signs = mx.array(signs) if signs is not None else None
+    (name, *arrays), expected = routed_case
+    packed, inputs, indices, grid, signs = (
+        mx.array(a) if a is not None else None for a in arrays
+    )
 
     def unexpected_kernel(*args):
         pytest.fail("the V4.1 switch disabled the Metal kernel")
@@ -132,3 +141,26 @@ def test_switch_and_layout(mlx, routed_case, monkeypatch):
         route(name, packed[0], inputs, indices, grid, signs)
     with pytest.raises(ValueError, match=f"unsupported {name}"):
         route(name, packed[..., :-1], inputs, indices, grid, signs)
+
+    args = dict(weight=packed, inputs=inputs, indices=indices, grid=grid, signs=signs)
+    invalid_layouts = [
+        {"indices": indices[:-1]},
+        {"inputs": mx.zeros((inputs.shape[0], width + 1), dtype=mx.float32)},
+    ]
+    if grid is None:
+        invalid_layouts.append({"grid": mx.zeros((256, 8), dtype=mx.uint8)})
+    else:
+        invalid_layouts.extend(
+            [{"grid": None}, {"grid": grid[:-1]}, {"grid": grid.astype(mx.int32)}]
+        )
+    if signs is None:
+        invalid_layouts.append({"signs": mx.zeros((128,), dtype=mx.uint8)})
+    else:
+        invalid_layouts.extend(
+            [{"signs": None}, {"signs": signs[:-1]}, {"signs": signs.astype(mx.int8)}]
+        )
+    for overrides in invalid_layouts:
+        with pytest.raises(ValueError, match=f"unsupported {name} route QMV layout"):
+            route(name, **(args | overrides))
+    with pytest.raises(ValueError, match="unknown GGUF route type"):
+        route("UNKNOWN", **args)
