@@ -202,7 +202,9 @@ def load_dense_gguf(args: ModelArgs, metadata, tensors, progress=None):
             "head_offsets": hasher.offsets,
         }.items():
             stored = metadata.get("deepseek41.ple." + key)
-            if stored is not None and not np.array_equal(stored, expected.reshape(-1)):
+            if stored is None:
+                raise ValueError(f"GGUF is missing deepseek41.ple.{key}")
+            if not np.array_equal(stored, expected.reshape(-1)):
                 raise ValueError(
                     f"GGUF Engram {key} differs from the native hash layout"
                 )

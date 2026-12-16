@@ -8,6 +8,7 @@ import pytest
 
 from rapid_mlx.models.deepseek_v41_native import gguf_load as loader
 from rapid_mlx.models.deepseek_v41_native.config import ModelArgs
+from rapid_mlx.models.deepseek_v41_native.engram import EngramHasher
 from rapid_mlx.models.deepseek_v41_native.gguf import _TYPES, open_gguf
 from rapid_mlx.models.deepseek_v41_native.gguf_quants import dequantize_q5_k
 from tests.test_dsv41_gguf_reader import _packed, _shard, _tensor
@@ -131,7 +132,15 @@ def test_tiny_gguf_affine_modules_and_logits(
                 args, {}, tensors | {loader._ENGRAM: tensors["output.weight"]}
             )
 
-        meta = {"deepseek41.engram.token_map": list(range(16))}
+        token_meta = {"deepseek41.engram.token_map": list(range(16))}
+        hasher = EngramHasher(args, np.arange(16))
+        meta = token_meta | {
+            "deepseek41.ple.layer_multipliers": hasher.multipliers.reshape(-1),
+            "deepseek41.ple.head_vocab_sizes": hasher.primes.reshape(-1),
+            "deepseek41.ple.head_offsets": hasher.offsets.reshape(-1),
+        }
+        with pytest.raises(ValueError, match="missing deepseek41.ple"):
+            loader.load_dense_gguf(args, token_meta, tensors)
         with pytest.raises(ValueError, match="missing deepseek41.engram.token_map"):
             loader.load_dense_gguf(args, {}, tensors)
         with pytest.raises(ValueError, match="token map"):
