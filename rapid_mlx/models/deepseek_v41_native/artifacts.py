@@ -10,8 +10,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
-
 TARGET_REPO = "rapid-mlx/DeepSeek-V4.1-Flash-REAP-2bit-MLX"
 TARGET_REVISION = "a25fec277b9e7cedc0e9f3f15da874a5cf9d491b"
 MTP_REPO = "rapid-mlx/DeepSeek-V4.1-Flash-DSpark-4d2e-MLX"
@@ -603,38 +601,6 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _hashed_once(repo_root: Path, payload: Path, sha256: str) -> bool:
-    """Verify a shared-store payload, hashing only when it has changed.
-
-    A passing hash is recorded beside the repository's snapshots with the
-    payload's path, size, mtime and inode. A later start trusts the record
-    only while all four still match, so the multi-minute hash of a 300 GB
-    selection runs once per download, not once per start.
-    """
-    record = repo_root / ".rapid-mlx-verified.json"
-    try:
-        seen = json.loads(record.read_text())
-    except (OSError, ValueError):
-        seen = {}
-    if not isinstance(seen, dict):
-        seen = {}
-    info = payload.stat()
-    stamp = [str(payload), info.st_size, info.st_mtime_ns, info.st_ino]
-    if seen.get(sha256) == stamp:
-        return True
-    logger.info("Verifying %s (one time)", payload.name)
-    if _sha256(payload) != sha256:
-        return False
-    seen[sha256] = stamp
-    try:
-        scratch = record.with_suffix(f".{os.getpid()}.tmp")
-        scratch.write_text(json.dumps(seen))
-        os.replace(scratch, record)
-    except OSError:
-        pass  # A read-only cache re-verifies on the next start.
-    return True
-
-
 def verify_mtp_snapshot(snapshot: str | Path) -> Path:
     """Fail closed unless the pinned sidecar is the qualified byte set.
 
@@ -646,15 +612,9 @@ def verify_mtp_snapshot(snapshot: str | Path) -> Path:
     return _verify_files(snapshot, MTP_FILES)
 
 
-def _verify_files(
-    snapshot: str | Path,
-    files: tuple[ArtifactFile, ...],
-    *,
-    snapshot_root: Path | None = None,
-) -> Path:
-    label = "DSpark" if snapshot_root is None else "1214"
-    root = Path(snapshot if snapshot_root is None else snapshot_root).resolve()
-    if snapshot_root is None and root.name == "dspark":
+def _verify_files(snapshot: str | Path, files: tuple[ArtifactFile, ...]) -> Path:
+    root = Path(snapshot).resolve()
+    if root.name == "dspark":
         root = root.parent
     blobs = (
         (root.parents[1] / "blobs").resolve()
@@ -664,10 +624,10 @@ def _verify_files(
     for expected in files:
         link = Path(snapshot) / expected.name
         if not link.is_file():
-            raise FileNotFoundError(f"missing pinned {label} artifact: {expected.name}")
+            raise FileNotFoundError(f"missing pinned DSpark artifact: {expected.name}")
         resolved = link.resolve(strict=True)
         if resolved.stat().st_size != expected.size:
-            raise ValueError(f"{label} artifact size mismatch: {expected.name}")
+            raise ValueError(f"DSpark artifact size mismatch: {expected.name}")
         cas_verified = False
         if link.is_symlink() and blobs is not None:
             try:
@@ -676,24 +636,8 @@ def _verify_files(
                 pass
             else:
                 cas_verified = resolved.name == expected.sha256
-            if not cas_verified and snapshot_root is not None:
-                from ..._download_gate import _is_shared_cache_blob
-
-                # The Hub-wide shared store names the physical file by its
-                # own digest, so the name proves nothing about the pinned
-                # SHA-256. Hash the payload once and remember the result.
-                if link.readlink().name == expected.sha256 and _is_shared_cache_blob(
-                    str(link), str(snapshot_root.parent.parent)
-                ):
-                    if not _hashed_once(
-                        snapshot_root.parent.parent, resolved, expected.sha256
-                    ):
-                        raise ValueError(
-                            f"{label} artifact hash mismatch: {expected.name}"
-                        )
-                    cas_verified = True
         if not cas_verified and _sha256(resolved) != expected.sha256:
-            raise ValueError(f"{label} artifact hash mismatch: {expected.name}")
+            raise ValueError(f"DSpark artifact hash mismatch: {expected.name}")
     return Path(snapshot)
 
 

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from dataclasses import replace
 from fnmatch import fnmatchcase
 
@@ -196,16 +195,13 @@ def test_gguf_blob_name_shortcut_checks_cache_ownership(
         lambda repo, revision, **kwargs: roots[repo, revision],
     )
 
-    if location == "repository":
-        assert artifacts_1214.resolve_flash_1214_paths().target_shards[0] == path
-        return
+    # No cache layout is trusted by name: wrong bytes always fail.
     with pytest.raises(ValueError, match="hash mismatch"):
         artifacts_1214.resolve_flash_1214_paths()
     if location == "outside":
         return
 
-    # The shared store names files by its own digest: hash once, then
-    # trust the record only while the payload is unchanged.
+    # A passing hash is reused only while the payload is unchanged.
     payload_path.write_bytes(file.name.encode())
     assert artifacts_1214.resolve_flash_1214_paths().target_shards[0] == path
     hashed = []
@@ -214,8 +210,8 @@ def test_gguf_blob_name_shortcut_checks_cache_ownership(
         artifacts, "_sha256", lambda p: hashed.append(p) or real_sha256(p)
     )
     artifacts_1214.resolve_flash_1214_paths()
-    assert payload_path.resolve() not in hashed
+    assert hashed == []
     payload_path.write_bytes(b"x" * file.size)
-    os.utime(payload_path, ns=(1, 1))
     with pytest.raises(ValueError, match="hash mismatch"):
         artifacts_1214.resolve_flash_1214_paths()
+    assert hashed == [payload_path.resolve()]

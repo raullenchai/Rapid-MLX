@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from stat import S_ISREG
 
-from .artifacts import ArtifactFile, _verify_files
+from . import artifacts
+from .artifacts import ArtifactFile
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -123,6 +129,46 @@ def _file_size(path: Path) -> int | None:
     return info.st_size if S_ISREG(info.st_mode) else None
 
 
+def _hashed_once(repo_root: Path, path: Path, sha256: str) -> bool:
+    """Verify a file's SHA-256, hashing only when the file has changed.
+
+    Cache link and blob names are not taken as proof of content. A passing
+    hash is recorded in the repository's cache directory with the resolved
+    path, size, inode, mtime and ctime; a later start trusts the record only
+    while all of them still match. The full hash of the 308 GB selection
+    therefore runs once per download, not once per start.
+    """
+    payload = path.resolve(strict=True)
+    record = repo_root / ".rapid-mlx-verified.json"
+    try:
+        seen = json.loads(record.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    if not isinstance(seen, dict):
+        seen = {}
+    info = payload.stat()
+    stamp = [
+        str(payload),
+        info.st_size,
+        info.st_ino,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    ]
+    if seen.get(sha256) == stamp:
+        return True
+    logger.info("Verifying %s (one time)", path.name)
+    if artifacts._sha256(payload) != sha256:
+        return False
+    seen[sha256] = stamp
+    try:
+        scratch = record.with_suffix(f".{os.getpid()}.tmp")
+        scratch.write_text(json.dumps(seen))
+        os.replace(scratch, record)
+    except OSError:
+        pass  # A read-only cache verifies again on the next start.
+    return True
+
+
 def flash_1214_cache_status() -> Flash1214CacheStatus:
     """Estimate admission from pinned snapshot file sizes, with no I/O beyond stat."""
     from ..._mirror import _hf_cache_root
@@ -165,7 +211,9 @@ def resolve_flash_1214_paths() -> Flash1214Paths:
 
     for key, files in groups.items():
         root = snapshots[key]
-        _verify_files(root, files, snapshot_root=root)
+        for file in files:
+            if not _hashed_once(root.parent.parent, root / file.name, file.sha256):
+                raise ValueError(f"1214 artifact hash mismatch: {root / file.name}")
 
     target = inventory.target
     draft = inventory.draft
