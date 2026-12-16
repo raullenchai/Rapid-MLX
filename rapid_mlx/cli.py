@@ -11393,11 +11393,12 @@ def recipe_command(args) -> None:
         else this_mac_url(round(ram_gb))
     )
     print(f"\nMeasured speeds on Macs like this one: {link}")
-    from rapid_mlx.first_run import start_here_hint
+    from rapid_mlx.first_run import offer_first_chat, start_here_hint
 
     if hint := start_here_hint():
         print()
         print(hint)
+        offer_first_chat()
 
 
 def _recipe_free_disk_gb() -> float | None:
@@ -11887,6 +11888,9 @@ def models_command(args):
             short = None  # any policy problem falls back to the full table
         if short is not None:
             print("\n".join(short))
+            from rapid_mlx.first_run import offer_first_chat
+
+            offer_first_chat()
             return
 
     if getattr(args, "cached", False):
@@ -16051,10 +16055,11 @@ def info_command(args):
         print("  No pattern matched — runtime probe will run when the model loads.")
         print()
     if not getattr(args, "json", False):
-        from rapid_mlx.first_run import start_here_hint
+        from rapid_mlx.first_run import offer_first_chat, start_here_hint
 
         if hint := start_here_hint():
             print(hint)
+            offer_first_chat()
         else:
             _print_next_step(original_alias)
 

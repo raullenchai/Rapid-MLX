@@ -429,3 +429,98 @@ def test_pull_next_chat_never_breaks_a_finished_download(monkeypatch, tmp_path):
     with patch.object(sys, "stdout", out):
         cli._print_pull_next_step(SimpleNamespace(), "qwen3.5-4b-4bit", None)
     assert out.getvalue() == ""
+
+
+# ---------------------------------------------------------------------------
+# offer_first_chat()
+# ---------------------------------------------------------------------------
+
+
+def _offer(monkeypatch, tmp_path, answer, *, tty=True, env=None):
+    monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    for key, value in (env or {}).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(fr.sys, "stdin", _Terminal() if tty else io.StringIO())
+    monkeypatch.setattr(fr.sys, "stdout", _Terminal())
+    calls = []
+
+    def fake_input(prompt):
+        calls.append("ask")
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr(fr, "_run_chat_child", lambda: calls.append("run"))
+    fr.offer_first_chat()
+    return calls
+
+
+@pytest.mark.parametrize("answer", ["", "y", "YES "])
+def test_offer_first_chat_yes_runs_chat(monkeypatch, tmp_path, answer):
+    assert _offer(monkeypatch, tmp_path, answer) == ["ask", "run"]
+
+
+@pytest.mark.parametrize("answer", ["n", "later", EOFError(), KeyboardInterrupt()])
+def test_offer_first_chat_no_returns_without_running(monkeypatch, tmp_path, answer):
+    assert _offer(monkeypatch, tmp_path, answer) == ["ask"]
+
+
+def test_offer_first_chat_asks_once_per_install(monkeypatch, tmp_path):
+    assert _offer(monkeypatch, tmp_path, "n") == ["ask"]
+    assert _offer(monkeypatch, tmp_path, "") == []
+
+
+@pytest.mark.parametrize("env", [{"CI": "1"}, {"TERM": "dumb"}])
+def test_offer_first_chat_silent_in_automation(monkeypatch, tmp_path, env):
+    assert _offer(monkeypatch, tmp_path, "", env=env) == []
+    assert not (tmp_path / "first_chat_offered").exists()
+
+
+def test_offer_first_chat_silent_without_terminal_or_after_a_model(
+    monkeypatch, tmp_path
+):
+    assert _offer(monkeypatch, tmp_path, "", tty=False) == []
+    (tmp_path / "first_serve_success").touch()
+    assert _offer(monkeypatch, tmp_path, "") == []
+
+
+def test_offer_first_chat_silent_when_state_dir_is_unusable(monkeypatch, tmp_path):
+    blocker = tmp_path / "file"
+    blocker.touch()
+    assert _offer(monkeypatch, blocker / "state", "") == []
+
+
+def test_chat_child_survives_ctrl_c_and_restores_the_handler(monkeypatch):
+    import signal
+    import subprocess
+
+    seen = {}
+
+    class _Child:
+        def __init__(self, argv, preexec_fn):
+            seen["argv"] = argv[1:]
+            seen["parent_ignores"] = signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+            seen["child_resets"] = callable(preexec_fn)
+
+        def wait(self):
+            return 0
+
+    before = signal.getsignal(signal.SIGINT)
+    monkeypatch.setattr(subprocess, "Popen", _Child)
+    fr._run_chat_child()
+    assert seen == {
+        "argv": ["-m", "rapid_mlx", "chat"],
+        "parent_ignores": True,
+        "child_resets": True,
+    }
+    assert signal.getsignal(signal.SIGINT) is before
+
+    def _missing(argv, preexec_fn):
+        raise OSError("no interpreter")
+
+    monkeypatch.setattr(subprocess, "Popen", _missing)
+    fr._run_chat_child()
+    assert signal.getsignal(signal.SIGINT) is before

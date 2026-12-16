@@ -317,3 +317,54 @@ def start_here_hint(*, machine_readable: bool = False) -> str | None:
         f"  It downloads a small starter model ({FIRST_RUN_MODEL_SIZE}) "
         "and opens a chat."
     )
+
+
+def offer_first_chat() -> None:
+    """Ask a new install, once, whether to start the starter chat now.
+
+    Called right after :func:`start_here_hint` is printed. Asks only in an
+    interactive terminal (the same policy as the bare command: both ends are
+    terminals, not ``TERM=dumb``, not CI) on an install that has never started
+    a model, and never again after the first ask, whatever the answer. Enter or
+    ``y`` runs ``rapid-mlx chat`` as a child process; anything else returns.
+    """
+    try:
+        from rapid_mlx.front_door import interactive_terminal
+
+        if not interactive_terminal() or has_started_a_model():
+            return
+        marker = _state_dir() / "first_chat_offered"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        with open(marker, "x"):
+            pass
+        answer = input("  Start a chat with the starter model now? [Y/n] ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+    except Exception:
+        return
+    if answer.strip().lower() in ("", "y", "yes"):
+        _run_chat_child()
+
+
+def _run_chat_child() -> None:
+    """Run ``rapid-mlx chat`` and wait for it; Ctrl+C belongs to the chat.
+
+    The terminal sends Ctrl+C to this process and the chat alike. The chat
+    uses it to cancel a reply and keep going, and shuts its own server down on
+    exit, so this process ignores the signal while it waits instead of taking
+    the chat down with it.
+    """
+    import signal
+    import subprocess
+
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        subprocess.Popen(
+            [sys.executable, "-m", "rapid_mlx", "chat"],
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+        ).wait()
+    except OSError:
+        return
+    finally:
+        signal.signal(signal.SIGINT, previous)
