@@ -12,19 +12,14 @@ from .base import DeltaMessage, ReasoningParser
 
 _THINK_START = "<think>"
 _THINK_END = "</think>"
-_DSML_TOOL_START = "<｜DSML｜tool_calls>"
-_DSML_TOOL_START_R = "<｜DSML｜r:tool_calls>"
-_DSML_TOOL_END = "</｜DSML｜tool_calls>"
-_CONTROL_TOKENS = (
-    _THINK_START,
-    _THINK_END,
-    _DSML_TOOL_START,
-    _DSML_TOOL_START_R,
-)
 
 
 class DeepSeekV4ReasoningParser(ReasoningParser):
     """Incremental DeepSeek V4 ``<think>``/DSML state machine."""
+
+    _TOOL_STARTS: tuple[str, ...] = ("<｜DSML｜tool_calls>", "<｜DSML｜r:tool_calls>")
+    _TOOL_END = "</｜DSML｜tool_calls>"
+    _PARAMETER_TOKENS: tuple[str, ...] = ()
 
     # Unlike generic reasoning parsers, this parser must remain active in chat
     # mode to absorb the protocol's bare ``</think>`` control token.
@@ -43,6 +38,7 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
         super().reset_state()
         self._in_reasoning = start_in_thinking
         self._in_tool_call = False
+        self._in_tool_parameter = False
         self._thinking_enabled = (
             start_in_thinking if thinking_enabled is None else thinking_enabled
         )
@@ -81,7 +77,12 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
         while pending:
             # Tool arguments are opaque to reasoning extraction. Hold split
             # closers using the same carry buffer as other control markers.
-            tokens = (_DSML_TOOL_END,) if self._in_tool_call else _CONTROL_TOKENS
+            if self._in_tool_parameter:
+                tokens = self._PARAMETER_TOKENS[1:]
+            elif self._in_tool_call:
+                tokens = (self._TOOL_END, *self._PARAMETER_TOKENS[:1])
+            else:
+                tokens = (_THINK_START, _THINK_END, *self._TOOL_STARTS)
             matches = [
                 (idx, token) for token in tokens if (idx := pending.find(token)) >= 0
             ]
@@ -95,7 +96,10 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
             index, token = min(matches, key=lambda match: match[0])
             emit(pending[:index])
             pending = pending[index + len(token) :]
-            if token == _DSML_TOOL_END:
+            if token in self._PARAMETER_TOKENS:
+                self._in_tool_parameter = token == self._PARAMETER_TOKENS[0]
+                content.append(token)
+            elif token == self._TOOL_END:
                 content.append(token)
                 self._in_tool_call = False
             elif token == _THINK_START:
@@ -156,3 +160,11 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
 
     def is_open_in_think(self, _accumulated_text: str) -> bool:
         return self._in_reasoning
+
+
+class DeepSeekV41ReasoningParser(DeepSeekV4ReasoningParser):
+    """DeepSeek V4.1 reasoning with spaced DSML and opaque parameter values."""
+
+    _TOOL_STARTS = ("<｜DSML｜ calls>",)
+    _TOOL_END = "</｜DSML｜ calls>"
+    _PARAMETER_TOKENS = ('<｜DSML｜ parameter name="', "</｜DSML｜ parameter>")

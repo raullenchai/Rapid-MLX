@@ -57,6 +57,7 @@ from .auto_tool_parser import AutoToolParser
 from .deepseek_tool_parser import DeepSeekToolParser
 from .deepseek_v3_tool_parser import DeepSeekV3ToolParser
 from .deepseek_v4_0731_tool_parser import DeepSeekV40731ToolParser
+from .deepseek_v41_tool_parser import DeepSeekV41ToolParser
 from .deepseekv31_tool_parser import DeepSeekV31ToolParser
 from .functionary_tool_parser import FunctionaryToolParser
 from .gemma4_tool_parser import Gemma4ToolParser
@@ -116,6 +117,7 @@ __all__ = [
     "SeedOssToolParser",
     "DeepSeekV3ToolParser",
     "DeepSeekV40731ToolParser",
+    "DeepSeekV41ToolParser",
     "DeepSeekV31ToolParser",
     "Qwen3CoderToolParser",
     "PythonicToolParser",
