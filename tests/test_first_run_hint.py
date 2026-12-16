@@ -429,3 +429,53 @@ def test_pull_next_chat_never_breaks_a_finished_download(monkeypatch, tmp_path):
     with patch.object(sys, "stdout", out):
         cli._print_pull_next_step(SimpleNamespace(), "qwen3.5-4b-4bit", None)
     assert out.getvalue() == ""
+
+
+# ---------------------------------------------------------------------------
+# offer_first_chat()
+# ---------------------------------------------------------------------------
+
+
+def _offer(monkeypatch, tmp_path, answer, *, tty=True):
+    monkeypatch.setenv("RAPID_MLX_STATE_DIR", str(tmp_path))
+    stdin = _Terminal() if tty else io.StringIO()
+    monkeypatch.setattr(fr.sys, "stdin", stdin)
+    monkeypatch.setattr(fr.sys, "stdout", _Terminal())
+    calls = []
+
+    def fake_input(prompt):
+        calls.append(("ask", prompt))
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr("subprocess.call", lambda argv: calls.append(("run", argv)))
+    fr.offer_first_chat()
+    return calls
+
+
+@pytest.mark.parametrize("answer", ["", "y", "YES "])
+def test_offer_first_chat_yes_runs_chat(monkeypatch, tmp_path, answer):
+    calls = _offer(monkeypatch, tmp_path, answer)
+    assert [kind for kind, _ in calls] == ["ask", "run"]
+    assert calls[1][1][1:] == ["-m", "rapid_mlx", "chat"]
+
+
+@pytest.mark.parametrize("answer", ["n", "later", EOFError(), KeyboardInterrupt()])
+def test_offer_first_chat_no_returns_without_running(monkeypatch, tmp_path, answer):
+    calls = _offer(monkeypatch, tmp_path, answer)
+    assert [kind for kind, _ in calls] == ["ask"]
+
+
+def test_offer_first_chat_asks_once_per_install(monkeypatch, tmp_path):
+    assert _offer(monkeypatch, tmp_path, "n")
+    assert _offer(monkeypatch, tmp_path, "") == []
+
+
+def test_offer_first_chat_silent_without_terminal_or_after_a_model(
+    monkeypatch, tmp_path
+):
+    assert _offer(monkeypatch, tmp_path, "", tty=False) == []
+    (tmp_path / "first_serve_success").touch()
+    assert _offer(monkeypatch, tmp_path, "") == []

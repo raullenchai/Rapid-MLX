@@ -317,3 +317,38 @@ def start_here_hint(*, machine_readable: bool = False) -> str | None:
         f"  It downloads a small starter model ({FIRST_RUN_MODEL_SIZE}) "
         "and opens a chat."
     )
+
+
+def offer_first_chat() -> None:
+    """Ask a new install, once, whether to start the starter chat now.
+
+    Called right after :func:`start_here_hint` is printed. Asks only when both
+    stdin and stdout are terminals and the install has never started a model,
+    and never again after the first ask, whatever the answer. Enter or ``y``
+    runs ``rapid-mlx chat`` as a child process; anything else returns.
+    """
+    try:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return
+        if has_started_a_model():
+            return
+        marker = _state_dir() / "first_chat_offered"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        with open(marker, "x"):
+            pass
+        answer = (
+            input("  Start a chat with the starter model now? [Y/n] ").strip().lower()
+        )
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+    except Exception:
+        return
+    if answer not in ("", "y", "yes"):
+        return
+    import subprocess
+
+    try:
+        subprocess.call([sys.executable, "-m", "rapid_mlx", "chat"])
+    except (KeyboardInterrupt, OSError):
+        pass

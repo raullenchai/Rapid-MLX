@@ -531,11 +531,12 @@ def doctor_command(args: Any) -> None:
     else:
         render(report, verbose=verbose)
         _print_background_info()
-        from rapid_mlx.first_run import start_here_hint
+        from rapid_mlx.first_run import offer_first_chat, start_here_hint
 
         if hint := start_here_hint():
             print()
             print(hint)
+            offer_first_chat()
     sys.exit(report.exit_code)
 
 
