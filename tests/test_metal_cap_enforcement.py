@@ -25,6 +25,8 @@ alike) and doesn't depend on the actual GPU pressure at test time.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 pytest.importorskip("mlx")
@@ -2460,6 +2462,75 @@ def _workspace_sample(sched, length, chunk, delta, *, cached=0, processed=None):
     return req
 
 
+def test_issue6167_short_steps_do_not_price_a_full_chunk_above_its_measurement():
+    """A short step's rate times a full chunk must not outlive a real full chunk."""
+    sched = _workspace_scheduler()
+    beta = sched._resolve_prefill_attention_beta()
+    assert beta is not None
+    # Measured shape: a step's memory barely shrinks with its chunk.
+    _workspace_sample(sched, 32768, 2048, 2_600_000_000)
+    _workspace_sample(sched, 33024, 256, 1_356_000_000, cached=32768, processed=0)
+    assert sched._prefill_workspace_per_chunk == 1_356_000_000 / 256
+    assert sched._prefill_full_chunk_peak == 2_600_000_000
+    assert sched._prefill_full_chunk_context == 32768
+
+    short = _make_request("short", 2048)
+    by_rate = int(2048 * (1_356_000_000 / 256) * 1.25)
+    assert by_rate == 13_560_000_000
+    assert sched._prefill_workspace_bytes(short) == int(2_600_000_000 * 1.25)
+
+    # Past the longest context a full chunk was measured at, the score upper
+    # bound extends the measurement rather than dropping it.
+    longer = _make_request("longer", 40000)
+    extended = (2_600_000_000 + beta * (40000 - 32768) * 2048) * 1.25
+    rate = sched._prefill_workspace_per_chunk + beta * (
+        40000 - sched._prefill_workspace_max_context
+    )
+    assert sched._prefill_workspace_bytes(longer) == int(
+        min(extended, int(2048 * rate * 1.25))
+    )
+
+    # A larger later measurement raises the bound; a smaller one does not.
+    _workspace_sample(sched, 8192, 2048, 3_000_000_000)
+    _workspace_sample(sched, 4096, 2048, 1_000_000_000)
+    assert sched._prefill_full_chunk_peak == 3_000_000_000
+    assert sched._prefill_full_chunk_context == 32768
+    assert sched._prefill_workspace_bytes(short) == int(3_000_000_000 * 1.25)
+
+
+def test_issue6167_full_chunk_bound_needs_a_lone_full_chunk():
+    sched = _workspace_scheduler()
+    # Short steps only: nothing bounds the rate.
+    _workspace_sample(sched, 33024, 256, 1_356_000_000, cached=32768, processed=0)
+    assert not hasattr(sched, "_prefill_full_chunk_peak")
+    assert sched._prefill_full_chunk_bound(2048, 2048, 4) == math.inf
+    row = _make_request("row", 2048)
+    assert sched._prefill_workspace_bytes(row) == int(
+        2048 * (1_356_000_000 / 256) * 1.25
+    )
+
+    sched._prefill_full_chunk_peak = 2_000
+    sched._prefill_full_chunk_context = 1000
+    assert sched._prefill_full_chunk_bound(1000, 2048, None) == 2_000 * 1.25
+    # No score upper bound to extend with, or a chunk longer than a step.
+    assert sched._prefill_full_chunk_bound(1001, 2048, None) == math.inf
+    assert sched._prefill_full_chunk_bound(1000, 4096, 4) == math.inf
+    assert (
+        sched._prefill_full_chunk_bound(1010, 100, 4) == (2_000 + 4 * 10 * 100) * 1.25
+    )
+
+
+def test_issue6167_full_chunk_bound_without_a_score_bound():
+    sched = _workspace_scheduler()
+    sched._prefill_attention_beta = None
+    _workspace_sample(sched, 8192, 2048, 2_600_000_000)
+    _workspace_sample(sched, 8448, 256, 1_356_000_000, cached=8192, processed=0)
+    inside = _make_request("inside", 4096)
+    assert sched._prefill_workspace_bytes(inside) == int(2_600_000_000 * 1.25)
+    outside = _make_request("outside", 16384)
+    assert sched._prefill_workspace_bytes(outside) > int(2_600_000_000 * 1.25)
+
+
 def test_issue4824_hybrid_long_prompts_can_share_a_cohort():
     sched = _workspace_scheduler()
     _workspace_sample(sched, 512, 512, 881_000_000)
@@ -2473,11 +2544,14 @@ def test_issue4824_hybrid_long_prompts_can_share_a_cohort():
     assert legacy == 225_536_000_000
     workspace = sched._prefill_workspace_bytes(row)
     kv = sched._estimate_request_kv_bytes(row)
-    assert workspace == int(2048 * (881_000_000 / 512) * 1.25)
+    # The 512-token sample's rate alone prices a full chunk at 4.405 GB; the
+    # full chunk measured at this context bounds it lower (#6167).
+    assert int(2048 * (881_000_000 / 512) * 1.25) == 4_405_000_000
+    assert workspace == int(3_281_000_000 * 1.25)
     assert kv == 671_088_640
     assert 3_281_000_000 <= workspace <= 1.5 * (3_281_000_000 + kv)
     total = 25_000_000_000 + 2 * (workspace + kv)
-    assert total == 35_152_177_280 < 215_000_000_000
+    assert total == 34_544_677_280 < 215_000_000_000
     bg = sched.batch_generator
     bg._prompt_batch.uids = []
     bg._currently_processing = []

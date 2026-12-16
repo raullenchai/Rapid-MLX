@@ -10560,13 +10560,16 @@ class Scheduler:
             max(1, _prompt_len(request) - request.cached_tokens),
         )
         beta = self._resolve_prefill_attention_beta()
+        context = max(
+            _prompt_len(request),
+            padded_units // padded_chunk if padded_chunk else 0,
+        )
+        full_chunk_bound = self._prefill_full_chunk_bound(
+            context, max(chunk, padded_chunk), beta
+        )
         if beta is not None:
             rate = getattr(self, "_prefill_workspace_per_chunk", 0.0)
             if rate:
-                context = max(
-                    _prompt_len(request),
-                    padded_units // padded_chunk if padded_chunk else 0,
-                )
                 # Within the observed context range the max observed rate
                 # bounds workspace: monotone context-dependent attention is
                 # included in the sample at A. Beyond A, extrapolate using an
@@ -10577,19 +10580,55 @@ class Scheduler:
             return int(
                 max(
                     prior * units,
-                    int(
-                        max(chunk, padded_chunk)
-                        * rate
-                        * _PREFILL_WORKSPACE_MEASURED_HEADROOM
+                    min(
+                        full_chunk_bound,
+                        int(
+                            max(chunk, padded_chunk)
+                            * rate
+                            * _PREFILL_WORKSPACE_MEASURED_HEADROOM
+                        ),
                     ),
                 )
             )
         return int(
             max(
-                coefficient * units,
-                getattr(self, "_prefill_workspace_per_chunk", 0.0)
-                * max(chunk, padded_chunk),
+                prior * units,
+                min(
+                    full_chunk_bound,
+                    max(
+                        coefficient * units,
+                        getattr(self, "_prefill_workspace_per_chunk", 0.0)
+                        * max(chunk, padded_chunk),
+                    ),
+                ),
             )
+        )
+
+    def _prefill_full_chunk_bound(
+        self, context: int, chunk: int, beta: int | None
+    ) -> float:
+        """Bytes one row's prefill step can need, from measured full chunks.
+
+        The per-token rate is a maximum over every sampled step, and a step
+        carries memory that does not shrink with its chunk: on a 15B model a
+        256-token step peaked at 1.0-1.4 GB against 2.5-2.6 GB for a
+        2048-token step, at every context from 2k to 33k. Multiplying the
+        short step's rate (5.3 MB per token) by a full chunk prices it at
+        10.9 GB, four times what a full chunk measured, and the maximum never
+        forgets it (#6167). A step is no cheaper than a shorter step at a
+        shorter context, so the largest peak measured for a lone full chunk
+        bounds any single row up to the longest context sampled that way;
+        beyond it the score upper bound extends it, and without one there is
+        no bound.
+        """
+        peak = getattr(self, "_prefill_full_chunk_peak", 0)
+        if not peak or chunk > self.config.prefill_step_size:
+            return math.inf
+        beyond = max(0, context - getattr(self, "_prefill_full_chunk_context", 0))
+        if beyond and beta is None:
+            return math.inf
+        return (peak + (beta or 0) * beyond * chunk) * (
+            _PREFILL_WORKSPACE_MEASURED_HEADROOM
         )
 
     def _prefill_unmaterialized_bytes(self, request: Request, processed: int) -> int:
@@ -10764,6 +10803,15 @@ class Scheduler:
             getattr(self, "_prefill_workspace_max_context", 0),
             min(context for _, _, context in rows),
         )
+        if len(rows) == 1 and rows[0][1] >= self.config.prefill_step_size:
+            # A lone full chunk: its peak is a size no single row's step
+            # exceeds at or below this context. See _prefill_full_chunk_bound.
+            self._prefill_full_chunk_peak = max(
+                getattr(self, "_prefill_full_chunk_peak", 0), delta
+            )
+            self._prefill_full_chunk_context = max(
+                getattr(self, "_prefill_full_chunk_context", 0), rows[0][2]
+            )
         for request, chunk, _ in rows:
             if chunk >= minimum:
                 request._prefill_memory_sampled = True
