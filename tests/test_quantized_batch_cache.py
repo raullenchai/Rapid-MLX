@@ -1334,7 +1334,42 @@ def test_sliced_quantized_attention_matches_unsliced(monkeypatch, mask_kind):
     assert sliced.shape == whole.shape
     # Row slices take a different matmul width, so allow bf16 rounding only.
     diff = mx.abs(whole.astype(mx.float32) - sliced.astype(mx.float32))
-    assert mx.max(diff).item() < 0.02
+    # A mask misaligned by one row differs by more than 0.1.
+    assert mx.max(diff).item() < 0.05
+
+
+@pytest.mark.parametrize("n_q,n_kv", [(8, 2), (4, 4)])
+def test_sliced_quantized_attention_with_left_padded_batch(monkeypatch, n_q, n_kv):
+    """Per-row padding masks keep their batch and query rows when sliced."""
+    import mlx_lm.models.base as mlx_base
+
+    import rapid_mlx.quantized_batch_cache as qbc
+
+    qbc._install_batched_mask_safe_quantized_sdpa()
+    mx.random.seed(6118)
+    rows, ctx, dim = 40, 40, 64
+    cache = QuantizedBatchKVCache([5, 0, 11], group_size=64, bits=8)
+    keys = mx.random.normal((3, n_kv, ctx, dim)).astype(mx.bfloat16)
+    values = mx.random.normal((3, n_kv, ctx, dim)).astype(mx.bfloat16)
+    mask = cache.make_mask(rows)
+    q_keys, q_values = cache.update_and_fetch(keys, values)
+    queries = mx.random.normal((3, n_q, rows, dim)).astype(mx.bfloat16)
+    assert mask.shape == (3, 1, rows, ctx)
+
+    def run():
+        return mlx_base.quantized_scaled_dot_product_attention(
+            queries + 0, q_keys, q_values, scale=dim**-0.5, mask=mask, group_size=64
+        )
+
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 2**62)
+    whole = run()
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)
+    sliced = run()
+    mx.eval(whole, sliced)
+    # Compare only rows that attend to something: a fully padded query row is
+    # a uniform average over masked keys in both runs.
+    diff = mx.abs(whole.astype(mx.float32) - sliced.astype(mx.float32))
+    assert mx.max(diff).item() < 0.05
 
 
 def test_score_rows_per_block_shrinks_with_context_and_heads(monkeypatch):

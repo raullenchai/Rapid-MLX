@@ -609,10 +609,11 @@ class _QuantizableKVCache(KVCache):
 
 
 # Elements one score tensor may hold before a query block is attended in
-# slices: 2**26 is 128 MB in bf16. Measured on a 32-query-head model, the
-# unsliced default prefill chunk held 18 GB of scores at a 33k-token context;
-# with this budget the excess stays near 5 GB at 33k and at 68k.
-_SCORE_ELEMENTS_PER_BLOCK = 2**26
+# slices: 2**28 is 512 MB in bf16. Measured on a 32-query-head model at a
+# 33k-token context: unsliced, the default prefill chunk peaked at 28.4 GB;
+# 2**28 peaks at 12.9 GB with no prefill slowdown, 2**26 at 11.4 GB but 7%
+# slower.
+_SCORE_ELEMENTS_PER_BLOCK = 2**28
 # Never slice finer than this; below it the per-slice overhead dominates.
 _MIN_SCORE_ROWS = 16
 
@@ -722,21 +723,22 @@ def _install_batched_mask_safe_quantized_sdpa() -> None:
                 mx.arange(context - n_queries, context)[:, None]
                 >= mx.arange(context)[None]
             )
-        return mx.concatenate(
-            [
-                _orig(
-                    queries[..., start : start + rows, :],
-                    q_keys,
-                    q_values,
-                    scale=scale,
-                    mask=_mask_rows(mask, start, start + rows, n_queries),
-                    group_size=group_size,
-                    bits=bits,
-                )
-                for start in range(0, n_queries, rows)
-            ],
-            axis=-2,
-        )
+        slices = []
+        for start in range(0, n_queries, rows):
+            part = _orig(
+                queries[..., start : start + rows, :],
+                q_keys,
+                q_values,
+                scale=scale,
+                mask=_mask_rows(mask, start, start + rows, n_queries),
+                group_size=group_size,
+                bits=bits,
+            )
+            # Left lazy, every slice's scores stay alive until the whole
+            # graph is evaluated and the budget bounds nothing.
+            mx.eval(part)
+            slices.append(part)
+        return mx.concatenate(slices, axis=-2)
 
     _mlx_base.quantized_scaled_dot_product_attention = _batched_mask_safe
     _mlx_base._rapid_batched_mask_safe_qsdpa = True
