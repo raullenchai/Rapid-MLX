@@ -1428,7 +1428,8 @@ def prefix_view_gate():
 def test_runtime_reads_packed_prefix_views(prefix_view_gate):
     # The supported MLX floor for this path; a False here means every decode
     # step is copying each layer's packed history again.
-    assert qbc._mlx_release() >= qbc._PREFIX_VIEW_MIN_MLX
+    if qbc._mlx_release() < qbc._PREFIX_VIEW_MIN_MLX:  # pragma: no cover
+        pytest.skip("runtime below the verified MLX release")
     assert prefix_view_gate() is True
 
 
@@ -1479,16 +1480,22 @@ def test_attention_over_prefix_views_matches_contiguous_copies(
     """Decode-shaped appends: reserved capacity sits between the heads."""
     from mlx_lm.models.base import scaled_dot_product_attention
 
-    assert prefix_view_gate() is True
+    if not prefix_view_gate():  # pragma: no cover
+        pytest.skip("runtime below the verified MLX release")
     mx.random.seed(11)
     cache = QuantizedBatchKVCache([0] * batch, group_size=group_size, bits=bits)
-    shapes = [300, 1, 1, 40, 1]  # prefill, decode steps, a growth, a decode step
+    # Prefill, decode steps, a prefill chunk that grows the storage, a decode step.
+    shapes = [300, 1, 1, 300, 1]
+    capacities = set()
     for n in shapes:
         k = mx.random.normal((batch, heads, n, dim)).astype(mx.bfloat16)
         v = mx.random.normal((batch, heads, n, dim)).astype(mx.bfloat16)
         q_keys, q_values = cache.update_and_fetch(k, v)
         assert cache._idx < cache._capacity()  # the prefix is a strided view
-        queries = mx.random.normal((batch, heads * 2, 1, dim)).astype(mx.bfloat16)
+        capacities.add(cache._capacity())
+        # One query row for a decode step, a block of rows for a prefill chunk.
+        rows = 1 if n == 1 else 64
+        queries = mx.random.normal((batch, heads * 2, rows, dim)).astype(mx.bfloat16)
         copies = [tuple(mx.contiguous(m) for m in t) for t in (q_keys, q_values)]
         for a, b in zip(q_keys + q_values, copies[0] + copies[1]):
             assert a.shape == b.shape and bool(mx.array_equal(a, b).item())
@@ -1501,3 +1508,4 @@ def test_attention_over_prefix_views_matches_contiguous_copies(
             queries + 0, copies[0], copies[1], cache, scale=dim**-0.5, mask=None
         )
         assert _max_abs(got, want) == 0.0
+    assert len(capacities) == 2

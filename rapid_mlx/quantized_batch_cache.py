@@ -302,8 +302,9 @@ class QuantizedBatchKVCache(_BaseCache):
 
     def _slice_seq(self, triple: list[mx.array], upto: int) -> list[mx.array]:
         # MLX 0.32.1 quantized attention has the same strided-prefix bug as
-        # mx.dequantize (see _dequantize above).  Attention consumes this helper's
-        # result directly, so make the returned quantized triples contiguous.
+        # mx.dequantize (see _dequantize above), so this helper returns
+        # contiguous triples. Attention reads them on runtimes that fail
+        # ``_prefix_views_readable``; state export and growth always do.
         return [mx.contiguous(m[..., :upto, :]) for m in triple]
 
     def _attention_prefix(self, triple: list[mx.array]) -> list[mx.array]:
