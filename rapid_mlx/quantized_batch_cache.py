@@ -736,6 +736,8 @@ def _install_batched_mask_safe_quantized_sdpa() -> None:
             )
             # Left lazy, every slice's scores stay alive until the whole
             # graph is evaluated and the budget bounds nothing.
+            # An eval is illegal under ``mx.compile``; the only compiled
+            # forward is the width-1 decode, which rejects quantized caches.
             mx.eval(part)
             slices.append(part)
         return mx.concatenate(slices, axis=-2)
