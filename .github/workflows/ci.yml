@@ -530,6 +530,7 @@ jobs:
           pip install -e ".[vision,image]"
           # Test infra comes from the declared `ci-apple` extra (issue #2489).
           pip install -e ".[ci-apple]"
+          pip install "gguf==0.19.0"
 
       - name: Verify Apple Silicon
         run: |
@@ -687,6 +688,7 @@ jobs:
             tests/test_deepseek_v41_artifacts.py \
             tests/test_deepseek_v41_decode_attention.py \
             tests/test_deepseek_v41_affine_route_qmv.py \
+            tests/test_dsv41_gguf_reader.py \
             tests/test_deepseek_v41_head_gemv.py \
             tests/test_deepseek_v41_gate_gemv.py \
             tests/test_deepseek_v41_fused_moe.py \

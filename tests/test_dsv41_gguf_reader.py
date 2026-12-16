@@ -1,0 +1,234 @@
+"""Model-free checks for local GGUF shards and their packed rows."""
+
+import mmap
+import struct
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from rapid_mlx.models.deepseek_v41_native import gguf_quants
+from rapid_mlx.models.deepseek_v41_native.gguf import open_gguf, release_pages
+
+
+def _string(value):
+    raw = value.encode()
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def _field(key, fmt, *values):
+    return _string(key) + struct.pack("<" + fmt, *values)
+
+
+def _tensor(name, dims, kind, offset=0):
+    return _field(name, "I" + "Q" * len(dims) + "IQ", len(dims), *dims, kind, offset)
+
+
+def _shard(entries=(), fields=(), data=b"", *, align=32):
+    header = struct.pack("<4sIQQ", b"GGUF", 3, len(entries), len(fields))
+    header += b"".join((*fields, *entries))
+    return header + bytes(-len(header) % align) + data
+
+
+def _split(index, total=3):
+    return (
+        _field("split.no", "IH", 2, index),
+        _field("split.count", "IH", 2, 2),
+        _field("split.tensors.count", "Ii", 5, total),
+    )
+
+
+def test_local_shards_and_selected_rows(tmp_path):
+    values = np.arange(6, dtype="<f4")
+    packed = _packed("Q5_K", (4, 176))
+    floats = [_tensor("a", (3, 2), 0), _tensor("b", (1,), 0, 32)]
+    architecture = _field("general.architecture", "I", 8) + _string("deepseek41")
+    data = values.tobytes() + bytes(8) + values[1:2].tobytes()
+    (tmp_path / "b.gguf").write_bytes(_shard(floats, (*_split(0), architecture), data))
+    quantized = [_tensor("per_layer_token_embd.weight", (256, 4), 13)]
+    fields = (
+        *_split(1),
+        _field("general.alignment", "II", 4, 64),
+        _field("array", "IIQqq", 9, 11, 2, -11, 37),
+        _field("strings", "IIQ", 9, 8, 2) + _string("a") + _string("猫"),
+    )
+    (tmp_path / "a.gguf").write_bytes(
+        _shard(quantized, fields, packed.tobytes(), align=64)
+    )
+    with open_gguf(tmp_path) as (metadata, tensors):
+        assert metadata == {
+            "array": [-11, 37],
+            "strings": ["a", "猫"],
+            "general.architecture": "deepseek41",
+            "general.alignment": 64,
+        }
+        assert set(tensors) == {"a", "b", "per_layer_token_embd.weight"}
+        assert tensors["a"].dims == (3, 2)
+        assert tensors["a"].type == "F32"
+        with tensors["a"].view(1, 1) as view:
+            assert view.readonly
+            assert bytes(view) == values[3:].tobytes()
+        with tensors["b"].view() as view:
+            assert bytes(view) == values[1:2].tobytes()
+        with tensors["per_layer_token_embd.weight"].view(1, 2) as view:
+            assert bytes(view) == packed[1:3].tobytes()
+        with pytest.raises(IndexError, match="row range"):
+            tensors["a"].view(1, 2)
+
+
+def _split_file(name, index, total=2, value=1):
+    fields = (*_split(index, total), _field("x", "II", 4, value))
+    return _shard([_tensor(name, (1,), 0)], fields, bytes(4))
+
+
+@pytest.mark.parametrize(
+    ("shards", "error"),
+    [
+        ([], "no GGUF shards"),
+        ([b"GGUF"], "truncated GGUF header"),
+        ([b"junk"], "GGUF v3"),
+        ([_shard(fields=[_field("x", "IIQ", 9, 9, 0)])], "nested GGUF metadata"),
+        ([_shard(fields=[_field("x", "I", 13)])], "unknown GGUF metadata"),
+        ([_shard(fields=[_field("x", "II", 4, 0)] * 2)], "duplicate GGUF metadata"),
+        (
+            [_shard(fields=[_field("general.alignment", "II", 4, 3)])],
+            "invalid GGUF alignment",
+        ),
+        ([_shard([_tensor("a", (), 0)])], "invalid GGUF tensor rank"),
+        ([_shard([_tensor("a", (1,), 255)])], "unsupported GGML type"),
+        ([_shard([_tensor("a", (31,), 8)])], "invalid GGUF dimensions or offset"),
+        ([_shard([_tensor("a", (1,), 0)] * 2, data=bytes(4))], "duplicate GGUF tensor"),
+        (
+            [_shard([_tensor(n, (1,), 0) for n in ("a", "b")], data=bytes(4))],
+            "overlapping GGUF tensors",
+        ),
+        ([_shard([_tensor("a", (1,), 0)], data=bytes(3))], "truncated GGUF tensor"),
+        ([_split_file("a", 0)], "incomplete"),
+        ([_split_file("a", 0), _split_file("a", 1)], "duplicate GGUF tensors"),
+        ([_split_file("a", 0), _split_file("b", 0)], "duplicate GGUF shards"),
+        ([_split_file("a", 0), _split_file("b", 2)], "shard indices"),
+        ([_split_file("a", 0), _split_file("b", 1, total=3)], "total tensor count"),
+        (
+            [_split_file("a", 0), _split_file("b", 1, value=2)],
+            "conflicting GGUF metadata",
+        ),
+    ],
+    ids=lambda value: value if isinstance(value, str) else None,
+)
+def test_invalid_gguf(tmp_path, shards, error):
+    for index, raw in enumerate(shards):
+        (tmp_path / f"{index}.gguf").write_bytes(raw)
+    with pytest.raises(ValueError, match=error), open_gguf(tmp_path):
+        pytest.fail("invalid GGUF opened")
+
+
+@pytest.mark.skipif(
+    not hasattr(mmap, "MADV_DONTNEED"), reason="mmap advice unavailable"
+)
+def test_release_pages(tmp_path):
+    size = 2 * mmap.PAGESIZE
+    shard = _shard([_tensor("a", (size // 4,), 0)], data=bytes(size))
+    (tmp_path / "a.gguf").write_bytes(shard)
+    with open_gguf(tmp_path) as (_, tensors):
+        release_pages(tensors["a"])
+        with tensors["a"].view() as view:
+            assert view == bytes(size)
+
+
+def test_invalid_packed_rows():
+    with pytest.raises(ValueError, match="34-byte blocks"):
+        gguf_quants.dequantize_q8_0(np.zeros((1, 33), dtype=np.uint8))
+
+
+def _packed(kind, shape):
+    rng = np.random.default_rng(98)
+    packed = rng.integers(0, 256, size=shape, dtype=np.uint8)
+    # Keep FP16 scales and plain floats finite, randomize their signs.
+    scale_offsets = {"Q8_0": [0], "Q2_K": [80, 82], "Q5_K": [0, 2], "Q6_K": [208]}
+    for offset in scale_offsets.get(kind, []):
+        packed[..., offset : offset + 2] = (
+            rng.uniform(-1, 1, size=(*shape[:-1], 1)).astype("<f2").view(np.uint8)
+        )
+    if kind == "F32":
+        return rng.standard_normal((*shape[:-1], 1), dtype=np.float32).view(np.uint8)
+    if kind == "BF16":
+        floats = rng.standard_normal((*shape[:-1], 1), dtype=np.float32).view("<u4")
+        return (floats >> 16).astype("<u2").view(np.uint8)
+    return packed
+
+
+@pytest.mark.parametrize(
+    ("kind", "block_bytes"),
+    [("F32", 4), ("BF16", 2), ("Q8_0", 34), ("Q2_K", 84), ("Q5_K", 176), ("Q6_K", 210)],
+)
+def test_decoders_match_gguf(kind, block_bytes):
+    gguf = pytest.importorskip("gguf")
+    from gguf.quants import dequantize
+
+    packed = _packed(kind, (7, 3, block_bytes)).reshape(7, -1)
+    qtype = gguf.GGMLQuantizationType[kind]
+    reference_input = packed.view("<f4") if kind == "F32" else packed
+    expected = dequantize(reference_input, qtype)
+    decoder = getattr(gguf_quants, f"dequantize_{kind.lower()}")
+    actual = decoder(np.asfortranarray(packed))
+    assert actual.dtype == np.float32
+    np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.fixture(params=[("Q8_0", 34, 8), ("Q5_K", 176, 5)], ids=["q8_0", "q5_k"])
+def affine_blocks(request):
+    kind, block_bytes, bits = request.param
+    packed = _packed(kind, (7, 3, block_bytes))
+    packed[0, :, :2] = (
+        np.array([0, -65504, 2**-24], dtype="<f2").view("u1").reshape(3, 2)
+    )
+    if kind == "Q8_0":
+        packed[..., 2:4] = [128, 127]  # signed -128, 127
+    else:
+        packed[0, :, 2:4] = (
+            np.array([0, -(2**-24), 65504], dtype="<f2").view("u1").reshape(3, 2)
+        )
+        packed[..., 16:18] = [0, 255]
+        packed[..., 48:50] = [0, 255]  # unsigned 0, 31 in the first two groups
+    rows = packed.reshape(7, -1)
+    pack = getattr(gguf_quants, f"pack_affine_{kind.lower()}")
+    decode = getattr(gguf_quants, f"dequantize_{kind.lower()}")
+    return bits, pack(rows), decode(rows)
+
+
+def test_affine_packed_blocks_numpy(affine_blocks):
+    bits, (words, scales, biases), expected = affine_blocks
+    assert words.dtype == np.uint32
+    assert scales.dtype == biases.dtype == np.float32
+    # Unpack using the bit-stream definition, including codes spanning words.
+    unpacked = np.unpackbits(words.view("u1"), axis=-1, bitorder="little")
+    codes = unpacked.reshape(*scales.shape, 32, bits) @ (1 << np.arange(bits))
+    actual = codes.astype(np.float32) * scales[..., None] + biases[..., None]
+    np.testing.assert_array_equal(actual.reshape(expected.shape), expected)
+
+
+@pytest.fixture(scope="module")
+def mlx_backend():
+    result = subprocess.run(
+        [sys.executable, "-c", "import mlx.core"],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        pytest.skip("MLX cannot import on this host, including for CPU streams")
+    import mlx.core as mx
+
+    return mx
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_affine_packed_blocks_mlx(affine_blocks, mlx_backend, device):
+    mx = mlx_backend
+    if device == "gpu" and not mx.metal.is_available():
+        pytest.skip("MLX GPU backend unavailable")
+    bits, arrays, expected = affine_blocks
+    with mx.stream(getattr(mx, device)):
+        actual = mx.dequantize(*(mx.array(a) for a in arrays), group_size=32, bits=bits)
+        np.testing.assert_array_equal(np.asarray(actual), expected)
