@@ -280,7 +280,8 @@ class DSparkWeights:
         from .draft_gguf import _QUANT, open_draft_gguf
 
         self.mtp_file_bytes = self.path.stat().st_size
-        self._arrays, self.entries, modules = {}, {}, {}
+        self._arrays, self.entries = {}, {}
+        modules: dict[str, dict[str, Any]] = {}
         self.q = {"modules": modules}
         with open_draft_gguf(self.path) as (self.config, mapped):
             _validate_config(self.config)
