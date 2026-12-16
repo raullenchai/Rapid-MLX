@@ -143,7 +143,11 @@ def _dense_weight_dtype(mx, target, kind, values):
 
 
 def load_dense_gguf(args: ModelArgs, metadata, tensors, progress=None):
-    """Load dense text weights. Keep the GGUF open for Engram lookups."""
+    """Load dense text weights. Keep the GGUF open for Engram lookups.
+
+    Routed experts are accepted only as F32/BF16 here. Packed codebook experts
+    are installed by the expert loader that builds on this function.
+    """
     import mlx.core as mx
     import mlx.nn as nn
     from mlx.utils import tree_flatten, tree_unflatten
