@@ -182,7 +182,10 @@ def load_dense_gguf(args: ModelArgs, metadata, tensors, progress=None):
     )
 
     if args.engram_layer_ids:
-        token_map = np.asarray(metadata["deepseek41.engram.token_map"], dtype=np.int64)
+        stored_map = metadata.get("deepseek41.engram.token_map")
+        if stored_map is None:
+            raise ValueError("GGUF is missing deepseek41.engram.token_map")
+        token_map = np.asarray(stored_map, dtype=np.int64)
         if token_map.shape != (args.vocab_size,) or np.any(token_map < 0):
             raise ValueError("invalid GGUF Engram text token map")
         hasher = EngramHasher(args, token_map)

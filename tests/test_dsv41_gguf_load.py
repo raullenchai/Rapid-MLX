@@ -132,6 +132,8 @@ def test_tiny_gguf_affine_modules_and_logits(
             )
 
         meta = {"deepseek41.engram.token_map": list(range(16))}
+        with pytest.raises(ValueError, match="missing deepseek41.engram.token_map"):
+            loader.load_dense_gguf(args, {}, tensors)
         with pytest.raises(ValueError, match="token map"):
             loader.load_dense_gguf(args, {"deepseek41.engram.token_map": [-1]}, tensors)
         with pytest.raises(ValueError, match="head_offsets"):
