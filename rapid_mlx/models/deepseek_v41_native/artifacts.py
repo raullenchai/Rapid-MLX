@@ -645,8 +645,11 @@ def _verify_files(
             if not cas_verified and snapshot_root is not None:
                 from ..._download_gate import _is_shared_cache_blob
 
-                # The first hop carries the Hub LFS identity. The shared
-                # store can use a different digest for the physical file.
+                # Same trust as the branch above: a blob in this repo's
+                # own store named by the pinned digest is accepted by name.
+                # Here that blob is a link into the Hub-wide shared store,
+                # which names the physical file by its own digest. Hashing
+                # 300 GB on every start is not an option.
                 cas_verified = (
                     link.readlink().name == expected.sha256
                     and _is_shared_cache_blob(
