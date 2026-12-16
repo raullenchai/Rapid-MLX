@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 from rapid_mlx.models.deepseek_v41_native import gguf_load as loader
-from rapid_mlx.models.deepseek_v41_native.engram import EngramHasher
 from rapid_mlx.models.deepseek_v41_native.gguf import _TYPES, open_gguf
 from rapid_mlx.models.deepseek_v41_native.gguf_quants import (
     dequantize_q2_k,
@@ -277,6 +276,9 @@ def test_tiny_gguf_affine_modules_and_logits(
             loader.load_gguf(
                 meta, tensors | {loader._ENGRAM: tensors["output.weight"]}, iq_tables
             )
+
+        # Imported here: the module needs MLX, absent on Linux runners.
+        from rapid_mlx.models.deepseek_v41_native.engram import EngramHasher
 
         hasher = EngramHasher(args, np.arange(16))
         with pytest.raises(ValueError, match="missing deepseek41.ple"):
