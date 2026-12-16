@@ -6,6 +6,7 @@ import contextlib
 import time
 import weakref
 from dataclasses import dataclass
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Any
 
@@ -180,8 +181,14 @@ def _install_packed_mtp_moe(draft: DSpark) -> int:
     for base in bases:
         projections = {}
         for projection in ("w1", "w3", "w2"):
-            values: dict[str, Any] = {}
-            for suffix in ("weight", "scales", "biases"):
+            config = weights.quant_config(f"{base}.experts.0.{projection}")
+            values: dict[str, Any] = {"biases": None, "config": config}
+            suffixes = (
+                ("weight", "scales", "biases")
+                if config.get("mode", "affine") == "affine"
+                else ("weight", "scales")
+            )
+            for suffix in suffixes:
                 keys = [
                     f"{base}.experts.{expert}.{projection}.{suffix}"
                     for expert in range(expert_count)
@@ -192,7 +199,6 @@ def _install_packed_mtp_moe(draft: DSpark) -> int:
                 packed_bytes += value.nbytes
                 for key in keys:
                     weights.release_tensor(key)
-            values["config"] = weights.quant_config(f"{base}.experts.0.{projection}")
             projections[projection] = values
         packed[base] = projections
         mx.clear_cache()
@@ -270,6 +276,9 @@ def load_product_runtime(
     mtp_identity: str | None = None,
     mixed_target_precision: bool = False,
 ):
+    gguf_weights = (
+        DSparkWeights(mtp_path) if Path(mtp_path).suffix.lower() == ".gguf" else None
+    )
     model, _args = load(
         target_path,
         lazy=False,
@@ -280,7 +289,7 @@ def load_product_runtime(
     installed = install_target_qmv(model)
     if not mixed_target_precision and installed != len(model.layers):
         raise RuntimeError("qualified REAP target QMV must be installed on every layer")
-    weights = DSparkWeights(mtp_path)
+    weights = gguf_weights if gguf_weights is not None else DSparkWeights(mtp_path)
     weights.attach_target(model)
     weights.pin_mtp()
     target = SimpleNamespace(w=weights, c=weights.config, execution_mode="compiled")

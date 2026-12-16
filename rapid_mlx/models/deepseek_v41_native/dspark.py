@@ -1,8 +1,8 @@
 """Product-owned DeepSeek V4.1 DSpark draft runtime.
 
 This module consumes checkpoint data only. It never imports or executes Python
-from a model directory. The supported contract is the released three-stage MTP
-sidecar with greedy speculative decoding; sampling is deliberately excluded.
+from a model directory. It supports three-stage MTP weights and greedy
+speculative decoding.
 """
 
 from __future__ import annotations
@@ -205,6 +205,11 @@ class DSparkWeights:
 
     def __init__(self, path: str | Path):
         self.path = Path(path).resolve()
+        self.resident: dict[str, mx.array] = {}
+        self.resident_bytes = 0
+        if Path(path).suffix.lower() == ".gguf" and self.path.is_file():
+            self._load_gguf()
+            return
         # Packed builds carry the complete indexed draft beside the target.
         # Accept either the target root or the explicit sidecar directory.
         if (self.path / "dspark" / "model.safetensors.index.json").is_file():
@@ -267,11 +272,36 @@ class DSparkWeights:
         self.entries = {
             key: {"shape": tuple(value.shape)} for key, value in self._arrays.items()
         }
-        self.resident: dict[str, mx.array] = {}
-        self.resident_bytes = 0
         self.q = raw.get("quantization") or raw.get("quantization_config", {})
         if not isinstance(self.q, dict):
             raise ValueError("DSpark quantization config must be an object")
+
+    def _load_gguf(self) -> None:
+        from .draft_gguf import _QUANT, open_draft_gguf
+
+        self.mtp_file_bytes = self.path.stat().st_size
+        self._arrays, self.entries, modules = {}, {}, {}
+        self.q = {"modules": modules}
+        with open_draft_gguf(self.path) as (self.config, mapped):
+            _validate_config(self.config)
+            for _, base, kind, arrays in mapped:
+                if kind in _QUANT:
+                    mode, bits = _QUANT[kind]
+                    modules[base] = {"mode": mode, "bits": bits, "group_size": 32}
+                    keys = [
+                        f"{base}.{suffix}"
+                        for suffix in ("weight", "scales", "biases")[: len(arrays)]
+                    ]
+                else:
+                    keys = [base]
+                for key, data in zip(keys, arrays, strict=True):
+                    value = mx.array(data)
+                    if kind == "BF16":
+                        value = value.view(mx.bfloat16)
+                    mx.eval(value)
+                    self._arrays[key] = self.resident[key] = value
+                    self.entries[key] = {"shape": tuple(value.shape)}
+                    self.resident_bytes += value.nbytes
 
     def attach_target(self, model) -> None:
         """Share target embedding/head arrays without loading their sidecar shards."""
@@ -287,6 +317,14 @@ class DSparkWeights:
                     attached += 1
             if not attached:
                 raise ValueError(f"target model has no shareable {base} weights")
+            if hasattr(module, "bits") and hasattr(module, "group_size"):
+                modules = dict(self.q.get("modules") or {})
+                modules[base] = {
+                    "bits": int(module.bits),
+                    "group_size": int(module.group_size),
+                    "mode": getattr(module, "mode", "affine"),
+                }
+                self.q = {**self.q, "modules": modules}
 
     def pin_mtp(self, reserve_gb: float = 8.0) -> int:
         import psutil
@@ -299,9 +337,12 @@ class DSparkWeights:
             - mx.get_active_memory()
         )
         safe = min(int(psutil.virtual_memory().available), device_free) - reserve
-        if total > safe:
+        pending = sum(
+            self._arrays[key].nbytes for key in keys if key not in self.resident
+        )
+        if pending > safe:
             raise MemoryError(
-                f"MTP needs {total / 1e9:.2f} GB but only {safe / 1e9:.2f} GB "
+                f"MTP needs {pending / 1e9:.2f} GB but only {safe / 1e9:.2f} GB "
                 f"remains after the {reserve_gb:.1f} GB safety reserve"
             )
         values = [self._arrays[key] for key in keys]

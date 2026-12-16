@@ -691,6 +691,7 @@ jobs:
             tests/test_dsv41_gguf_reader.py \
             tests/test_dsv41_iq_codebook.py \
             tests/test_dsv41_gguf_load.py \
+            tests/test_dsv41_draft_gguf.py \
             tests/test_deepseek_v41_head_gemv.py \
             tests/test_deepseek_v41_gate_gemv.py \
             tests/test_deepseek_v41_fused_moe.py \
