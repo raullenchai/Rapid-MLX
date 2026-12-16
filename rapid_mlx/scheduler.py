@@ -10553,7 +10553,8 @@ class Scheduler:
         *,
         padded_units: int = 0,
         padded_chunk: int = 0,
-        cold_cohort: bool = True,
+        cold_cohort: bool = False,
+        join_context: int = 0,
     ) -> int:
         # The geometry-based cold prior is a floor, not a universal workspace
         # coefficient. Until measured, admit only one prefill row.
@@ -10572,11 +10573,18 @@ class Scheduler:
         # Only cold rows in a cold cohort: admitting a cached prefix copies its
         # KV into fresh buffers inside the first step, and a cold peer is padded
         # to the cached length. Neither is in a cold full chunk's measurement.
-        full_chunk_bound = (
-            self._prefill_full_chunk_bound(context, max(chunk, padded_chunk), beta)
-            if cold_cohort and not request.cached_tokens
-            else math.inf
-        )
+        full_chunk_bound = math.inf
+        if cold_cohort and not request.cached_tokens:
+            full_chunk_bound = self._prefill_full_chunk_bound(
+                context, max(chunk, padded_chunk), beta
+            )
+            # A row that finishes prefill beside a longer decoding row is
+            # left-padded to it with real KV. No step that is sampled contains
+            # that join, so it is reserved here whenever the bound replaces
+            # the rate.
+            full_chunk_bound += self._resolve_kv_bytes_per_token() * max(
+                0, join_context - _prompt_len(request)
+            )
         if beta is not None:
             rate = getattr(self, "_prefill_workspace_per_chunk", 0.0)
             if rate:
@@ -10678,16 +10686,26 @@ class Scheduler:
         )
         padded_units = padded_chunk * max(_prompt_len(r) for r, _ in selected)
         cold_cohort = not any(r.cached_tokens for r, _ in selected)
+        prefilling = {r.request_id for r, _ in rows}
+        # The longest any decoding row can be when a cohort row joins it.
+        join_context = max(
+            (
+                _prompt_len(r) + r.max_tokens
+                for r in self.running.values()
+                if r.request_id not in prefilling
+            ),
+            default=0,
+        )
         need += sum(
             self._prefill_workspace_bytes(
                 r,
                 padded_units=padded_units,
                 padded_chunk=padded_chunk,
                 cold_cohort=cold_cohort,
+                join_context=join_context,
             )
             for r, _ in selected
         )
-        prefilling = {r.request_id for r, _ in rows}
         need += sum(
             self._prefill_unmaterialized_bytes(r, 0)
             for r in self.running.values()

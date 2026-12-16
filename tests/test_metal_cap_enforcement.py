@@ -2477,7 +2477,9 @@ def test_issue6167_short_steps_do_not_price_a_full_chunk_above_its_measurement()
     short = _make_request("short", 2048)
     by_rate = int(2048 * (1_356_000_000 / 256) * 1.25)
     assert by_rate == 13_560_000_000
-    assert sched._prefill_workspace_bytes(short) == int(2_600_000_000 * 1.25)
+    assert sched._prefill_workspace_bytes(short, cold_cohort=True) == int(
+        2_600_000_000 * 1.25
+    )
 
     # Past the longest context a full chunk was measured at, the score upper
     # bound extends the measurement rather than dropping it.
@@ -2486,7 +2488,7 @@ def test_issue6167_short_steps_do_not_price_a_full_chunk_above_its_measurement()
     rate = sched._prefill_workspace_per_chunk + beta * (
         40000 - sched._prefill_workspace_max_context
     )
-    assert sched._prefill_workspace_bytes(longer) == int(
+    assert sched._prefill_workspace_bytes(longer, cold_cohort=True) == int(
         min(extended, int(2048 * rate * 1.25))
     )
 
@@ -2495,7 +2497,9 @@ def test_issue6167_short_steps_do_not_price_a_full_chunk_above_its_measurement()
     _workspace_sample(sched, 4096, 2048, 1_000_000_000)
     assert sched._prefill_full_chunk_peak == 3_000_000_000
     assert sched._prefill_full_chunk_context == 32768
-    assert sched._prefill_workspace_bytes(short) == int(3_000_000_000 * 1.25)
+    assert sched._prefill_workspace_bytes(short, cold_cohort=True) == int(
+        3_000_000_000 * 1.25
+    )
 
 
 def test_issue6167_full_chunk_bound_needs_a_lone_full_chunk():
@@ -2505,7 +2509,7 @@ def test_issue6167_full_chunk_bound_needs_a_lone_full_chunk():
     assert not hasattr(sched, "_prefill_full_chunk_peak")
     assert sched._prefill_full_chunk_bound(2048, 2048, 4) == math.inf
     row = _make_request("row", 2048)
-    assert sched._prefill_workspace_bytes(row) == int(
+    assert sched._prefill_workspace_bytes(row, cold_cohort=True) == int(
         2048 * (1_356_000_000 / 256) * 1.25
     )
 
@@ -2540,27 +2544,67 @@ def test_issue6167_cached_prefix_rows_keep_the_rate():
     assert by_rate >= int(400 * rate * 1.25) > 16_300_000_000
 
     cold = _make_request("cold", 2048)
-    alone = sched._prefill_workspace_bytes(cold)
-    beside_hit = sched._prefill_workspace_bytes(cold, cold_cohort=False)
+    alone = sched._prefill_workspace_bytes(cold, cold_cohort=True)
+    beside_hit = sched._prefill_workspace_bytes(cold)
     assert alone == int(4_000_000_000 * 1.25)
     assert beside_hit == int(2048 * rate * 1.25) > alone
 
     # The cohort check passes that down for every row.
+    sched.running = {}
     seen = []
     original = sched._prefill_workspace_bytes
 
     def spy(request, **kwargs):
-        seen.append((request.request_id, kwargs["cold_cohort"]))
+        seen.append((request.request_id, kwargs["cold_cohort"], kwargs["join_context"]))
         return original(request, **kwargs)
 
     sched._prefill_workspace_bytes = spy
     sched._prefill_memory_rows = lambda: [(hit, 0)]
     sched._prefill_cohort_fits(cold)
-    assert seen == [("hit", False), ("cold", False)]
+    assert seen == [("hit", False, 0), ("cold", False, 0)]
     seen.clear()
     sched._prefill_memory_rows = lambda: []
     sched._prefill_cohort_fits(cold)
-    assert seen == [("cold", True)]
+    assert seen == [("cold", True, 0)]
+
+
+def test_issue6167_bound_reserves_padding_to_a_longer_decoding_row():
+    """A cold row that joins a longer decoding row is padded to it with real KV."""
+    sched = _workspace_scheduler()
+    _workspace_sample(sched, 8192, 2048, 4_000_000_000)
+    _workspace_sample(sched, 8448, 256, 16_300_000_000, cached=8192, processed=0)
+    per_token = sched._resolve_kv_bytes_per_token()
+    cold = _make_request("cold", 4096)
+    alone = sched._prefill_workspace_bytes(cold, cold_cohort=True)
+    assert alone == int(4_000_000_000 * 1.25)
+    # Shorter or equal decoders cost nothing extra; a longer one is reserved
+    # in full, to the longest it can get.
+    assert (
+        sched._prefill_workspace_bytes(cold, cold_cohort=True, join_context=4096)
+        == alone
+    )
+    padded = sched._prefill_workspace_bytes(
+        cold, cold_cohort=True, join_context=100_000
+    )
+    assert padded == int(alone + per_token * (100_000 - 4096))
+    by_rate = sched._prefill_workspace_bytes(cold)
+    assert padded < by_rate == int(2048 * (16_300_000_000 / 256) * 1.25)
+
+    # The cohort check derives it from rows that are not prefilling.
+    decoding = _make_request("decoding", 90_000)
+    decoding.sampling_params.max_tokens = 10_000
+    sched.running = {decoding.request_id: decoding}
+    sched._prefill_memory_rows = lambda: []
+    seen = []
+    original = sched._prefill_workspace_bytes
+
+    def spy(request, **kwargs):
+        seen.append(kwargs["join_context"])
+        return original(request, **kwargs)
+
+    sched._prefill_workspace_bytes = spy
+    sched._prefill_cohort_fits(cold)
+    assert seen == [100_000]
 
 
 def test_issue6167_full_chunk_bound_without_a_score_bound():
@@ -2569,9 +2613,13 @@ def test_issue6167_full_chunk_bound_without_a_score_bound():
     _workspace_sample(sched, 8192, 2048, 2_600_000_000)
     _workspace_sample(sched, 8448, 256, 1_356_000_000, cached=8192, processed=0)
     inside = _make_request("inside", 4096)
-    assert sched._prefill_workspace_bytes(inside) == int(2_600_000_000 * 1.25)
+    assert sched._prefill_workspace_bytes(inside, cold_cohort=True) == int(
+        2_600_000_000 * 1.25
+    )
     outside = _make_request("outside", 16384)
-    assert sched._prefill_workspace_bytes(outside) > int(2_600_000_000 * 1.25)
+    assert sched._prefill_workspace_bytes(outside, cold_cohort=True) > int(
+        2_600_000_000 * 1.25
+    )
 
 
 def test_issue4824_hybrid_long_prompts_can_share_a_cohort():
@@ -2587,14 +2635,11 @@ def test_issue4824_hybrid_long_prompts_can_share_a_cohort():
     assert legacy == 225_536_000_000
     workspace = sched._prefill_workspace_bytes(row)
     kv = sched._estimate_request_kv_bytes(row)
-    # The 512-token sample's rate alone prices a full chunk at 4.405 GB; the
-    # full chunk measured at this context bounds it lower (#6167).
-    assert int(2048 * (881_000_000 / 512) * 1.25) == 4_405_000_000
-    assert workspace == int(3_281_000_000 * 1.25)
+    assert workspace == int(2048 * (881_000_000 / 512) * 1.25)
     assert kv == 671_088_640
     assert 3_281_000_000 <= workspace <= 1.5 * (3_281_000_000 + kv)
     total = 25_000_000_000 + 2 * (workspace + kv)
-    assert total == 34_544_677_280 < 215_000_000_000
+    assert total == 35_152_177_280 < 215_000_000_000
     bg = sched.batch_generator
     bg._prompt_batch.uids = []
     bg._currently_processing = []
@@ -2602,8 +2647,10 @@ def test_issue4824_hybrid_long_prompts_can_share_a_cohort():
     bg._unprocessed_sequences = [(102, [row.prompt_token_ids])]
     sched.running = {row.request_id: row}
     assert sched._prefill_cohort_fits(_make_request("second", 32768))
+    # Through the cohort check a cold cohort is priced by the full chunk
+    # measured at this context (3.281 GB), not by the 512-token rate (#6167).
     assert sched._reclaim_prefix_cache_for_prefill.call_args.kwargs["cohort_need"] == (
-        total - 25_000_000_000
+        2 * (int(3_281_000_000 * 1.25) + kv)
     )
 
 
