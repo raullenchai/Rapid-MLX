@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import hashlib
+from dataclasses import replace
+from fnmatch import fnmatchcase
+
+import pytest
+
+from rapid_mlx import _mirror
+from rapid_mlx.models.deepseek_v41_native import artifacts, artifacts_1214
+
+
+@pytest.fixture
+def snapshots(tmp_path, monkeypatch):
+    cache = tmp_path / "hub"
+    monkeypatch.setattr(_mirror, "_hf_cache_root", lambda: cache)
+
+    roles = {}
+    roots = {}
+    repo_files = {}
+    for role in ("target", "draft", "tokenizer"):
+        component = getattr(artifacts_1214.FLASH_1214, role)
+        key = (component.repo, component.revision)
+        root = cache / f"models--{component.repo.replace('/', '--')}" / "snapshots"
+        root /= component.revision
+        root.mkdir(parents=True, exist_ok=True)
+        roots[key] = root
+        source = repo_files.setdefault(key, {"unrelated.gguf": b"ignore"})
+        files = []
+        for file in component.files:
+            payload = file.name.encode()
+            source[file.name] = payload
+            files.append(
+                replace(
+                    file, size=len(payload), sha256=hashlib.sha256(payload).hexdigest()
+                )
+            )
+        roles[role] = replace(component, files=tuple(files))
+
+    inventory = replace(artifacts_1214.FLASH_1214, **roles)
+    monkeypatch.setattr(artifacts_1214, "FLASH_1214", inventory)
+    return inventory, roots, repo_files
+
+
+def _cache_selected_files(root, source, names):
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source[name])
+
+
+@pytest.fixture
+def warm_cache(snapshots):
+    inventory, roots, repo_files = snapshots
+    for key, files in inventory.snapshot_groups().items():
+        _cache_selected_files(
+            roots[key], repo_files[key], [file.name for file in files]
+        )
+    return snapshots
+
+
+def test_warm_offline_cache_resolves_exact_selection(warm_cache, monkeypatch):
+    inventory, roots, repo_files = warm_cache
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    target, draft, tokenizer = inventory.target, inventory.draft, inventory.tokenizer
+    gguf_key = (target.repo, target.revision)
+    tokenizer_key = (tokenizer.repo, tokenizer.revision)
+    gguf_root = roots[gguf_key]
+    tokenizer_root = roots[tokenizer_key]
+    calls = []
+
+    def fake_download(repo, revision, *, allow_patterns):
+        key = (repo, revision)
+        calls.append((key, allow_patterns))
+        selected = {
+            name
+            for name in repo_files[key]
+            if any(fnmatchcase(name, pattern) for pattern in allow_patterns)
+        }
+        assert all((roots[key] / name).is_file() for name in selected)
+        return str(roots[key])
+
+    monkeypatch.setattr(_mirror, "pinned_snapshot_download", fake_download)
+    # An extra shard already in the snapshot stays out of the resolved paths.
+    (gguf_root / target.files[0].name).with_name("extra.gguf").touch()
+
+    status = artifacts_1214.flash_1214_cache_status()
+    assert status.total_bytes == sum(
+        len(content)
+        for source in repo_files.values()
+        for name, content in source.items()
+        if name != "unrelated.gguf"
+    )
+    assert status.missing_bytes == 0
+    assert not calls
+
+    resolved = artifacts_1214.resolve_flash_1214_paths()
+    assert calls == [
+        (gguf_key, [file.name for file in (*target.files, *draft.files)]),
+        (tokenizer_key, [file.name for file in tokenizer.files]),
+    ]
+    assert resolved.target_shards == tuple(
+        gguf_root / file.name for file in target.files
+    )
+    assert resolved.draft_path == gguf_root / draft.files[0].name
+    assert resolved.tokenizer_dir == tokenizer_root
+    assert resolved.inventory == inventory
+
+
+def test_cold_and_partial_cache_status(snapshots, monkeypatch):
+    inventory, roots, repo_files = snapshots
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("cache status called the download helper")
+
+    monkeypatch.setattr(_mirror, "pinned_snapshot_download", unexpected_download)
+    cold = artifacts_1214.flash_1214_cache_status()
+    assert cold.total_bytes > 0
+    assert cold.missing_bytes == cold.total_bytes
+
+    target = inventory.target
+    key = (target.repo, target.revision)
+    first = target.files[0]
+    _cache_selected_files(roots[key], repo_files[key], [first.name])
+    status = artifacts_1214.flash_1214_cache_status()
+    assert status.total_bytes == cold.total_bytes
+    assert status.missing_bytes == cold.total_bytes - first.size
+
+
+@pytest.mark.parametrize("defect", ["missing", "wrong size", "wrong digest"])
+def test_resolution_rejects_bad_selected_files(warm_cache, monkeypatch, defect):
+    inventory, roots, _ = warm_cache
+    target = inventory.target
+    shard = target.files[-1]
+    path = roots[target.repo, target.revision] / shard.name
+    monkeypatch.setattr(
+        _mirror,
+        "pinned_snapshot_download",
+        lambda repo, revision, **kwargs: roots[repo, revision],
+    )
+
+    if defect != "wrong digest":
+
+        def unexpected_hash(_path):
+            pytest.fail("opened artifact contents before checking the selection")
+
+        monkeypatch.setattr(artifacts, "_sha256", unexpected_hash)
+
+    if defect == "missing":
+        path.unlink()
+        path.symlink_to(path.parent / "absent")
+        assert artifacts_1214.flash_1214_cache_status().missing_bytes == shard.size
+        with pytest.raises(FileNotFoundError, match="missing pinned 1214 artifact"):
+            artifacts_1214.resolve_flash_1214_paths()
+    elif defect == "wrong size":
+        path.write_bytes(b"short")
+        assert artifacts_1214.flash_1214_cache_status().missing_bytes == shard.size
+        with pytest.raises(ValueError, match="size mismatch"):
+            artifacts_1214.resolve_flash_1214_paths()
+    else:
+        path.write_bytes(b"x" * shard.size)
+        with pytest.raises(ValueError, match="hash mismatch"):
+            artifacts_1214.resolve_flash_1214_paths()
+
+
+@pytest.mark.parametrize("location", ["repository", "shared", "outside"])
+def test_gguf_blob_name_shortcut_checks_cache_ownership(
+    warm_cache, monkeypatch, location
+):
+    inventory, roots, _ = warm_cache
+    target = inventory.target
+    root = roots[target.repo, target.revision]
+    file = target.files[0]
+    path = root / file.name
+    repo_blobs = root.parent.parent / "blobs"
+    repo_blobs.mkdir()
+    repo_blob = repo_blobs / file.sha256
+    if location == "repository":
+        payload_path = repo_blob
+    elif location == "shared":
+        physical_digest = "a" * 64
+        payload_path = repo_blobs.parent.parent / "blobs" / "aa" / physical_digest
+        payload_path.parent.mkdir(parents=True)
+        repo_blob.symlink_to(payload_path)
+    else:
+        payload_path = root / file.sha256
+        repo_blob.symlink_to(payload_path)
+    path.unlink()
+    # Deliberately differ from the expected bytes to detect hashing.
+    payload_path.write_bytes(b"x" * file.size)
+    path.symlink_to(repo_blob)
+    monkeypatch.setattr(
+        _mirror,
+        "pinned_snapshot_download",
+        lambda repo, revision, **kwargs: roots[repo, revision],
+    )
+
+    if location == "outside":
+        with pytest.raises(ValueError, match="hash mismatch"):
+            artifacts_1214.resolve_flash_1214_paths()
+    else:
+        assert artifacts_1214.resolve_flash_1214_paths().target_shards[0] == path

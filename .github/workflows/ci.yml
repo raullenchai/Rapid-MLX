@@ -686,6 +686,7 @@ jobs:
             tests/test_speculative_request_policy.py \
             tests/test_deepseek_v4_vendored.py \
             tests/test_deepseek_v41_artifacts.py \
+            tests/test_deepseek_v41_artifacts_1214.py \
             tests/test_deepseek_v41_decode_attention.py \
             tests/test_deepseek_v41_affine_route_qmv.py \
             tests/test_dsv41_gguf_reader.py \

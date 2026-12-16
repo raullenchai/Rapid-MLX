@@ -612,9 +612,15 @@ def verify_mtp_snapshot(snapshot: str | Path) -> Path:
     return _verify_files(snapshot, MTP_FILES)
 
 
-def _verify_files(snapshot: str | Path, files: tuple[ArtifactFile, ...]) -> Path:
-    root = Path(snapshot).resolve()
-    if root.name == "dspark":
+def _verify_files(
+    snapshot: str | Path,
+    files: tuple[ArtifactFile, ...],
+    *,
+    snapshot_root: Path | None = None,
+) -> Path:
+    label = "DSpark" if snapshot_root is None else "1214"
+    root = Path(snapshot if snapshot_root is None else snapshot_root).resolve()
+    if snapshot_root is None and root.name == "dspark":
         root = root.parent
     blobs = (
         (root.parents[1] / "blobs").resolve()
@@ -624,10 +630,10 @@ def _verify_files(snapshot: str | Path, files: tuple[ArtifactFile, ...]) -> Path
     for expected in files:
         link = Path(snapshot) / expected.name
         if not link.is_file():
-            raise FileNotFoundError(f"missing pinned DSpark artifact: {expected.name}")
+            raise FileNotFoundError(f"missing pinned {label} artifact: {expected.name}")
         resolved = link.resolve(strict=True)
         if resolved.stat().st_size != expected.size:
-            raise ValueError(f"DSpark artifact size mismatch: {expected.name}")
+            raise ValueError(f"{label} artifact size mismatch: {expected.name}")
         cas_verified = False
         if link.is_symlink() and blobs is not None:
             try:
@@ -636,8 +642,19 @@ def _verify_files(snapshot: str | Path, files: tuple[ArtifactFile, ...]) -> Path
                 pass
             else:
                 cas_verified = resolved.name == expected.sha256
+            if not cas_verified and snapshot_root is not None:
+                from ..._download_gate import _is_shared_cache_blob
+
+                # The first hop carries the Hub LFS identity. The shared
+                # store can use a different digest for the physical file.
+                cas_verified = (
+                    link.readlink().name == expected.sha256
+                    and _is_shared_cache_blob(
+                        str(link), str(snapshot_root.parent.parent)
+                    )
+                )
         if not cas_verified and _sha256(resolved) != expected.sha256:
-            raise ValueError(f"DSpark artifact hash mismatch: {expected.name}")
+            raise ValueError(f"{label} artifact hash mismatch: {expected.name}")
     return Path(snapshot)
 
 
