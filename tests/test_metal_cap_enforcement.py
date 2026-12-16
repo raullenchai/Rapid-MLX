@@ -2520,6 +2520,49 @@ def test_issue6167_full_chunk_bound_needs_a_lone_full_chunk():
     )
 
 
+def test_issue6167_cached_prefix_rows_keep_the_rate():
+    """Admitting a cached prefix copies its KV inside the first step.
+
+    That copy is in a prefix-hit step's sample and not in a cold full chunk's,
+    so the full-chunk bound must not price a prefix-hit row or its cohort.
+    """
+    sched = _workspace_scheduler()
+    _workspace_sample(sched, 102400, 2048, 4_000_000_000)
+    # 102,400 cached tokens copied on admit plus a short forward.
+    _workspace_sample(sched, 102656, 256, 16_300_000_000, cached=102400, processed=0)
+    rate = 16_300_000_000 / 256
+    assert sched._prefill_workspace_per_chunk == rate
+    assert sched._prefill_full_chunk_peak == 4_000_000_000
+
+    hit = _make_request("hit", 103056)
+    hit.cached_tokens = 102656
+    by_rate = sched._prefill_workspace_bytes(hit)
+    assert by_rate >= int(400 * rate * 1.25) > 16_300_000_000
+
+    cold = _make_request("cold", 2048)
+    alone = sched._prefill_workspace_bytes(cold)
+    beside_hit = sched._prefill_workspace_bytes(cold, cold_cohort=False)
+    assert alone == int(4_000_000_000 * 1.25)
+    assert beside_hit == int(2048 * rate * 1.25) > alone
+
+    # The cohort check passes that down for every row.
+    seen = []
+    original = sched._prefill_workspace_bytes
+
+    def spy(request, **kwargs):
+        seen.append((request.request_id, kwargs["cold_cohort"]))
+        return original(request, **kwargs)
+
+    sched._prefill_workspace_bytes = spy
+    sched._prefill_memory_rows = lambda: [(hit, 0)]
+    sched._prefill_cohort_fits(cold)
+    assert seen == [("hit", False), ("cold", False)]
+    seen.clear()
+    sched._prefill_memory_rows = lambda: []
+    sched._prefill_cohort_fits(cold)
+    assert seen == [("cold", True)]
+
+
 def test_issue6167_full_chunk_bound_without_a_score_bound():
     sched = _workspace_scheduler()
     sched._prefill_attention_beta = None

@@ -10548,7 +10548,12 @@ class Scheduler:
         return beta
 
     def _prefill_workspace_bytes(
-        self, request: Request, *, padded_units: int = 0, padded_chunk: int = 0
+        self,
+        request: Request,
+        *,
+        padded_units: int = 0,
+        padded_chunk: int = 0,
+        cold_cohort: bool = True,
     ) -> int:
         # The geometry-based cold prior is a floor, not a universal workspace
         # coefficient. Until measured, admit only one prefill row.
@@ -10564,8 +10569,13 @@ class Scheduler:
             _prompt_len(request),
             padded_units // padded_chunk if padded_chunk else 0,
         )
-        full_chunk_bound = self._prefill_full_chunk_bound(
-            context, max(chunk, padded_chunk), beta
+        # Only cold rows in a cold cohort: admitting a cached prefix copies its
+        # KV into fresh buffers inside the first step, and a cold peer is padded
+        # to the cached length. Neither is in a cold full chunk's measurement.
+        full_chunk_bound = (
+            self._prefill_full_chunk_bound(context, max(chunk, padded_chunk), beta)
+            if cold_cohort and not request.cached_tokens
+            else math.inf
         )
         if beta is not None:
             rate = getattr(self, "_prefill_workspace_per_chunk", 0.0)
@@ -10617,9 +10627,10 @@ class Scheduler:
         10.9 GB, four times what a full chunk measured, and the maximum never
         forgets it (#6167). A step is no cheaper than a shorter step at a
         shorter context, so the largest peak measured for a lone full chunk
-        bounds any single row up to the longest context sampled that way;
+        bounds any cold row up to the longest context sampled that way;
         beyond it the score upper bound extends it, and without one there is
-        no bound.
+        no bound. It does not bound a row that reuses a cached prefix or
+        shares a cohort with one: the caller leaves those on the rate.
         """
         peak = getattr(self, "_prefill_full_chunk_peak", 0)
         if not peak or chunk > self.config.prefill_step_size:
@@ -10666,9 +10677,13 @@ class Scheduler:
             for r, _ in selected
         )
         padded_units = padded_chunk * max(_prompt_len(r) for r, _ in selected)
+        cold_cohort = not any(r.cached_tokens for r, _ in selected)
         need += sum(
             self._prefill_workspace_bytes(
-                r, padded_units=padded_units, padded_chunk=padded_chunk
+                r,
+                padded_units=padded_units,
+                padded_chunk=padded_chunk,
+                cold_cohort=cold_cohort,
             )
             for r, _ in selected
         )
