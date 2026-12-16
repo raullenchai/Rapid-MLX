@@ -6,7 +6,6 @@ import contextlib
 import time
 import weakref
 from dataclasses import dataclass
-from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Any
 
@@ -276,9 +275,6 @@ def load_product_runtime(
     mtp_identity: str | None = None,
     mixed_target_precision: bool = False,
 ):
-    gguf_weights = (
-        DSparkWeights(mtp_path) if Path(mtp_path).suffix.lower() == ".gguf" else None
-    )
     model, _args = load(
         target_path,
         lazy=False,
@@ -289,7 +285,7 @@ def load_product_runtime(
     installed = install_target_qmv(model)
     if not mixed_target_precision and installed != len(model.layers):
         raise RuntimeError("qualified REAP target QMV must be installed on every layer")
-    weights = gguf_weights if gguf_weights is not None else DSparkWeights(mtp_path)
+    weights = DSparkWeights(mtp_path)
     weights.attach_target(model)
     weights.pin_mtp()
     target = SimpleNamespace(w=weights, c=weights.config, execution_mode="compiled")
