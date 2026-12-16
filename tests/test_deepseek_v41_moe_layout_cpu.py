@@ -421,7 +421,7 @@ def test_model_hook_and_target_gate_without_runtime(kernels, monkeypatch, caplog
         engram_layer_ids=(),
     )
     for name in ("Attention", "MoE", "RMSNorm"):
-        monkeypatch.setattr(model_module, name, lambda *args: Module())
+        monkeypatch.setattr(model_module, name, lambda *args, **kw: Module())
     monkeypatch.setattr(mx, "zeros", lambda *args, **kw: None, raising=False)
     block = model_module.Block(7, args)
     assert block.ffn.layer_id == block.layer_id == 7
