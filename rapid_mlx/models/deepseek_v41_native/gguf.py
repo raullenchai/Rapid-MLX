@@ -105,7 +105,7 @@ def _read_shard(mapping):
         metadata[key] = header.value(header.scalar("I"))
 
     alignment = metadata.get("general.alignment", 32)
-    if type(alignment) is not int or alignment < 1 or alignment & (alignment - 1):
+    if type(alignment) is not int or alignment < 1 or alignment % 8:
         raise ValueError(f"invalid GGUF alignment {alignment}")
     entries = []
     for _ in range(n_tensors):

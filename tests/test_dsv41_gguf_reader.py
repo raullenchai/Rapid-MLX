@@ -4,12 +4,13 @@ import mmap
 import struct
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from rapid_mlx.models.deepseek_v41_native import gguf_quants
-from rapid_mlx.models.deepseek_v41_native.gguf import open_gguf, release_pages
+from rapid_mlx.models.deepseek_v41_native.gguf import Tensor, open_gguf, release_pages
 
 
 def _string(value):
@@ -82,6 +83,17 @@ def _split_file(name, index, total=2, value=1):
     return _shard([_tensor(name, (1,), 0)], fields, bytes(4))
 
 
+def test_non_power_of_two_alignment(tmp_path):
+    fields = [_field("general.alignment", "II", 4, 24)]
+    entries = [_tensor("a", (1,), 0, 24)]
+    value = struct.pack("<f", 1.25)
+    (tmp_path / "a.gguf").write_bytes(
+        _shard(entries, fields, bytes(24) + value, align=24)
+    )
+    with open_gguf(tmp_path) as (_, tensors), tensors["a"].view() as view:
+        assert bytes(view) == value
+
+
 @pytest.mark.parametrize(
     ("shards", "error"),
     [
@@ -91,9 +103,12 @@ def _split_file(name, index, total=2, value=1):
         ([_shard(fields=[_field("x", "IIQ", 9, 9, 0)])], "nested GGUF metadata"),
         ([_shard(fields=[_field("x", "I", 13)])], "unknown GGUF metadata"),
         ([_shard(fields=[_field("x", "II", 4, 0)] * 2)], "duplicate GGUF metadata"),
-        (
-            [_shard(fields=[_field("general.alignment", "II", 4, 3)])],
-            "invalid GGUF alignment",
+        *(
+            (
+                [_shard(fields=[_field("general.alignment", "II", 4, alignment)])],
+                f"invalid GGUF alignment {alignment}",
+            )
+            for alignment in (0, 1, 3, 4)
         ),
         ([_shard([_tensor("a", (), 0)])], "invalid GGUF tensor rank"),
         ([_shard([_tensor("a", (1,), 255)])], "unsupported GGML type"),
@@ -126,14 +141,14 @@ def test_invalid_gguf(tmp_path, shards, error):
 @pytest.mark.skipif(
     not hasattr(mmap, "MADV_DONTNEED"), reason="mmap advice unavailable"
 )
-def test_release_pages(tmp_path):
-    size = 2 * mmap.PAGESIZE
-    shard = _shard([_tensor("a", (size // 4,), 0)], data=bytes(size))
-    (tmp_path / "a.gguf").write_bytes(shard)
-    with open_gguf(tmp_path) as (_, tensors):
-        release_pages(tensors["a"])
-        with tensors["a"].view() as view:
-            assert view == bytes(size)
+def test_release_pages():
+    page = mmap.PAGESIZE
+    mapping = Mock(spec=mmap.mmap)
+    tensor = Tensor("F32", (page // 4, 3), page, mapping, page + 4)
+
+    release_pages(tensor)
+
+    mapping.madvise.assert_called_once_with(mmap.MADV_DONTNEED, 2 * page, 2 * page)
 
 
 def test_invalid_packed_rows():
@@ -163,6 +178,7 @@ def _packed(kind, shape):
     [("F32", 4), ("BF16", 2), ("Q8_0", 34), ("Q2_K", 84), ("Q5_K", 176), ("Q6_K", 210)],
 )
 def test_decoders_match_gguf(kind, block_bytes):
+    decoder = gguf_quants.DENSE_DECODERS[kind]
     gguf = pytest.importorskip("gguf")
     from gguf.quants import dequantize
 
@@ -170,7 +186,6 @@ def test_decoders_match_gguf(kind, block_bytes):
     qtype = gguf.GGMLQuantizationType[kind]
     reference_input = packed.view("<f4") if kind == "F32" else packed
     expected = dequantize(reference_input, qtype)
-    decoder = getattr(gguf_quants, f"dequantize_{kind.lower()}")
     actual = decoder(np.asfortranarray(packed))
     assert actual.dtype == np.float32
     np.testing.assert_array_equal(actual, expected)

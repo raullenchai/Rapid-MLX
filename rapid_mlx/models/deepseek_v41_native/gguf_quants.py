@@ -68,7 +68,10 @@ def _q5_k_components(blocks):
 
 
 def pack_affine_q8_0(packed):
-    """Rebase signed codes to unsigned, with FP32 scale and bias per 32 codes."""
+    """Rebase signed codes to unsigned, with FP32 scale and bias per 32 codes.
+
+    Value-exact for finite scales, with no preservation of signed zero or non-finite scales.
+    """
     blocks, shape = _blocks(packed, 34, 32)
     words = (blocks[:, 2:] ^ np.uint8(128)).view("<u4")
     scales = _half(blocks, 0).reshape(shape[0], -1)
@@ -117,6 +120,7 @@ DENSE_DECODERS = {
     "F32": dequantize_f32,
     "BF16": dequantize_bf16,
     "Q8_0": dequantize_q8_0,
+    "Q2_K": dequantize_q2_k,
     "Q5_K": dequantize_q5_k,
     "Q6_K": dequantize_q6_k,
 }
