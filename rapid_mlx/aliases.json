@@ -577,7 +577,7 @@
     "supports_spec_decode": false,
     "supports_native_mtp": true,
     "mtp_speculative_tokens": 1,
-    "mtp_default_enabled": true,
+    "mtp_default_enabled": false,
     "min_memory_gb": 48,
     "ssd_offload_min_memory_gb": 32,
     "ssd_offload_resident_memory_gb": 20,
