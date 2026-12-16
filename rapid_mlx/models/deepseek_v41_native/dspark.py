@@ -298,7 +298,10 @@ class DSparkWeights:
         self.mtp_file_bytes = self.path.stat().st_size
         # GGUF tensors are copied out of the mapping as they are read, so
         # the guard pin_mtp applies to lazy shards has to run first here.
-        _require_free_memory(self.mtp_file_bytes)
+        # Bound the copy from above: Q8_0 grows the most, from 34 to 40
+        # bytes per 32 values (40 / 34 < 1.25); MXFP4, F32 and BF16 keep
+        # their size.
+        _require_free_memory(self.mtp_file_bytes * 5 // 4)
         self._arrays, self.entries = {}, {}
         modules: dict[str, dict[str, Any]] = {}
         self.q = {"modules": modules}
