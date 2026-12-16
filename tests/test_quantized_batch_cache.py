@@ -30,6 +30,7 @@ pytestmark = pytest.mark.requires_mlx
 import mlx.core as mx
 from mlx_lm.models.cache import BatchKVCache
 
+import rapid_mlx.quantized_batch_cache as qbc
 from rapid_mlx.quantized_batch_cache import (
     QuantizedBatchKVCache,
     _dequantize,
@@ -1411,3 +1412,92 @@ def test_short_query_blocks_take_one_stock_call(monkeypatch):
     )
     mx.eval(out)
     assert calls == [8]
+
+
+# -- prefix views handed to attention (#6118) ---------------------------------
+
+
+@pytest.fixture
+def prefix_view_gate():
+    """Reset the cached runtime probe around a test that changes its inputs."""
+    qbc._prefix_views_readable.cache_clear()
+    yield qbc._prefix_views_readable
+    qbc._prefix_views_readable.cache_clear()
+
+
+def test_runtime_reads_packed_prefix_views(prefix_view_gate):
+    # The supported MLX floor for this path; a False here means every decode
+    # step is copying each layer's packed history again.
+    assert qbc._mlx_release() >= qbc._PREFIX_VIEW_MIN_MLX
+    assert prefix_view_gate() is True
+
+
+@pytest.mark.parametrize("release", [(0, 32, 4), ()])
+def test_older_or_unknown_runtime_keeps_the_contiguous_copy(
+    monkeypatch, prefix_view_gate, release
+):
+    monkeypatch.setattr(qbc, "_mlx_release", lambda: release)
+    assert prefix_view_gate() is False
+
+    copied = []
+    original = QuantizedBatchKVCache._slice_seq
+
+    def spy(self, triple, upto):
+        copied.append(upto)
+        return original(self, triple, upto)
+
+    monkeypatch.setattr(QuantizedBatchKVCache, "_slice_seq", spy)
+    cache = QuantizedBatchKVCache([0], group_size=GS, bits=BITS)
+    k, v = _kv(1, 5, 0)
+    cache.update_and_fetch(k, v)
+    assert copied == [5, 5]
+
+
+def test_unparseable_mlx_version_is_unknown(monkeypatch):
+    monkeypatch.setattr(qbc.mx, "__version__", "0.32.dev", raising=False)
+    assert qbc._mlx_release() == ()
+
+
+def test_probe_mismatch_keeps_the_contiguous_copy(monkeypatch, prefix_view_gate):
+    monkeypatch.setattr(qbc.mx, "array_equal", lambda a, b: mx.array(False))
+    assert prefix_view_gate() is False
+
+
+def test_probe_failure_keeps_the_contiguous_copy(monkeypatch, prefix_view_gate):
+    def boom(*args, **kwargs):
+        raise RuntimeError("no quantized matmul")
+
+    monkeypatch.setattr(qbc.mx, "quantized_matmul", boom)
+    assert prefix_view_gate() is False
+
+
+@pytest.mark.parametrize("bits,group_size", [(8, 64), (4, 32)])
+@pytest.mark.parametrize("batch,heads,dim", [(1, 2, 128), (1, 8, 64), (2, 4, 256)])
+def test_attention_over_prefix_views_matches_contiguous_copies(
+    prefix_view_gate, bits, group_size, batch, heads, dim
+):
+    """Decode-shaped appends: reserved capacity sits between the heads."""
+    from mlx_lm.models.base import scaled_dot_product_attention
+
+    assert prefix_view_gate() is True
+    mx.random.seed(11)
+    cache = QuantizedBatchKVCache([0] * batch, group_size=group_size, bits=bits)
+    shapes = [300, 1, 1, 40, 1]  # prefill, decode steps, a growth, a decode step
+    for n in shapes:
+        k = mx.random.normal((batch, heads, n, dim)).astype(mx.bfloat16)
+        v = mx.random.normal((batch, heads, n, dim)).astype(mx.bfloat16)
+        q_keys, q_values = cache.update_and_fetch(k, v)
+        assert cache._idx < cache._capacity()  # the prefix is a strided view
+        queries = mx.random.normal((batch, heads * 2, 1, dim)).astype(mx.bfloat16)
+        copies = [tuple(mx.contiguous(m) for m in t) for t in (q_keys, q_values)]
+        for a, b in zip(q_keys + q_values, copies[0] + copies[1]):
+            assert a.shape == b.shape and bool(mx.array_equal(a, b).item())
+        # The stock quantized attention scales its queries in place, so each
+        # call gets its own array.
+        got = scaled_dot_product_attention(
+            queries + 0, q_keys, q_values, cache, scale=dim**-0.5, mask=None
+        )
+        want = scaled_dot_product_attention(
+            queries + 0, copies[0], copies[1], cache, scale=dim**-0.5, mask=None
+        )
+        assert _max_abs(got, want) == 0.0
