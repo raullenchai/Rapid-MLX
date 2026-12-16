@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 TARGET_REPO = "rapid-mlx/DeepSeek-V4.1-Flash-REAP-2bit-MLX"
 TARGET_REVISION = "a25fec277b9e7cedc0e9f3f15da874a5cf9d491b"
 MTP_REPO = "rapid-mlx/DeepSeek-V4.1-Flash-DSpark-4d2e-MLX"
@@ -601,6 +603,38 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _hashed_once(repo_root: Path, payload: Path, sha256: str) -> bool:
+    """Verify a shared-store payload, hashing only when it has changed.
+
+    A passing hash is recorded beside the repository's snapshots with the
+    payload's path, size, mtime and inode. A later start trusts the record
+    only while all four still match, so the multi-minute hash of a 300 GB
+    selection runs once per download, not once per start.
+    """
+    record = repo_root / ".rapid-mlx-verified.json"
+    try:
+        seen = json.loads(record.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    if not isinstance(seen, dict):
+        seen = {}
+    info = payload.stat()
+    stamp = [str(payload), info.st_size, info.st_mtime_ns, info.st_ino]
+    if seen.get(sha256) == stamp:
+        return True
+    logger.info("Verifying %s (one time)", payload.name)
+    if _sha256(payload) != sha256:
+        return False
+    seen[sha256] = stamp
+    try:
+        scratch = record.with_suffix(f".{os.getpid()}.tmp")
+        scratch.write_text(json.dumps(seen))
+        os.replace(scratch, record)
+    except OSError:
+        pass  # A read-only cache re-verifies on the next start.
+    return True
+
+
 def verify_mtp_snapshot(snapshot: str | Path) -> Path:
     """Fail closed unless the pinned sidecar is the qualified byte set.
 
@@ -645,17 +679,19 @@ def _verify_files(
             if not cas_verified and snapshot_root is not None:
                 from ..._download_gate import _is_shared_cache_blob
 
-                # Same trust as the branch above: a blob in this repo's
-                # own store named by the pinned digest is accepted by name.
-                # Here that blob is a link into the Hub-wide shared store,
-                # which names the physical file by its own digest. Hashing
-                # 300 GB on every start is not an option.
-                cas_verified = (
-                    link.readlink().name == expected.sha256
-                    and _is_shared_cache_blob(
-                        str(link), str(snapshot_root.parent.parent)
-                    )
-                )
+                # The Hub-wide shared store names the physical file by its
+                # own digest, so the name proves nothing about the pinned
+                # SHA-256. Hash the payload once and remember the result.
+                if link.readlink().name == expected.sha256 and _is_shared_cache_blob(
+                    str(link), str(snapshot_root.parent.parent)
+                ):
+                    if not _hashed_once(
+                        snapshot_root.parent.parent, resolved, expected.sha256
+                    ):
+                        raise ValueError(
+                            f"{label} artifact hash mismatch: {expected.name}"
+                        )
+                    cas_verified = True
         if not cas_verified and _sha256(resolved) != expected.sha256:
             raise ValueError(f"{label} artifact hash mismatch: {expected.name}")
     return Path(snapshot)
