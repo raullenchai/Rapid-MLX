@@ -10,7 +10,7 @@ def test_daily_audit_keeps_bounded_parallelism_and_safety_contract() -> None:
         / "workflows"
         / "mirror-drift-check.yml"
     ).read_text()
-    assert "timeout-minutes: 45" in workflow
+    assert "timeout-minutes: 60" in workflow
     assert "--only-used --workers 32" in workflow
     assert "permissions:\n  contents: read" in workflow
     assert "cancel-in-progress: false" in workflow

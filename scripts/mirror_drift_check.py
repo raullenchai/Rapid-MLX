@@ -80,9 +80,10 @@ AUDIO_ALIASES_PATH = ROOT / "rapid_mlx" / "audio" / "aliases.json"
 UNMIRRORED_PATH = ROOT / "scripts" / "mirror_unmirrored.json"
 MAX_WORKERS = 32
 HF_MAX_WORKERS = 8
-# A clean nightly run takes about 1080 s; a night when the mirror answers 429
-# with long Retry-After values has needed more than 1500 s (#6201).
-DEFAULT_DEADLINE_SECONDS = 2400.0
+# A clean nightly run takes about 1080 s. On a night when the mirror answers
+# 429 with long Retry-After values the audit was on course for about 2300 s
+# when the old 1500 s deadline stopped it (#6201).
+DEFAULT_DEADLINE_SECONDS = 3300.0
 MAX_RETRY_AFTER_SECONDS = 300.0
 BODY_READ_ATTEMPTS = 3
 PROGRESS_INTERVAL_SECONDS = 30.0
@@ -350,10 +351,10 @@ class _MirrorAdmission:
 
     def abort(self, reason: str | None = None) -> None:
         # The first cause wins: every later probe only observes the abort.
-        if reason is not None and not self.abort_event.is_set():
-            self.abort_reason = reason
-        self.abort_event.set()
         with self._condition:
+            if reason is not None and not self.abort_event.is_set():
+                self.abort_reason = reason
+            self.abort_event.set()
             self._condition.notify_all()
 
     def _check_abort(self) -> None:
@@ -1455,7 +1456,7 @@ def _parser() -> argparse.ArgumentParser:
         "--deadline-seconds",
         type=float,
         default=DEFAULT_DEADLINE_SECONDS,
-        help="fail before a required wait exceeds this job budget (default: 2400)",
+        help="fail before a required wait exceeds this job budget (default: 3300)",
     )
     parser.add_argument(
         "--aliases-path", type=Path, default=ALIASES_PATH, help=argparse.SUPPRESS
