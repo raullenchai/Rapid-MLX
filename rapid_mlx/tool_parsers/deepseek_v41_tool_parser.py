@@ -31,6 +31,8 @@ def _reject_constant(name: str) -> None:
 
 class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
     EXPECTED_WIRE_FORMATS = ("deepseek_v41_dsml",)
+    # The V4.1 prompt format carries tool definitions and results itself.
+    SUPPORTS_NATIVE_TOOL_FORMAT = True
     START = "<｜DSML｜ calls>"
     START_R = None
     END = "</｜DSML｜ calls>"
@@ -72,7 +74,7 @@ class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
         self, model_output: str, request: dict[str, Any] | None = None
     ) -> ExtractedToolCallInformation:
         first = model_output.find(self.START)
-        calls = []
+        calls: list[dict[str, str]] = []
         start = first
         while start >= 0:
             envelope = self._read_envelope(model_output, start + len(self.START))

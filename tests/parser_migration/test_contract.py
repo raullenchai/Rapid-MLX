@@ -143,6 +143,14 @@ def native_cases():
             [["read_file", {"path": "sample.txt"}]],
         ],
         [
+            "deepseek_v41",
+            "deepseek_v41_dsml",
+            '<｜DSML｜ calls>\n<｜DSML｜ invoke name="read_file">\n'
+            '<｜DSML｜ parameter name="path" string="true">sample.txt'
+            "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+            [["read_file", {"path": "sample.txt"}]],
+        ],
+        [
             "glm47",
             "glm",
             "<tool_call>read_file<arg_key>path</arg_key><arg_value>sample.txt</arg_value></tool_call>",
