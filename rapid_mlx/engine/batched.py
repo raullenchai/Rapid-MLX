@@ -2838,7 +2838,10 @@ class BatchedEngine(BaseEngine):
                     f"({effective_utilization * 100:.0f}% of "
                     f"{max_recommended / 1e9:.1f}GB, "
                     f"weights={weights_bytes / 1e9:.1f}GB), "
-                    f"cache_limit={cache_limit / 1e9:.1f}GB"
+                    f"cache_limit={cache_limit / 1e9:.1f}GB "
+                    # The two are not a sum: MLX frees cached buffers as
+                    # active + cache nears the allocation limit (#6178).
+                    f"(reclaimed first, not added to the allocation limit)"
                 )
             except Exception as limit_exc:
                 logger.warning(
