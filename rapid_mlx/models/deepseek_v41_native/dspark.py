@@ -203,13 +203,12 @@ def _required_tensors(config: dict) -> set[str]:
 def _require_free_memory(pending: int, reserve_gb: float = 8.0) -> None:
     import psutil
 
-    device_free = (
-        int(mx.device_info()["max_recommended_working_set_size"])
-        - mx.get_active_memory()
-    )
-    safe = min(int(psutil.virtual_memory().available), device_free) - int(
-        reserve_gb * 1e9
-    )
+    available = int(psutil.virtual_memory().available)
+    # A CPU stream reports no working-set limit; system memory still applies.
+    limit = mx.device_info().get("max_recommended_working_set_size")
+    if limit is not None:
+        available = min(available, int(limit) - mx.get_active_memory())
+    safe = available - int(reserve_gb * 1e9)
     if pending > safe:
         raise MemoryError(
             f"MTP needs {pending / 1e9:.2f} GB but only {safe / 1e9:.2f} GB "
