@@ -200,6 +200,23 @@ def _required_tensors(config: dict) -> set[str]:
     return required
 
 
+def _require_free_memory(pending: int, reserve_gb: float = 8.0) -> None:
+    import psutil
+
+    device_free = (
+        int(mx.device_info()["max_recommended_working_set_size"])
+        - mx.get_active_memory()
+    )
+    safe = min(int(psutil.virtual_memory().available), device_free) - int(
+        reserve_gb * 1e9
+    )
+    if pending > safe:
+        raise MemoryError(
+            f"MTP needs {pending / 1e9:.2f} GB but only {safe / 1e9:.2f} GB "
+            f"remains after the {reserve_gb:.1f} GB safety reserve"
+        )
+
+
 class DSparkWeights:
     """Strict loader for MTP tensors plus target-owned shared I/O weights."""
 
@@ -280,6 +297,9 @@ class DSparkWeights:
         from .draft_gguf import _QUANT, open_draft_gguf
 
         self.mtp_file_bytes = self.path.stat().st_size
+        # GGUF tensors are copied out of the mapping as they are read, so
+        # the guard pin_mtp applies to lazy shards has to run first here.
+        _require_free_memory(self.mtp_file_bytes)
         self._arrays, self.entries = {}, {}
         modules: dict[str, dict[str, Any]] = {}
         self.q = {"modules": modules}
@@ -328,24 +348,12 @@ class DSparkWeights:
                 self.q = {**self.q, "modules": modules}
 
     def pin_mtp(self, reserve_gb: float = 8.0) -> int:
-        import psutil
-
         keys = sorted(key for key in self._arrays if key.startswith("mtp."))
         total = sum(int(self._arrays[key].nbytes) for key in keys)
-        reserve = int(reserve_gb * 1e9)
-        device_free = (
-            int(mx.device_info()["max_recommended_working_set_size"])
-            - mx.get_active_memory()
-        )
-        safe = min(int(psutil.virtual_memory().available), device_free) - reserve
         pending = sum(
             self._arrays[key].nbytes for key in keys if key not in self.resident
         )
-        if pending > safe:
-            raise MemoryError(
-                f"MTP needs {pending / 1e9:.2f} GB but only {safe / 1e9:.2f} GB "
-                f"remains after the {reserve_gb:.1f} GB safety reserve"
-            )
+        _require_free_memory(pending, reserve_gb)
         values = [self._arrays[key] for key in keys]
         mx.eval(*values)
         for key, value in zip(keys, values):

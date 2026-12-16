@@ -150,6 +150,18 @@ def test_in_memory_weights_and_packed_moe(tmp_path, tiny_specs):
 
     path = tmp_path / "draft.gguf"
     _write_draft(path, tiny_specs)
+    import psutil
+
+    from rapid_mlx.models.deepseek_v41_native import draft_gguf as mapper
+
+    # The memory guard must refuse before any tensor leaves the mapping.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=0))
+        patch.setattr(
+            mapper, "open_draft_gguf", lambda _: pytest.fail("read before the guard")
+        )
+        with pytest.raises(MemoryError, match="safety reserve"):
+            DSparkWeights(path)
     with mx.stream(mx.cpu):
         weights = DSparkWeights(path)
         assert weights.read("mtp.2.markov_head.head.weight").dtype == mx.bfloat16
