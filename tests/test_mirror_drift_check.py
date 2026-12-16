@@ -1058,6 +1058,19 @@ def test_admission_abort_wait_and_immediate_deadline_paths():
     with pytest.raises(RuntimeError, match="deadline reached"):
         gate.acquire(lambda: 10.0, lambda _seconds: None)
     assert gate.abort_event.is_set()
+    # Later probes report the cause that stopped the audit, and a second
+    # abort does not overwrite it.
+    gate.abort("something later")
+    with pytest.raises(drift._AuditAbortError, match="the audit deadline was reached"):
+        gate._check_abort()
+
+    gate.reset(2, deadline=10.0)
+    with pytest.raises(RuntimeError, match="exceeds audit deadline"):
+        gate.wait_delay(30.0, lambda: 0.0, lambda _delay: None)
+    with pytest.raises(
+        drift._AuditAbortError, match="a required mirror wait exceeded the audit"
+    ):
+        gate._check_abort()
 
     class AbortDuringWait:
         aborted = False
