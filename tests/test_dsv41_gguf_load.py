@@ -8,7 +8,6 @@ import pytest
 
 from rapid_mlx.models.deepseek_v41_native import gguf_load as loader
 from rapid_mlx.models.deepseek_v41_native.config import ModelArgs
-from rapid_mlx.models.deepseek_v41_native.engram import EngramHasher
 from rapid_mlx.models.deepseek_v41_native.gguf import _TYPES, open_gguf
 from rapid_mlx.models.deepseek_v41_native.gguf_quants import dequantize_q5_k
 from tests.test_dsv41_gguf_reader import _packed, _shard, _tensor
@@ -133,6 +132,9 @@ def test_tiny_gguf_affine_modules_and_logits(
             )
 
         token_meta = {"deepseek41.engram.token_map": list(range(16))}
+        # Imported here: the module needs MLX, absent on Linux runners.
+        from rapid_mlx.models.deepseek_v41_native.engram import EngramHasher
+
         hasher = EngramHasher(args, np.arange(16))
         meta = token_meta | {
             "deepseek41.ple.layer_multipliers": hasher.multipliers.reshape(-1),
