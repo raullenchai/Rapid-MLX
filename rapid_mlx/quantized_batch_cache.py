@@ -16,9 +16,10 @@ triples**, and the cache exposes ``bits`` / ``group_size`` — so
 ``mlx_lm.models.base.scaled_dot_product_attention`` dispatches to the fused
 ``quantized_scaled_dot_product_attention`` and attention reads the packed KV
 through ``mx.quantized_matmul`` with no per-step full-precision materialization
-(#1751). MLX 0.32.1 requires prefix views to be made contiguous before its
-quantized kernels consume them; that copies only the compressed representation,
-not a bf16 history. The original dequant-on-read design rebuilt the
+(#1751). MLX 0.32.1 required prefix views to be made contiguous before its
+quantized kernels consumed them, which copied the layer's whole packed history
+on every decode step; runtimes that read such views correctly are handed the
+view itself (see ``_prefix_views_readable``). The original dequant-on-read design rebuilt the
 layer's full bf16 history every decode step — an O(context) tax measured at
 -27% (int4) / -36% (int8) decode throughput at 16k on qwen3.5-4b
 (#1853/#1857); the fused read costs ~-8% vs bf16 while keeping the 4x/2x
@@ -59,6 +60,7 @@ harmless). Callers that want the live cache left as bf16 simply do not opt in.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 import mlx.core as mx
@@ -144,6 +146,73 @@ def _dequantize(triple: list[mx.array], group_size: int, bits: int) -> mx.array:
     return mx.dequantize(
         triple[0], triple[1], triple[2], group_size=group_size, bits=bits
     )
+
+
+# First MLX release verified to read a strided prefix view of packed KV
+# correctly, on a real model at a 33k-token context as well as by the probe.
+_PREFIX_VIEW_MIN_MLX = (0, 32, 5)
+
+
+def _mlx_release() -> tuple[int, ...]:
+    parts = str(getattr(mx, "__version__", "")).split(".")[:3]
+    try:
+        return tuple(int(part) for part in parts)
+    except ValueError:
+        return ()
+
+
+@lru_cache(maxsize=1)
+def _prefix_views_readable() -> bool:
+    """True when quantized kernels honor the strides of a storage prefix view.
+
+    ``QuantizedBatchKVCache`` reserves capacity along the sequence axis, so the
+    live prefix ``storage[..., :offset, :]`` is strided across heads. MLX 0.32.1
+    read through that view into the reserved rows (see ``_dequantize``), and the
+    workaround copied every layer's packed history once per decode step: a cost
+    that grows with the context, measured at 52.3 against 58.8 tok/s at 33k
+    tokens on a 28-layer model. Hand out the view only on a release at or above
+    the verified one, and only after this runtime reproduces the contiguous
+    result exactly; anything else keeps the copy.
+    """
+    if _mlx_release() < _PREFIX_VIEW_MIN_MLX:
+        return False
+    try:
+        heads, capacity, used, dim = 2, 96, 37, 128
+        key = mx.random.key(6118)
+        full = mx.random.normal((1, heads, capacity, dim), key=key)
+        queries = mx.random.normal((1, heads, 3, dim), key=key)
+        weights = mx.random.normal((1, heads, 3, used), key=key)
+        for bits, group_size in ((8, 64), (4, 32)):
+            w, scales, biases = mx.quantize(full, group_size=group_size, bits=bits)
+            vw, vs, vb = (m[..., :used, :] for m in (w, scales, biases))
+            cw, cs, cb = (mx.contiguous(m) for m in (vw, vs, vb))
+            pairs = (
+                (
+                    mx.dequantize(vw, vs, vb, group_size=group_size, bits=bits),
+                    mx.dequantize(cw, cs, cb, group_size=group_size, bits=bits),
+                ),
+                (
+                    mx.quantized_matmul(
+                        queries, vw, vs, vb, True, group_size=group_size, bits=bits
+                    ),
+                    mx.quantized_matmul(
+                        queries, cw, cs, cb, True, group_size=group_size, bits=bits
+                    ),
+                ),
+                (
+                    mx.quantized_matmul(
+                        weights, vw, vs, vb, False, group_size=group_size, bits=bits
+                    ),
+                    mx.quantized_matmul(
+                        weights, cw, cs, cb, False, group_size=group_size, bits=bits
+                    ),
+                ),
+            )
+            if not all(bool(mx.array_equal(a, b).item()) for a, b in pairs):
+                return False
+    except Exception:
+        return False
+    return True
 
 
 # mx.quantize (affine) only accepts these group sizes, and the quantized
@@ -233,9 +302,16 @@ class QuantizedBatchKVCache(_BaseCache):
 
     def _slice_seq(self, triple: list[mx.array], upto: int) -> list[mx.array]:
         # MLX 0.32.1 quantized attention has the same strided-prefix bug as
-        # mx.dequantize (see _dequantize above).  Attention consumes this helper's
-        # result directly, so make the returned quantized triples contiguous.
+        # mx.dequantize (see _dequantize above), so this helper returns
+        # contiguous triples. Attention reads them on runtimes that fail
+        # ``_prefix_views_readable``; state export and growth always do.
         return [mx.contiguous(m[..., :upto, :]) for m in triple]
+
+    def _attention_prefix(self, triple: list[mx.array]) -> list[mx.array]:
+        """The live prefix for attention: a view where the runtime reads one."""
+        if _prefix_views_readable():
+            return [m[..., : self._idx, :] for m in triple]
+        return self._slice_seq(triple, self._idx)
 
     def _resolve_group_size(self, k_head_dim: int, v_head_dim: int) -> int:
         """Coerce the group size to one that divides both head dims.
@@ -321,8 +397,8 @@ class QuantizedBatchKVCache(_BaseCache):
         # throughput at 16k context (#1853/#1857); the fused read costs
         # ~-8% vs bf16 while keeping the 4x/2x resident-KV saving.
         return (
-            tuple(self._slice_seq(self.keys, self._idx)),
-            tuple(self._slice_seq(self.values, self._idx)),
+            tuple(self._attention_prefix(self.keys)),
+            tuple(self._attention_prefix(self.values)),
         )
 
     def prepare(self, *, left_padding=None, lengths=None, right_padding=None):
