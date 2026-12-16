@@ -608,6 +608,32 @@ class _QuantizableKVCache(KVCache):
         )
 
 
+# Elements one score tensor may hold before a query block is attended in
+# slices: 2**26 is 128 MB in bf16. Measured on a 32-query-head model, the
+# unsliced default prefill chunk held 18 GB of scores at a 33k-token context;
+# with this budget the excess stays near 5 GB at 33k and at 68k.
+_SCORE_ELEMENTS_PER_BLOCK = 2**26
+# Never slice finer than this; below it the per-slice overhead dominates.
+_MIN_SCORE_ROWS = 16
+
+
+def _score_rows_per_block(queries: mx.array, q_keys) -> int:
+    """Query rows whose attention scores fit the per-block element budget."""
+    batch, heads = queries.shape[0], queries.shape[1]
+    context = q_keys[0].shape[-2]
+    per_row = max(1, batch * heads * context)
+    return int(max(_MIN_SCORE_ROWS, _SCORE_ELEMENTS_PER_BLOCK // per_row))
+
+
+def _mask_rows(mask, start: int, stop: int, n_queries: int):
+    """The query rows ``start:stop`` of a mask laid out ``[..., L, S]``."""
+    if not isinstance(mask, mx.array) or mask.ndim < 2:
+        return mask
+    if mask.shape[-2] != n_queries:
+        return mask  # broadcasts over the query axis
+    return mask[..., start:stop, :]
+
+
 def _install_batched_mask_safe_quantized_sdpa() -> None:
     """Make mlx-lm's fused quantized SDPA safe for batched rank-4 masks.
 
@@ -676,14 +702,40 @@ def _install_batched_mask_safe_quantized_sdpa() -> None:
         )
         if fused is not None:
             return fused
-        return _orig(
-            queries,
-            q_keys,
-            q_values,
-            scale=scale,
-            mask=mask,
-            group_size=group_size,
-            bits=bits,
+        rows = _score_rows_per_block(queries, q_keys)
+        if queries.shape[-2] <= rows:
+            return _orig(
+                queries,
+                q_keys,
+                q_values,
+                scale=scale,
+                mask=mask,
+                group_size=group_size,
+                bits=bits,
+            )
+        # The stock path materializes scores of heads x queries x context, plus
+        # a masked and a softmaxed copy. Rows are independent, so a long query
+        # block is attended a slice at a time to keep that bounded (#6118).
+        n_queries, context = queries.shape[-2], q_keys[0].shape[-2]
+        if isinstance(mask, str):
+            mask = (
+                mx.arange(context - n_queries, context)[:, None]
+                >= mx.arange(context)[None]
+            )
+        return mx.concatenate(
+            [
+                _orig(
+                    queries[..., start : start + rows, :],
+                    q_keys,
+                    q_values,
+                    scale=scale,
+                    mask=_mask_rows(mask, start, start + rows, n_queries),
+                    group_size=group_size,
+                    bits=bits,
+                )
+                for start in range(0, n_queries, rows)
+            ],
+            axis=-2,
         )
 
     _mlx_base.quantized_scaled_dot_product_attention = _batched_mask_safe

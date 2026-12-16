@@ -1279,3 +1279,100 @@ def test_install_wires_the_mask_patch(monkeypatch):
 
     assert install_quantized_batch_cache(_FakeBG()) is True
     assert getattr(mlx_base, "_rapid_batched_mask_safe_qsdpa", False) is True
+
+
+# ---------------------------------------------------------------------------
+# #6118: long query blocks are attended in row slices
+# ---------------------------------------------------------------------------
+
+
+def _sliced_attention_case(mask_kind, batch=1, n_q=8, n_kv=2, rows=40, ctx=120, dim=64):
+    import rapid_mlx.quantized_batch_cache as qbc
+
+    mx.random.seed(6118)
+    queries = mx.random.normal((batch, n_q, rows, dim)).astype(mx.bfloat16)
+    keys = mx.random.normal((batch, n_kv, ctx, dim)).astype(mx.bfloat16)
+    values = mx.random.normal((batch, n_kv, ctx, dim)).astype(mx.bfloat16)
+    q_keys = tuple(mx.quantize(keys, group_size=64, bits=8))
+    q_values = tuple(mx.quantize(values, group_size=64, bits=8))
+    causal = mx.arange(ctx - rows, ctx)[:, None] >= mx.arange(ctx)[None]
+    mask = {
+        "causal": "causal",
+        "bool": causal,
+        "additive": mx.where(causal, 0.0, -1e9).astype(mx.bfloat16),
+        "batched": mx.broadcast_to(causal[None, None], (batch, 1, rows, ctx)),
+        "one_row": causal[-1:],
+        "none": None,
+    }[mask_kind]
+    return qbc, queries, q_keys, q_values, mask, dim**-0.5
+
+
+@pytest.mark.parametrize(
+    "mask_kind", ["causal", "bool", "additive", "batched", "one_row", "none"]
+)
+def test_sliced_quantized_attention_matches_unsliced(monkeypatch, mask_kind):
+    """Slicing the query rows changes memory, not the attention result."""
+    import mlx_lm.models.base as mlx_base
+
+    B = 2 if mask_kind == "batched" else 1
+    qbc, queries, q_keys, q_values, mask, scale = _sliced_attention_case(mask_kind, B)
+    qbc._install_batched_mask_safe_quantized_sdpa()
+    attend = mlx_base.quantized_scaled_dot_product_attention
+
+    def run():
+        # The stock kernel scales ``queries`` in place; give each call its own.
+        return attend(
+            queries + 0, q_keys, q_values, scale=scale, mask=mask, group_size=64, bits=8
+        )
+
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 2**62)
+    whole = run()
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)  # the 16-row floor
+    sliced = run()
+    mx.eval(whole, sliced)
+
+    assert sliced.shape == whole.shape
+    # Row slices take a different matmul width, so allow bf16 rounding only.
+    diff = mx.abs(whole.astype(mx.float32) - sliced.astype(mx.float32))
+    assert mx.max(diff).item() < 0.02
+
+
+def test_score_rows_per_block_shrinks_with_context_and_heads(monkeypatch):
+    import rapid_mlx.quantized_batch_cache as qbc
+
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 2**20)
+
+    def rows(batch, heads, context):
+        queries = mx.zeros((batch, heads, 4, 8))
+        return qbc._score_rows_per_block(queries, (mx.zeros((batch, 2, context, 8)),))
+
+    assert rows(1, 8, 1024) == 128
+    assert rows(1, 32, 1024) == 32
+    assert rows(2, 32, 1024) == 16
+    # Very long contexts stop at the floor rather than slicing row by row.
+    assert rows(1, 32, 1_000_000) == qbc._MIN_SCORE_ROWS
+
+
+def test_short_query_blocks_take_one_stock_call(monkeypatch):
+    """Decode steps and short chunks must not pay for slicing."""
+    import mlx_lm.models.base as mlx_base
+
+    qbc, queries, q_keys, q_values, mask, scale = _sliced_attention_case(
+        "causal", rows=8
+    )
+    monkeypatch.setattr(mlx_base, "_rapid_batched_mask_safe_qsdpa", False)
+    calls = []
+    stock = mlx_base.quantized_scaled_dot_product_attention
+
+    def counting(*args, **kwargs):
+        calls.append(args[0].shape[-2])
+        return stock(*args, **kwargs)
+
+    monkeypatch.setattr(mlx_base, "quantized_scaled_dot_product_attention", counting)
+    qbc._install_batched_mask_safe_quantized_sdpa()
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)
+    out = mlx_base.quantized_scaled_dot_product_attention(
+        queries, q_keys, q_values, scale=scale, mask=mask, group_size=64, bits=8
+    )
+    mx.eval(out)
+    assert calls == [8]
