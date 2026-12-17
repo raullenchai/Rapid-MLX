@@ -205,6 +205,28 @@ def test_external_selection_serves_without_a_writable_record(
     assert not list(root.rglob(".rapid-mlx-verified*"))
 
 
+def test_unusable_external_candidates_count_as_missing(
+    snapshots, tmp_path, monkeypatch
+):
+    inventory, _, _ = snapshots
+    root = tmp_path / "external"
+    _populate_external(snapshots, root)
+    monkeypatch.setenv("RAPID_MLX_EXTRA_MODEL_ROOTS", str(root))
+    total = artifacts_1214.flash_1214_cache_status().total_bytes
+    target = inventory.target
+
+    def unreadable(path):
+        raise PermissionError(path)
+
+    with monkeypatch.context() as denied:
+        denied.setattr(artifacts_1214, "_file_size", unreadable)
+        assert artifacts_1214._external_group(target.repo, target.files) is None
+    assert artifacts_1214._external_group("not-a-repo-id", target.files) is None
+    assert artifacts_1214.flash_1214_cache_status().total_bytes == total
+    # Paths that cannot share a common prefix with the root are outside it.
+    assert not model_aliases._external_model_path_is_contained(root, ("relative",))
+
+
 @pytest.mark.parametrize("offline", [True, False])
 def test_warm_cache_resolves_exact_selection(
     warm_cache, tmp_path, monkeypatch, offline
