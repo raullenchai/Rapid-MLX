@@ -38,10 +38,11 @@ from mlx_lm.models.mla import MultiLinear  # noqa: E402
 from . import decode_attention
 from .compressor import Compressor
 from .config import ModelArgs
+from .fakequant import fake_quant_fp8_ue8m0
 from .indexer import Indexer
 from .layers import RMSNorm, precompute_freqs_cis, rope_tail
 from .rope_quant import rope_fake_quant
-from .sparse_attention import sparse_attn
+from .sparse_attention import sparse_attn, sparse_attn_bf16_weights
 
 # Decode gathers only the selected compressed rows (False: concatenate all).
 GATHER_DECODE_ROWS = True
@@ -63,13 +64,16 @@ class GroupedOutputLinear(MultiLinear):
         return super().__call__(x, transpose=transpose)
 
 
-def window_idx_matrix(wp: int, n: int, window: int) -> mx.array:
+def window_idx_matrix(
+    wp: int, n: int, window: int, *, width: int | None = None
+) -> mx.array:
     """[n, W_eff] window indices into concat([prev_window(wp), chunk(n)]).
 
     Query i (concat end position wp+i) sees the last ``window`` concat positions
-    that exist; -1 pads. W_eff = min(window, wp+n).
+    that exist. Unused columns are padded with -1 up to the given width
+    or min(window, wp+n).
     """
-    w_eff = min(window, wp + n)
+    w_eff = min(window, wp + n) if width is None else width
     end = mx.arange(n) + wp
     start = mx.maximum(end - window + 1, 0)
     idx = start[:, None] + mx.arange(w_eff)[None, :]
@@ -81,6 +85,8 @@ _ROPE_TABLE_CHUNK = 4096
 
 
 class Attention(nn.Module):
+    _official_activation_rounding = False
+
     def __init__(self, layer_id: int, args: ModelArgs):
         super().__init__()
         self.layer_id = layer_id
@@ -182,7 +188,8 @@ class Attention(nn.Module):
         # them to kv's, and reads this token back through the ring: both are
         # exact only when q and kv share a dtype the ring stores losslessly.
         fused = (
-            not self._break_rope_inverse
+            not self._official_activation_rounding
+            and not self._break_rope_inverse
             and q.dtype == kv.dtype
             and lc.win_kv.dtype in (kv.dtype, mx.float32)
             # Qualify before any cache write: failure takes the stock graph.
@@ -199,9 +206,16 @@ class Attention(nn.Module):
             prev = lc.window_chrono(start_pos)  # [b, Wp, hd]
             wp = prev.shape[1]
             kv_all = mx.concatenate([prev.astype(kv.dtype), kv], axis=1) if wp else kv
+            # The full-prefill window width fixes where the compressed slots
+            # begin in the online softmax's 64-key tiles, even in short chunks.
+            width = (
+                min(self.window_size, cache.max_seq_len)
+                if self._official_activation_rounding
+                else min(self.window_size, wp + n)
+            )
             idxs = mx.broadcast_to(
-                window_idx_matrix(wp, n, self.window_size)[None],
-                (bsz, n, min(self.window_size, wp + n)),
+                window_idx_matrix(wp, n, self.window_size, width=width)[None],
+                (bsz, n, width),
             )
         lc.write_window(start_pos, kv)
         offset = wp + n  # compressed entries follow
@@ -276,7 +290,12 @@ class Attention(nn.Module):
                 old_kv,
             )
         else:
-            o = sparse_attn(q, kv_all, sink, idxs, self.softmax_scale)
+            attend = (
+                sparse_attn_bf16_weights
+                if self._official_activation_rounding
+                else sparse_attn
+            )
+            o = attend(q, kv_all, sink, idxs, self.softmax_scale)
             # --- inverse rope ---
             if not self._break_rope_inverse:
                 o = rope_tail(o, rd, c_q, s_q, inverse=True)
@@ -286,5 +305,10 @@ class Attention(nn.Module):
         # QuantizedMultiLinear treats the penultimate axis as matrix rows;
         # retain a singleton row so the group axis broadcasts against the
         # leading weight axis instead of being consumed as M.
-        o = self.wo_a(o.astype(mx.float32)[..., None, :]).squeeze(-2)
+        o = (
+            fake_quant_fp8_ue8m0(o)
+            if self._official_activation_rounding
+            else o.astype(mx.float32)
+        )
+        o = self.wo_a(o[..., None, :]).squeeze(-2)
         return self.wo_b(o.reshape(bsz, n, -1).astype(x.dtype))

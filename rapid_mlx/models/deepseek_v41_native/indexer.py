@@ -70,6 +70,8 @@ def select_candidate_blocks(
 
 
 class Indexer(nn.Module):
+    _official_activation_rounding = False
+
     def __init__(self, args: ModelArgs, layer_id: int):
         super().__init__()
         self.layer_id = layer_id
@@ -140,12 +142,26 @@ class Indexer(nn.Module):
             "fp4_ue8m0",
         )
 
-        w = self.weights_proj(x) * (self.softmax_scale * self.n_heads**-0.5)
+        weight_scale = self.softmax_scale * self.n_heads**-0.5
+        w = self.weights_proj(x)
         scores = mx.einsum(
             "bshd,btd->bsht", q.astype(mx.float32), index_k.astype(mx.float32)
         )
-        scores = mx.maximum(scores, 0.0) * w[..., None].astype(mx.float32)
-        scores = mx.sum(scores, axis=2)  # [b, n, nb]
+        if self._official_activation_rounding:
+            # The official indexer runs the dot, head weighting, and head
+            # reduction as separate BF16 operations.
+            w = (w.astype(mx.float32) * weight_scale).astype(mx.bfloat16)
+            scores = scores.astype(mx.bfloat16)
+            weighted = mx.maximum(scores, 0.0).astype(mx.float32) * w[..., None].astype(
+                mx.float32
+            )
+            scores = mx.sum(
+                weighted.astype(mx.bfloat16).astype(mx.float32), axis=2
+            ).astype(mx.bfloat16)
+        else:
+            w = w * weight_scale
+            scores = mx.maximum(scores, 0.0) * w[..., None].astype(mx.float32)
+            scores = mx.sum(scores, axis=2)  # [b, n, nb]
 
         # visibility: group j is visible to query i once the query passed its last token
         lens = ((start_pos + mx.arange(n) + 1) // ratio)[:, None]  # [n, 1]

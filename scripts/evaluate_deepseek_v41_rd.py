@@ -20,12 +20,15 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.deepseek_v41_public_ruler import (
     PUBLIC_RULERS,
+    cache_bos_id,
     compact_arrays,
     compact_hashes,
     compact_metrics,
     read_slice_manifest,
     retain_ruler_manifest,
+    ruler_bos_id,
     slice_tokens,
+    slice_with_bos,
     validate_ruler_manifest,
     verify_input_hashes,
 )
@@ -34,6 +37,8 @@ from scripts.deepseek_v41_rd_common import (
     checkpoint_hashes,
     file_hash,
 )
+
+FLASH_1214_MODE = "flash_1214_gguf_candidate"
 
 
 def token_metrics(reference, candidate):
@@ -366,6 +371,120 @@ def collect(a):
     (a.output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
 
+def flash_1214_checkpoint(reference):
+    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import FLASH_1214
+
+    if (
+        reference["model_revision"] != FLASH_1214.tokenizer.revision
+        or reference["tokenizer_sha256"] != FLASH_1214.tokenizer.files[0].sha256
+    ):
+        raise ValueError(
+            "reference must use the pinned Flash 1214 revision and tokenizer"
+        )
+    return {file.name: file.sha256 for file in FLASH_1214.target.files}
+
+
+def collect_flash_1214(a):
+    import mlx.core as mx
+
+    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import (
+        resolve_flash_1214_paths,
+    )
+    from rapid_mlx.models.deepseek_v41_native.serving import load_flash_1214_runtime
+
+    reference_path = a.reference / "metadata.json"
+    raw = reference_path.read_bytes()
+    rm = json.loads(raw)
+    if rm["mode"] != "unpruned_reference" or not rm["slices"]:
+        raise ValueError("expected a completed unpruned Flash 1214 reference")
+    checkpoint = flash_1214_checkpoint(rm)
+    bos = cache_bos_id(rm)
+    a.output.mkdir(parents=True)
+    retain_ruler_manifest(
+        a.reference / "ruler/manifest.json", a.output, rm.get("ruler_manifest_sha256")
+    )
+    ref_hash = hashlib.sha256(raw).hexdigest()
+    meta = {
+        key: rm[key]
+        for key in (
+            "model_revision",
+            "tokenizer_sha256",
+            "num_layers",
+            "source_index_json",
+            "source_checkpoint_sha256",
+            "ruler",
+            "ruler_manifest_sha256",
+        )
+    }
+    meta.update(
+        schema_version=1,
+        mode=FLASH_1214_MODE,
+        checkpoint_sha256=checkpoint,
+        gguf_reference_sha256=ref_hash,
+        slices={},
+    )
+    if bos is not None:
+        meta["bos_token_id"] = bos
+    model, tokenizer, runtime = load_flash_1214_runtime(
+        resolve_flash_1214_paths(max_download_bytes=0)
+    )
+    try:
+        meta["prefill_chunk"] = chunk = runtime.prefill_chunk
+        vocab, layers = model.args.vocab_size, model.args.n_layers
+        if (vocab, layers) != (rm["vocab_size"], rm["num_layers"]):
+            raise ValueError("GGUF and reference model dimensions differ")
+        if bos is not None and bos != ruler_bos_id(tokenizer.backend_tokenizer):
+            raise ValueError(
+                "reference BOS token ID differs from the product tokenizer"
+            )
+        for name, entry in rm["slices"].items():
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                raise ValueError("unsafe slice name")
+            tokens = a.output / f"{name}-tokens.npy"
+            tokens.write_bytes((a.reference / tokens.name).read_bytes())
+            ids = np.load(tokens, allow_pickle=False)
+            if (
+                file_hash(tokens) != entry["tokens_sha256"]
+                or ids.dtype != np.int32
+                or ids.shape != (entry["tokens"],)
+                or not ids.size
+                or ids.min() < 0
+                or ids.max() >= vocab
+                or (bos is not None and ids[0] != bos)
+            ):
+                raise ValueError(f"{name}: invalid reference token IDs")
+            path = a.output / f"{name}-logits.npy"
+            logits = np.lib.format.open_memmap(
+                path, mode="w+", dtype=np.float32, shape=(len(ids), vocab)
+            )
+            cache = model.make_cache(max_seq_len=len(ids))
+            for start in range(0, len(ids), chunk):
+                end = min(start + chunk, len(ids))
+                value = model(mx.array(ids[None, start:end]), cache)
+                mx.eval(value)
+                host = np.asarray(value)
+                if host.shape != (1, end - start, vocab) or not np.isfinite(host).all():
+                    raise ValueError(f"{name}: invalid model logits")
+                logits[start:end] = host[0]
+            logits.flush()
+            del logits, cache, value
+            mx.clear_cache()
+            mass = a.output / f"{name}-mass.npy"
+            np.save(mass, np.ones((len(ids), layers), np.float32))
+            meta["slices"][name] = dict(
+                tokens=len(ids),
+                corpus_sha256=entry["corpus_sha256"],
+                tokens_sha256=entry["tokens_sha256"],
+                logits_sha256=file_hash(path),
+                mass_sha256=file_hash(mass),
+            )
+            print(f"{name}: wrote {len(ids)} logit rows", flush=True)
+    finally:
+        runtime.close()
+    verify_input_hashes({reference_path: ref_hash})
+    (a.output / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
+
+
 def summarize_metrics(kl, flips):
     return dict(
         kl_nats=float(np.mean(kl)),
@@ -380,6 +499,9 @@ def compare(reference: Path, candidate: Path, subset=False):
     cm = json.loads((candidate / "metadata.json").read_text())
     if rm["mode"] != "unpruned_reference":
         raise ValueError("reference must be an unpruned cache")
+    bos_token_id = cache_bos_id(rm)
+    if bos_token_id != cache_bos_id(cm):
+        raise ValueError("cache BOS mode or token ID mismatch")
     if (
         rm["model_revision"] != cm["model_revision"]
         or rm["tokenizer_sha256"] != cm["tokenizer_sha256"]
@@ -389,11 +511,17 @@ def compare(reference: Path, candidate: Path, subset=False):
     ):
         raise ValueError("cache provenance/slice mismatch")
     for root, meta in ((reference, rm), (candidate, cm)):
-        checkpoint = validate_checkpoint_identity(
-            meta.get("checkpoint_sha256"), meta.get("checkpoint_index_json")
-        )
         source = validate_checkpoint_identity(
             meta.get("source_checkpoint_sha256"), meta.get("source_index_json")
+        )
+        if root == candidate and meta["mode"] == FLASH_1214_MODE:
+            if meta["checkpoint_sha256"] != flash_1214_checkpoint(rm) or meta.get(
+                "gguf_reference_sha256"
+            ) != file_hash(reference / "metadata.json"):
+                raise ValueError("Flash 1214 GGUF or reference identity mismatch")
+            continue
+        checkpoint = validate_checkpoint_identity(
+            meta.get("checkpoint_sha256"), meta.get("checkpoint_index_json")
         )
         digest = meta.get("conversion_provenance_sha256")
         if checkpoint != source or digest is not None:
@@ -429,6 +557,14 @@ def compare(reference: Path, candidate: Path, subset=False):
             raise ValueError("reference public ruler slice coverage mismatch")
         if rm["ruler_manifest_sha256"] != cm["ruler_manifest_sha256"]:
             raise ValueError("cache public ruler identity mismatch")
+        if bos_token_id is not None:
+            from tokenizers import Tokenizer
+
+            tokenizer = Tokenizer.from_file(str(reference / "ruler" / "tokenizer.json"))
+            if bos_token_id != ruler_bos_id(tokenizer):
+                raise ValueError(
+                    "cache BOS token ID differs from the public ruler tokenizer"
+                )
     layers = cm.get("num_layers")
     if (
         type(layers) is not int
@@ -483,10 +619,14 @@ def compare(reference: Path, candidate: Path, subset=False):
             ids, np.load(candidate / f"{name}-tokens.npy", allow_pickle=False)
         ):
             raise ValueError("teacher-forced token IDs differ")
-        if rm.get("ruler") in PUBLIC_RULERS and not np.array_equal(
-            ids, np.load(reference / "ruler" / f"{name}.npy", allow_pickle=False)
+        if bos_token_id is not None and (
+            ids.ndim != 1 or not ids.size or ids[0] != bos_token_id
         ):
-            raise ValueError("cache tokens differ from authoritative public ruler")
+            raise ValueError("cache slice must start with its recorded BOS token ID")
+        if rm.get("ruler") in PUBLIC_RULERS:
+            raw_ids = np.load(reference / "ruler" / f"{name}.npy", allow_pickle=False)
+            if not np.array_equal(ids, slice_with_bos(raw_ids, bos_token_id)):
+                raise ValueError("cache tokens differ from authoritative public ruler")
         n = len(ids)
         if (
             not n
@@ -553,6 +693,12 @@ def compare(reference: Path, candidate: Path, subset=False):
     summary = summarize_metrics(np.concatenate(all_kl), np.concatenate(all_flips))
     return {
         "mode": cm["mode"],
+        **({"bos_token_id": bos_token_id} if bos_token_id is not None else {}),
+        **(
+            {"official_activation_rounding": rm["official_activation_rounding"]}
+            if "official_activation_rounding" in rm
+            else {}
+        ),
         "kl_estimator": "topk_plus_tail_bucket_lower_bound"
         if rm.get("compact_k")
         else "full_vocabulary",
@@ -642,6 +788,11 @@ def main():
         help="exercise guarded serving down-QMV where eligible",
     )
     cache.add_argument("--output", type=Path, required=True)
+    flash = sub.add_parser(
+        "collect-flash-1214", help="score pinned GGUF reference inputs"
+    )
+    flash.add_argument("--reference", type=Path, required=True)
+    flash.add_argument("--output", type=Path, required=True)
     metrics = sub.add_parser("compare")
     metrics.add_argument("--reference", type=Path, required=True)
     metrics.add_argument("--candidate", type=Path, required=True)
@@ -658,6 +809,8 @@ def main():
     a = p.parse_args()
     if a.command == "collect":
         collect(a)
+    elif a.command == "collect-flash-1214":
+        collect_flash_1214(a)
     elif a.command == "compare":
         result = compare(a.reference, a.candidate, subset=a.subset)
         a.output.parent.mkdir(parents=True, exist_ok=True)
