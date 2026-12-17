@@ -244,3 +244,57 @@ def test_flash_1214_inventory_is_pinned_to_immutable_literal_files():
     assert len(names) == len(set(names)) == 9
     total = sum(f.size for files in inventory.snapshot_groups().values() for f in files)
     assert total == 308_458_758_679
+
+
+def test_hashed_once_warns_for_large_files(tmp_path, monkeypatch, caplog):
+    # #6222: first-start hashing of a very large selection was announced only
+    # at info level; a multi-minute pass looked like a hung start.
+    import logging
+    from pathlib import Path
+
+    payload = tmp_path / "model-00001-of-00009.safetensors"
+    payload.write_bytes(b"x" * 64)
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+
+    real_stat = Path.stat
+
+    class _BigStat:
+        st_size = 64 * 10**9  # 64 GB decimal
+        st_ino = 1
+        st_mtime_ns = 2
+        st_ctime_ns = 3
+
+    def fake_stat(self, **kwargs):
+        return _BigStat() if self.name == payload.name else real_stat(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+
+    logger_name = "rapid_mlx.models.deepseek_v41_native.artifacts_1214"
+    with caplog.at_level(logging.INFO, logger=logger_name):
+        ok = artifacts_1214._hashed_once(repo_root, payload, "0" * 64)
+
+    assert ok is False  # the tiny payload's real digest cannot match
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert warnings[0].name == logger_name
+    message = warnings[0].getMessage()
+    assert payload.name in message
+    assert "64 GB" in message
+
+
+def test_hashed_once_stays_info_for_small_files(tmp_path, caplog):
+    import logging
+
+    payload = tmp_path / "tokenizer.json"
+    payload.write_bytes(b"{}")
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+
+    logger_name = "rapid_mlx.models.deepseek_v41_native.artifacts_1214"
+    with caplog.at_level(logging.INFO, logger=logger_name):
+        ok = artifacts_1214._hashed_once(repo_root, payload, "0" * 64)
+
+    assert ok is False
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("Verifying" in r.getMessage() for r in caplog.records)

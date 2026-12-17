@@ -14,6 +14,11 @@ from .artifacts import ArtifactFile
 
 logger = logging.getLogger(__name__)
 
+# Hash-verifying a file at least this large takes visibly long; announce it
+# at WARNING level so a first start of a multi-hundred-GB selection does not
+# look hung behind info-level noise (#6222).
+_VERIFY_WARN_BYTES = 1 << 30  # 1 GiB
+
 
 @dataclass(frozen=True)
 class ArtifactComponent:
@@ -191,7 +196,15 @@ def _hashed_once(repo_root: Path, path: Path, sha256: str) -> bool:
     ]
     if seen.get(sha256) == stamp:
         return True
-    logger.info("Verifying %s (one time)", path.name)
+    if info.st_size >= _VERIFY_WARN_BYTES:
+        logger.warning(
+            "Verifying %s (%.0f GB, one time per download) — hashing a file "
+            "this size can take several minutes.",
+            path.name,
+            info.st_size / 1e9,
+        )
+    else:
+        logger.info("Verifying %s (one time)", path.name)
     if artifacts._sha256(payload) != sha256:
         return False
     seen[sha256] = stamp

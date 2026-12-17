@@ -18553,6 +18553,22 @@ def main(*, _supervise=False):
     _attached_remote = getattr(args, "command", None) in {"chat", "run", "bench"} and (
         getattr(args, "base_url", None) or getattr(args, "port", None) is not None
     )
+    # Catalog memory admission BEFORE the download consent gate (#6222):
+    # chat/run/bench can trigger a first-time download of a large catalog
+    # model, so a Mac that cannot load the alias must be refused before the
+    # user is asked to consent to the transfer — not after. Attached-client
+    # invocations (--base-url/--port) name a remote model and are exempt,
+    # mirroring the consent gate below; a chat invocation with no explicit
+    # model picks a locally-fitting one and is handled inside
+    # ``_check_catalog_memory_fit``.
+    if (
+        getattr(args, "command", None) in ("chat", "run", "bench")
+        and not _attached_remote
+        and not _chat_spawn_child
+    ):
+        from rapid_mlx.byom.preflight import _check_catalog_memory_fit
+
+        _check_catalog_memory_fit(args)
     if args.command in _GATED_COMMANDS and _v41_flash_1214 and not _attached_remote:
         from ._download_gate import confirm_or_abort
 

@@ -2099,6 +2099,15 @@ def _add_bench_parser(
     ).completer = alias_completer
 
     _add_force_disk_check_arg(bench_parser)
+    bench_parser.add_argument(
+        "--no-preflight",
+        action="store_true",
+        default=False,
+        help=(
+            "Skip the catalog memory admission check that runs before the "
+            "model download prompt."
+        ),
+    )
     # Disk-streaming MoE weight loading — same opt-in flags as `serve`,
     # see the `serve_parser` registration above for the full rationale.
     bench_parser.add_argument(
@@ -2878,6 +2887,15 @@ def _add_chat_parser(
         f"is downloaded yet, downloads the {FIRST_RUN_MODEL} starter ({FIRST_RUN_MODEL_SIZE}) once.",
     ).completer = alias_completer
     _add_force_disk_check_arg(chat_parser)
+    chat_parser.add_argument(
+        "--no-preflight",
+        action="store_true",
+        default=False,
+        help=(
+            "Skip the catalog memory admission check that runs before the "
+            "model download prompt."
+        ),
+    )
     chat_parser.add_argument(
         "--harness",
         action="store_true",
