@@ -421,3 +421,38 @@ def test_a_discarded_extra_call_is_not_validated(lane, parallel, status):
         ),
     )
     assert response.status_code == status, response.text
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        'Sure. <｜DSML｜ calls>\n<｜DSML｜ invoke name="echo">\n'
+        '<｜DSML｜ parameter name="text" string="false">{oops</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+        "To call a tool write <｜DSML｜ calls> and then the invokes.",
+    ],
+    ids=["rejected-envelope", "prose"],
+)
+def test_auto_stream_matches_non_stream_when_no_call_is_parsed(lane, output):
+    client, state, _ = lane
+    contents = []
+    for stream in (False, True):
+        state.output = [output]
+        response = client.post(
+            PATH,
+            json=_payload(
+                stream=stream,
+                tools=TOOLS,
+                tool_choice="auto",
+                chat_template_kwargs={"enable_thinking": False},
+            ),
+        )
+        assert response.status_code == 200, response.text
+        calls, finish, _ = _tool_response(response, stream)
+        assert (calls, finish) == ([], "stop")
+        if stream:
+            deltas = [frame["choices"][0]["delta"] for frame in _frames(response)]
+            contents.append("".join(delta.get("content") or "" for delta in deltas))
+        else:
+            contents.append(response.json()["choices"][0]["message"]["content"])
+    assert contents == [output, output]
