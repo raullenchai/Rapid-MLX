@@ -358,10 +358,14 @@ def _run_chat_child() -> None:
     import signal
     import subprocess
 
+    from .telemetry import state as telemetry_state
+
+    # ``--no-telemetry`` lives only in this process; the child needs it too.
+    opt_out = ["--no-telemetry"] if telemetry_state._cli_kill_switch_active else []
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         subprocess.Popen(
-            [sys.executable, "-m", "rapid_mlx", "chat"],
+            [sys.executable, "-m", "rapid_mlx", *opt_out, "chat"],
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         ).wait()
     except OSError:

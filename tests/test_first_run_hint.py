@@ -518,6 +518,12 @@ def test_chat_child_survives_ctrl_c_and_restores_the_handler(monkeypatch):
     }
     assert signal.getsignal(signal.SIGINT) is before
 
+    from rapid_mlx.telemetry import state as telemetry_state
+
+    monkeypatch.setattr(telemetry_state, "_cli_kill_switch_active", True)
+    fr._run_chat_child()
+    assert seen["argv"] == ["-m", "rapid_mlx", "--no-telemetry", "chat"]
+
     def _missing(argv, preexec_fn):
         raise OSError("no interpreter")
 
