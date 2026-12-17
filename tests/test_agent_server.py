@@ -6459,3 +6459,44 @@ def test_compiler_output_is_rewritten_to_the_named_source_stem():
     assert agent_server._canonicalize_local_run_argv(
         "gcc", ["-o/home/u/proj/main", "-o", "/home/u/proj/main"], goal
     ) == ["-o~/proj/main", "-o", "~/proj/main"]
+
+
+def _local_run_recipe_turn(command: str) -> AgentModelTurn:
+    return AgentModelTurn(
+        tool_calls=[
+            AgentToolCall(id="recipe", name="local_run", arguments={"command": command})
+        ]
+    )
+
+
+def test_local_run_recipe_recovery_is_bounded_by_command_length():
+    goal = "Run the script in ~/Documents"
+    padding = " " * (4096 - len("python3 app.py"))
+    recovered = _normalize_local_workspace_turn(
+        goal, _local_run_recipe_turn("python3" + padding + " app.py")
+    )
+    assert recovered.tool_calls[0].arguments["command"] == "python3"
+    assert recovered.tool_calls[0].arguments["argv"] == ["app.py"]
+    too_long = "python3" + padding + "  app.py"
+    assert len(too_long) == 4097
+    kept = _normalize_local_workspace_turn(goal, _local_run_recipe_turn(too_long))
+    assert kept.tool_calls[0].arguments["command"] == too_long
+    assert kept.tool_calls[0].arguments["argv"] == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 '" + " " * 491_520 + "'",
+        "python3 " + "x" * 1_048_576,
+        ("python3 '" + " " * 4000 + "';") * 120,
+    ],
+)
+def test_local_run_long_command_does_not_stall_normalization(command):
+    import time
+
+    started = time.perf_counter()
+    _normalize_local_workspace_turn(
+        "Run the script in ~/Documents", _local_run_recipe_turn(command)
+    )
+    assert time.perf_counter() - started < 1.0

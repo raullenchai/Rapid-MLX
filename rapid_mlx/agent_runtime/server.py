@@ -1399,6 +1399,7 @@ def _route_desktop_client_tools(
     return routed
 
 
+_LOCAL_RUN_RECIPE_MAX_CHARS = 4096
 _LOCAL_RUN_RECIPE_COMMANDS = frozenset(
     {"clang", "cc", "gcc", "go", "swift", "python3", "python", "node", "ruby"}
 )
@@ -1839,9 +1840,18 @@ def _normalize_local_workspace_turn(goal: str, turn: AgentModelTurn) -> AgentMod
             # Desktop deliberately exposes no shell. Recover one safe argv
             # step at a time; _next_visible_tools offers local_run again for
             # the resulting executable after compilation succeeds.
-            segments = [
-                part.strip() for part in re.split(r"&&|;", raw_command) if part.strip()
-            ]
+            # A recipe is a short line. shlex builds each word one character
+            # at a time, so an unbounded string would stall the event loop.
+            recipe = len(raw_command) <= _LOCAL_RUN_RECIPE_MAX_CHARS
+            segments = (
+                [
+                    part.strip()
+                    for part in re.split(r"&&|;", raw_command)
+                    if part.strip()
+                ]
+                if recipe
+                else []
+            )
             recovered: list[str] | None = None
             for segment in segments:
                 try:
@@ -1855,7 +1865,7 @@ def _normalize_local_workspace_turn(goal: str, turn: AgentModelTurn) -> AgentMod
                 if tokens and tokens[0] in _LOCAL_RUN_RECIPE_COMMANDS:
                     recovered = _merge_split_path_tokens(tokens)
                     break
-            if recovered is None and raw_arguments is None:
+            if recipe and recovered is None and raw_arguments is None:
                 try:
                     tokens = shlex.split(raw_command)
                 except ValueError:
