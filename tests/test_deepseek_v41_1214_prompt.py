@@ -87,3 +87,32 @@ def test_literal_controls_with_a_real_fast_tokenizer():
         controls["</think>"],
     ]
     assert backend.encode(text, add_special_tokens=False).ids != expected_literal
+
+
+@pytest.mark.parametrize("bad", ['x" injected="', "a<b", "a>b", "a\nb"])
+def test_names_that_cannot_be_quoted_are_rejected(bad):
+    tool = {"type": "function", "function": {"name": bad, "parameters": {}}}
+    user = {"role": "user", "content": "hi"}
+    with pytest.raises(ValueError, match="Unsupported character"):
+        render_messages(messages=[user], tools=[tool])
+    for name, arguments in ((bad, "{}"), ("echo", json.dumps({bad: 1}))):
+        call = {"id": "c", "type": "function"}
+        call["function"] = {"name": name, "arguments": arguments}
+        assistant = {"role": "assistant", "content": "", "tool_calls": [call]}
+        with pytest.raises(ValueError, match="Unsupported character"):
+            render_messages(messages=[user, assistant])
+
+
+def test_namespace_description_is_prepended_to_the_tool_description():
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "search",
+            "description": "Find pages.",
+            "namespace": {"name": "web", "description": "Web tools."},
+        },
+    }
+    prompt = render_messages(messages=[{"role": "user", "content": "hi"}], tools=[tool])
+    text = "".join(piece for piece in prompt if isinstance(piece, str))
+    assert '"name": "web::search"' in text
+    assert "Web tools.\\nFind pages." in text

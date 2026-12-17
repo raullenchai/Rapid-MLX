@@ -93,6 +93,17 @@ def _assistant_text(text: str) -> Prompt:
     return pieces
 
 
+def _attribute(value: str) -> str:
+    """Refuse text that would end a quoted DSML attribute or open markup.
+
+    The official encoder interpolates names without escaping and defines no
+    escape syntax, so such a name cannot be represented; it is rejected.
+    """
+    if any(char in value for char in '"<>\r\n'):
+        raise ValueError(f"Unsupported character in tool or parameter name: {value!r}")
+    return value
+
+
 def _function_name(name: str, namespace: str | dict | None) -> str:
     if isinstance(namespace, dict):
         namespace = namespace["name"]
@@ -103,7 +114,7 @@ def _function_name(name: str, namespace: str | dict | None) -> str:
         namespace, name = prefix, bare_name
     if "::" in name or (namespace is not None and "::" in namespace):
         raise ValueError("Invalid qualified tool name")
-    return name if namespace is None else f"{namespace}::{name}"
+    return _attribute(name if namespace is None else f"{namespace}::{name}")
 
 
 def _tools(tools: list[dict]) -> Prompt:
@@ -160,7 +171,7 @@ def _tool_calls(calls: list[dict]) -> Prompt:
                 pieces.append("\n")
             string = isinstance(value, str)
             pieces.extend(("<", dsml, ' parameter name="'))
-            pieces.extend(_assistant_text(str(key)))
+            pieces.extend(_assistant_text(_attribute(str(key))))
             pieces.append(f'" string="{str(string).lower()}">')
             pieces.extend(
                 _assistant_text(
