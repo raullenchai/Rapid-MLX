@@ -896,6 +896,27 @@
       "top_p": 1.0
     }
   },
+  "deepseek-v41-flash-1214": {
+    "hf_path": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+    "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
+    "model_type": "deepseek_v41",
+    "reasoning_parser": "deepseek_v41",
+    "is_hybrid": false,
+    "is_hybrid_explicit": true,
+    "is_text_only": true,
+    "is_moe": true,
+    "supports_spec_decode": false,
+    "mtp_default_enabled": false,
+    "default_max_tokens": 4096,
+    "min_memory_gb": 192,
+    "resident_memory_gb": 165,
+    "enforce_min_memory": true,
+    "experimental": true,
+    "recommended_sampling": {
+      "temperature": 0.0,
+      "top_p": 1.0
+    }
+  },
   "qwen3-0.6b-4bit": {
     "hf_path": "mlx-community/Qwen3-0.6B-4bit",
     "revision": "73e3e38d981303bc594367cd910ea6eb48349da8",

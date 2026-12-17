@@ -104,6 +104,23 @@ rapid-mlx serve deepseek-v41-flash-1017
 
 The default serves one request at a time. For concurrent requests, pass `--dsv41-lanes 2`, `4`, or `8` to `rapid-mlx serve`; this turns drafting off. `--dsv41-lanes 1` (the default) or `--no-dsv41-lanes` keeps serial drafting. The retired `RAPID_MLX_DSV41_LANES` environment variable now causes a startup error even when set to `1` or an empty value; unset it and use the CLI option. Non-default lane counts are only supported for native DeepSeek V4.1 models; `1` and `--no-dsv41-lanes` are harmless on other serving routes. See the [0.16.6 release notes](../release-notes/v0.16.6.md) for the pinned weights and runtime details.
 
+## DeepSeek V4.1 Flash 1214
+
+`deepseek-v41-flash-1214` serves experimental text-only OpenAI chat on Apple
+Silicon. It requires 192 GiB of unified memory and has an estimated resident
+footprint of 165 GiB. The default uses serial greedy decoding with DSpark at
+depth 2. The input limit is 8,192 tokens and the output limit is 4,096 tokens.
+Tool requests receive an HTTP 400 error.
+
+```bash
+rapid-mlx pull deepseek-v41-flash-1214
+rapid-mlx serve deepseek-v41-flash-1214
+```
+
+Both commands use the same pinned files: six UD-IQ2_XXS target shards, the
+DSpark draft GGUF, and the official tokenizer. A complete verified cache can
+serve offline. The server uses the shared native V4.1 text prompt renderer.
+
 ## Optional checkpoint revision
 
 A bundled `aliases.json` profile may declare `"revision": "<40 lowercase hex characters>"`.

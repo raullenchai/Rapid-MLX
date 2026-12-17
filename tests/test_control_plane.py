@@ -862,6 +862,7 @@ def test_forwarder_preserves_transport_peer_with_proxy_headers(
         "deepseek-v4-flash-tensorfold",
         "deepseek-v41-flash-reap-2bit",
         "deepseek-v41-flash-1017",
+        "deepseek-v41-flash-1214",
     ],
 )
 def test_alternate_catalog_servers_fall_back(alias):

@@ -970,6 +970,10 @@ def _target_status(args: Any) -> tuple[str | None, tuple[str, bool] | None]:
         or getattr(args, "format", None) is not None
     ):
         return None, None
+    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
+    if is_flash_1214(model):
+        return None, None
     if os.path.exists(model):
         return ("skipped", None) if skipped else (None, (model, True))
     if "/" not in model or _is_catalog_or_registry_model(model):
@@ -1491,12 +1495,20 @@ def _check_catalog_memory_fit(args: Any) -> None:
             return
         from rapid_mlx.cli import _cache_runnability
         from rapid_mlx.model_aliases import resolve_profile
+        from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import (
+            flash_1214_cache_status,
+            is_flash_1214,
+        )
 
         alias = getattr(args, "_original_alias", None) or args.model
         profile = resolve_profile(alias)
         if profile is None:
             return
-        cached = _cache_runnability(profile.hf_path) is True
+        cached = (
+            flash_1214_cache_status().missing_bytes == 0
+            if is_flash_1214(args.model)
+            else _cache_runnability(profile.hf_path) is True
+        )
         if args.command == "pull" and cached:
             return
         ram = physical_ram_bytes()
