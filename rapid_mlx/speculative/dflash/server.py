@@ -2699,9 +2699,9 @@ async def _non_stream_completion(
             if not tool_calls and _requires_tool_call(request):
                 raise HTTPException(status_code=422, detail=_FORCED_TOOL_CHOICE_ERROR)
         if tool_calls:
-            _validate_tool_call_params(tool_calls, request.tools)
             if full_tool_choice and request.parallel_tool_calls is False:
                 tool_calls = tool_calls[:1]
+            _validate_tool_call_params(tool_calls, request.tools)
             finish_reason = "tool_calls"
 
     return ChatCompletionResponse(

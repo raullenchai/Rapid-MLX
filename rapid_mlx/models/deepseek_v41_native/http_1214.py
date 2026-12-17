@@ -22,14 +22,14 @@ MAX_INPUT_TOKENS = 8192
 def _prompt_tools(request, messages: list[dict]) -> list[dict]:
     tools = [tool.model_dump() for tool in request.tools or []]
     choice = request.tool_choice
-    if choice == "none":
-        # Keep the original declarations on the request so response parsing
-        # can suppress any unsolicited DSML without leaking it into content.
-        return []
     if any(tool["type"] != "function" for tool in tools):
         raise HTTPException(
             status_code=400, detail="Flash 1214 supports function tools only"
         )
+    if choice == "none":
+        # Keep the original declarations on the request so response parsing
+        # can suppress any unsolicited DSML without leaking it into content.
+        return []
     if choice in (None, "auto"):
         return tools
 

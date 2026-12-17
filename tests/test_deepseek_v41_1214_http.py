@@ -339,6 +339,10 @@ def _bad_call(function):
     "overrides",
     [
         {"tools": [{"type": "retrieval", "function": TOOLS[0]["function"]}]},
+        {
+            "tools": [{"type": "retrieval", "function": TOOLS[0]["function"]}],
+            "tool_choice": "none",
+        },
         {"tools": TOOLS, "tool_choice": {"type": "allowed_tools"}},
         {"tools": TOOLS, "tool_choice": "any"},
         {"tools": TOOLS, "tool_choice": 7},
@@ -387,3 +391,19 @@ def test_forced_choice_accepts_system_content_blocks(lane):
     prompt = backend.decode(state.prompts[-1], skip_special_tokens=False)
     assert "Be brief." in prompt
     assert "CRITICAL: You MUST call" in prompt
+
+
+@pytest.mark.parametrize("parallel,status", [(True, 400), (False, 200)])
+def test_a_discarded_extra_call_is_not_validated(lane, parallel, status):
+    client, state, _ = lane
+    wrong = _invoke("lookup", "active", "maybe", string="true")
+    state.output = ["", OPEN, "\n", ECHO, wrong, CLOSE]
+    response = client.post(
+        PATH,
+        json=_payload(
+            tools=TOOLS,
+            parallel_tool_calls=parallel,
+            chat_template_kwargs={"enable_thinking": False},
+        ),
+    )
+    assert response.status_code == status, response.text
