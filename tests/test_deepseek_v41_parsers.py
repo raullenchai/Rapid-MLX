@@ -100,7 +100,10 @@ def test_truncated_second_invoke_and_literal_envelope_close(tool_parser):
             truncated[: end - 1], truncated[:end], truncated[end - 1 : end]
         )
         assert not (delta or {}).get("tool_calls")
-    assert tool_parser.flush_held_content(truncated) == ""
+    # Nothing became a call, so the held wire is released as content, matching
+    # the non-streaming result for the same text.
+    held = tool_parser.flush_held_content(truncated)
+    assert held == truncated[truncated.index("<｜DSML｜ calls>") :]
 
 
 def test_second_envelope_waits_for_its_own_close(tool_parser):
@@ -160,3 +163,45 @@ def test_plain_text_and_partial_opener_flush(tool_parser):
             streamed.append(delta["content"])
     streamed.append(tool_parser.flush_held_content(text))
     assert "".join(streamed) == text
+
+
+_OPEN, _CLOSE = "<｜DSML｜ calls>", "</｜DSML｜ calls>"
+
+
+def _invoke(name, parameter):
+    return f'<｜DSML｜ invoke name="{name}">\n{parameter}\n</｜DSML｜ invoke>\n'
+
+
+_BAD_JSON = '<｜DSML｜ parameter name="n" string="false">{oops</｜DSML｜ parameter>'
+_GOOD = '<｜DSML｜ parameter name="n" string="false">1</｜DSML｜ parameter>'
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Sure. {_OPEN}\n{_invoke('echo', _BAD_JSON)}{_CLOSE}",
+        f"{_OPEN}\n{_invoke('echo', _GOOD)}{_invoke('echo', _BAD_JSON)}{_CLOSE}",
+        f"{_OPEN}\n{_invoke('echo', '<｜DSML｜ parameter name="n">1</｜DSML｜ parameter>')}{_CLOSE}",
+        f"{_OPEN}\n{_invoke('echo', _GOOD)[:40]}",
+        f"To call a tool write {_OPEN} and then the invokes. That is all.",
+        f"Sure. {_OPEN[:6]}",
+    ],
+    ids=["bad-json", "bad-sibling", "no-string-attr", "truncated", "prose", "partial"],
+)
+def test_stream_without_a_call_ends_with_the_non_stream_content(tool_parser, text):
+    expected = tool_parser.extract_tool_calls(text)
+    assert not expected.tools_called
+    streamed = ""
+    for end in range(1, len(text) + 1):
+        delta = tool_parser.extract_tool_calls_streaming(
+            text[: end - 1], text[:end], text[end - 1 : end]
+        )
+        assert not (delta or {}).get("tool_calls")
+        streamed += (delta or {}).get("content") or ""
+    assert streamed + tool_parser.flush_held_content(text) == expected.content == text
+
+
+def test_flush_after_an_emitted_call_releases_nothing(tool_parser):
+    assert tool_parser.extract_tool_calls(WIRE).tools_called
+    assert tool_parser.flush_held_content(WIRE) == ""
+    assert tool_parser.flush_held_content(WIRE + "\n" + _OPEN) == ""

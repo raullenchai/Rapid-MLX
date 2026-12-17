@@ -70,6 +70,16 @@ class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
             cursor = _skip_whitespace(text, cursor + len(_INVOKE_END))
         return cursor + len(cls.END), invokes
 
+    def flush_held_content(self, full_text: str) -> str:
+        """Release text held behind an opener that never became a call.
+
+        A rejected, truncated or merely quoted envelope is content in the
+        non-streaming response; the stream must end with the same text.
+        """
+        if self.extract_tool_calls(full_text).tools_called:
+            return ""
+        return full_text[len(self._safe_content_prefix(full_text)) :]
+
     def extract_tool_calls(
         self, model_output: str, request: dict[str, Any] | None = None
     ) -> ExtractedToolCallInformation:
