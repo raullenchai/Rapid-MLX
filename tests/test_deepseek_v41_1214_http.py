@@ -119,12 +119,24 @@ def test_thinking_default_and_override(lane, stream, thinking):
 
 def test_input_limit_uses_exact_ids(lane):
     client, state, _ = lane
-    response = client.post(
-        PATH, json=_payload(messages=[{"role": "user", "content": "x" * 8192}])
-    )
+    # Each "é" is two byte-level IDs, so characters and IDs differ.
+    fits = "é" * 4094
+
+    def post(content):
+        return client.post(
+            PATH,
+            json=_payload(
+                messages=[{"role": "user", "content": content}],
+                chat_template_kwargs={"enable_thinking": False},
+            ),
+        )
+
+    response = post(fits + "x")
     assert response.status_code == 400
     assert "8192 input tokens" in response.text
     assert not state.prompts
+    assert post(fits).status_code == 200
+    assert len(state.prompts[-1]) == 8192
 
 
 TOOL_INPUT = json.loads(
