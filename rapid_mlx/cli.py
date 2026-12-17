@@ -2879,13 +2879,17 @@ def _flash_1214_missing_bytes() -> int:
     return missing
 
 
-def _prefetch_flash_1214(*, force_disk_check: bool):
+def _prefetch_flash_1214(*, force_disk_check: bool, report_cached: bool = False):
     from .models.deepseek_v41_native.artifacts_1214 import resolve_flash_1214_paths
     from .telemetry.server_start import failure_stage
 
     with failure_stage("download"):
-        _check_download_disk_space(_flash_1214_missing_bytes(), force=force_disk_check)
-        return resolve_flash_1214_paths()
+        missing = _flash_1214_missing_bytes()
+        _check_download_disk_space(missing, force=force_disk_check)
+        paths = resolve_flash_1214_paths(max_download_bytes=missing)
+    if report_cached and not missing:
+        print("  Flash 1214 is already available. Nothing to download.")
+    return paths
 
 
 def _claim_hub_guidance_render() -> bool:
@@ -8115,6 +8119,7 @@ def serve_command(args):
     # including unreviewed scripts and samples, before that guarded path runs.
     _flash_1214_paths = None
     if _v41_flash_1214:
+        _configure_bootstrap_logging(args.log_level)
         _flash_1214_paths = _prefetch_flash_1214(
             force_disk_check=getattr(args, "force_disk_check", False)
         )
@@ -8265,7 +8270,8 @@ def serve_command(args):
     # optional kernel installation at INFO. Apply the parsed level first so a
     # WARNING/ERROR serve does not leak those lines before configure_logging()
     # gets a chance to run.
-    _configure_bootstrap_logging(args.log_level)
+    if not _v41_flash_1214:
+        _configure_bootstrap_logging(args.log_level)
 
     # Import unified server
     from . import server
@@ -13446,7 +13452,10 @@ def pull_command(args):
     from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
 
     if is_flash_1214(primary_repo):
-        _prefetch_flash_1214(force_disk_check=getattr(args, "force_disk_check", False))
+        _prefetch_flash_1214(
+            force_disk_check=getattr(args, "force_disk_check", False),
+            report_cached=True,
+        )
         _print_pull_next_step(primary_args, primary_repo, profile)
         return
     artifact = product_artifact(primary_repo)
@@ -16068,9 +16077,13 @@ def info_command(args):
         name = resolved
 
     from rapid_mlx.models.deepseek_v41_native.artifacts import is_product_target
-    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import (
+        flash_1214_cache_status,
+        is_flash_1214,
+    )
 
-    is_v41_product = is_product_target(name) or is_flash_1214(name)
+    flash_1214 = is_flash_1214(name)
+    is_v41_product = is_product_target(name) or flash_1214
     cfg = None if is_v41_product else detect_model_config(name)
     print()
     if is_v41_product:
@@ -16088,11 +16101,15 @@ def info_command(args):
     from rapid_mlx._download_gate import _format_size, estimate_repo_size_bytes
     from rapid_mlx.model_sizes import is_listed, size_bytes
 
-    dl_size = size_bytes(name)
-    if dl_size is None and not is_listed(name):
-        dl_size = estimate_repo_size_bytes(name)
+    if flash_1214:
+        dl_size = flash_1214_cache_status().missing_bytes
+    else:
+        dl_size = size_bytes(name)
+        if dl_size is None and not is_listed(name):
+            dl_size = estimate_repo_size_bytes(name)
     if dl_size is not None:
-        print(f"  Download size: ~{_format_size(dl_size)}")
+        estimate = "" if flash_1214 else "~"
+        print(f"  Download size: {estimate}{_format_size(dl_size)}")
         print()
 
     # DFlash eligibility — render the report so users can see which

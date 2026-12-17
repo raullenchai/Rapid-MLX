@@ -129,6 +129,7 @@ class Flash1214Paths:
     draft_path: Path
     tokenizer_dir: Path
     inventory: Flash1214Inventory
+    external_tokenizer: bool = False
 
 
 def is_flash_1214(model_name: str | None) -> bool:
@@ -164,17 +165,70 @@ def _missing_bytes(snapshot: Path, files: tuple[ArtifactFile, ...]) -> int:
     )
 
 
-def _hashed_once(repo_root: Path, path: Path, sha256: str) -> bool:
+_reported_incomplete: set[str] = set()
+
+
+def _external_group(
+    repo: str, files: tuple[ArtifactFile, ...]
+) -> tuple[Path, dict[str, Path]] | None:
+    from ...model_aliases import (
+        _external_model_identifier_parts,
+        _external_model_path_is_contained,
+        external_model_root_paths,
+    )
+
+    parts = _external_model_identifier_parts(repo)
+    if parts is None or len(parts) != 2:
+        return None
+    roots = external_model_root_paths()
+    for root in roots:
+        directory = Path(os.path.realpath(os.path.join(root, *parts)))
+        if not _external_model_path_is_contained(directory, (root,)):
+            continue
+        paths = {}
+        try:
+            for file in files:
+                nested = directory / file.name
+                for path in (nested, directory / nested.name):
+                    if (
+                        _external_model_path_is_contained(path, roots)
+                        and _file_size(path) == file.size
+                    ):
+                        paths[file.name] = path
+                        break
+        except OSError:
+            continue
+        if len(paths) == len(files):
+            return directory, paths
+        if directory.is_dir() and str(directory) not in _reported_incomplete:
+            _reported_incomplete.add(str(directory))
+            logger.warning(
+                "Ignoring %s: it does not hold the complete pinned 1214 files",
+                directory,
+            )
+    return None
+
+
+def _probe_group(
+    cache: Path, repo: str, revision: str, files: tuple[ArtifactFile, ...]
+) -> tuple[Path, int, dict[str, Path] | None]:
+    snapshot = _snapshot(cache, repo, revision)
+    missing = _missing_bytes(snapshot, files)
+    if missing and (external := _external_group(repo, files)):
+        directory, paths = external
+        return directory, 0, paths
+    return snapshot, missing, None
+
+
+def _hashed_once(record_dir: Path, path: Path, sha256: str) -> bool:
     """Verify a file's SHA-256, hashing only when the file has changed.
 
     Cache link and blob names are not taken as proof of content. A passing
-    hash is recorded in the repository's cache directory with the resolved
-    path, size, inode, mtime and ctime; a later start trusts the record only
-    while all of them still match. The full hash of the 308 GB selection
-    therefore runs once per download, not once per start.
+    hash is recorded with the resolved path, size, inode, mtime and ctime.
+    A later start trusts the record only while all of them still match.
     """
     payload = path.resolve(strict=True)
-    record = repo_root / ".rapid-mlx-verified.json"
+    record = record_dir / ".rapid-mlx-verified.json"
     try:
         seen = json.loads(record.read_text())
     except (OSError, ValueError):
@@ -195,22 +249,24 @@ def _hashed_once(repo_root: Path, path: Path, sha256: str) -> bool:
     if artifacts._sha256(payload) != sha256:
         return False
     seen[sha256] = stamp
+    # Recording is best effort: an unwritable location verifies again next start.
     try:
+        record_dir.mkdir(parents=True, exist_ok=True)
         scratch = record.with_suffix(f".{os.getpid()}.tmp")
         scratch.write_text(json.dumps(seen))
         os.replace(scratch, record)
     except OSError:
-        pass  # A read-only cache verifies again on the next start.
+        pass
     return True
 
 
 def flash_1214_cache_status() -> Flash1214CacheStatus:
-    """Estimate admission from pinned snapshot file sizes, with no I/O beyond stat."""
+    """Estimate admission from local file metadata without hashing or downloads."""
     from ..._mirror import _hf_cache_root
 
     cache = _hf_cache_root()
     missing = sum(
-        _missing_bytes(_snapshot(cache, repo, revision), files)
+        _probe_group(cache, repo, revision, files)[1]
         for (repo, revision), files in FLASH_1214.snapshot_groups().items()
     )
     return Flash1214CacheStatus(
@@ -218,48 +274,75 @@ def flash_1214_cache_status() -> Flash1214CacheStatus:
     )
 
 
-def resolve_flash_1214_paths() -> Flash1214Paths:
-    """Resolve and verify the exact 1214 product selection before loading."""
+def resolve_flash_1214_paths(
+    max_download_bytes: int | None = None,
+) -> Flash1214Paths:
+    """Resolve and verify the exact 1214 product selection before loading.
+
+    ``max_download_bytes`` is the download the caller already admitted (consent
+    and free disk). Files that disappeared since then are not fetched silently.
+    """
     from ..._mirror import _hf_cache_root, pinned_snapshot_download
     from ...model_metadata import hub_offline_mode_active
 
     inventory = FLASH_1214
     groups = inventory.snapshot_groups()
     cache = _hf_cache_root()
-    snapshots = {}
+    locations = {}
     for (repo, revision), files in groups.items():
-        root = _snapshot(cache, repo, revision)
-        if _missing_bytes(root, files) and not hub_offline_mode_active():
+        root, missing, external = _probe_group(cache, repo, revision, files)
+        if missing and not hub_offline_mode_active():
+            if max_download_bytes is not None:
+                max_download_bytes -= missing
+                if max_download_bytes < 0:
+                    raise RuntimeError(
+                        "Flash 1214 files changed while starting; run the command again"
+                    )
             root = Path(
                 pinned_snapshot_download(
                     repo, revision, allow_patterns=[file.name for file in files]
                 )
             )
-        snapshots[(repo, revision)] = root
+        paths = (
+            external if external is not None else {f.name: root / f.name for f in files}
+        )
+        locations[repo, revision] = root, paths, external is not None
         # Check the whole selection's metadata before hashing any payloads.
         for file in files:
-            size = _file_size(root / file.name)
+            path = paths[file.name]
+            size = _file_size(path)
             if size is None:
-                raise FileNotFoundError(
-                    f"missing pinned 1214 artifact: {root / file.name}"
-                )
+                raise FileNotFoundError(f"missing pinned 1214 artifact: {path}")
             if size != file.size:
-                raise ValueError(f"1214 artifact size mismatch: {root / file.name}")
+                raise ValueError(f"1214 artifact size mismatch: {path}")
 
     for key, files in groups.items():
-        root = snapshots[key]
+        root, paths, is_external = locations[key]
+        record_dir = root.parent.parent
+        if is_external:
+            record_dir = Path.home() / ".rapid-mlx" / "flash-1214"
         for file in files:
-            if not _hashed_once(root.parent.parent, root / file.name, file.sha256):
-                raise ValueError(f"1214 artifact hash mismatch: {root / file.name}")
+            path = paths[file.name]
+            if not _hashed_once(record_dir, path, file.sha256):
+                raise ValueError(
+                    f"1214 artifact hash mismatch: {path} does not match the pinned build"
+                )
+
+    external_folders = [
+        str(root) for root, _, external in locations.values() if external
+    ]
+    if external_folders:
+        logger.info("Serving pinned 1214 files from %s", ", ".join(external_folders))
 
     target = inventory.target
     draft = inventory.draft
     tokenizer = inventory.tokenizer
+    target_paths = locations[target.repo, target.revision][1]
+    tokenizer_dir, _, external_tokenizer = locations[tokenizer.repo, tokenizer.revision]
     return Flash1214Paths(
-        target_shards=tuple(
-            snapshots[target.repo, target.revision] / file.name for file in target.files
-        ),
-        draft_path=snapshots[draft.repo, draft.revision] / draft.files[0].name,
-        tokenizer_dir=snapshots[tokenizer.repo, tokenizer.revision],
+        target_shards=tuple(target_paths[file.name] for file in target.files),
+        draft_path=locations[draft.repo, draft.revision][1][draft.files[0].name],
+        tokenizer_dir=tokenizer_dir,
         inventory=inventory,
+        external_tokenizer=external_tokenizer,
     )

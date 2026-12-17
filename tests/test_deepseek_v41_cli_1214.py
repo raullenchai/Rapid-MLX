@@ -50,7 +50,7 @@ def host(monkeypatch):
     paths = object()
     resolved = []
 
-    def resolve():
+    def resolve(max_download_bytes=None):
         resolved.append(paths)
         return paths
 
