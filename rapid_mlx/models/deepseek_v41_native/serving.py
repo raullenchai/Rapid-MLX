@@ -552,7 +552,8 @@ def stream_generate(
     policy = DraftDepthPolicy(draft_depth())
     track_draft = policy.mode != 0
     logits = hidden = None
-    prefill_chunk = runtime.prefill_chunk
+    # Runtimes built before the 1214 product (and test doubles) omit these.
+    prefill_chunk = getattr(runtime, "prefill_chunk", 512)
     for start in range(0, len(input_ids), prefill_chunk):
         logits, hidden = model(
             mx.array([input_ids[start : start + prefill_chunk]]),
@@ -594,7 +595,9 @@ def stream_generate(
                 runtime.drafter.observe(hidden[:, index], start + index)
     assert logits is not None
     logits = logits[:, -1]
-    stop_ids = runtime.stop_ids or frozenset((processor.eos_token_id,))
+    stop_ids = getattr(runtime, "stop_ids", None) or frozenset(
+        (processor.eos_token_id,)
+    )
     detokenizer = NaiveStreamingDetokenizer(processor)
     emitted_text = ""
     generated = 0
