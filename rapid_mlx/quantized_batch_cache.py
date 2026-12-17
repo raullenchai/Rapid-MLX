@@ -469,6 +469,18 @@ class QuantizedBatchKVCache(_BaseCache):
         return n
 
     def make_mask(self, n: int, return_array: bool = False, **kwargs):
+        # An unpadded block needs no mask array: every attention path builds or
+        # fuses the causal pattern itself, as it does for the unquantized
+        # single-sequence cache. A materialized mask of rows x context slows
+        # long prefill attention by 40-50% (#6224). Decode keeps its array.
+        if (
+            n > 1
+            and not return_array
+            and not any(value is not None for value in kwargs.values())
+            and self._right_padding is None
+            and self.left_padding.max().item() == 0
+        ):
+            return "causal"
         return create_causal_mask(
             n, offset=self._idx, left_padding=self.left_padding, **kwargs
         )
