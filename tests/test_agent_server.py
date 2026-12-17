@@ -6188,6 +6188,13 @@ async def test_client_schema_misses_stop_when_the_goal_path_is_not_mechanical():
         "run code ",
         "weather in \t",
         "中",
+        " ~/",
+        " ~/x \n",
+        " /Users/a ",
+        '"~/',
+        "a.py ",
+        "run a/",
+        "不要输出",
     ],
 )
 def test_request_text_heuristics_stay_linear_in_goal_size(seed):
@@ -6202,6 +6209,12 @@ def test_request_text_heuristics_stay_linear_in_goal_size(seed):
     agent_server._planned_weather_requests(goal)
     agent_server._planned_weather_requests("weather in " + goal[:65_000])
     list(agent_server._WEB_RESULT_URL.finditer(goal))
+    agent_server._has_explicit_write_destination(goal)
+    agent_server._sole_explicit_path(goal)
+    agent_server._requests_multiple_local_runs(goal)
+    agent_server._repair_version_source_output(
+        goal, [], agent_server.AgentModelTurn(content="v1.2.3")
+    )
     # Quadratic matching took tens of seconds here; linear takes milliseconds.
     assert time.perf_counter() - started < 2.0
 
@@ -6239,3 +6252,69 @@ def test_web_result_urls_are_matched_line_by_line():
     content = "\n\n  URL: https://a.example/x  \nnot a url\nhttps://b.example/y\n\n"
     urls = [m.group(1) for m in agent_server._WEB_RESULT_URL.finditer(content)]
     assert urls == ["https://a.example/x", "https://b.example/y"]
+
+
+def test_bare_local_path_followed_only_by_spaces_stays_linear():
+    import time
+
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = " ~/x " + " " * 65_531
+    started = time.perf_counter()
+    assert agent_server._local_tool_intent(goal)
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("open ~/a b.txt and read it", [(4, " ~/a b.txt")]),
+        ("~/a, ~/b；/Users/c", [(0, "~/a"), (4, " ~/b")]),
+        ("see \"~/q r\" then '/Users/z'", [(4, '"~/q r"'), (17, "'/Users/z'")]),
+        ("x ~/a\nand more", [(1, " ~/a")]),
+        ("x ~/a  \n so ~/b", [(1, " ~/a"), (11, " ~/b")]),
+        ("x ~/a\nnext line ~/b\n", [(15, " ~/b")]),
+        ("x ~/a \n \ny", []),
+        ("x ~/a sofa", [(1, " ~/a sofa")]),
+        ("no path here", []),
+    ],
+)
+def test_local_path_matches_end_at_connector_punctuation_or_goal_end(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._local_path_matches(goal) == expected
+
+
+def test_trimming_long_runs_of_closing_brackets_stays_linear():
+    import time
+
+    started = time.perf_counter()
+    assert _trim_exterior_url_punctuation("http://a" + ")" * 262_136) == "http://a"
+    assert _trim_exterior_url_punctuation("http://a/(b)" + ").]!" * 60_000) == (
+        "http://a/(b)"
+    )
+    assert time.perf_counter() - started < 2.0
+
+
+def test_sentence_count_stays_linear_and_keeps_initials_nonterminal():
+    import time
+
+    started = time.perf_counter()
+    assert _observed_sentence_count("a. " * 80_000) == 80_000
+    assert _observed_sentence_count("A. " * 80_000) == 1
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("run a.py and b.py", [(4, 8), (13, 17)]),
+        ("(lib/x.test.js) --- ;a.go.bak", [(1, 14), (21, 25)]),
+        (".py x.swift.", [(4, 11)]),
+        ("x.pyc", []),
+    ],
+)
+def test_script_name_spans_take_one_name_per_token(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._script_name_spans(goal) == expected

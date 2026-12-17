@@ -12,6 +12,7 @@ import re
 import shlex
 import time
 import uuid
+from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException, Inexact, Rounded, localcontext
@@ -242,12 +243,75 @@ _DESKTOP_CLIENT_TOOL_SPECS = (
     ),
 )
 _DESKTOP_CLIENT_TOOL_NAMES = frozenset(tool.name for tool in _DESKTOP_CLIENT_TOOL_SPECS)
-_LOCAL_PATH = re.compile(
-    r'(?:"(?:/Users/[^"\n]+|~/[^"\n]+)"|'
+# A quoted path is matched whole. A bare path is only *opened* here; where it
+# ends is resolved by ``_local_path_matches`` so the scan stays linear in the
+# goal length (a lazy ``.*?`` up to a lookahead rescans the rest of the line
+# from every candidate start).
+_LOCAL_PATH_START = re.compile(
+    r'"(?:/Users/[^"\n]+|~/[^"\n]+)"|'
     r"'(?:/Users/[^'\n]+|~/[^'\n]+)'|"
-    r"(?:^|\s)(?:/Users/.*?|~/.*?)(?=\s+(?:and|then|with|so)\b|[，。；,;]|$))",
+    r"(?:^|\s)(?:/Users/|~/)",
     re.IGNORECASE,
 )
+_LOCAL_PATH_STOP = re.compile(r"\s+|[，。；,;]")
+_LOCAL_PATH_CONNECTOR = re.compile(r"(?:and|then|with|so)\b", re.IGNORECASE)
+
+
+def _local_path_stops(goal: str) -> tuple[list[int], list[int], list[bool]]:
+    """Positions where a bare path may end, plus the newlines it cannot cross.
+
+    Returns parallel ``starts``/``ends``/``closes`` lists of half-open ranges
+    in ascending order. ``closes`` is false for a newline that ends the line
+    without ending a path.
+    """
+
+    starts: list[int] = []
+    ends: list[int] = []
+    closes: list[bool] = []
+    size = len(goal)
+    for match in _LOCAL_PATH_STOP.finditer(goal):
+        begin, end = match.span()
+        if goal[begin] in "，。；,;" or _LOCAL_PATH_CONNECTOR.match(goal, end):
+            starts.append(begin)
+            ends.append(end)
+            closes.append(True)
+            continue
+        newline = goal.find("\n", begin, end)
+        while newline != -1:
+            starts.append(newline)
+            ends.append(newline + 1)
+            closes.append(newline == size - 1)
+            newline = goal.find("\n", newline + 1, end)
+    starts.append(size)
+    ends.append(size + 1)
+    closes.append(True)
+    return starts, ends, closes
+
+
+def _local_path_matches(goal: str) -> list[tuple[int, str]]:
+    """Return ``(start, text)`` for every local path a goal names, in order.
+
+    A bare path runs to the first connector word, clause punctuation, or end
+    of the goal on its own line.
+    """
+
+    found: list[tuple[int, str]] = []
+    stops: tuple[list[int], list[int], list[bool]] | None = None
+    position = 0
+    while (match := _LOCAL_PATH_START.search(goal, position)) is not None:
+        position = match.end()
+        if match.group(0)[0] in "\"'":
+            found.append((match.start(), match.group(0)))
+            continue
+        if stops is None:
+            stops = _local_path_stops(goal)
+        starts, ends, closes = stops
+        index = bisect_right(ends, position)
+        if not closes[index]:
+            continue
+        position = max(position, starts[index])
+        found.append((match.start(), goal[match.start() : position]))
+    return found
 
 
 def _path_has_action_prefix(goal: str, pattern: str) -> bool:
@@ -259,8 +323,8 @@ def _path_has_action_prefix(goal: str, pattern: str) -> bool:
     before each path instead.
     """
 
-    for match in _LOCAL_PATH.finditer(goal):
-        prefix = goal[max(0, match.start() - 140) : match.start()]
+    for start, _ in _local_path_matches(goal):
+        prefix = goal[max(0, start - 140) : start]
         if re.search(pattern, prefix, re.IGNORECASE):
             return True
     return False
@@ -270,8 +334,8 @@ def _sole_explicit_path(goal: str) -> str | None:
     """Return the one local path a goal names, or ``None`` when it names 0 or 2+."""
 
     found: list[str] = []
-    for match in _LOCAL_PATH.finditer(goal):
-        text = match.group(0).strip()
+    for _, matched in _local_path_matches(goal):
+        text = matched.strip()
         if text[:1] in {'"', "'"}:
             text = text.strip("\"'")
         else:
@@ -387,9 +451,9 @@ def _canonical_home_path(value: str, goal: str = "") -> str:
     if normalized == value:
         return value
     explicit_paths = {
-        match.group(0).strip().strip("\"'")
-        for match in _LOCAL_PATH.finditer(goal)
-        if match.group(0).strip().strip("\"'").startswith("~/")
+        matched.strip().strip("\"'")
+        for _, matched in _local_path_matches(goal)
+        if matched.strip().strip("\"'").startswith("~/")
     }
     sole_path = _sole_explicit_path(goal)
     if sole_path is not None and sole_path.startswith("~/"):
@@ -661,6 +725,7 @@ _WEATHER_REGION_QUALIFIERS = frozenset(
         "washington",
     }
 )
+_FORBIDS_OUTPUT = re.compile(r"不要(?:输出|包含)")
 _NONTERMINAL_ABBREVIATION = re.compile(
     r"\b(?:mr|mrs|ms|dr|prof|sr|jr|st|mt|ft|vs|etc)\.$", re.IGNORECASE
 )
@@ -682,15 +747,19 @@ def _trim_exterior_url_punctuation(value: str) -> str:
     """Remove prose delimiters without damaging balanced URL path syntax."""
 
     value = value.rstrip(".,;:!?")
-    pairs = ((")", "("), ("]", "["), ("}", "{"))
-    while value:
-        for closing, opening in pairs:
-            if value.endswith(closing) and value.count(closing) > value.count(opening):
-                value = value[:-1].rstrip(".,;:!?")
-                break
-        else:
+    openers = {")": "(", "]": "[", "}": "{"}
+    counts = {char: value.count(char) for char in "()[]{}"}
+    end = len(value)
+    while end:
+        closing = value[end - 1]
+        opening = openers.get(closing)
+        if opening is None or counts[closing] <= counts[opening]:
             break
-    return value
+        counts[closing] -= 1
+        end -= 1
+        while end and value[end - 1] in ".,;:!?":
+            end -= 1
+    return value[:end]
 
 
 def _requested_sentence_count(goal: str) -> int | None:
@@ -728,14 +797,16 @@ def _observed_sentence_count(content: str) -> int:
     count = 0
     for match in re.finditer(r"[.!?。！？](?=\s|$)", text):
         if match.group(0) == ".":
-            prefix = text[: match.end()]
-            suffix = text[match.end() :]
+            # Every pattern below is anchored at the period and needs only a
+            # few characters of context before it.
+            prefix = text[max(0, match.end() - 8) : match.end()]
+            suffix = text[match.end() : match.end() + 1]
             if _NONTERMINAL_ABBREVIATION.search(prefix) is not None:
                 continue
             # Initials and acronyms are nonterminal only when another word
             # follows; the same punctuation at end-of-output still closes a
             # sentence ("Contact A.").
-            if suffix.strip() and (
+            if suffix and (
                 re.search(r"\b[A-Z]\.$", prefix) is not None
                 or re.search(r"(?:\b[A-Z]\.){2,}$", prefix) is not None
             ):
@@ -839,14 +910,18 @@ def _repair_version_source_output(
     exact_output_requested = re.search(
         r"\b(?:reply|respond|answer|output|return)\s+(?:with\s+)?only\b"
         r"|\bnothing\s+else\b|\bexact(?:ly)?\s+(?:this\s+)?(?:format|output)\b"
-        r"|仅(?:输出|回复|回答)|只(?:输出|回复|回答)|不要(?:输出|包含).*其他",
+        r"|仅(?:输出|回复|回答)|只(?:输出|回复|回答)",
         goal,
         re.IGNORECASE,
+    ) or any(
+        (found := _FORBIDS_OUTPUT.search(line)) is not None
+        and "其他" in line[found.end() :]
+        for line in goal.split("\n")
     )
     if (
         turn.tool_calls
         or not turn.content
-        or exact_output_requested is None
+        or not exact_output_requested
         or _SOURCE_URL_INTENT.search(goal) is None
         or _DASH_SOURCE_FORMAT.search(goal) is None
         or re.search(r"\b(?:version|release)\b|版本|发布", goal, re.IGNORECASE) is None
@@ -1067,7 +1142,7 @@ _MAX_ARITHMETIC_PRECISION = 1024
 def _local_tool_intent(goal: str) -> dict[str, bool]:
     """Which Desktop local-workspace tools a request explicitly asks for."""
 
-    has_local_path = _LOCAL_PATH.search(goal) is not None
+    has_local_path = bool(_local_path_matches(goal))
     local_search = _LOCAL_SEARCH_INTENT.search(goal) is not None or (
         has_local_path
         and re.search(
@@ -1342,23 +1417,42 @@ def _requests_compile_and_run(goal: str) -> bool:
     )
 
 
+_SCRIPT_TOKEN = re.compile(r"[^\s,;]+")
+_SCRIPT_EXTENSION = re.compile(r"\.(?:py|js|rb|swift|go)\b", re.IGNORECASE)
+_WORD_CHARACTER = re.compile(r"\w")
+
+
+def _script_name_spans(goal: str) -> list[tuple[int, int]]:
+    """Spans of script filenames: one per token, through its last extension."""
+
+    spans: list[tuple[int, int]] = []
+    for token in _SCRIPT_TOKEN.finditer(goal):
+        first_word = _WORD_CHARACTER.search(goal, token.start(), token.end())
+        if first_word is None:
+            continue
+        extensions = list(
+            _SCRIPT_EXTENSION.finditer(goal, first_word.start() + 1, token.end())
+        )
+        if extensions:
+            spans.append((first_word.start(), extensions[-1].end()))
+    return spans
+
+
 def _requests_multiple_local_runs(goal: str) -> bool:
     """Whether a user request clearly contains more than one execution step."""
 
     verbs = re.findall(r"\b(?:run|execute)\b|(?:运行|执行)", goal, re.IGNORECASE)
     if len(verbs) >= 2:
         return True
-    scripts = list(
-        re.finditer(r"\b[^\s,;]+\.(?:py|js|rb|swift|go)\b", goal, re.IGNORECASE)
-    )
+    scripts = _script_name_spans(goal)
     if scripts and re.search(
         r"\b(?:compile|build)\b|(?:编译|构建)",
-        goal[scripts[0].end() :],
+        goal[scripts[0][1] :],
         re.IGNORECASE,
     ):
         return True
     for previous, current in zip(scripts, scripts[1:], strict=False):
-        connector = goal[previous.end() : current.start()].strip()
+        connector = goal[previous[1] : current[0]].strip()
         if re.fullmatch(
             r"(?:,\s*(?:then)?|&|and|then|and\s+then|afterwards|和|及|与|然后|接着|随后)",
             connector,
@@ -1444,8 +1538,7 @@ def _canonicalize_local_run_argv(command: str, argv: list[Any], goal: str) -> li
         explicit_sources = {
             path
             for path in (
-                match.group(0).strip().strip("\"'")
-                for match in _LOCAL_PATH.finditer(goal)
+                matched.strip().strip("\"'") for _, matched in _local_path_matches(goal)
             )
             if path.startswith("~/") and "." in path.rsplit("/", 1)[-1]
         }
@@ -3740,8 +3833,8 @@ class AgentServerService:
         # Preserve a cwd only when the user's own request names it. A
         # model-invented default cannot override the requested source folder.
         explicit_goal_paths = {
-            match.group(0).strip().strip("\"'")
-            for match in _LOCAL_PATH.finditer(entry.run.goal)
+            matched.strip().strip("\"'")
+            for _, matched in _local_path_matches(entry.run.goal)
         }
         user_grounded_working_directory = (
             isinstance(supplied_working_directory, str)
