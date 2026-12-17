@@ -730,13 +730,14 @@ def _dense_prefill_fits(queries: mx.array, q_keys, q_values, group_size: int) ->
     if queries.shape[-2] <= _DECODE_MAX_QUERY_ROWS:
         return False
     dense = sum(triple[1].size * group_size for triple in (q_keys, q_values))
-    return dense <= _SCORE_ELEMENTS_PER_BLOCK
+    return bool(dense <= _SCORE_ELEMENTS_PER_BLOCK)
 
 
 def _dense_history(triple, group_size: int, bits: int) -> mx.array:
     """Dequantize packed K or V, copying first only where views misread."""
     if _prefix_views_readable():
-        return mx.dequantize(*triple, group_size=group_size, bits=bits)
+        packed, scales, biases = triple
+        return mx.dequantize(packed, scales, biases, group_size=group_size, bits=bits)
     return _dequantize(list(triple), group_size, bits)
 
 
