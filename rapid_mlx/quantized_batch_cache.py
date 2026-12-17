@@ -726,19 +726,20 @@ def _dense_prefill_fits(queries: mx.array, q_keys, q_values, group_size: int) ->
     dequantized histories: ``scales.size * group_size`` elements each. Holding
     them to the element budget one sliced score tensor already gets means this
     path never needs more working memory than the sliced one may take (#6224).
+
+    That property is only established on runtimes that pass the prefix-view
+    probe (MLX 0.32.5 and later); older ones keep the sliced path.
     """
-    if queries.shape[-2] <= _DECODE_MAX_QUERY_ROWS:
+    if queries.shape[-2] <= _DECODE_MAX_QUERY_ROWS or not _prefix_views_readable():
         return False
     dense = sum(triple[1].size * group_size for triple in (q_keys, q_values))
     return bool(dense <= _SCORE_ELEMENTS_PER_BLOCK)
 
 
 def _dense_history(triple, group_size: int, bits: int) -> mx.array:
-    """Dequantize packed K or V, copying first only where views misread."""
-    if _prefix_views_readable():
-        packed, scales, biases = triple
-        return mx.dequantize(packed, scales, biases, group_size=group_size, bits=bits)
-    return _dequantize(list(triple), group_size, bits)
+    """Dequantize packed K or V for one dense attention call."""
+    packed, scales, biases = triple
+    return mx.dequantize(packed, scales, biases, group_size=group_size, bits=bits)
 
 
 def _mask_rows(mask, start: int, stop: int, n_queries: int):

@@ -1589,26 +1589,13 @@ def test_dense_prefill_budget_counts_both_dequantized_histories():
     assert fits(2**62, queries[..., :8, :]) is False
 
 
-def test_dense_prefill_copies_packed_views_on_older_runtimes(
-    monkeypatch, attention_paths
-):
+def test_older_runtimes_keep_the_sliced_path(monkeypatch, attention_paths):
     attend, calls = attention_paths
     queries, q_keys, q_values, mask, scale = _prefill_case("causal", 8, 2, 8, 64)
-    want = attend(queries, q_keys, q_values, scale=scale, mask=mask)
-
-    copied = []
-    original = qbc._dequantize
-
-    def spy(triple, group_size, bits):
-        copied.append(triple[0].shape)
-        return original(triple, group_size, bits)
-
-    monkeypatch.setattr(qbc, "_dequantize", spy)
     monkeypatch.setattr(qbc, "_prefix_views_readable", lambda: False)
-    got = attend(queries, q_keys, q_values, scale=scale, mask=mask)
-    assert calls == [("dense", 40), ("dense", 40)]
-    assert copied == [q_keys[0].shape, q_values[0].shape]
-    assert _max_abs(got, want) == 0.0
+    assert qbc._dense_prefill_fits(queries, q_keys, q_values, 64) is False
+    attend(queries, q_keys, q_values, scale=scale, mask=mask)
+    assert calls and all(kind != "dense" for kind, _ in calls)
 
 
 # -- prefix views handed to attention (#6118) ---------------------------------
