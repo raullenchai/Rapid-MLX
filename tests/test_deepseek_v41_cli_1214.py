@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from types import SimpleNamespace
 
@@ -30,11 +31,13 @@ def host(monkeypatch):
         "RAPID_MLX_AUTO_PULL",
         "RAPID_MLX_DISABLE_MODEL_DOWNLOADS",
         "RAPID_MLX_CHAT_SPAWN",
+        "RAPID_MLX_FLASH_1214_ADMITTED_BYTES",
         "HF_HUB_OFFLINE",
         "TRANSFORMERS_OFFLINE",
     ):
         monkeypatch.delenv(flag, raising=False)
     monkeypatch.setenv("RAPID_MLX_DISABLE_VERSION_CHECK", "1")
+    monkeypatch.setattr(cli, "_flash_1214_admitted_bytes", None)
     monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: 256 * GIB)
     monkeypatch.setattr(preflight, "mlx_recommended_working_set_bytes", lambda: None)
     monkeypatch.setattr(
@@ -232,3 +235,106 @@ def test_implicit_download_entry_points_use_the_product_selection(host, monkeypa
     )
     cli._ensure_target_model_downloaded(ALIAS)
     assert seen == [1]
+
+
+def _files_vanish_after_gate(monkeypatch, shown):
+    """``shown`` bytes are missing until the gate admits them; then all are."""
+    gone = []
+    admit = cli._admit_flash_1214_download
+
+    def admit_then_vanish(missing):
+        admit(missing)
+        gone.append(1)
+
+    monkeypatch.setattr(cli, "_admit_flash_1214_download", admit_then_vanish)
+    monkeypatch.setattr(
+        product,
+        "flash_1214_cache_status",
+        lambda: product.Flash1214CacheStatus(TOTAL, TOTAL if gone else shown),
+    )
+
+
+@pytest.mark.parametrize("shown", [0, product.FLASH_1214.draft.files[0].size])
+def test_download_never_exceeds_the_amount_shown_at_the_gate(
+    host, monkeypatch, capsys, shown
+):
+    _, resolved = host
+    monkeypatch.setenv("RAPID_MLX_AUTO_PULL", "1")
+    _files_vanish_after_gate(monkeypatch, shown)
+    monkeypatch.setattr(sys, "argv", ["rapid-mlx", "serve", ALIAS])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 1 and not resolved
+    error = capsys.readouterr().err
+    assert _download_gate._format_size(TOTAL) in error
+    assert "run the command again" in error
+
+
+def test_prefetch_admits_nothing_more_once_files_are_in_place(host, monkeypatch):
+    run, resolved = host
+    monkeypatch.setenv("RAPID_MLX_AUTO_PULL", "1")
+    run("serve", TOTAL)
+    assert len(resolved) == 1 and cli._flash_1214_admitted_bytes == 0
+    monkeypatch.setattr(
+        product,
+        "flash_1214_cache_status",
+        lambda: product.Flash1214CacheStatus(TOTAL, TOTAL),
+    )
+    with pytest.raises(SystemExit):
+        cli._prefetch_flash_1214(force_disk_check=False)
+    assert len(resolved) == 1
+
+
+@pytest.mark.parametrize(
+    ("parent_admitted", "downloads"), [("0", False), (None, True), ("junk", True)]
+)
+def test_chat_child_keeps_the_parent_admitted_amount(
+    host, monkeypatch, parent_admitted, downloads
+):
+    run, resolved = host
+    monkeypatch.setenv("RAPID_MLX_CHAT_SPAWN", "1")
+    if parent_admitted is not None:
+        monkeypatch.setenv("RAPID_MLX_FLASH_1214_ADMITTED_BYTES", parent_admitted)
+    if downloads:
+        run("serve", TOTAL)
+    else:
+        with pytest.raises(SystemExit):
+            run("serve", TOTAL)
+    assert len(resolved) == (1 if downloads else 0)
+    assert "RAPID_MLX_FLASH_1214_ADMITTED_BYTES" not in os.environ
+
+
+@pytest.mark.parametrize("admitted", [None, 0, 6_400_000])
+def test_chat_spawn_passes_the_admitted_amount(monkeypatch, tmp_path, admitted):
+    captured = {}
+
+    class Popen:
+        def __init__(self, cmd, **kwargs):
+            captured.update(kwargs)
+
+        def poll(self):
+            return None
+
+    class Socket:
+        def __init__(self, *_, **__):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def bind(self, _address):
+            pass
+
+        def getsockname(self):
+            return ("127.0.0.1", 54321)
+
+    monkeypatch.setattr("socket.socket", Socket)
+    monkeypatch.setattr("subprocess.Popen", Popen)
+    monkeypatch.setenv("RAPID_MLX_FLASH_1214_ADMITTED_BYTES", "999")
+    monkeypatch.setattr(cli, "_flash_1214_admitted_bytes", admitted)
+    cli._spawn_chat_server(ALIAS, str(tmp_path / "serve.log"))
+    passed = captured["env"].get("RAPID_MLX_FLASH_1214_ADMITTED_BYTES")
+    assert passed == (None if admitted is None else str(admitted))

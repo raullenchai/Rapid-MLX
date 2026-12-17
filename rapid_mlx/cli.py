@@ -2879,14 +2879,43 @@ def _flash_1214_missing_bytes() -> int:
     return missing
 
 
+# The Flash 1214 download this process may make without asking again: the
+# amount shown at the download gate, then zero once the files are in place.
+# None means nothing was admitted here (an internal spawn that cannot prompt).
+_flash_1214_admitted_bytes: int | None = None
+_FLASH_1214_ADMITTED_ENV = "RAPID_MLX_FLASH_1214_ADMITTED_BYTES"
+
+
+def _admit_flash_1214_download(missing: int) -> None:
+    global _flash_1214_admitted_bytes
+    _flash_1214_admitted_bytes = missing
+
+
 def _prefetch_flash_1214(*, force_disk_check: bool, report_cached: bool = False):
-    from .models.deepseek_v41_native.artifacts_1214 import resolve_flash_1214_paths
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_ALIAS,
+        resolve_flash_1214_paths,
+    )
     from .telemetry.server_start import failure_stage
 
     with failure_stage("download"):
         missing = _flash_1214_missing_bytes()
+        admitted = _flash_1214_admitted_bytes
+        if admitted is not None and missing > admitted:
+            # Files that were present when the download was shown (or already
+            # fetched) are gone, for example an external model folder that was
+            # disconnected. Never fetch the difference without asking.
+            print(
+                f"Error: {FLASH_1214_ALIAS} now needs a "
+                f"{_format_bytes(missing)} download, more than the "
+                f"{_format_bytes(admitted)} shown before. Check that "
+                "your model folder is still connected, then run the command again.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         _check_download_disk_space(missing, force=force_disk_check)
         paths = resolve_flash_1214_paths(max_download_bytes=missing)
+    _admit_flash_1214_download(0)
     if report_cached and not missing:
         print("  Flash 1214 is already available. Nothing to download.")
     return paths
@@ -14217,6 +14246,9 @@ def _spawn_chat_server(
     # see a stdin pipe and re-evaluate against a potentially-stale cache.
     child_env = os.environ.copy()
     child_env["RAPID_MLX_CHAT_SPAWN"] = "1"
+    child_env.pop(_FLASH_1214_ADMITTED_ENV, None)
+    if _flash_1214_admitted_bytes is not None:
+        child_env[_FLASH_1214_ADMITTED_ENV] = str(_flash_1214_admitted_bytes)
     child_env.pop("RAPID_MLX_AUTO_SELECTED", None)
     if _telemetry_chat_auto_selected:
         child_env["RAPID_MLX_AUTO_SELECTED"] = "1"
@@ -18559,6 +18591,7 @@ def main(*, _supervise=False):
     # user hook, a doctor self-probe, or some future hub helper) does
     # NOT inherit the bypass. Codex round-2 BLOCKING #2.
     _chat_spawn_child = os.environ.pop("RAPID_MLX_CHAT_SPAWN", "") == "1"
+    _parent_admitted_flash_1214 = os.environ.pop(_FLASH_1214_ADMITTED_ENV, "")
 
     _GATED_COMMANDS = {"chat", "run", "serve", "pull", "bench"}
     # Attached client (chat/bench pointed at an existing server via
@@ -18581,6 +18614,10 @@ def main(*, _supervise=False):
                 threshold_bytes=1,
                 suggest_pull=args.command != "pull",
             )
+        if not _chat_spawn_child:
+            _admit_flash_1214_download(missing)
+        elif _parent_admitted_flash_1214.isdigit():
+            _admit_flash_1214_download(int(_parent_admitted_flash_1214))
     elif (
         getattr(args, "command", None) in _GATED_COMMANDS
         and hasattr(args, "model")
