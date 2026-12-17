@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -292,7 +293,14 @@ def test_cold_resolver_requests_only_pinned_files(
         return str(roots[key])
 
     monkeypatch.setattr(_mirror, "pinned_snapshot_download", download)
-    artifacts_1214.resolve_flash_1214_paths()
+    admitted = artifacts_1214.flash_1214_cache_status().missing_bytes
+    # Files that vanished after admission are not fetched without a new check.
+    with pytest.raises(RuntimeError, match="changed while starting"):
+        artifacts_1214.resolve_flash_1214_paths(max_download_bytes=admitted - 1)
+    for root in roots.values():
+        shutil.rmtree(root, ignore_errors=True)
+    calls.clear()
+    artifacts_1214.resolve_flash_1214_paths(max_download_bytes=admitted)
     assert calls == {
         key: [file.name for file in files] for key, files in groups.items()
     }

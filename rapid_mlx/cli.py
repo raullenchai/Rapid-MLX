@@ -2886,7 +2886,7 @@ def _prefetch_flash_1214(*, force_disk_check: bool, report_cached: bool = False)
     with failure_stage("download"):
         missing = _flash_1214_missing_bytes()
         _check_download_disk_space(missing, force=force_disk_check)
-        paths = resolve_flash_1214_paths()
+        paths = resolve_flash_1214_paths(max_download_bytes=missing)
     if report_cached and not missing:
         print("  Flash 1214 is already available. Nothing to download.")
     return paths

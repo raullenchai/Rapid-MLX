@@ -165,6 +165,9 @@ def _missing_bytes(snapshot: Path, files: tuple[ArtifactFile, ...]) -> int:
     )
 
 
+_reported_incomplete: set[str] = set()
+
+
 def _external_group(
     repo: str, files: tuple[ArtifactFile, ...]
 ) -> tuple[Path, dict[str, Path]] | None:
@@ -197,6 +200,12 @@ def _external_group(
             continue
         if len(paths) == len(files):
             return directory, paths
+        if directory.is_dir() and str(directory) not in _reported_incomplete:
+            _reported_incomplete.add(str(directory))
+            logger.warning(
+                "Ignoring %s: it does not hold the complete pinned 1214 files",
+                directory,
+            )
     return None
 
 
@@ -265,8 +274,14 @@ def flash_1214_cache_status() -> Flash1214CacheStatus:
     )
 
 
-def resolve_flash_1214_paths() -> Flash1214Paths:
-    """Resolve and verify the exact 1214 product selection before loading."""
+def resolve_flash_1214_paths(
+    max_download_bytes: int | None = None,
+) -> Flash1214Paths:
+    """Resolve and verify the exact 1214 product selection before loading.
+
+    ``max_download_bytes`` is the download the caller already admitted (consent
+    and free disk). Files that disappeared since then are not fetched silently.
+    """
     from ..._mirror import _hf_cache_root, pinned_snapshot_download
     from ...model_metadata import hub_offline_mode_active
 
@@ -277,6 +292,12 @@ def resolve_flash_1214_paths() -> Flash1214Paths:
     for (repo, revision), files in groups.items():
         root, missing, external = _probe_group(cache, repo, revision, files)
         if missing and not hub_offline_mode_active():
+            if max_download_bytes is not None:
+                max_download_bytes -= missing
+                if max_download_bytes < 0:
+                    raise RuntimeError(
+                        "Flash 1214 files changed while starting; run the command again"
+                    )
             root = Path(
                 pinned_snapshot_download(
                     repo, revision, allow_patterns=[file.name for file in files]
