@@ -21,6 +21,16 @@ can actually understand.
 
 
 
+
+## [1.2.1] — 2026-12-17
+
+The bundled engine is 1.2.1, a security release: a single agent request with a specially shaped, very long goal could keep the engine busy for tens of seconds to minutes and block every other request. Those checks now finish in well under a second.
+
+### Security
+
+- **Bundled engine 1.2.1**: fixes a denial of service in the agent runtime ([GHSA-cx55-5wpv-8g78](https://github.com/raullenchai/Rapid-MLX/security/advisories/GHSA-cx55-5wpv-8g78)). It also lets Flash 1214 reuse pinned model files from an existing external model folder instead of downloading them again. No changes to the app itself in this release.
+
+
 ## [1.2.0] — 2026-12-17
 
 The bundled engine is 1.2.0. It adds native support for DeepSeek V4.1 Flash 1214, served directly from its published GGUF files by `rapid-mlx serve deepseek-v41-flash-1214` on Macs with at least 192 GB of memory, with tool calling, thinking and fast follow-up turns. It also makes quantized KV caches use less memory and stay fast on long conversations, and `qwen4-35b` generates faster by default.
@@ -4849,7 +4859,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.0...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.1...HEAD
+[1.2.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.0...rapid-mac-v1.2.1
 [1.2.0]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.9...rapid-mac-v1.2.0
 [1.1.9]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...rapid-mac-v1.1.9
 [1.1.8]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...rapid-mac-v1.1.8
