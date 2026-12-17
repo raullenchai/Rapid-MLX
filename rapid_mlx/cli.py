@@ -8879,7 +8879,16 @@ def serve_command(args):
             max_concurrent_requests=args.max_concurrent_requests,
             cors_policy=server.get_resolved_cors_policy(),
             reasoning_parser_name=args.reasoning_parser,
-            **({"flash_1214_paths": _flash_1214_paths} if _v41_flash_1214 else {}),
+            **(
+                {
+                    "flash_1214_paths": _flash_1214_paths,
+                    "tool_call_parser": (
+                        args.tool_call_parser if args.enable_auto_tool_choice else None
+                    ),
+                }
+                if _v41_flash_1214
+                else {}
+            ),
         )
         return
 

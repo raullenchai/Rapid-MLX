@@ -534,11 +534,8 @@ def stream_generate(
 ):
     """Generate from a rendered prompt or an exact token-id workload.
 
-    The OpenAI server always supplies rendered text.  Community Benchmark
-    supplies the registered token IDs directly so decode/re-tokenize cannot
-    silently change the protocol's prompt length or digest.  ``ignore_eos``
-    is likewise benchmark-only; the user-facing server retains normal EOS
-    termination.
+    Flash 1214 and Community Benchmark supply exact token IDs directly.
+    ``ignore_eos`` is benchmark-only; HTTP requests retain normal EOS termination.
     """
     input_ids = (
         list(prompt)
@@ -727,12 +724,16 @@ def stream_generate(
                 return
 
 
-def generate(model, processor, prompt: str, *, runtime: DSparkRuntime, **kwargs):
+def generate(
+    model, processor, prompt: str | list[int], *, runtime: DSparkRuntime, **kwargs
+):
     chunks = list(stream_generate(model, processor, prompt, runtime=runtime, **kwargs))
     return GenerationResult(
         text="".join(chunk.text for chunk in chunks),
         prompt_tokens=chunks[-1].prompt_tokens
         if chunks
-        else len(processor.encode(prompt)),
+        else (
+            len(prompt) if isinstance(prompt, list) else len(processor.encode(prompt))
+        ),
         generation_tokens=chunks[-1].generation_tokens if chunks else 0,
     )

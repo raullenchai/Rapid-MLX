@@ -5593,7 +5593,12 @@ def get_model_max_context(engine) -> int:
 
 
 def enforce_rendered_context_length(
-    model, tokenizer, prompt: str, max_tokens: int, *, model_window: bool = False
+    model,
+    tokenizer,
+    prompt: str | list[int],
+    max_tokens: int,
+    *,
+    model_window: bool = False,
 ) -> int:
     """Apply an explicit window in serial inference lanes after rendering.
 

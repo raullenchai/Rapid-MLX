@@ -52,6 +52,7 @@ def run_server(
     reasoning_parser_name: str | None = "auto",
     model_name: str = REAP.alias,
     flash_1214_paths: Flash1214Paths | None = None,
+    tool_call_parser: str | None = "deepseek_v41",
 ) -> None:
     import uvicorn
 
@@ -67,6 +68,15 @@ def run_server(
     flash_1214 = is_flash_1214(model_name)
     if reasoning_parser_name == "auto":
         reasoning_parser_name = "deepseek_v41" if flash_1214 else "deepseek_v4"
+    prompt_options: dict[str, Any] = {
+        "render_prompt_fn": render_prompt,
+        "tool_call_parser": None,
+    }
+    if flash_1214:
+        from .http_1214 import app_options
+
+        prompt_options = app_options(reasoning_parser_name, tool_call_parser)
+
     artifact = product_artifact(model_name)
     if flash_1214:
         if lanes != 1:
@@ -179,9 +189,8 @@ def run_server(
             default_timeout=default_timeout,
             max_concurrent_requests=lanes if backend else max_concurrent_requests,
             cors_policy=cors_policy,
-            tool_call_parser=None,
             reasoning_parser_name=reasoning_parser_name,
-            render_prompt_fn=render_prompt,
+            **prompt_options,
             stream_generate_fn=backend.stream_generate
             if backend
             else partial(stream_generate, runtime=runtime),

@@ -86,8 +86,9 @@ class PreparedPrompt:
     DFlash's established text-only behavior.
     """
 
-    prompt: str
+    prompt: str | list[int]
     generation_kwargs: dict[str, Any] = field(default_factory=dict)
+    prompt_thinking_active: bool | None = None
 
 
 # Global serial lock — DFlash is single-stream by design (mlx-vlm doesn't
@@ -205,6 +206,7 @@ def _resolve_serial_thinking(
     no_thinking: bool,
     requested: bool | None,
     reasoning_max_tokens: int | None,
+    default_enable_thinking: bool = False,
 ) -> bool:
     """Resolve serial-server thinking with explicit user choices first."""
     if no_thinking:
@@ -213,7 +215,7 @@ def _resolve_serial_thinking(
         return requested
     # A concrete reasoning cap is itself an opt-in to bounded reasoning,
     # matching the standard chat route's explicit-intent contract.
-    return reasoning_max_tokens is not None
+    return reasoning_max_tokens is not None or default_enable_thinking
 
 
 class _DFlashClientGoneError(Exception):
@@ -718,6 +720,8 @@ def _build_app(
     tool_call_parser: str | None = None,
     reasoning_parser_name: str | None = None,
     default_reasoning_effort: str | None = None,
+    default_enable_thinking: bool = False,
+    full_tool_choice: bool = False,
     render_prompt_fn: Any | None = None,
     stream_generate_fn: Any | None = None,
     generate_fn: Any | None = None,
@@ -1120,7 +1124,11 @@ def _build_app(
                     "Remove --no-tool-call-parser or configure one explicitly."
                 ),
             )
-        if request.tools and request.tool_choice not in (None, "auto"):
+        if (
+            request.tools
+            and not full_tool_choice
+            and request.tool_choice not in (None, "auto")
+        ):
             raise HTTPException(
                 status_code=400,
                 detail=(f"{backend_name} currently supports tool_choice='auto' only."),
@@ -1251,6 +1259,7 @@ def _build_app(
                 no_thinking=no_thinking,
                 requested=_extract_thinking_from_request(request),
                 reasoning_max_tokens=request.reasoning_max_tokens,
+                default_enable_thinking=default_enable_thinking,
             )
             if effective_thinking and not cfg.reasoning_parser_name:
                 raise HTTPException(
@@ -1340,8 +1349,10 @@ def _build_app(
                         ),
                     ) from exc
 
+            prompt_thinking_active = None
             if isinstance(rendered_prompt, PreparedPrompt):
                 prompt = rendered_prompt.prompt
+                prompt_thinking_active = rendered_prompt.prompt_thinking_active
                 prepared_generation_kwargs = dict(rendered_prompt.generation_kwargs)
             elif isinstance(rendered_prompt, str):
                 prompt = rendered_prompt
@@ -1463,7 +1474,12 @@ def _build_app(
                         timeout_label=request_timeout_for_diagnostics,
                         deadline=request_deadline,
                         admission_reservation=reservation,
-                        enable_thinking=effective_thinking,
+                        enable_thinking=(
+                            effective_thinking
+                            if prompt_thinking_active is None
+                            else prompt_thinking_active
+                        ),
+                        full_tool_choice=full_tool_choice,
                         stream_generate_fn=stream_generate_fn,
                         backend_name=backend_name,
                         strict_openai_streaming=strict_openai_streaming,
@@ -1496,6 +1512,8 @@ def _build_app(
                 deadline=request_deadline,
                 admission_reservation=reservation,
                 enable_thinking=effective_thinking,
+                prompt_thinking_active=prompt_thinking_active,
+                full_tool_choice=full_tool_choice,
                 generate_fn=generate_fn,
                 generate_fn_accepts_cancel_event=generate_fn_accepts_cancel_event,
                 backend_name=backend_name,
@@ -1652,9 +1670,16 @@ async def _stream_with_admission(
             reservation.release()
 
 
+_FORCED_TOOL_CHOICE_ERROR = "Forced tool choice produced no valid tool call."
+
+
+def _requires_tool_call(request: ChatCompletionRequest) -> bool:
+    return request.tool_choice == "required" or isinstance(request.tool_choice, dict)
+
+
 async def _stream_completion(
     *,
-    prompt: str,
+    prompt: str | list[int],
     request: ChatCompletionRequest,
     served_model_name: str,
     gen_kwargs: dict[str, Any],
@@ -1665,6 +1690,7 @@ async def _stream_completion(
     deadline: float | None = None,
     admission_reservation: _DFlashAdmissionReservation | None = None,
     enable_thinking: bool = False,
+    full_tool_choice: bool = False,
     stream_generate_fn: Any | None = None,
     backend_name: str = "DFlash",
     strict_openai_streaming: bool = False,
@@ -1804,6 +1830,8 @@ async def _stream_completion(
         last_token_id: int | None = None
         generation_error: BaseException | None = None
         postprocess_spilled = False
+        streamed_tool_indices: dict[int, int] = {}
+        emitted_tool_calls = False
 
         async def _emit(item: bytes, *, terminal: bool = False) -> None:
             """Put one SSE frame on the bounded queue.
@@ -1855,16 +1883,32 @@ async def _stream_completion(
             event: Any, *, terminal: bool = False
         ) -> None:
             """Translate one shared postprocessor event to OpenAI SSE."""
-            nonlocal finish_reason, postprocess_spilled
+            nonlocal finish_reason, postprocess_spilled, emitted_tool_calls
 
             if event.finish_reason is not None:
                 finish_reason = event.finish_reason
-            if not (event.content or event.reasoning or event.tool_calls):
+            tool_calls = event.tool_calls
+            if not (event.content or event.reasoning or tool_calls):
                 return
+            if full_tool_choice and tool_calls:
+                # Filtering a disallowed invoke can leave a gap in the parser's
+                # indices. Clients assemble deltas using response-local indices.
+                tool_calls = [
+                    {
+                        **call,
+                        "index": streamed_tool_indices.setdefault(
+                            call["index"], len(streamed_tool_indices)
+                        ),
+                    }
+                    if call.get("index") is not None
+                    else call
+                    for call in tool_calls
+                ]
+            emitted_tool_calls = emitted_tool_calls or bool(tool_calls)
             delta = ChatCompletionChunkDelta(
                 content=event.content or None,
                 reasoning_content=event.reasoning or None,
-                tool_calls=event.tool_calls or None,
+                tool_calls=tool_calls or None,
             ).model_dump(exclude_none=True)
             if not delta:
                 return
@@ -2165,7 +2209,25 @@ async def _stream_completion(
         # generation failure is an independent canonical error envelope, never
         # a successful-looking finish chunk annotated with a backend-specific
         # error.  Keep the legacy DFlash terminal shape as the default.
-        if strict_openai_streaming and error_message is not None:
+        if (
+            full_tool_choice
+            and error_message is None
+            and _requires_tool_call(request)
+            and not emitted_tool_calls
+        ):
+            error_message = _FORCED_TOOL_CHOICE_ERROR
+            error_frame = {
+                "error": {
+                    "message": error_message,
+                    "type": "server_error",
+                    "code": "tool_choice_violation",
+                }
+            }
+            terminal_frames = [
+                f"data: {json.dumps(error_frame)}\n\n".encode(),
+                b"data: [DONE]\n\n",
+            ]
+        elif strict_openai_streaming and error_message is not None:
             if generation_error is not None:
                 from ...request import inference_aborted_error_payload
 
@@ -2363,7 +2425,7 @@ async def _stream_completion(
 
 async def _non_stream_completion(
     *,
-    prompt: str,
+    prompt: str | list[int],
     request: ChatCompletionRequest,
     served_model_name: str,
     gen_kwargs: dict[str, Any],
@@ -2374,6 +2436,8 @@ async def _non_stream_completion(
     deadline: float | None = None,
     admission_reservation: _DFlashAdmissionReservation | None = None,
     enable_thinking: bool = False,
+    full_tool_choice: bool = False,
+    prompt_thinking_active: bool | None = None,
     generate_fn: Any | None = None,
     generate_fn_accepts_cancel_event: bool = False,
     backend_name: str = "DFlash",
@@ -2589,14 +2653,17 @@ async def _non_stream_completion(
         # With thinking off this lane's reply is the answer, as the streaming
         # path already treats it; a template that always opens a think block
         # must not turn that answer into reasoning.
-        prompt_thinking_active = bool(enable_thinking) and _should_start_in_thinking(
-            chat_template,
-            enable_thinking,
-            unconditional=bool(
-                getattr(reasoning_parser, "implicit_reasoning_until_close", False)
-            ),
-            tools_requested=bool(request.tools),
-        )
+        if prompt_thinking_active is None:
+            prompt_thinking_active = bool(
+                enable_thinking
+            ) and _should_start_in_thinking(
+                chat_template,
+                enable_thinking,
+                unconditional=bool(
+                    getattr(reasoning_parser, "implicit_reasoning_until_close", False)
+                ),
+                tools_requested=bool(request.tools),
+            )
         extraction_kwargs: dict[str, Any] = {"enable_thinking": prompt_thinking_active}
         if (
             "prompt_thinking_active"
@@ -2616,8 +2683,20 @@ async def _non_stream_completion(
         content, tool_calls = _parse_tool_calls_with_parser(
             content or "", request, finish_reason=finish_reason
         )
+        if full_tool_choice:
+            choice = request.tool_choice
+            if isinstance(choice, dict) and tool_calls:
+                tool_calls = [
+                    call
+                    for call in tool_calls
+                    if call.function.name == choice["function"]["name"]
+                ][:1]
+            if not tool_calls and _requires_tool_call(request):
+                raise HTTPException(status_code=422, detail=_FORCED_TOOL_CHOICE_ERROR)
         if tool_calls:
             _validate_tool_call_params(tool_calls, request.tools)
+            if full_tool_choice and request.parallel_tool_calls is False:
+                tool_calls = tool_calls[:1]
             finish_reason = "tool_calls"
 
     return ChatCompletionResponse(

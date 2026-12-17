@@ -80,7 +80,7 @@ def test_alias_pins_text_runtime_and_size():
     assert profile.resident_memory_gb == 165
     assert profile.enforce_min_memory and profile.experimental
     assert profile.reasoning_parser == "deepseek_v41"
-    assert profile.tool_call_parser is None
+    assert profile.tool_call_parser == "deepseek_v41"
     assert size_bytes(REPO) == TOTAL
     assert _download_gate.estimate_download_size_bytes(REPO) == TOTAL
 
@@ -170,8 +170,9 @@ def test_pull_prewarms_the_product_selection(host, monkeypatch):
     assert len(resolved) == 1
 
 
+@pytest.mark.parametrize("disable_tools", [False, True])
 def test_serve_checks_listener_before_resolving_and_hands_paths_to_server(
-    host, monkeypatch
+    host, monkeypatch, disable_tools
 ):
     from fastapi import FastAPI
 
@@ -214,12 +215,13 @@ def test_serve_checks_listener_before_resolving_and_hands_paths_to_server(
     )
     monkeypatch.setattr(cli, "serve_command", REAL_SERVE)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    run("serve", TOTAL)
+    run("serve", TOTAL, *(("--no-tool-call-parser",) if disable_tools else ()))
     assert order[:2] == ["listener", "disk"]
     assert len(resolved) == 1
     assert order[2]["flash_1214_paths"] is resolved[0]
     assert order[2]["served_model_name"] == ALIAS
     assert order[2]["reasoning_parser_name"] == "deepseek_v41"
+    assert order[2]["tool_call_parser"] == (None if disable_tools else "deepseek_v41")
 
 
 def test_implicit_download_entry_points_use_the_product_selection(host, monkeypatch):
