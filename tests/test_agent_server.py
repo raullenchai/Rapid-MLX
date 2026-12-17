@@ -6172,3 +6172,70 @@ async def test_client_schema_misses_stop_when_the_goal_path_is_not_mechanical():
     failed = await wait_for_status(service, created.id, AgentRunStatus.FAILED)
     assert failed.failure_code == "agent_adapter_failure"
     assert len(driver.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [
+        "a",
+        "a ",
+        "a,",
+        "a/",
+        " ",
+        "\t",
+        "\n",
+        "run ",
+        "run code ",
+        "weather in \t",
+        "中",
+    ],
+)
+def test_request_text_heuristics_stay_linear_in_goal_size(seed):
+    """A maximum-size goal must not hold the event loop in pattern matching."""
+    import time
+
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = (seed * 65_536)[:65_536]
+    started = time.perf_counter()
+    agent_server._local_tool_intent(goal)
+    agent_server._planned_weather_requests(goal)
+    agent_server._planned_weather_requests("weather in " + goal[:65_000])
+    list(agent_server._WEB_RESULT_URL.finditer(goal))
+    # Quadratic matching took tens of seconds here; linear takes milliseconds.
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("please run my python script", True),
+        ("Run the tests for this code", True),
+        ("run\nthe program", False),
+        ("the program should run", True),
+        ("运行这个脚本", True),
+        ("running programs is fun", False),
+        ("what is the weather", False),
+    ],
+)
+def test_local_run_intent_needs_verb_and_object_on_one_line(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._has_local_run_intent(goal) is expected
+
+
+def test_weather_location_ignores_text_far_past_the_place_name():
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    [request] = agent_server._planned_weather_requests(
+        "weather in Paris and tell me " + "more " * 2000
+    )
+    assert "Paris" in str(request)
+
+
+def test_web_result_urls_are_matched_line_by_line():
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    content = "\n\n  URL: https://a.example/x  \nnot a url\nhttps://b.example/y\n\n"
+    urls = [m.group(1) for m in agent_server._WEB_RESULT_URL.finditer(content)]
+    assert urls == ["https://a.example/x", "https://b.example/y"]

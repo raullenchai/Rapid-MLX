@@ -446,11 +446,34 @@ def _not_executed_content(*, declined: bool) -> str:
     return "Client tool was not executed. Nothing on the user's Mac changed."
 
 
-_LOCAL_RUN_INTENT = re.compile(
-    r"(?=.*\b(?:run|execute|compile|build|test)\b)(?=.*\b(?:program|code|script|c|go|swift|python|binary)\b)|"
+_LOCAL_RUN_VERB = re.compile(r"\b(?:run|execute|compile|build|test)\b", re.IGNORECASE)
+_LOCAL_RUN_OBJECT = re.compile(
+    r"\b(?:program|code|script|c|go|swift|python|binary)\b", re.IGNORECASE
+)
+_LOCAL_RUN_PHRASE = re.compile(
     r"(?:运行|执行|编译|构建|测试).{0,80}(?:程序|代码|脚本|C|Go|Swift|Python)",
     re.IGNORECASE,
 )
+# A location is a short phrase; anything past this is trailing request text
+# that the modifier patterns would strip anyway.
+_WEATHER_LOCATION_SCAN_CHARS = 512
+
+
+def _has_local_run_intent(goal: str) -> bool:
+    """A run verb and a program noun on one line, or the equivalent phrase.
+
+    Each line is scanned once per pattern, so the cost stays linear in the
+    request size; the request body is client-controlled and runs on the
+    event loop.
+    """
+
+    return _LOCAL_RUN_PHRASE.search(goal) is not None or any(
+        _LOCAL_RUN_VERB.search(line) is not None
+        and _LOCAL_RUN_OBJECT.search(line) is not None
+        for line in goal.split("\n")
+    )
+
+
 _EXPLICIT_WEATHER_REQUEST = re.compile(
     r"\b(?:what(?:'s|\s+is)|give|show|tell|get|check|find)\b.{0,80}"
     r"\b(?:weather|temperature|forecast)\b|"
@@ -650,7 +673,7 @@ _NON_LOCATION_WEATHER_TARGET = re.compile(
 _WEB_URL = re.compile(r"https?://", re.IGNORECASE)
 _WEB_INLINE_URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _WEB_RESULT_URL = re.compile(
-    r"^\s*(?:URL:\s*)?(https?://[^\s<>\"']+)\s*$",
+    r"^[^\S\n]*(?:URL:[^\S\n]*)?(https?://[^\s<>\"']+)[^\S\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -907,7 +930,8 @@ def _planned_weather_requests(goal: str) -> tuple[dict[str, Any], ...]:
     match = _WEATHER_LOCATION.search(goal)
     if match is None:
         return ()
-    raw_location = _WEATHER_COMMA_MODIFIER.split(match.group(1), maxsplit=1)[0]
+    raw_location = match.group(1)[:_WEATHER_LOCATION_SCAN_CHARS]
+    raw_location = _WEATHER_COMMA_MODIFIER.split(raw_location, maxsplit=1)[0]
     raw_location = _WEATHER_SENTENCE_BOUNDARY.sub("", raw_location)
     raw_location = _WEATHER_TRAILING_MODIFIER.sub("", raw_location)
     raw_location = raw_location.strip().rstrip(".,").rstrip()
@@ -1055,7 +1079,7 @@ def _local_tool_intent(goal: str) -> dict[str, bool]:
         _LOCAL_READ_INTENT.search(goal) is not None
         or re.search(r"\b(?:read|open|inspect|show)\b", goal, re.IGNORECASE) is not None
     )
-    local_run = _LOCAL_RUN_INTENT.search(goal) is not None or (
+    local_run = _has_local_run_intent(goal) or (
         has_local_path
         and re.search(r"\b(?:run|execute)\b", goal, re.IGNORECASE) is not None
     )
