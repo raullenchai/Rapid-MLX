@@ -176,6 +176,43 @@ def test_make_mask_matches_batchkvcache():
     assert mx.array_equal(mq, mb)
 
 
+def test_make_mask_is_symbolic_only_for_an_unpadded_multi_row_block():
+    k, v = _kv(2, 20, 7)
+    plain = QuantizedBatchKVCache([0, 0], GS, BITS)
+    plain.update_and_fetch(k, v)
+    reference = BatchKVCache([0, 0])
+    reference.update_and_fetch(k, v)
+
+    assert plain.make_mask(6) == "causal"
+    assert plain.make_mask(6, window_size=None) == "causal"
+    # Decode, an explicit array request, a window and padding keep the array.
+    for kwargs in (
+        {"n": 1},
+        {"n": 6, "return_array": True},
+        {"n": 6, "window_size": 4},
+    ):
+        n = kwargs.pop("n")
+        assert mx.array_equal(
+            plain.make_mask(n, **kwargs), reference.make_mask(n, **kwargs)
+        )
+    padded = QuantizedBatchKVCache([0, 3], GS, BITS)
+    padded.update_and_fetch(k, v)
+    assert isinstance(padded.make_mask(6), mx.array)
+    pending = QuantizedBatchKVCache([0, 0], GS, BITS)
+    pending.prepare(right_padding=[0, 2])
+    assert isinstance(pending.make_mask(6), mx.array)
+
+
+def test_symbolic_mask_selects_the_rows_the_array_mask_does():
+    k, v = _kv(1, 20, 7)
+    cache = QuantizedBatchKVCache([0], GS, BITS)
+    cache.update_and_fetch(k, v)
+    array = cache.make_mask(6, return_array=True)
+    assert cache.make_mask(6) == "causal"
+    expected = mx.arange(20, 26)[:, None] >= mx.arange(26)[None]
+    assert mx.array_equal(mx.broadcast_to(array, (1, 1, 6, 26))[0, 0], expected)
+
+
 # --- prepare with left padding ----------------------------------------------
 
 
