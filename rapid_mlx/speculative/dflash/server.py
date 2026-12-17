@@ -2659,10 +2659,9 @@ async def _non_stream_completion(
         # With thinking off this lane's reply is the answer, as the streaming
         # path already treats it; a template that always opens a think block
         # must not turn that answer into reasoning.
-        if prompt_thinking_active is None:
-            prompt_thinking_active = bool(
-                enable_thinking
-            ) and _should_start_in_thinking(
+        starts_thinking = prompt_thinking_active
+        if starts_thinking is None:
+            starts_thinking = bool(enable_thinking) and _should_start_in_thinking(
                 chat_template,
                 enable_thinking,
                 unconditional=bool(
@@ -2670,12 +2669,12 @@ async def _non_stream_completion(
                 ),
                 tools_requested=bool(request.tools),
             )
-        extraction_kwargs: dict[str, Any] = {"enable_thinking": prompt_thinking_active}
+        extraction_kwargs: dict[str, Any] = {"enable_thinking": starts_thinking}
         if (
             "prompt_thinking_active"
             in inspect.signature(reasoning_parser.extract_reasoning).parameters
         ):
-            extraction_kwargs["prompt_thinking_active"] = prompt_thinking_active
+            extraction_kwargs["prompt_thinking_active"] = starts_thinking
         reasoning_content, parsed_content = reasoning_parser.extract_reasoning(
             result.text, **extraction_kwargs
         )
