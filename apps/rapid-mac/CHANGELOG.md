@@ -20,6 +20,16 @@ can actually understand.
 
 
 
+
+## [1.2.0] — 2026-12-17
+
+The bundled engine is 1.2.0. It adds native support for DeepSeek V4.1 Flash 1214, served directly from its published GGUF files by `rapid-mlx serve deepseek-v41-flash-1214` on Macs with at least 192 GB of memory, with tool calling, thinking and fast follow-up turns. It also makes quantized KV caches use less memory and stay fast on long conversations, and `qwen4-35b` generates faster by default.
+
+### Changed
+
+- **Bundled engine 1.2.0**: no changes to the app itself in this release; every improvement comes from the engine.
+
+
 ## [1.1.9] — 2026-12-14
 
 The bundled engine is 1.1.9. It fixes three problems with `adaptive-harmonic-inkling-2-mini-4bit` (the minimum memory is now 32 GB, switching its looping mode no longer breaks every request, and long answers in the default mode no longer turn into a run of `!` characters), makes `response_format: json_object` always return a JSON object, and corrects the chat-ready status of models that keep part of their weights on SSD.
@@ -4839,7 +4849,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.9...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.0...HEAD
+[1.2.0]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.9...rapid-mac-v1.2.0
 [1.1.9]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...rapid-mac-v1.1.9
 [1.1.8]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...rapid-mac-v1.1.8
 [1.1.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...rapid-mac-v1.1.7
