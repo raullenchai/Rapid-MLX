@@ -215,3 +215,26 @@ def test_gguf_blob_name_shortcut_checks_cache_ownership(
     with pytest.raises(ValueError, match="hash mismatch"):
         artifacts_1214.resolve_flash_1214_paths()
     assert hashed == [payload_path.resolve()]
+
+
+def test_flash_1214_inventory_is_pinned_to_immutable_literal_files():
+    # The inventory selects files from repositories that hold hundreds of
+    # gigabytes of other quantizations. A branch name would follow a moving
+    # target and a glob character would widen the download, so both are
+    # rejected here on the real inventory, not on the fixture copy.
+    inventory = artifacts_1214.FLASH_1214
+    hex_digits = set("0123456789abcdef")
+    names = []
+    for (repo, revision), files in inventory.snapshot_groups().items():
+        assert repo.count("/") == 1
+        assert len(revision) == 40 and set(revision) <= hex_digits
+        for file in files:
+            assert len(file.sha256) == 64 and set(file.sha256) <= hex_digits
+            assert file.size > 0
+            assert not set(file.name) & set("*?[]\\")
+            parts = file.name.split("/")
+            assert all(part not in ("", ".", "..") for part in parts)
+            names.append((repo, file.name))
+    assert len(names) == len(set(names)) == 9
+    total = sum(f.size for files in inventory.snapshot_groups().values() for f in files)
+    assert total == 308_458_758_679
