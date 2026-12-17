@@ -95,15 +95,19 @@ def stack(monkeypatch):
     "failure",
     [None, "vocabulary", "materializing target", "building app", "binding"],
 )
-def test_gguf_runtime_lifetime(stack, monkeypatch, failure):
+def test_gguf_runtime_lifetime(stack, tmp_path, monkeypatch, failure):
     serving, server, http, _ = stack
     inventory = artifacts_1214.FLASH_1214
     paths = artifacts_1214.Flash1214Paths(
         tuple(Path(file.name) for file in inventory.target.files),
         Path("draft.gguf"),
-        Path("tokenizer"),
+        tmp_path,
         inventory,
+        external_tokenizer=failure is None,
     )
+    for file in inventory.tokenizer.files:
+        (tmp_path / file.name).write_text(file.name)
+    (tmp_path / "chat_template.jinja").write_text("unverified template")
     events = []
     metadata = {"tokenizer.ggml.tokens": [" hello"], "tokenizer.ggml.eot_token_id": 1}
     tensors = {"experts": SimpleNamespace(type="IQ2_XXS")}
@@ -156,7 +160,15 @@ def test_gguf_runtime_lifetime(stack, monkeypatch, failure):
             raise RuntimeError(failure)
 
     def from_pretrained(directory, *, local_files_only):
-        assert directory == str(paths.tokenizer_dir) and local_files_only
+        assert local_files_only
+        if paths.external_tokenizer:
+            files = list(Path(directory).iterdir())
+            assert {file.name for file in files} == {
+                f.name for f in inventory.tokenizer.files
+            }
+            assert all(file.resolve() == tmp_path / file.name for file in files)
+        else:
+            assert directory == str(paths.tokenizer_dir)
         return tokenizer
 
     def draft_weights(path):

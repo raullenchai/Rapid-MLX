@@ -3,7 +3,9 @@
 
 ## Engine & Agents
 
-<!-- Nothing yet. Delete this section in the version-bump PR if it is still empty. -->
+**Flash 1214 external model folders** — Rapid-MLX can serve complete, verified
+Flash 1214 files in place from an existing external model folder and skip
+downloading those files again.
 
 ## Desktop
 

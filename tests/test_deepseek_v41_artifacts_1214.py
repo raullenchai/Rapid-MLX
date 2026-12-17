@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from rapid_mlx import _mirror
+from rapid_mlx import _mirror, model_aliases
 from rapid_mlx.models.deepseek_v41_native import artifacts, artifacts_1214
+
+DEFAULT_ROOTS = model_aliases.DEFAULT_EXTERNAL_MODEL_ROOTS
 
 
 @pytest.fixture
 def snapshots(tmp_path, monkeypatch):
     cache = tmp_path / "hub"
     monkeypatch.setattr(_mirror, "_hf_cache_root", lambda: cache)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
     roles = {}
     roots = {}
@@ -58,9 +64,140 @@ def warm_cache(snapshots):
     return snapshots
 
 
+def _populate_external(snapshots, root, *, flat=False):
+    inventory, _, repo_files = snapshots
+    for key, files in inventory.snapshot_groups().items():
+        for file in files:
+            path = root / key[0] / (Path(file.name).name if flat else file.name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(repo_files[key][file.name])
+
+
+def _unexpected_download(*args, **kwargs):
+    pytest.fail("used the download helper")
+
+
+@pytest.mark.parametrize("layout", ["nested", "flat", "default"])
+def test_complete_external_selection(snapshots, tmp_path, monkeypatch, caplog, layout):
+    inventory, _, _ = snapshots
+    root = tmp_path / "external"
+    if layout == "default":
+        monkeypatch.setattr(
+            model_aliases, "DEFAULT_EXTERNAL_MODEL_ROOTS", DEFAULT_ROOTS
+        )
+        root = Path(DEFAULT_ROOTS[0]).expanduser()
+    else:
+        monkeypatch.setenv("RAPID_MLX_EXTRA_MODEL_ROOTS", str(root))
+    _populate_external(snapshots, root, flat=layout == "flat")
+    monkeypatch.setattr(_mirror, "pinned_snapshot_download", _unexpected_download)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    caplog.set_level(logging.INFO, logger=artifacts_1214.__name__)
+
+    with monkeypatch.context() as probe:
+        probe.setattr(
+            artifacts, "_sha256", lambda _: pytest.fail("hashed during status")
+        )
+        assert artifacts_1214.flash_1214_cache_status().missing_bytes == 0
+    resolved = artifacts_1214.resolve_flash_1214_paths()
+    gguf = root / inventory.target.repo
+    assert resolved.target_shards == tuple(
+        gguf / (Path(file.name).name if layout == "flat" else file.name)
+        for file in inventory.target.files
+    )
+    assert resolved.draft_path == gguf / inventory.draft.files[0].name
+    assert resolved.tokenizer_dir == root / inventory.tokenizer.repo
+    assert sum(str(gguf) in message for message in caplog.messages) == 1
+    assert not list(root.rglob("*verified*"))
+
+
+def test_external_selection_is_available_to_info_and_pull(
+    snapshots, tmp_path, monkeypatch, capsys
+):
+    from rapid_mlx import cli
+
+    inventory, _, _ = snapshots
+    root = tmp_path / "external"
+    _populate_external(snapshots, root)
+    # A generic model directory probe must preserve the 1214 product identity.
+    (root / inventory.target.repo / "model.safetensors").write_bytes(b"unrelated")
+    monkeypatch.setenv("RAPID_MLX_EXTRA_MODEL_ROOTS", str(root))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("RAPID_MLX_DISABLE_MODEL_DOWNLOADS", "1")
+    monkeypatch.setenv("RAPID_MLX_DISABLE_VERSION_CHECK", "1")
+    monkeypatch.setattr(_mirror, "pinned_snapshot_download", _unexpected_download)
+    monkeypatch.setattr(_mirror, "_cache_disk_space", _unexpected_download)
+    for command, message in (
+        ("info", "Download size: 0 B"),
+        ("pull", "already available"),
+    ):
+        monkeypatch.setattr(
+            sys, "argv", ["rapid-mlx", command, artifacts_1214.FLASH_1214_ALIAS]
+        )
+        cli.main()
+        assert message in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("defect", ["wrong size", "escaping shard", "escaping repo"])
+def test_incomplete_external_group_is_missing(snapshots, tmp_path, monkeypatch, defect):
+    inventory, roots, repo_files = snapshots
+    root = tmp_path / "external"
+    _populate_external(snapshots, root)
+    monkeypatch.setenv("RAPID_MLX_EXTRA_MODEL_ROOTS", str(root))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    target = inventory.target
+    key = (target.repo, target.revision)
+    shard = target.files[0]
+    repo = root / target.repo
+    path = repo / shard.name
+    if defect == "wrong size":
+        path.write_bytes(b"short")
+    else:
+        linked = repo if defect == "escaping repo" else path
+        outside = tmp_path / "outside"
+        linked.rename(outside)
+        linked.symlink_to(outside)
+
+    # A partial Hub snapshot cannot be completed by mixing files from this group.
+    _cache_selected_files(roots[key], repo_files[key], [shard.name])
+    files = inventory.snapshot_groups()[key]
+    assert artifacts_1214.flash_1214_cache_status().missing_bytes == sum(
+        file.size for file in files if file != shard
+    )
+
+    monkeypatch.setattr(_mirror, "pinned_snapshot_download", _unexpected_download)
+    with pytest.raises(FileNotFoundError, match="missing pinned 1214 artifact"):
+        artifacts_1214.resolve_flash_1214_paths()
+
+
+def test_external_hash_record_rechecks_changed_file(snapshots, tmp_path, monkeypatch):
+    inventory, _, _ = snapshots
+    root = tmp_path / "external"
+    _populate_external(snapshots, root)
+    monkeypatch.setenv("RAPID_MLX_EXTRA_MODEL_ROOTS", str(root))
+    monkeypatch.setattr(_mirror, "pinned_snapshot_download", _unexpected_download)
+    resolved = artifacts_1214.resolve_flash_1214_paths()
+    with monkeypatch.context() as repeat:
+        repeat.setattr(
+            artifacts, "_sha256", lambda _: pytest.fail("rehash on warm start")
+        )
+        assert artifacts_1214.resolve_flash_1214_paths() == resolved
+
+    file = inventory.target.files[0]
+    resolved.target_shards[0].write_bytes(b"x" * file.size)
+    assert artifacts_1214.flash_1214_cache_status().missing_bytes == 0
+    with pytest.raises(ValueError, match="does not match the pinned build") as error:
+        artifacts_1214.resolve_flash_1214_paths()
+    assert str(resolved.target_shards[0]) in str(error.value)
+
+
 @pytest.mark.parametrize("offline", [True, False])
-def test_warm_cache_resolves_exact_selection(warm_cache, monkeypatch, offline):
+def test_warm_cache_resolves_exact_selection(
+    warm_cache, tmp_path, monkeypatch, offline
+):
     inventory, roots, repo_files = warm_cache
+    external = tmp_path / "external"
+    _populate_external(warm_cache, external)
+    monkeypatch.setenv("RAPID_MLX_EXTRA_MODEL_ROOTS", str(external))
     monkeypatch.setenv("HF_HUB_OFFLINE", "1" if offline else "0")
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     target, draft, tokenizer = inventory.target, inventory.draft, inventory.tokenizer
@@ -93,11 +230,23 @@ def test_warm_cache_resolves_exact_selection(warm_cache, monkeypatch, offline):
     assert resolved.inventory == inventory
 
 
-def test_cold_resolver_requests_only_pinned_files(snapshots, monkeypatch):
+@pytest.mark.parametrize("external_gguf", [False, True])
+def test_cold_resolver_requests_only_pinned_files(
+    snapshots, tmp_path, monkeypatch, external_gguf
+):
     inventory, roots, repo_files = snapshots
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     calls = {}
+    groups = inventory.snapshot_groups()
+    if external_gguf:
+        external = tmp_path / "external"
+        monkeypatch.setenv("RAPID_MLX_EXTRA_MODEL_ROOTS", str(external))
+        gguf = (inventory.target.repo, inventory.target.revision)
+        files = groups.pop(gguf)
+        _cache_selected_files(
+            external / gguf[0], repo_files[gguf], [f.name for f in files]
+        )
 
     def download(repo, revision, *, allow_patterns):
         key = (repo, revision)
@@ -108,8 +257,7 @@ def test_cold_resolver_requests_only_pinned_files(snapshots, monkeypatch):
     monkeypatch.setattr(_mirror, "pinned_snapshot_download", download)
     artifacts_1214.resolve_flash_1214_paths()
     assert calls == {
-        key: [file.name for file in files]
-        for key, files in inventory.snapshot_groups().items()
+        key: [file.name for file in files] for key, files in groups.items()
     }
 
 

@@ -24,6 +24,7 @@ import difflib
 import json
 import logging
 import os
+from collections.abc import Sequence
 from typing import cast
 
 from .engine_startup_errors import startup_failure_boundary
@@ -1403,14 +1404,18 @@ def resolve_model(name: str, *, include_external_roots: bool = True) -> str:
             return name
         profile = _load().get(name)
         return profile.hf_path if profile is not None else _imported_or(name)
+    from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
     if "/" in name:
         profile = _profile_for_hf_path(name)
         repo_name = profile.hf_path if profile is not None else name
-        if not _managed_hub_model_is_runnable(repo_name):
+        if not is_flash_1214(repo_name) and not _managed_hub_model_is_runnable(
+            repo_name
+        ):
             if external := _resolve_external_model_path(repo_name):
                 return external
         return repo_name
-    if _managed_hub_model_is_runnable(name):
+    if is_flash_1214(name) or _managed_hub_model_is_runnable(name):
         profile = _load().get(name)
         return profile.hf_path if profile is not None else name
     if external := _resolve_external_model_path(name):
@@ -1524,10 +1529,7 @@ def _resolve_external_model_path(
             if parts is None:
                 continue
             candidate = os.path.realpath(os.path.join(root, *parts))
-            try:
-                if os.path.commonpath((root, candidate)) != root:
-                    continue
-            except ValueError:
+            if not _external_model_path_is_contained(candidate, (root,)):
                 continue
             if os.path.isdir(candidate):
                 try:
@@ -1540,21 +1542,24 @@ def _resolve_external_model_path(
     return None
 
 
+def _external_model_path_is_contained(
+    path: str | os.PathLike[str], canonical_roots: Sequence[str]
+) -> bool:
+    """Check the resolved path against the canonical trusted roots."""
+    target = os.path.realpath(path)
+    for root in canonical_roots:
+        try:
+            if os.path.commonpath((root, target)) == root:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def _external_model_tree_is_contained(directory: str, roots: list[str]) -> bool:
     """Require a readable tree whose links stay in explicitly trusted roots."""
     canonical_roots = [os.path.realpath(root) for root in roots]
-
-    def contained(path: str) -> bool:
-        target = os.path.realpath(path)
-        for root in canonical_roots:
-            try:
-                if os.path.commonpath((root, target)) == root:
-                    return True
-            except (OSError, ValueError):
-                continue
-        return False
-
-    if not contained(directory):
+    if not _external_model_path_is_contained(directory, canonical_roots):
         return False
     try:
 
@@ -1566,7 +1571,9 @@ def _external_model_tree_is_contained(directory: str, roots: list[str]) -> bool:
         ):
             for name in (*directories, *files):
                 path = os.path.join(current, name)
-                if os.path.islink(path) and not contained(path):
+                if os.path.islink(path) and not _external_model_path_is_contained(
+                    path, canonical_roots
+                ):
                     return False
     except OSError:
         return False

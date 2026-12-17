@@ -137,6 +137,11 @@ sharing a repository (case-insensitive) must agree, including pinned versus
 unpinned entries; target qualification pins must also agree on that profile.
 Pinned aliases keep their Hub identity instead of selecting an unversioned
 external model directory. An explicitly selected local path remains local.
+Flash 1214 can reuse a complete set of pinned files for either repository from
+the default external model folders or a root listed in `RAPID_MLX_EXTRA_MODEL_ROOTS`,
+using `<root>/<publisher>/<repo>/` with GGUF shards in their original subfolder or
+directly in the repository folder. Rapid-MLX checks the SHA-256 digests before use
+and downloads missing files only for repository groups that still need them.
 
 Catalog and parser ship together in each Python release. Replacing a bundled
 catalog with one from a newer release is unsupported: older parsers reject

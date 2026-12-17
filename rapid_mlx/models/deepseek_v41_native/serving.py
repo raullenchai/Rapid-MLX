@@ -7,6 +7,8 @@ import logging
 import time
 import weakref
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import MethodType, SimpleNamespace
 from typing import Any
@@ -336,9 +338,22 @@ def load_flash_1214_runtime(paths: Flash1214Paths):
         metadata, tensors = mappings.enter_context(
             open_gguf_shards(paths.target_shards)
         )
-        tokenizer = PreTrainedTokenizerFast.from_pretrained(
-            str(paths.tokenizer_dir), local_files_only=True
-        )
+        with contextlib.ExitStack() as tokenizer_files:
+            tokenizer_dir = paths.tokenizer_dir
+            if paths.external_tokenizer:
+                # Transformers also looks for optional files in this directory.
+                tokenizer_dir = Path(
+                    tokenizer_files.enter_context(
+                        TemporaryDirectory(prefix="rapid-mlx-1214-")
+                    )
+                )
+                for file in paths.inventory.tokenizer.files:
+                    (tokenizer_dir / file.name).symlink_to(
+                        paths.tokenizer_dir / file.name
+                    )
+            tokenizer = PreTrainedTokenizerFast.from_pretrained(
+                str(tokenizer_dir), local_files_only=True
+            )
         vocabulary = metadata["tokenizer.ggml.tokens"]
         backend = tokenizer.backend_tokenizer
         # Equal size as well: an extra tokenizer ID would index past the
