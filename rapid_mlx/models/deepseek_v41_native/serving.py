@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import time
 import weakref
 from dataclasses import dataclass
+from threading import Event
 from types import MethodType, SimpleNamespace
 from typing import Any
 
@@ -35,9 +37,11 @@ from .kernels import custom_kernels_enabled
 from .load import load, supports_engram_ssd_offload
 from .moe import ClampedSwiGLU
 from .moe_decode import _packed_width
+from .prompt_prefix import PromptPrefix
 
 MAX_INPUT_TOKENS = 8192
 TARGET_EVAL_INTERVAL = 2
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -66,8 +70,10 @@ class DSparkRuntime:
     prefill_chunk: int = 512
     stop_ids: frozenset[int] = frozenset()
     mappings: contextlib.ExitStack | None = None
+    prompt_prefix: PromptPrefix | None = None
 
     def close(self) -> None:
+        self.prompt_prefix = None
         if self.mappings is not None:
             self.mappings.close()
 
@@ -530,6 +536,7 @@ def stream_generate(
     max_tokens: int,
     ignore_eos: bool = False,
     optimize_prefill: bool = True,
+    generation_succeeded: Event | None = None,
     **_kwargs,
 ):
     """Generate from a rendered prompt or an exact token-id workload.
@@ -537,6 +544,9 @@ def stream_generate(
     Flash 1214 and Community Benchmark supply exact token IDs directly.
     ``ignore_eos`` is benchmark-only; HTTP requests retain normal EOS termination.
     """
+    previous = None
+    if generation_succeeded is not None:
+        previous, runtime.prompt_prefix = runtime.prompt_prefix, None
     input_ids = (
         list(prompt)
         if isinstance(prompt, list)
@@ -551,7 +561,26 @@ def stream_generate(
     logits = hidden = None
     # Runtimes built before the 1214 product (and test doubles) omit these.
     prefill_chunk = getattr(runtime, "prefill_chunk", 512)
-    for start in range(0, len(input_ids), prefill_chunk):
+    prefix = None
+    reused = 0
+    if (
+        generation_succeeded is not None
+        and policy.mode != "auto"
+        and len(input_ids) <= MAX_INPUT_TOKENS
+        and max_tokens <= 4096
+        and all(
+            layer.window >= prefill_chunk
+            and (not layer.ratio or prefill_chunk % layer.ratio == 0)
+            for layer in cache.layers
+        )
+    ):
+        prefix = PromptPrefix(
+            input_ids, cache, generation_succeeded, prefill_chunk, track_draft
+        )
+        if previous is not None:
+            reused = prefix.restore(previous, mx, runtime.drafter)
+    del previous
+    for start in range(reused, len(input_ids), prefill_chunk):
         logits, hidden = model(
             mx.array([input_ids[start : start + prefill_chunk]]),
             cache,
@@ -590,7 +619,15 @@ def stream_generate(
             mx.eval(logits, hidden)
             for index in range(hidden.shape[1]):
                 runtime.drafter.observe(hidden[:, index], start + index)
+        if prefix is not None and start + prefill_chunk <= len(input_ids):
+            prefix.capture(start, mx, runtime.drafter)
     assert logits is not None
+    if generation_succeeded is not None:
+        logger.info(
+            "DeepSeek V4.1 Flash 1214 prefill: reused_tokens=%d prefilled_tokens=%d",
+            reused,
+            len(input_ids) - reused,
+        )
     logits = logits[:, -1]
     stop_ids = getattr(runtime, "stop_ids", None) or frozenset(
         (processor.eos_token_id,)
@@ -721,6 +758,9 @@ def stream_generate(
                 emitted_text = current
             yield GenerationChunk(text, token, len(input_ids), generated)
             if ending:
+                if prefix is not None and prefix.chunks:
+                    cache.disable_rollback()
+                    runtime.prompt_prefix = prefix
                 return
 
 
