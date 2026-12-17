@@ -114,6 +114,8 @@ Thinking defaults to on at the official template's high effort (75). Set
 `chat_template_kwargs.enable_thinking` to `false` for direct answers.
 The lane supports function tools in both streaming and non-streaming chat,
 including the OpenAI `tool_choice` modes and `parallel_tool_calls`.
+A follow-up request that extends the previous delivered one resumes from the
+longest shared prefix (in 32-token steps) instead of processing it again.
 
 ```bash
 rapid-mlx pull deepseek-v41-flash-1214

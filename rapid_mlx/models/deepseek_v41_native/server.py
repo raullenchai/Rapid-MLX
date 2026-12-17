@@ -198,6 +198,7 @@ def run_server(
             if backend
             else partial(generate, runtime=runtime),
             generation_kwargs_fn=generation_kwargs,
+            confirm_generation=flash_1214,
             validate_request_fn=validate_request,
             backend_name="DeepSeek V4.1 batched"
             if backend

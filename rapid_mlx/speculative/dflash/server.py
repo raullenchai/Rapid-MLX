@@ -337,9 +337,12 @@ class _DFlashAdmissionMiddleware:
     _GUARDED_METHOD = "POST"
     _GUARDED_PATH = "/v1/chat/completions"
 
-    def __init__(self, app: Any, admission: _DFlashAdmission) -> None:
+    def __init__(
+        self, app: Any, admission: _DFlashAdmission, confirm_generation: bool = False
+    ) -> None:
         self.app = app
         self._admission = admission
+        self._confirm_generation = confirm_generation
 
     async def __call__(self, scope, receive, send):
         if (
@@ -423,8 +426,23 @@ class _DFlashAdmissionMiddleware:
         # bare-ASGI callers/tests that omit it.
         state = scope.setdefault("state", {})
         state["dflash_reservation"] = reservation
+        success_status = body_sent = False
+
+        async def send_and_track(message: dict[str, Any]) -> None:
+            nonlocal success_status, body_sent
+            await send(message)
+            if message["type"] == "http.response.start":
+                success_status = 200 <= message["status"] < 300
+            elif message["type"] == "http.response.body":
+                body_sent = not message.get("more_body", False)
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(
+                scope, receive, send_and_track if self._confirm_generation else send
+            )
+            ready = state.get("dflash_generation_ready")
+            if success_status and body_sent and ready is not None:
+                ready.set()
         finally:
             # Safety net only. Once the endpoint claims the slot it owns
             # the release (possibly deferred until a timed-out worker
@@ -728,6 +746,7 @@ def _build_app(
     generation_kwargs_fn: Any | None = None,
     generation_kwargs_with_request: bool = False,
     generate_fn_accepts_cancel_event: bool = False,
+    confirm_generation: bool = False,
     validate_request_fn: Any | None = None,
     backend_name: str = "DFlash",
     speculative_info: SpeculativeDecodingInfo | None = None,
@@ -887,7 +906,11 @@ def _build_app(
     # Add order to realize that nesting: body-depth (innermost), then
     # admission, then body-size (outermost) last.
     install_request_body_depth_middleware(app)
-    app.add_middleware(_DFlashAdmissionMiddleware, admission=admission)
+    app.add_middleware(
+        _DFlashAdmissionMiddleware,
+        admission=admission,
+        confirm_generation=confirm_generation,
+    )
     install_request_body_limit_middleware(app)
     from ...middleware.activity import ActivityMiddleware, ActivityTracker
 
@@ -1460,6 +1483,13 @@ def _build_app(
                 reservation.release()
             raise
 
+        generation_succeeded = threading.Event() if confirm_generation else None
+        if generation_succeeded is not None:
+            gen_kwargs["generation_succeeded"] = generation_succeeded
+
+        def _response_ready() -> None:
+            http_request.state.dflash_generation_ready = generation_succeeded
+
         if request.stream:
             return StreamingResponse(
                 _stream_with_admission(
@@ -1485,6 +1515,9 @@ def _build_app(
                         strict_openai_streaming=strict_openai_streaming,
                         execution_policy=execution_policy,
                         on_success=_emit_completed,
+                        on_response_ready=_response_ready
+                        if confirm_generation
+                        else None,
                     ),
                     reservation,
                 ),
@@ -1520,6 +1553,11 @@ def _build_app(
                 execution_policy=execution_policy,
             )
             _emit_completed()
+            if (
+                generation_succeeded is not None
+                and not await http_request.is_disconnected()
+            ):
+                _response_ready()
             return response
         finally:
             reservation.release()
@@ -1696,6 +1734,7 @@ async def _stream_completion(
     strict_openai_streaming: bool = False,
     execution_policy: BackendExecutionPolicy | None = None,
     on_success: Callable[[], None] | None = None,
+    on_response_ready: Callable[[], None] | None = None,
 ) -> AsyncIterator[bytes]:
     """Stream OpenAI-format chunks. Generation happens under the serial
     lock; chunks are forwarded as ``data: ...\\n\\n`` SSE events.
@@ -2317,7 +2356,7 @@ async def _stream_completion(
                 spilled = True
                 pending_terminal.append(frame)
 
-    async def _drive_producer() -> None:
+    async def _drive_producer() -> bool:
         """Run ``_produce`` and record its request outcome.
 
         codex round-3 #1: this NO LONGER relies on pushing a queue sentinel
@@ -2370,6 +2409,7 @@ async def _stream_completion(
                 queue.put_nowait(None)
             except asyncio.QueueFull:
                 pass
+        return outcome == "succeeded" and error_message is None and not client_gone
 
     # F2: start generation in its own task BEFORE the first client read.
     # ``ensure_future`` schedules the producer eagerly so its deadline
@@ -2413,7 +2453,9 @@ async def _stream_completion(
         # Surface a producer crash (not one of the sentinel-wrapped
         # generation errors, which are already emitted as error SSE) so it
         # is logged rather than silently swallowed.
-        await producer
+        succeeded = await producer
+        if succeeded and on_response_ready is not None:
+            on_response_ready()
     finally:
         # Client disconnect / ``aclose`` cancels this generator. Cancel the
         # producer so its ``async with lease`` unwinds and releases (or

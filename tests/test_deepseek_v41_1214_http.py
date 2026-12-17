@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from tokenizers import Tokenizer, decoders
@@ -38,15 +39,20 @@ def lane():
     tokenizer = SimpleNamespace(
         backend_tokenizer=backend, eos_token_id=backend.token_to_id(EOS)
     )
-    state = SimpleNamespace(output=["scratch", "</thi", "nk>answer"], prompts=[])
+    state = SimpleNamespace(
+        output=["scratch", "</thi", "nk>answer"], prompts=[], receipts=[], fail=False
+    )
 
-    def stream(_model, _processor, prompt, **_kwargs):
+    def stream(_model, _processor, prompt, *, generation_succeeded, **_kwargs):
         assert isinstance(prompt, list)
         state.prompts.append(prompt)
+        state.receipts.append(generation_succeeded)
         for i, text in enumerate(state.output, 1):
             yield SimpleNamespace(
                 text=text, token=4, prompt_tokens=len(prompt), generation_tokens=i
             )
+        if state.fail:
+            raise RuntimeError("worker failed")
 
     def generate(*args, **kwargs):
         chunks = list(stream(*args, **kwargs))
@@ -67,6 +73,7 @@ def lane():
         stream_generate_fn=stream,
         generate_fn=generate,
         generation_kwargs_fn=lambda **kwargs: kwargs,
+        confirm_generation=True,
         **app_options("deepseek_v41", "deepseek_v41"),
     )
     with TestClient(app, base_url="http://127.0.0.1") as client:
@@ -102,6 +109,7 @@ def test_thinking_default_and_override(lane, stream, thinking):
 
     response = client.post(PATH, json=payload)
     assert response.status_code == 200, response.text
+    assert state.receipts[-1].is_set()
     assert state.prompts[-1][-1] == backend.token_to_id(
         THINK_END if thinking is False else THINK
     )
@@ -115,6 +123,35 @@ def test_thinking_default_and_override(lane, stream, thinking):
         content = message["content"]
     assert reasoning == ("" if thinking is False else "scratch")
     assert content == "answer"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_worker_failure_does_not_confirm_generation(lane, stream):
+    client, state, _ = lane
+    state.fail = True
+    response = client.post(PATH, json=_payload(stream=stream))
+    assert response.status_code == (200 if stream else 500)
+    assert not state.receipts[-1].is_set()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_response_send_failure_does_not_confirm_generation(lane, stream):
+    client, state, _ = lane
+
+    async def app(scope, receive, send):
+        async def failing_send(message):
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                raise OSError("connection closed")
+            await send(message)
+
+        await client.app(scope, receive, failing_send)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+    ) as disconnected:
+        with pytest.raises((OSError, RuntimeError)):
+            await disconnected.post(PATH, json=_payload(stream=stream))
+    assert not state.receipts[-1].is_set()
 
 
 def test_input_limit_uses_exact_ids(lane):
