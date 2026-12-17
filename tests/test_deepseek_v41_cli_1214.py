@@ -220,3 +220,13 @@ def test_serve_checks_listener_before_resolving_and_hands_paths_to_server(
     assert order[2]["flash_1214_paths"] is resolved[0]
     assert order[2]["served_model_name"] == ALIAS
     assert order[2]["reasoning_parser_name"] == "deepseek_v41"
+
+
+def test_implicit_download_entry_points_use_the_product_selection(host, monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "_check_alias_min_memory", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        cli, "_prefetch_flash_1214", lambda *, force_disk_check: seen.append(1)
+    )
+    cli._ensure_target_model_downloaded(ALIAS)
+    assert seen == [1]
