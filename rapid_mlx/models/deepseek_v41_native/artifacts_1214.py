@@ -295,9 +295,9 @@ def resolve_flash_1214_paths() -> Flash1214Paths:
                 raise ValueError(f"1214 artifact size mismatch: {path}")
 
     for key, files in groups.items():
-        root, paths, external = locations[key]
+        root, paths, is_external = locations[key]
         record_dir = root.parent.parent
-        if external:
+        if is_external:
             record_dir = Path.home() / ".rapid-mlx" / "flash-1214"
             with suppress(OSError):
                 record_dir.mkdir(parents=True, exist_ok=True)
