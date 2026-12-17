@@ -167,3 +167,14 @@ def test_divergence_and_unconfirmed_requests(lane):
     with pytest.raises(RuntimeError, match="verify failed"):
         list(stream(followup, Event()))
     assert runtime.prompt_prefix is None
+
+
+def test_a_prompt_that_differs_in_the_first_chunk_starts_cold(lane):
+    stream, _, prefills, _ = lane
+    unrelated = [90, 91, 92, 93, 94]
+    cold = list(stream(unrelated))
+    receipt = Event()
+    list(stream(list(range(1, 11)), receipt))
+    receipt.set()
+    assert list(stream(unrelated, Event())) == cold
+    assert prefills[0] == 0
