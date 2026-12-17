@@ -92,7 +92,8 @@ def stack(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "failure", [None, "materializing target", "building app", "binding"]
+    "failure",
+    [None, "vocabulary", "materializing target", "building app", "binding"],
 )
 def test_gguf_runtime_lifetime(stack, monkeypatch, failure):
     serving, server, http, _ = stack
@@ -107,7 +108,10 @@ def test_gguf_runtime_lifetime(stack, monkeypatch, failure):
     metadata = {"tokenizer.ggml.tokens": [" hello"], "tokenizer.ggml.eot_token_id": 1}
     tensors = {"experts": SimpleNamespace(type="IQ2_XXS")}
     tokenizer = SimpleNamespace(
-        backend_tokenizer=SimpleNamespace(id_to_token=lambda index: " hello")
+        backend_tokenizer=SimpleNamespace(
+            id_to_token=lambda index: " hello",
+            get_vocab_size=lambda with_added_tokens: 1 + (failure == "vocabulary"),
+        )
     )
     weights = SimpleNamespace(config={"target_layers": [37, 38, 39]})
     model, draft = SimpleNamespace(), object()
@@ -177,7 +181,8 @@ def test_gguf_runtime_lifetime(stack, monkeypatch, failure):
     if failure is None:
         server.run_server(**args, flash_1214_paths=paths)
     else:
-        with pytest.raises(RuntimeError, match=failure):
+        error = ValueError if failure == "vocabulary" else RuntimeError
+        with pytest.raises(error, match=failure):
             server.run_server(**args)
     assert events == ["opened", "closed"]
 

@@ -334,8 +334,11 @@ def load_flash_1214_runtime(paths: Flash1214Paths):
             str(paths.tokenizer_dir), local_files_only=True
         )
         vocabulary = metadata["tokenizer.ggml.tokens"]
-        if any(
-            tokenizer.backend_tokenizer.id_to_token(index) != token
+        backend = tokenizer.backend_tokenizer
+        # Equal size as well: an extra tokenizer ID would index past the
+        # model's embedding table.
+        if backend.get_vocab_size(with_added_tokens=True) != len(vocabulary) or any(
+            backend.id_to_token(index) != token
             for index, token in enumerate(vocabulary)
         ):
             raise ValueError(
