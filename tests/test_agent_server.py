@@ -6172,3 +6172,290 @@ async def test_client_schema_misses_stop_when_the_goal_path_is_not_mechanical():
     failed = await wait_for_status(service, created.id, AgentRunStatus.FAILED)
     assert failed.failure_code == "agent_adapter_failure"
     assert len(driver.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [
+        "a",
+        "a ",
+        "a,",
+        "a/",
+        " ",
+        "\t",
+        "\n",
+        "run ",
+        "run code ",
+        "weather in \t",
+        "中",
+        " ~/",
+        " ~/x \n",
+        " /Users/a ",
+        '"~/',
+        "a.py ",
+        "run a/",
+        "不要输出",
+        "compile run ./",
+        "compile and then run /a ",
+        "to ",
+        " ~/a,",
+    ],
+)
+def test_request_text_heuristics_stay_linear_in_goal_size(seed):
+    """A maximum-size goal must not hold the event loop in pattern matching."""
+    import time
+
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = (seed * 65_536)[:65_536]
+    started = time.perf_counter()
+    agent_server._local_tool_intent(goal)
+    agent_server._planned_weather_requests(goal)
+    agent_server._planned_weather_requests("weather in " + goal[:65_000])
+    list(agent_server._WEB_RESULT_URL.finditer(goal))
+    agent_server._has_explicit_write_destination(goal)
+    agent_server._sole_explicit_path(goal)
+    agent_server._requests_multiple_local_runs(goal)
+    agent_server._requests_compile_and_run(goal)
+    agent_server._route_desktop_client_tools(goal, ["weather", "local_run"])
+    agent_server._canonicalize_local_run_argv(
+        "gcc", [f"/home/u/x{index}.c" for index in range(100)], goal
+    )
+    agent_server._repair_version_source_output(
+        goal, [], agent_server.AgentModelTurn(content="v1.2.3")
+    )
+    # Quadratic matching took tens of seconds here; linear stays well under one.
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("please run my python script", True),
+        ("Run the tests for this code", True),
+        ("run\nthe program", False),
+        ("the program should run", True),
+        ("运行这个脚本", True),
+        ("running programs is fun", False),
+        ("what is the weather", False),
+    ],
+)
+def test_local_run_intent_needs_verb_and_object_on_one_line(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._has_local_run_intent(goal) is expected
+
+
+def test_weather_location_ignores_text_far_past_the_place_name():
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    [request] = agent_server._planned_weather_requests(
+        "weather in Paris and tell me " + "more " * 2000
+    )
+    assert "Paris" in str(request)
+
+
+def test_web_result_urls_are_matched_line_by_line():
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    content = "\n\n  URL: https://a.example/x  \nnot a url\nhttps://b.example/y\n\n"
+    urls = [m.group(1) for m in agent_server._WEB_RESULT_URL.finditer(content)]
+    assert urls == ["https://a.example/x", "https://b.example/y"]
+
+
+def test_bare_local_path_followed_only_by_spaces_stays_linear():
+    import time
+
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = " ~/x " + " " * 65_531
+    started = time.perf_counter()
+    assert agent_server._local_tool_intent(goal)
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("open ~/a b.txt and read it", [(4, " ~/a b.txt")]),
+        ("~/a, ~/b；/Users/c", [(0, "~/a"), (4, " ~/b")]),
+        ("see \"~/q r\" then '/Users/z'", [(4, '"~/q r"'), (17, "'/Users/z'")]),
+        ("x ~/a\nand more", [(1, " ~/a")]),
+        ("x ~/a  \n so ~/b", [(1, " ~/a"), (11, " ~/b")]),
+        ("x ~/a\nnext line ~/b\n", [(15, " ~/b")]),
+        ("x ~/a \n \ny", []),
+        ("x ~/a sofa", [(1, " ~/a sofa")]),
+        ("no path here", []),
+    ],
+)
+def test_local_path_matches_end_at_connector_punctuation_or_goal_end(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._local_path_matches(goal) == expected
+
+
+def test_trimming_long_runs_of_closing_brackets_stays_linear():
+    import time
+
+    started = time.perf_counter()
+    assert _trim_exterior_url_punctuation("http://a" + ")" * 262_136) == "http://a"
+    assert _trim_exterior_url_punctuation("http://a/(b)" + ").]!" * 60_000) == (
+        "http://a/(b)"
+    )
+    assert time.perf_counter() - started < 2.0
+
+
+def test_sentence_count_stays_linear_and_keeps_initials_nonterminal():
+    import time
+
+    started = time.perf_counter()
+    assert _observed_sentence_count("a. " * 80_000) == 80_000
+    assert _observed_sentence_count("A. " * 80_000) == 1
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("run a.py and b.py", [(4, 8), (13, 17)]),
+        ("(lib/x.test.js) --- ;a.go.bak", [(1, 14), (21, 25)]),
+        (".py x.swift.", [(4, 11)]),
+        ("x.pyc", []),
+    ],
+)
+def test_script_name_spans_take_one_name_per_token(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._script_name_spans(goal) == expected
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Paris weather" + " " * 65_522 + "x",
+        "read ~/x" + " " * 65_527 + "y",
+        "compile and" + " " * 65_000 + "then run ./a.c",
+    ],
+)
+def test_long_interior_whitespace_run_stays_linear(goal):
+    import time
+
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    started = time.perf_counter()
+    agent_server._route_desktop_client_tools(goal, ["weather", "local_read"])
+    agent_server._sole_explicit_path(goal)
+    agent_server._requests_compile_and_run(goal)
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("Paris weather", True),
+        ("Paris weather ? ", True),
+        ("Paris weather ?? ", False),
+        ("write Paris weather", False),
+    ],
+)
+def test_bare_place_weather_request_allows_one_trailing_question_mark(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert (agent_server._EXPLICIT_WEATHER_REQUEST.search(goal) is not None) is expected
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("move ~/a b.txt  into the Trash.", "~/a b.txt"),
+        ("move ~/a to trash", "~/a"),
+        ("move ~/photo to Trash can", "~/photo to Trash can"),
+        ("move ~/pinto Trash", "~/pinto Trash"),
+    ],
+)
+def test_sole_explicit_path_drops_only_a_trailing_trash_destination(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._sole_explicit_path(goal) == expected
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("compile and then run ~/p/main.c", True),
+        ("Compile it, then run './a b.cpp'", True),
+        ("compile it and run it", True),
+        ("run ./a.c", False),
+        ("compile this", False),
+        ("compile then run ./a.py", False),
+        ("compile then run ./a, b.c", False),
+        ("run ./a.c then compile", False),
+        ("compile\nrun ./a.c", False),
+        ("compile " + "x" * 121 + " run ./a.c", False),
+        ("compile " + "x" * 110 + " and then run ./a.c", True),
+        ("compile now run ./a.h\nthen run ./b.cc", False),
+    ],
+)
+def test_compile_and_run_needs_a_nearby_run_of_a_c_source_path(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._requests_compile_and_run(goal) is expected
+
+
+def test_invented_home_prefix_is_rewritten_only_for_paths_the_goal_names():
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = "read ~/notes/a.txt and /Users/sam/keep.txt"
+    assert agent_server._canonical_home_path("/home/u/notes/a.txt", goal) == (
+        "~/notes/a.txt"
+    )
+    assert agent_server._canonical_home_path("/Users/sam/keep.txt", goal) == (
+        "/Users/sam/keep.txt"
+    )
+    assert agent_server._canonical_home_path("/home/u/other.txt", goal) == (
+        "/home/u/other.txt"
+    )
+
+
+def test_argv_canonicalization_does_not_scale_with_paths_named_in_goal():
+    import time
+
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = "run code" + "".join(f" ~/a{index}.c," for index in range(7_000))
+    argv = ["-o/home/u/zz", "/home/u/zz.c", "-I/home/u/inc"] * 700
+    started = time.perf_counter()
+    assert agent_server._canonicalize_local_run_argv("gcc", argv, goal) == argv
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("/home/u/proj/src/main.c", "~/proj/src/main.c"),
+        ("/home/u/proj/src/main.c/x", "~/proj/src/main.c/x"),
+        ("/home/u/proj", "~/proj"),
+        ("/home/u/proj/", "~/proj/"),
+        ("/home/u/proj/src/other.c", "/home/u/proj/src/other.c"),
+        ("/home/u/pro", "/home/u/pro"),
+        ("/home/u/data/in/x.txt", "~/data/in/x.txt"),
+        ("/home/u/Rapid Workspace/x", "~/Rapid Workspace/x"),
+        ("/Users/sam", "/Users/sam"),
+        ("/Users/sam/x", "/Users/sam/x"),
+        ("/Users/samuel/proj", "~/proj"),
+    ],
+)
+def test_invented_home_prefix_follows_named_paths_and_their_parents(value, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = "compile ~/proj/src/main.c with ~/data/in/, keep /Users/sam/notes"
+    assert agent_server._canonical_home_path(value, goal) == expected
+
+
+def test_compiler_output_is_rewritten_to_the_named_source_stem():
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = "compile ~/proj/main.c and run it"
+    assert agent_server._canonicalize_local_run_argv(
+        "gcc", ["-o/home/u/proj/main", "-o", "/home/u/proj/main"], goal
+    ) == ["-o~/proj/main", "-o", "~/proj/main"]
