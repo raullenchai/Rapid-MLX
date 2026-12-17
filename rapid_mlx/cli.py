@@ -16161,6 +16161,9 @@ def _format_v41_product_info(model_name: str) -> str:
     flash_1214 = is_flash_1214(model_name)
     floor = FLASH_1214_MIN_MEMORY_GB if flash_1214 else 224
     hardware = "Apple Silicon" if flash_1214 else "256 GB Apple Silicon"
+    tools = (
+        "tool calling supported; MCP not qualified" if flash_1214 else "not qualified"
+    )
     inner = 60
 
     def _row(text: str) -> str:
@@ -16177,7 +16180,7 @@ def _format_v41_product_info(model_name: str) -> str:
             _row("Serving      : single-worker serial OpenAI chat"),
             _row("Limits       : 8,192 input / 4,096 output tokens"),
             _row(f"Memory gate  : hard refusal below {floor} GiB unified memory"),
-            _row("Tools / MCP  : not qualified"),
+            _row(f"Tools / MCP  : {tools}"),
             "└" + "─" * (inner + 2) + "┘",
         ]
     )

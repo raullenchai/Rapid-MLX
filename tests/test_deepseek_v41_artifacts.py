@@ -349,6 +349,19 @@ def test_product_info_reports_dedicated_runtime_instead_of_generic_guess(capsys)
     assert "hard refusal below 224 GiB" in output
     assert "no MTP/drafter trained" not in output
     assert "DFlash eligibility" not in output
+    assert "Tools / MCP  : not qualified" in output
+
+
+def test_flash_1214_info_reports_tool_calling(capsys):
+    cli.info_command(
+        SimpleNamespace(
+            model="unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+            _original_alias="deepseek-v41-flash-1214",
+        )
+    )
+    output = capsys.readouterr().out
+    assert "Tools / MCP  : tool calling supported; MCP not qualified" in output
+    assert "hard refusal below 192 GiB" in output
 
 
 def test_product_profile_default_caps_plain_serve_but_preserves_explicit_value():
