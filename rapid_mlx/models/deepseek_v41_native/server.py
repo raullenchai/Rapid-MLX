@@ -14,6 +14,12 @@ from .artifacts import (
     resolve_product_paths,
     take_resolved_product_paths,
 )
+from .artifacts_1214 import (
+    Flash1214Paths,
+    is_flash_1214,
+    require_flash_1214_memory,
+    resolve_flash_1214_paths,
+)
 from .serving import (
     generate,
     generation_kwargs,
@@ -43,8 +49,9 @@ def run_server(
     max_concurrent_requests: int = 256,
     lanes: int = 1,
     cors_policy: Any | None = None,
-    reasoning_parser_name: str | None = "deepseek_v4",
+    reasoning_parser_name: str | None = "auto",
     model_name: str = REAP.alias,
+    flash_1214_paths: Flash1214Paths | None = None,
 ) -> None:
     import uvicorn
 
@@ -57,20 +64,31 @@ def run_server(
     lanes = request_lanes(lanes)
     backend = None
     batch_options: dict[str, Any] = {}
+    flash_1214 = is_flash_1214(model_name)
+    if reasoning_parser_name == "auto":
+        reasoning_parser_name = "deepseek_v41" if flash_1214 else "deepseek_v4"
     artifact = product_artifact(model_name)
-    if artifact is None:
+    if flash_1214:
+        if lanes != 1:
+            raise ValueError("DeepSeek V4.1 Flash 1214 requires --dsv41-lanes 1")
+        require_flash_1214_memory()
+    elif artifact is None:
         raise ValueError(f"unknown V4.1 product artifact: {model_name}")
-    if artifact == REAP:
+    elif artifact == REAP:
         require_product_memory()
     else:
         require_product_memory(artifact)
     with failure_stage("download"):
-        if artifact == REAP:
+        if flash_1214:
+            if flash_1214_paths is None:
+                flash_1214_paths = resolve_flash_1214_paths()
+        elif artifact == REAP:
             # The original lane never takes the local qualification override.
             local = False
             target_path = download_target_snapshot()
             mtp_path = download_mtp_snapshot()
         else:
+            assert artifact is not None
             # Reuse the CLI's verified prefetch (and its single override
             # warning); otherwise resolve and verify here.
             resolved = take_resolved_product_paths(artifact)
@@ -81,6 +99,12 @@ def run_server(
             target_path, mtp_path, local = resolved
 
     def _load_all():
+        if flash_1214:
+            from .serving import load_flash_1214_runtime
+
+            assert flash_1214_paths is not None
+            return load_flash_1214_runtime(flash_1214_paths)
+        assert artifact is not None
         target_revision = "local-unpinned" if local else artifact.target_revision
         mtp_revision = "local-unpinned" if local else artifact.mtp_revision
         assert target_revision is not None and mtp_revision is not None
@@ -173,22 +197,19 @@ def run_server(
         )
         if backend is not None:
             app.router.on_shutdown.append(backend.close)
-    except BaseException:
-        if backend is not None:
-            backend.close()
-        raise
-    print()
-    host_display = "localhost" if host == "0.0.0.0" else host
-
-    def _print_ready() -> None:
-        mode = f"batched mode, {lanes} lanes" if backend else "DSpark K4 serial mode"
-        print(f"  Ready: http://{host_display}:{port}/v1  ({mode})")
-        print(f"  Docs:  http://{host_display}:{port}/docs")
         print()
+        host_display = "localhost" if host == "0.0.0.0" else host
 
-    from rapid_mlx._uvicorn import run_uvicorn
+        def _print_ready() -> None:
+            mode = (
+                f"batched mode, {lanes} lanes" if backend else "DSpark K4 serial mode"
+            )
+            print(f"  Ready: http://{host_display}:{port}/v1  ({mode})")
+            print(f"  Docs:  http://{host_display}:{port}/docs")
+            print()
 
-    try:
+        from rapid_mlx._uvicorn import run_uvicorn
+
         run_uvicorn(
             app,
             host=host,
@@ -199,5 +220,9 @@ def run_server(
             port_explicit=port_explicit,
         )
     finally:
+        if flash_1214:
+            # Queue cleanup behind any inference work still running after
+            # the HTTP server stops accepting requests.
+            _dflash_executor.submit(runtime.close).result()
         if backend is not None:
             backend.close()

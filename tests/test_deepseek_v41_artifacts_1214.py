@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
-from fnmatch import fnmatchcase
 
 import pytest
 
@@ -59,26 +58,19 @@ def warm_cache(snapshots):
     return snapshots
 
 
-def test_warm_offline_cache_resolves_exact_selection(warm_cache, monkeypatch):
+@pytest.mark.parametrize("offline", [True, False])
+def test_warm_cache_resolves_exact_selection(warm_cache, monkeypatch, offline):
     inventory, roots, repo_files = warm_cache
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1" if offline else "0")
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     target, draft, tokenizer = inventory.target, inventory.draft, inventory.tokenizer
     gguf_key = (target.repo, target.revision)
     tokenizer_key = (tokenizer.repo, tokenizer.revision)
     gguf_root = roots[gguf_key]
     tokenizer_root = roots[tokenizer_key]
-    calls = []
 
-    def fake_download(repo, revision, *, allow_patterns):
-        key = (repo, revision)
-        calls.append((key, allow_patterns))
-        selected = {
-            name
-            for name in repo_files[key]
-            if any(fnmatchcase(name, pattern) for pattern in allow_patterns)
-        }
-        assert all((roots[key] / name).is_file() for name in selected)
-        return str(roots[key])
+    def fake_download(*args, **kwargs):
+        pytest.fail("warm cache used the download helper")
 
     monkeypatch.setattr(_mirror, "pinned_snapshot_download", fake_download)
     # An extra shard already in the snapshot stays out of the resolved paths.
@@ -92,19 +84,33 @@ def test_warm_offline_cache_resolves_exact_selection(warm_cache, monkeypatch):
         if name != "unrelated.gguf"
     )
     assert status.missing_bytes == 0
-    assert not calls
-
     resolved = artifacts_1214.resolve_flash_1214_paths()
-    assert calls == [
-        (gguf_key, [file.name for file in (*target.files, *draft.files)]),
-        (tokenizer_key, [file.name for file in tokenizer.files]),
-    ]
     assert resolved.target_shards == tuple(
         gguf_root / file.name for file in target.files
     )
     assert resolved.draft_path == gguf_root / draft.files[0].name
     assert resolved.tokenizer_dir == tokenizer_root
     assert resolved.inventory == inventory
+
+
+def test_cold_resolver_requests_only_pinned_files(snapshots, monkeypatch):
+    inventory, roots, repo_files = snapshots
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    calls = {}
+
+    def download(repo, revision, *, allow_patterns):
+        key = (repo, revision)
+        calls[key] = allow_patterns
+        _cache_selected_files(roots[key], repo_files[key], allow_patterns)
+        return str(roots[key])
+
+    monkeypatch.setattr(_mirror, "pinned_snapshot_download", download)
+    artifacts_1214.resolve_flash_1214_paths()
+    assert calls == {
+        key: [file.name for file in files]
+        for key, files in inventory.snapshot_groups().items()
+    }
 
 
 def test_cold_and_partial_cache_status(snapshots, monkeypatch):
