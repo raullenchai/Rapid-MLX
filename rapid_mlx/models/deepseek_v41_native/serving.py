@@ -180,8 +180,14 @@ def _install_packed_mtp_moe(draft: DSpark) -> int:
     for base in bases:
         projections = {}
         for projection in ("w1", "w3", "w2"):
-            values: dict[str, Any] = {}
-            for suffix in ("weight", "scales", "biases"):
+            config = weights.quant_config(f"{base}.experts.0.{projection}")
+            values: dict[str, Any] = {"biases": None, "config": config}
+            suffixes = (
+                ("weight", "scales", "biases")
+                if config.get("mode", "affine") == "affine"
+                else ("weight", "scales")
+            )
+            for suffix in suffixes:
                 keys = [
                     f"{base}.experts.{expert}.{projection}.{suffix}"
                     for expert in range(expert_count)
@@ -192,7 +198,6 @@ def _install_packed_mtp_moe(draft: DSpark) -> int:
                 packed_bytes += value.nbytes
                 for key in keys:
                     weights.release_tensor(key)
-            values["config"] = weights.quant_config(f"{base}.experts.0.{projection}")
             projections[projection] = values
         packed[base] = projections
         mx.clear_cache()

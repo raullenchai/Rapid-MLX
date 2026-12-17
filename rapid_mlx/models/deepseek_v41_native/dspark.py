@@ -1,8 +1,8 @@
 """Product-owned DeepSeek V4.1 DSpark draft runtime.
 
 This module consumes checkpoint data only. It never imports or executes Python
-from a model directory. The supported contract is the released three-stage MTP
-sidecar with greedy speculative decoding; sampling is deliberately excluded.
+from a model directory. It supports three-stage MTP weights and greedy
+speculative decoding.
 """
 
 from __future__ import annotations
@@ -200,11 +200,32 @@ def _required_tensors(config: dict) -> set[str]:
     return required
 
 
+def _require_free_memory(pending: int, reserve_gb: float = 8.0) -> None:
+    import psutil
+
+    available = int(psutil.virtual_memory().available)
+    # A CPU stream reports no working-set limit; system memory still applies.
+    limit = mx.device_info().get("max_recommended_working_set_size")
+    if limit is not None:
+        available = min(available, int(limit) - mx.get_active_memory())
+    safe = available - int(reserve_gb * 1e9)
+    if pending > safe:
+        raise MemoryError(
+            f"MTP needs {pending / 1e9:.2f} GB but only {safe / 1e9:.2f} GB "
+            f"remains after the {reserve_gb:.1f} GB safety reserve"
+        )
+
+
 class DSparkWeights:
     """Strict loader for MTP tensors plus target-owned shared I/O weights."""
 
     def __init__(self, path: str | Path):
         self.path = Path(path).resolve()
+        self.resident: dict[str, mx.array] = {}
+        self.resident_bytes = 0
+        if Path(path).suffix.lower() == ".gguf" and self.path.is_file():
+            self._load_gguf()
+            return
         # Packed builds carry the complete indexed draft beside the target.
         # Accept either the target root or the explicit sidecar directory.
         if (self.path / "dspark" / "model.safetensors.index.json").is_file():
@@ -267,11 +288,43 @@ class DSparkWeights:
         self.entries = {
             key: {"shape": tuple(value.shape)} for key, value in self._arrays.items()
         }
-        self.resident: dict[str, mx.array] = {}
-        self.resident_bytes = 0
         self.q = raw.get("quantization") or raw.get("quantization_config", {})
         if not isinstance(self.q, dict):
             raise ValueError("DSpark quantization config must be an object")
+
+    def _load_gguf(self) -> None:
+        from .draft_gguf import _QUANT, open_draft_gguf
+
+        self.mtp_file_bytes = self.path.stat().st_size
+        # GGUF tensors are copied out of the mapping as they are read, so
+        # the guard pin_mtp applies to lazy shards has to run first here.
+        # Bound the copy from above: Q8_0 grows the most, from 34 to 40
+        # bytes per 32 values (40 / 34 < 1.25); MXFP4, F32 and BF16 keep
+        # their size.
+        _require_free_memory(self.mtp_file_bytes * 5 // 4)
+        self._arrays, self.entries = {}, {}
+        modules: dict[str, dict[str, Any]] = {}
+        self.q = {"modules": modules}
+        with open_draft_gguf(self.path) as (self.config, mapped):
+            _validate_config(self.config)
+            for _, base, kind, arrays in mapped:
+                if kind in _QUANT:
+                    mode, bits = _QUANT[kind]
+                    modules[base] = {"mode": mode, "bits": bits, "group_size": 32}
+                    keys = [
+                        f"{base}.{suffix}"
+                        for suffix in ("weight", "scales", "biases")[: len(arrays)]
+                    ]
+                else:
+                    keys = [base]
+                for key, data in zip(keys, arrays, strict=True):
+                    value = mx.array(data)
+                    if kind == "BF16":
+                        value = value.view(mx.bfloat16)
+                    mx.eval(value)
+                    self._arrays[key] = self.resident[key] = value
+                    self.entries[key] = {"shape": tuple(value.shape)}
+                    self.resident_bytes += value.nbytes
 
     def attach_target(self, model) -> None:
         """Share target embedding/head arrays without loading their sidecar shards."""
@@ -287,23 +340,22 @@ class DSparkWeights:
                     attached += 1
             if not attached:
                 raise ValueError(f"target model has no shareable {base} weights")
+            if hasattr(module, "bits") and hasattr(module, "group_size"):
+                modules = dict(self.q.get("modules") or {})
+                modules[base] = {
+                    "bits": int(module.bits),
+                    "group_size": int(module.group_size),
+                    "mode": getattr(module, "mode", "affine"),
+                }
+                self.q = {**self.q, "modules": modules}
 
     def pin_mtp(self, reserve_gb: float = 8.0) -> int:
-        import psutil
-
         keys = sorted(key for key in self._arrays if key.startswith("mtp."))
         total = sum(int(self._arrays[key].nbytes) for key in keys)
-        reserve = int(reserve_gb * 1e9)
-        device_free = (
-            int(mx.device_info()["max_recommended_working_set_size"])
-            - mx.get_active_memory()
+        pending = sum(
+            self._arrays[key].nbytes for key in keys if key not in self.resident
         )
-        safe = min(int(psutil.virtual_memory().available), device_free) - reserve
-        if total > safe:
-            raise MemoryError(
-                f"MTP needs {total / 1e9:.2f} GB but only {safe / 1e9:.2f} GB "
-                f"remains after the {reserve_gb:.1f} GB safety reserve"
-            )
+        _require_free_memory(pending, reserve_gb)
         values = [self._arrays[key] for key in keys]
         mx.eval(*values)
         for key, value in zip(keys, values):
