@@ -941,6 +941,8 @@ class Message(BaseModel):
     tool_calls: list[dict] | None = None
     # For tool response messages (role="tool")
     tool_call_id: str | None = None
+    # The 1214 adapter reads this explicitly for official reasoning-history parity.
+    reasoning_content: str | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def _validate_content_not_null(self) -> "Message":

@@ -138,7 +138,10 @@ def test_gguf_runtime_lifetime(stack, monkeypatch, failure):
 
     def build(**kwargs):
         assert kwargs["model"] is model and kwargs["processor"] is tokenizer
-        assert kwargs["tool_call_parser"] is None
+        assert kwargs["tool_call_parser"] == "deepseek_v41"
+        assert kwargs["full_tool_choice"] is True
+        assert kwargs["default_enable_thinking"] is True
+        assert kwargs["render_prompt_fn"].__module__.endswith(".http_1214")
         assert kwargs["reasoning_parser_name"] == "deepseek_v41"
         assert kwargs["runtime"].drafter is draft
         assert kwargs["runtime"].stop_ids == {1}

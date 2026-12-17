@@ -899,6 +899,7 @@
   "deepseek-v41-flash-1214": {
     "hf_path": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
     "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
+    "tool_call_parser": "deepseek_v41",
     "reasoning_parser": "deepseek_v41",
     "is_hybrid": false,
     "is_hybrid_explicit": true,

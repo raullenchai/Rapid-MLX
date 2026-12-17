@@ -110,7 +110,10 @@ The default serves one request at a time. For concurrent requests, pass `--dsv41
 Silicon. It requires 192 GiB of unified memory and has an estimated resident
 footprint of 165 GiB. The default uses serial greedy decoding with DSpark at
 depth 2. The input limit is 8,192 tokens and the output limit is 4,096 tokens.
-Tool requests receive an HTTP 400 error.
+Thinking defaults to on at the official template's high effort (75). Set
+`chat_template_kwargs.enable_thinking` to `false` for direct answers.
+The lane supports function tools in both streaming and non-streaming chat,
+including the OpenAI `tool_choice` modes and `parallel_tool_calls`.
 
 ```bash
 rapid-mlx pull deepseek-v41-flash-1214
@@ -119,7 +122,7 @@ rapid-mlx serve deepseek-v41-flash-1214
 
 Both commands use the same pinned files: six UD-IQ2_XXS target shards, the
 DSpark draft GGUF, and the official tokenizer. A complete verified cache can
-serve offline. The server uses the shared native V4.1 text prompt renderer.
+serve offline. The 1214 server encodes prompts with the official 1214 text format.
 
 ## Optional checkpoint revision
 
