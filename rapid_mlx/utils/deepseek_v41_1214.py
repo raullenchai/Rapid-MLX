@@ -119,7 +119,7 @@ def _tools(tools: list[dict]) -> Prompt:
                 namespace["description"] + "\n" + (function.get("description") or "")
             )
         schemas.append(json.dumps(function, ensure_ascii=False))
-    values = {
+    values: dict[str, str | Control] = {
         "dsml": Control(DSML),
         "think": Control(THINK),
         "think_end": Control(THINK_END),
