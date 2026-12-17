@@ -5,6 +5,8 @@
 
 <!-- Nothing yet. Delete this section in the version-bump PR if it is still empty. -->
 
+**Flash 1214 memory use** — The native server limits how much memory MLX retains for reusing prefill buffers.
+
 ## Desktop
 
 <!-- Nothing yet. Delete this section in the version-bump PR if it is still empty. -->

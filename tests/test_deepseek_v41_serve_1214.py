@@ -7,11 +7,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import current_thread
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from fastapi import FastAPI
 
-from rapid_mlx import _uvicorn
+from rapid_mlx import _mlx_cache_limit, _uvicorn
 from rapid_mlx.models import deepseek_v41_native as native
 from rapid_mlx.models.deepseek_v41_native import (
     artifacts,
@@ -57,7 +59,7 @@ def stack(monkeypatch):
         array=np.asarray,
         gpu="gpu",
         default_device=lambda: "gpu",
-        device_info=lambda: {"max_recommended_working_set_size": 100},
+        device_info=lambda: {"max_recommended_working_set_size": 200 * 1024**3},
         set_wired_limit=lambda value: None,
     )
     fake("mlx_lm")
@@ -69,6 +71,7 @@ def stack(monkeypatch):
     for name, attrs in {
         "draft_kernels": {},
         "affine_route_qmv": {"affine2_route_down_qmv": None},
+        "cache": {"BatchModelCache": object},
         "dspark": dict.fromkeys(
             (
                 "DSpark",
@@ -85,17 +88,31 @@ def stack(monkeypatch):
     }.items():
         fake(f"{native.__name__}.{name}", **attrs)
     serving = load("serving")
+    load("batch_scheduler")
     server = load("server")
     with ThreadPoolExecutor(max_workers=1) as executor:
-        http = fake("rapid_mlx.speculative.dflash.server", _dflash_executor=executor)
+        http = fake(
+            "rapid_mlx.speculative.dflash.server",
+            _dflash_executor=executor,
+            BackendExecutionPolicy=lambda lanes, executor: (lanes, executor),
+        )
         yield serving, server, http, mx
+
+
+@pytest.fixture
+def cache_limit_request(monkeypatch):
+    request = Mock()
+    monkeypatch.setattr(_mlx_cache_limit, "request_cache_limit", request)
+    return request
 
 
 @pytest.mark.parametrize(
     "failure",
     [None, "vocabulary", "materializing target", "building app", "binding"],
 )
-def test_gguf_runtime_lifetime(stack, tmp_path, monkeypatch, failure):
+def test_gguf_runtime_lifetime(
+    stack, tmp_path, monkeypatch, failure, cache_limit_request
+):
     serving, server, http, _ = stack
     inventory = artifacts_1214.FLASH_1214
     paths = artifacts_1214.Flash1214Paths(
@@ -125,6 +142,7 @@ def test_gguf_runtime_lifetime(stack, tmp_path, monkeypatch, failure):
     def mapping(shards):
         assert shards == paths.target_shards
         assert current_thread() is not caller
+        cache_limit_request.assert_called_once_with(32 * 1024**3)
         events.append("opened")
         try:
             yield metadata, tensors
@@ -200,11 +218,15 @@ def test_gguf_runtime_lifetime(stack, tmp_path, monkeypatch, failure):
         with pytest.raises(error, match=failure):
             server.run_server(**args)
     assert events == ["opened", "closed"]
+    cache_limit_request.assert_called_once_with(32 * 1024**3)
 
 
-def test_1017_dispatch_and_unknown_product(stack, monkeypatch):
-    _, server, http, _ = stack
-    monkeypatch.setattr(http, "_build_app", lambda **kwargs: object(), raising=False)
+@pytest.mark.parametrize("lanes", [1, 2])
+def test_1017_dispatch_and_unknown_product(
+    stack, monkeypatch, lanes, cache_limit_request
+):
+    serving, server, http, _ = stack
+    monkeypatch.setattr(http, "_build_app", lambda **kwargs: FastAPI(), raising=False)
     monkeypatch.setattr(_uvicorn, "run_uvicorn", lambda *a, **kw: None)
     monkeypatch.setattr(server, "require_product_memory", lambda product: None)
     monkeypatch.setattr(
@@ -213,15 +235,23 @@ def test_1017_dispatch_and_unknown_product(stack, monkeypatch):
         lambda product: (Path("target"), Path("mtp"), False),
     )
     calls = []
+    monkeypatch.setattr(serving, "supports_engram_ssd_offload", lambda _: False)
     monkeypatch.setattr(
-        server,
-        "load_product_runtime",
-        lambda *args, **kwargs: calls.append(args) or (None, None, None),
+        serving,
+        "load",
+        lambda path, **kwargs: calls.append(path) or (SimpleNamespace(), None),
     )
-    server.run_server(**SERVER_ARGS, model_name=artifacts.FLASH_1017.alias)
+    monkeypatch.setattr(serving, "install_target_qmv", lambda _: 0)
+    monkeypatch.setattr(serving, "DSparkWeights", lambda path: calls.append(path))
+    monkeypatch.setattr(serving, "_attach_draft", lambda *_: object())
+    monkeypatch.setattr(
+        serving, "PreTrainedTokenizerFast", SimpleNamespace(from_pretrained=Mock())
+    )
+    server.run_server(**SERVER_ARGS, model_name=artifacts.FLASH_1017.alias, lanes=lanes)
     with pytest.raises(ValueError, match="unknown V4.1 product artifact"):
         server.run_server(**SERVER_ARGS, model_name="unknown")
-    assert calls == [("target", "mtp")]
+    assert calls == ["target", "mtp"]
+    cache_limit_request.assert_not_called()
 
 
 def test_flash_1214_memory_guard_runs_before_resolution(stack, monkeypatch):
