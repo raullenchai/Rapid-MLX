@@ -944,6 +944,17 @@ class Message(BaseModel):
     # The 1214 adapter reads this explicitly for official reasoning-history parity.
     reasoning_content: str | None = Field(default=None, exclude=True)
 
+    @field_validator("reasoning_content", mode="before")
+    @classmethod
+    def _ignore_non_string_reasoning(cls, value: object) -> str | None:
+        """Keep ignoring non-string reasoning in history, as before the field existed.
+
+        Clients replay assistant turns with ``reasoning_content`` in shapes
+        this server never emitted (content-part lists, objects). Those were
+        dropped as an unknown field; rejecting them now would break every model.
+        """
+        return value if isinstance(value, str) else None
+
     @model_validator(mode="after")
     def _validate_content_not_null(self) -> "Message":
         """Reject ``content: null`` on roles where the OpenAI spec

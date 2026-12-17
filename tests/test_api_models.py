@@ -1931,3 +1931,22 @@ class TestModelSerialization:
         delta = ChatCompletionChunkDelta()
         data = json.loads(delta.model_dump_json(exclude_none=True))
         assert data == {}
+
+
+@pytest.mark.parametrize(
+    "value", [[{"type": "text", "text": "thought"}], {"text": "thought"}, 3, True]
+)
+def test_message_ignores_non_string_reasoning_content(value):
+    from rapid_mlx.api.models import Message
+
+    message = Message(role="assistant", content="hi", reasoning_content=value)
+    assert message.reasoning_content is None
+    assert "reasoning_content" not in message.model_dump()
+
+
+def test_message_keeps_string_reasoning_content_out_of_dumps():
+    from rapid_mlx.api.models import Message
+
+    message = Message(role="assistant", content="hi", reasoning_content="thought")
+    assert message.reasoning_content == "thought"
+    assert "reasoning_content" not in message.model_dump()
