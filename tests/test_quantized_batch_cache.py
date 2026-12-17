@@ -1326,6 +1326,8 @@ def test_sliced_quantized_attention_matches_unsliced(monkeypatch, mask_kind):
             queries + 0, q_keys, q_values, scale=scale, mask=mask, group_size=64, bits=8
         )
 
+    # Both runs stay on the stock path; the dense prefill path has its own tests.
+    monkeypatch.setattr(qbc, "_dense_prefill_fits", lambda *args: False)
     monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 2**62)
     whole = run()
     monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)  # the 16-row floor
@@ -1362,6 +1364,8 @@ def test_sliced_quantized_attention_with_left_padded_batch(monkeypatch, n_q, n_k
             queries + 0, q_keys, q_values, scale=dim**-0.5, mask=mask, group_size=64
         )
 
+    # Both runs stay on the stock path; the dense prefill path has its own tests.
+    monkeypatch.setattr(qbc, "_dense_prefill_fits", lambda *args: False)
     monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 2**62)
     whole = run()
     monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)
@@ -1412,6 +1416,162 @@ def test_short_query_blocks_take_one_stock_call(monkeypatch):
     )
     mx.eval(out)
     assert calls == [8]
+
+
+# -- prefill blocks attend dequantized K/V (#6224) ----------------------------
+
+
+@pytest.fixture
+def attention_paths(monkeypatch):
+    """The patched attention plus a log of which implementation each call hit."""
+    import mlx_lm.models.base as mlx_base
+
+    calls = []
+    monkeypatch.setattr(
+        mlx_base, "_rapid_batched_mask_safe_qsdpa", False, raising=False
+    )
+    stock = mlx_base.quantized_scaled_dot_product_attention
+    dense = mx.fast.scaled_dot_product_attention
+
+    def counting_stock(queries, *args, **kwargs):
+        calls.append(("stock", queries.shape[-2]))
+        return stock(queries, *args, **kwargs)
+
+    def counting_dense(queries, *args, **kwargs):
+        calls.append(("dense", queries.shape[-2]))
+        return dense(queries, *args, **kwargs)
+
+    monkeypatch.setattr(
+        mlx_base, "quantized_scaled_dot_product_attention", counting_stock
+    )
+    monkeypatch.setattr(mx.fast, "scaled_dot_product_attention", counting_dense)
+    qbc._install_batched_mask_safe_quantized_sdpa()
+    return mlx_base.quantized_scaled_dot_product_attention, calls
+
+
+def _prefill_case(mask_kind, n_q, n_kv, bits, group_size, rows=40, ctx=120, dim=64):
+    """float32 throughout, so the two paths differ by rounding far below bf16's."""
+    mx.random.seed(6224)
+    batch = 3 if mask_kind == "padded" else 1
+    cache = QuantizedBatchKVCache([5, 0, 11][:batch], group_size=group_size, bits=bits)
+    # History, then the block under test: the fetched K/V are prefix views.
+    for n in (ctx - rows, rows):
+        keys = mx.random.normal((batch, n_kv, n, dim))
+        values = mx.random.normal((batch, n_kv, n, dim))
+        q_keys, q_values = cache.update_and_fetch(keys, values)
+    causal = mx.arange(ctx - rows, ctx)[:, None] >= mx.arange(ctx)[None]
+    left = mx.arange(ctx)[None] >= mx.array([5, 0, 11])[:, None]
+    mask = {
+        "none": None,
+        "causal": "causal",
+        "bool": causal,
+        "additive": mx.where(causal, 0.0, -1e9),
+        "one_row": causal[-1:],
+        "padded": causal[None, None] & left[:, None, None],
+        "grouped": mx.broadcast_to(causal, (n_kv, n_q // n_kv, rows, ctx)),
+    }[mask_kind]
+    queries = mx.random.normal((batch, n_q, rows, dim))
+    return queries, q_keys, q_values, mask, dim**-0.5
+
+
+@pytest.mark.parametrize("n_q,n_kv", [(8, 2), (4, 4)])
+@pytest.mark.parametrize("bits,group_size", [(8, 64), (4, 32)])
+@pytest.mark.parametrize(
+    "mask_kind", ["none", "causal", "bool", "additive", "one_row", "padded"]
+)
+def test_dense_prefill_attention_matches_the_sliced_path(
+    monkeypatch, attention_paths, n_q, n_kv, bits, group_size, mask_kind
+):
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case(
+        mask_kind, n_q, n_kv, bits, group_size
+    )
+
+    def run():
+        return attend(
+            queries + 0,
+            q_keys,
+            q_values,
+            scale=scale,
+            mask=mask,
+            group_size=group_size,
+            bits=bits,
+        )
+
+    dense = run()
+    assert calls == [("dense", 40)]
+    # Over budget: the same block goes back to the stock path, in slices.
+    calls.clear()
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)
+    sliced = run()
+    assert calls == [("stock", 16), ("stock", 16), ("stock", 8)]
+
+    diff = mx.abs(dense - sliced)
+    if mask_kind == "padded":
+        # A query row inside the left padding attends to nothing and is never
+        # read back; the two paths fill it differently, as the unquantized
+        # cache's attention does.
+        diff = diff * mask.any(axis=-1, keepdims=True)
+        assert not mx.isnan(dense).any().item()
+    # A mask misaligned by one row, or by a head, differs by more than 0.1.
+    assert mx.max(diff).item() < 1e-4
+
+
+def test_mask_laid_out_for_grouped_scores_stays_on_the_stock_path(attention_paths):
+    """``[n_kv_heads, n_repeats, L, S]`` only lines up with the stock scores."""
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case("grouped", 8, 2, 8, 64)
+    out = attend(queries, q_keys, q_values, scale=scale, mask=mask)
+    assert calls == [("stock", 40)]
+    assert out.shape == (1, 8, 40, 64)
+
+
+@pytest.mark.parametrize("rows", [1, 8])
+def test_decode_sized_blocks_never_take_the_dense_path(attention_paths, rows):
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case(
+        "causal", 8, 2, 8, 64, rows=rows
+    )
+    mx.eval(attend(queries, q_keys, q_values, scale=scale, mask=mask))
+    assert calls == [("stock", rows)]
+
+
+def test_dense_prefill_budget_counts_both_dequantized_histories():
+    queries = mx.zeros((2, 8, 9, 64))
+    q_keys = tuple(mx.quantize(mx.zeros((2, 2, 100, 64)), group_size=32, bits=4))
+    q_values = tuple(mx.quantize(mx.zeros((2, 2, 100, 128)), group_size=32, bits=4))
+    dense_elements = 2 * 2 * 100 * (64 + 128)
+
+    def fits(budget, block=queries):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", budget)
+            return qbc._dense_prefill_fits(block, q_keys, q_values, 32)
+
+    assert fits(dense_elements) is True
+    assert fits(dense_elements - 1) is False
+    assert fits(2**62, queries[..., :8, :]) is False
+
+
+def test_dense_prefill_copies_packed_views_on_older_runtimes(
+    monkeypatch, attention_paths
+):
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case("causal", 8, 2, 8, 64)
+    want = attend(queries, q_keys, q_values, scale=scale, mask=mask)
+
+    copied = []
+    original = qbc._dequantize
+
+    def spy(triple, group_size, bits):
+        copied.append(triple[0].shape)
+        return original(triple, group_size, bits)
+
+    monkeypatch.setattr(qbc, "_dequantize", spy)
+    monkeypatch.setattr(qbc, "_prefix_views_readable", lambda: False)
+    got = attend(queries, q_keys, q_values, scale=scale, mask=mask)
+    assert calls == [("dense", 40), ("dense", 40)]
+    assert copied == [q_keys[0].shape, q_values[0].shape]
+    assert _max_abs(got, want) == 0.0
 
 
 # -- prefix views handed to attention (#6118) ---------------------------------
