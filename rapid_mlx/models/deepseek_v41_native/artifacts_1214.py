@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from stat import S_ISREG
@@ -241,12 +240,14 @@ def _hashed_once(record_dir: Path, path: Path, sha256: str) -> bool:
     if artifacts._sha256(payload) != sha256:
         return False
     seen[sha256] = stamp
+    # Recording is best effort: an unwritable location verifies again next start.
     try:
+        record_dir.mkdir(parents=True, exist_ok=True)
         scratch = record.with_suffix(f".{os.getpid()}.tmp")
         scratch.write_text(json.dumps(seen))
         os.replace(scratch, record)
     except OSError:
-        pass  # A read-only cache verifies again on the next start.
+        pass
     return True
 
 
@@ -299,8 +300,6 @@ def resolve_flash_1214_paths() -> Flash1214Paths:
         record_dir = root.parent.parent
         if is_external:
             record_dir = Path.home() / ".rapid-mlx" / "flash-1214"
-            with suppress(OSError):
-                record_dir.mkdir(parents=True, exist_ok=True)
         for file in files:
             path = paths[file.name]
             if not _hashed_once(record_dir, path, file.sha256):

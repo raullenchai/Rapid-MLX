@@ -190,6 +190,21 @@ def test_external_hash_record_rechecks_changed_file(snapshots, tmp_path, monkeyp
     assert str(resolved.target_shards[0]) in str(error.value)
 
 
+def test_external_selection_serves_without_a_writable_record(
+    snapshots, tmp_path, monkeypatch
+):
+    root = tmp_path / "external"
+    _populate_external(snapshots, root)
+    blocked = tmp_path / "home-is-a-file"
+    blocked.write_text("")
+    monkeypatch.setattr(artifacts_1214.Path, "home", lambda: blocked)
+    monkeypatch.setenv("RAPID_MLX_EXTRA_MODEL_ROOTS", str(root))
+    monkeypatch.setattr(_mirror, "pinned_snapshot_download", _unexpected_download)
+    resolved = artifacts_1214.resolve_flash_1214_paths()
+    assert resolved.target_shards[0].is_relative_to(root)
+    assert not list(root.rglob(".rapid-mlx-verified*"))
+
+
 @pytest.mark.parametrize("offline", [True, False])
 def test_warm_cache_resolves_exact_selection(
     warm_cache, tmp_path, monkeypatch, offline
