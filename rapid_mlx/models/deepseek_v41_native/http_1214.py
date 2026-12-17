@@ -41,8 +41,8 @@ def _prompt_tools(request, messages: list[dict]) -> list[dict]:
 
     if choice == "required":
         suffix = _TOOL_USE_REQUIRED_SUFFIX
-    elif isinstance(choice, dict) and choice.get("type") == "function":
-        function = choice.get("function")
+    else:
+        function = choice.get("function") if isinstance(choice, dict) else None
         name = function.get("name") if isinstance(function, dict) else None
         tools = [tool for tool in tools if tool["function"]["name"] == name]
         if not isinstance(name, str) or not tools:
@@ -51,8 +51,6 @@ def _prompt_tools(request, messages: list[dict]) -> list[dict]:
                 detail="Named tool_choice must match a declared function",
             )
         suffix = _tool_use_required_named_suffix(name)
-    else:
-        raise HTTPException(status_code=400, detail="Invalid tool_choice")
 
     for message in messages:
         if message["role"] == "system":

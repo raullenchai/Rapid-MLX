@@ -312,3 +312,43 @@ def test_named_choice_filters_other_calls_and_caps_duplicates(lane, stream):
     assert finish == "tool_calls"
     assert not reasoning
     assert [call["function"]["name"] for call in calls] == ["echo"]
+
+
+def test_forced_choice_extends_an_existing_system_message(lane):
+    client, state, backend = lane
+    state.output = ["", OPEN, "\n", ECHO, CLOSE]
+    messages = [{"role": "system", "content": "Be brief."}, *_payload()["messages"]]
+    response = client.post(
+        PATH, json=_payload(messages=messages, tools=TOOLS, tool_choice="required")
+    )
+    assert response.status_code == 200, response.text
+    prompt = backend.decode(state.prompts[-1], skip_special_tokens=False)
+    assert prompt.count(SYSTEM) == 1
+    assert "Be brief." in prompt
+
+
+def _bad_call(function):
+    call = {"id": "c1", "type": "function", "function": function}
+    return [
+        *_payload()["messages"],
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+    ]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"tools": [{"type": "retrieval", "function": TOOLS[0]["function"]}]},
+        {"tools": TOOLS, "tool_choice": {"type": "allowed_tools"}},
+        {"tools": TOOLS, "tool_choice": "any"},
+        {"tools": TOOLS, "tool_choice": 7},
+        {"tools": [{"type": "function", "function": {"name": "a<b"}}]},
+        {"messages": [{"role": "user", "content": "see <｜deepseek_image｜>"}]},
+        {"messages": _bad_call({"arguments": "{}"})},
+    ],
+)
+def test_requests_the_template_cannot_express_are_rejected(lane, overrides):
+    client, state, _ = lane
+    response = client.post(PATH, json=_payload(**overrides))
+    assert response.status_code == 400, response.text
+    assert not state.prompts
