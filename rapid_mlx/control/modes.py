@@ -92,9 +92,9 @@ def supervised_mode(args, env=None) -> str | None:
     if (
         profile.get("model_type") in ("deepseek_v4", "deepseek_v41")
         or "dspark" in str(profile).lower()
-        or str(profile.get("hf_path", "")).startswith(
-            ("rapid-mlx/DeepSeek-V4.1-", "unsloth/DeepSeek-V4.1-")
-        )
+        or str(profile.get("hf_path", "")).startswith("rapid-mlx/DeepSeek-V4.1-")
+        # The one pinned GGUF product served by the native V4.1 lane.
+        or profile.get("hf_path") == "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"
     ):
         return None
     return "lazy" if getattr(args, "lazy_load", False) else "text-vlm"
