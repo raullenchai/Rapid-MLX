@@ -58,7 +58,7 @@ finalization, stopping at the first >2x per-chunk increase for a 4x larger body.
 A passing run must reach 16K. Live GPU timing and launch journeys are separate
 behavior-change gates.
 
-`advertised.json` preserves observations for all 30 catalog reasoning/tool pairs
+`advertised.json` preserves observations for all 31 catalog reasoning/tool pairs
 in all six modes and both thinking settings; a catalog completeness test prevents
 new pairs from silently escaping the gate. Required/named/none/auto choices and
 undeclared names are separate executable controls. The forced Chat fixture uses
