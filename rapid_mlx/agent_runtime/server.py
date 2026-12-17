@@ -435,24 +435,75 @@ _INVENTED_HOME_PREFIX = re.compile(
 _EXPLICIT_USERS_PREFIX = re.compile(r"/(?:Users|home)/[^/\s\"']+")
 
 
-@lru_cache(maxsize=4)
-def _explicit_home_paths(goal: str) -> tuple[tuple[str, ...], frozenset[str]]:
-    """Account prefixes and ``~/`` paths the goal names.
+_PATH_ENDS_HERE = 0
 
-    Cached because one model turn canonicalizes every argv item against the
-    same goal; rescanning the goal per item multiplies the two sizes.
+
+@dataclass(frozen=True)
+class _GoalHomePaths:
+    """Home paths a goal names, indexed for per-argument lookups.
+
+    One model turn canonicalizes every argv item against the same goal, so the
+    goal is scanned once and each item is then resolved in time proportional
+    to its own length, independent of how many paths the goal names.
     """
 
-    explicit_paths = {
-        matched.strip().strip("\"'")
-        for _, matched in _local_path_matches(goal)
-        if matched.strip().strip("\"'").startswith("~/")
-    }
+    account_prefixes: frozenset[str]
+    explicit_paths: frozenset[str]
+    source_stems: frozenset[str]
+    # Component tries: ``_within`` marks where a named path (trailing slashes
+    # removed) ends; ``_above`` holds every named path as written.
+    _within: dict[Any, Any]
+    _above: dict[Any, Any]
+
+    def covers(self, path: str) -> bool:
+        """Whether ``path`` is a named path, inside one, or a parent of one."""
+
+        if path in self.explicit_paths:
+            return True
+        node: dict[Any, Any] | None = self._within
+        for part in path.split("/")[:-1]:
+            node = cast(dict[Any, Any], node).get(part)
+            if node is None:
+                break
+            if _PATH_ENDS_HERE in node:
+                return True
+        node = self._above
+        for part in path.rstrip("/").split("/"):
+            node = cast(dict[Any, Any], node).get(part)
+            if node is None:
+                return False
+        return bool(node)
+
+
+@lru_cache(maxsize=4)
+def _goal_home_paths(goal: str) -> _GoalHomePaths:
+    named = [matched.strip().strip("\"'") for _, matched in _local_path_matches(goal)]
+    explicit_paths = {path for path in named if path.startswith("~/")}
+    source_stems = frozenset(
+        path.rsplit(".", 1)[0]
+        for path in explicit_paths
+        if "." in path.rsplit("/", 1)[-1]
+    )
     sole_path = _sole_explicit_path(goal)
     if sole_path is not None and sole_path.startswith("~/"):
         explicit_paths.add(sole_path)
-    account_prefixes = tuple(dict.fromkeys(_EXPLICIT_USERS_PREFIX.findall(goal)))
-    return account_prefixes, frozenset(explicit_paths)
+    within: dict[Any, Any] = {}
+    above: dict[Any, Any] = {}
+    for path in explicit_paths:
+        node = within
+        for part in path.rstrip("/").split("/"):
+            node = node.setdefault(part, {})
+        node[_PATH_ENDS_HERE] = True
+        node = above
+        for part in path.split("/"):
+            node = node.setdefault(part, {})
+    return _GoalHomePaths(
+        account_prefixes=frozenset(_EXPLICIT_USERS_PREFIX.findall(goal)),
+        explicit_paths=frozenset(explicit_paths),
+        source_stems=source_stems,
+        _within=within,
+        _above=above,
+    )
 
 
 def _canonical_home_path(value: str, goal: str = "") -> str:
@@ -469,19 +520,14 @@ def _canonical_home_path(value: str, goal: str = "") -> str:
     invented.
     """
 
-    account_prefixes, explicit_paths = _explicit_home_paths(goal)
-    for prefix in account_prefixes:
-        if value == prefix or value.startswith(prefix + "/"):
-            return value
+    named = _goal_home_paths(goal)
+    # An account prefix is exactly ``/Users/<name>`` or ``/home/<name>``.
+    if "/".join(value.split("/", 3)[:3]) in named.account_prefixes:
+        return value
     normalized = _INVENTED_HOME_PREFIX.sub("~", value, count=1)
     if normalized == value:
         return value
-    if (
-        normalized in explicit_paths
-        or any(normalized.startswith(path.rstrip("/") + "/") for path in explicit_paths)
-        or any(path.startswith(normalized.rstrip("/") + "/") for path in explicit_paths)
-        or normalized.startswith("~/Rapid Workspace/")
-    ):
+    if named.covers(normalized) or normalized.startswith("~/Rapid Workspace/"):
         return normalized
     return value
 
@@ -1588,13 +1634,7 @@ def _canonicalize_local_run_argv(command: str, argv: list[Any], goal: str) -> li
         for index, item in enumerate(argv)
     ]
     if command_name in _COMPILER_COMMANDS:
-        explicit_sources = {
-            path
-            for path in (
-                matched.strip().strip("\"'") for _, matched in _local_path_matches(goal)
-            )
-            if path.startswith("~/") and "." in path.rsplit("/", 1)[-1]
-        }
+        source_stems = _goal_home_paths(goal).source_stems
         joined_path_prefixes = ("-iframework", "-isystem", "-iquote", "-I", "-F")
         for index, item in enumerate(argv):
             if not isinstance(item, str):
@@ -1618,9 +1658,7 @@ def _canonicalize_local_run_argv(command: str, argv: list[Any], goal: str) -> li
             normalized = _canonical_home_path(operand, goal)
             if prefix == "-o" and normalized == operand:
                 invented = _INVENTED_HOME_PREFIX.sub("~", operand, count=1)
-                if any(
-                    invented == source.rsplit(".", 1)[0] for source in explicit_sources
-                ):
+                if invented in source_stems:
                     normalized = invented
             canonical[index] = prefix + normalized
         for index, item in enumerate(argv[:-1]):
@@ -1630,9 +1668,7 @@ def _canonicalize_local_run_argv(command: str, argv: list[Any], goal: str) -> li
             normalized = _INVENTED_HOME_PREFIX.sub("~", value, count=1)
             if normalized == value:
                 continue
-            if any(
-                normalized == source.rsplit(".", 1)[0] for source in explicit_sources
-            ):
+            if normalized in source_stems:
                 canonical[index + 1] = normalized
     return canonical
 

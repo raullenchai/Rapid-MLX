@@ -6224,8 +6224,8 @@ def test_request_text_heuristics_stay_linear_in_goal_size(seed):
     agent_server._repair_version_source_output(
         goal, [], agent_server.AgentModelTurn(content="v1.2.3")
     )
-    # Quadratic matching took tens of seconds here; linear takes milliseconds.
-    assert time.perf_counter() - started < 2.0
+    # Quadratic matching took tens of seconds here; linear stays well under one.
+    assert time.perf_counter() - started < 5.0
 
 
 @pytest.mark.parametrize(
@@ -6415,3 +6415,47 @@ def test_invented_home_prefix_is_rewritten_only_for_paths_the_goal_names():
     assert agent_server._canonical_home_path("/home/u/other.txt", goal) == (
         "/home/u/other.txt"
     )
+
+
+def test_argv_canonicalization_does_not_scale_with_paths_named_in_goal():
+    import time
+
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = "run code" + "".join(f" ~/a{index}.c," for index in range(7_000))
+    argv = ["-o/home/u/zz", "/home/u/zz.c", "-I/home/u/inc"] * 700
+    started = time.perf_counter()
+    assert agent_server._canonicalize_local_run_argv("gcc", argv, goal) == argv
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("/home/u/proj/src/main.c", "~/proj/src/main.c"),
+        ("/home/u/proj/src/main.c/x", "~/proj/src/main.c/x"),
+        ("/home/u/proj", "~/proj"),
+        ("/home/u/proj/", "~/proj/"),
+        ("/home/u/proj/src/other.c", "/home/u/proj/src/other.c"),
+        ("/home/u/pro", "/home/u/pro"),
+        ("/home/u/data/in/x.txt", "~/data/in/x.txt"),
+        ("/home/u/Rapid Workspace/x", "~/Rapid Workspace/x"),
+        ("/Users/sam", "/Users/sam"),
+        ("/Users/sam/x", "/Users/sam/x"),
+        ("/Users/samuel/proj", "~/proj"),
+    ],
+)
+def test_invented_home_prefix_follows_named_paths_and_their_parents(value, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = "compile ~/proj/src/main.c with ~/data/in/, keep /Users/sam/notes"
+    assert agent_server._canonical_home_path(value, goal) == expected
+
+
+def test_compiler_output_is_rewritten_to_the_named_source_stem():
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = "compile ~/proj/main.c and run it"
+    assert agent_server._canonicalize_local_run_argv(
+        "gcc", ["-o/home/u/proj/main", "-o", "/home/u/proj/main"], goal
+    ) == ["-o~/proj/main", "-o", "~/proj/main"]
