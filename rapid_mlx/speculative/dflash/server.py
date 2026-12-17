@@ -1888,7 +1888,13 @@ async def _stream_completion(
             if event.finish_reason is not None:
                 finish_reason = event.finish_reason
             tool_calls = event.tool_calls
-            if not (event.content or event.reasoning or tool_calls):
+            content = event.content
+            if full_tool_choice and _requires_tool_call(request):
+                # A forced choice answers with calls only. Holding text back
+                # also keeps a reply that never produces a call from looking
+                # partly successful before its error frame.
+                content = None
+            if not (content or event.reasoning or tool_calls):
                 return
             if full_tool_choice and tool_calls:
                 # Filtering a disallowed invoke can leave a gap in the parser's
@@ -1906,7 +1912,7 @@ async def _stream_completion(
                 ]
             emitted_tool_calls = emitted_tool_calls or bool(tool_calls)
             delta = ChatCompletionChunkDelta(
-                content=event.content or None,
+                content=content or None,
                 reasoning_content=event.reasoning or None,
                 tool_calls=tool_calls or None,
             ).model_dump(exclude_none=True)

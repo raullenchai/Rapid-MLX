@@ -352,3 +352,38 @@ def test_requests_the_template_cannot_express_are_rejected(lane, overrides):
     response = client.post(PATH, json=_payload(**overrides))
     assert response.status_code == 400, response.text
     assert not state.prompts
+
+
+def test_forced_choice_stream_holds_text_back(lane):
+    client, state, _ = lane
+    state.output = ["I would rather ", "talk."]
+    response = client.post(
+        PATH,
+        json=_payload(
+            stream=True,
+            tools=TOOLS,
+            tool_choice="required",
+            chat_template_kwargs={"enable_thinking": False},
+        ),
+    )
+    frames = _frames(response)
+    assert frames[-1]["error"]["code"] == "tool_choice_violation"
+    assert "talk" not in json.dumps(frames[:-1])
+
+
+def test_forced_choice_accepts_system_content_blocks(lane):
+    client, state, backend = lane
+    state.output = ["", OPEN, "\n", ECHO, CLOSE]
+    system = {"role": "system", "content": [{"type": "text", "text": "Be brief."}]}
+    response = client.post(
+        PATH,
+        json=_payload(
+            messages=[system, *_payload()["messages"]],
+            tools=TOOLS,
+            tool_choice="required",
+        ),
+    )
+    assert response.status_code == 200, response.text
+    prompt = backend.decode(state.prompts[-1], skip_special_tokens=False)
+    assert "Be brief." in prompt
+    assert "CRITICAL: You MUST call" in prompt
