@@ -57,6 +57,11 @@
       "since": "2026-10-20"
     },
     {
+      "hf_path": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+      "reason": "owned pinned target and draft GGUF selection; HF fallback",
+      "since": "2026-12-16"
+    },
+    {
       "hf_path": "pipenetwork/GLM-5.2-REAP50-MLX-4bit",
       "reason": "large variant; HF fallback; mirror cost not justified",
       "since": "2026-10-05"

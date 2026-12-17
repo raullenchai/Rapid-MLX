@@ -2864,6 +2864,30 @@ def _refuse_model_download(model_name: str) -> None:
     raise exc
 
 
+def _flash_1214_missing_bytes() -> int:
+    from . import model_downloads
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_ALIAS,
+        flash_1214_cache_status,
+    )
+
+    missing = flash_1214_cache_status().missing_bytes
+    if missing and _offline_hub_mode_active():
+        _refuse_offline_uncached(FLASH_1214_ALIAS)
+    if missing and model_downloads.disabled():
+        _refuse_model_download(FLASH_1214_ALIAS)
+    return missing
+
+
+def _prefetch_flash_1214(*, force_disk_check: bool):
+    from .models.deepseek_v41_native.artifacts_1214 import resolve_flash_1214_paths
+    from .telemetry.server_start import failure_stage
+
+    with failure_stage("download"):
+        _check_download_disk_space(_flash_1214_missing_bytes(), force=force_disk_check)
+        return resolve_flash_1214_paths()
+
+
 def _claim_hub_guidance_render() -> bool:
     """Claim the process-wide right to print Hub network guidance."""
     global _hub_guidance_rendered
@@ -3199,6 +3223,11 @@ def _ensure_target_model_downloaded(
         profile = None
     if profile is not None and getattr(profile, "enforce_min_memory", False):
         _check_alias_min_memory(model_name)
+    from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
+    if is_flash_1214(model_name):
+        _prefetch_flash_1214(force_disk_check=force_disk_check)
+        return
     # Registered image checkpoints are immutable execution contracts. Resolve
     # the contract before probing cachedness: ``_cache_runnability`` treats a
     # pinned image repo specially and must not let a complete moving ``main``
@@ -7684,8 +7713,10 @@ def serve_command(args):
         require_pins,
         resolve_product_paths,
     )
+    from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
 
     _v41_artifact = product_artifact(args.model)
+    _v41_flash_1214 = is_flash_1214(args.model)
     # The qualification override only applies to the co-located product lane;
     # it must never affect any other model, including the original V4.1 lane.
     _v41_local = (
@@ -7693,7 +7724,7 @@ def serve_command(args):
         if _v41_artifact is not None and _v41_artifact.draft_subfolder
         else None
     )
-    _owns_v41_product_download = is_product_target(args.model)
+    _owns_v41_product_download = _v41_flash_1214 or is_product_target(args.model)
     if _v41_artifact is not None and _v41_local is None:
         require_pins(_v41_artifact)
     if _owns_v41_product_download:
@@ -8045,7 +8076,7 @@ def serve_command(args):
         # download path (``_ensure_model_downloaded`` on ``args.model``)
         # relies on.
         _probe_model = _resolve_model(args.model)
-        _stub_notice = weightless_stub_notice(_probe_model)
+        _stub_notice = None if _v41_flash_1214 else weightless_stub_notice(_probe_model)
         if _stub_notice:
             # stderr + flush: in the exact non-TTY / RAPID_MLX_AUTO_PULL=1
             # case this notice targets, block-buffered stdout may never
@@ -8082,7 +8113,12 @@ def serve_command(args):
     # ImageEngine. The
     # generic prefetch resolves repository HEAD and downloads every file,
     # including unreviewed scripts and samples, before that guarded path runs.
-    if _owns_v41_product_download and _v41_artifact != REAP:
+    _flash_1214_paths = None
+    if _v41_flash_1214:
+        _flash_1214_paths = _prefetch_flash_1214(
+            force_disk_check=getattr(args, "force_disk_check", False)
+        )
+    elif _owns_v41_product_download and _v41_artifact != REAP:
         from rapid_mlx.telemetry.server_start import failure_stage
 
         assert _v41_artifact is not None
@@ -8355,7 +8391,7 @@ def serve_command(args):
     # the effective lane, NOT the raw multimodal classification: a hybrid VLM
     # that auto-downgrades to the text-only lane is PFlash-capable there,
     # exactly as an explicit ``--text-only`` run would be (#352 dogfood P1-②).
-    if serve_runtime_lane(args) in {"engine", "ddtree"}:
+    if not _v41_flash_1214 and serve_runtime_lane(args) in {"engine", "ddtree"}:
         pflash_config, _serve_is_mllm = resolve_serve_pflash_config(
             args, resolve_auto_config=resolve_auto_config
         )
@@ -8843,6 +8879,7 @@ def serve_command(args):
             max_concurrent_requests=args.max_concurrent_requests,
             cors_policy=server.get_resolved_cors_policy(),
             reasoning_parser_name=args.reasoning_parser,
+            **({"flash_1214_paths": _flash_1214_paths} if _v41_flash_1214 else {}),
         )
         return
 
@@ -13397,7 +13434,12 @@ def pull_command(args):
         require_pins,
         resolve_product_paths,
     )
+    from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
 
+    if is_flash_1214(primary_repo):
+        _prefetch_flash_1214(force_disk_check=getattr(args, "force_disk_check", False))
+        _print_pull_next_step(primary_args, primary_repo, profile)
+        return
     artifact = product_artifact(primary_repo)
     if artifact is not None and artifact.draft_subfolder:
         require_pins(artifact)  # Pull never accepts a local qualification override.
@@ -16017,8 +16059,9 @@ def info_command(args):
         name = resolved
 
     from rapid_mlx.models.deepseek_v41_native.artifacts import is_product_target
+    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import is_flash_1214
 
-    is_v41_product = is_product_target(name)
+    is_v41_product = is_product_target(name) or is_flash_1214(name)
     cfg = None if is_v41_product else detect_model_config(name)
     print()
     if is_v41_product:
@@ -16101,6 +16144,14 @@ def _print_next_step(alias: str | None = None) -> None:
 
 def _format_v41_product_info(model_name: str) -> str:
     """Render the truthful contract for the dedicated V4.1 product lane."""
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_MIN_MEMORY_GB,
+        is_flash_1214,
+    )
+
+    flash_1214 = is_flash_1214(model_name)
+    floor = FLASH_1214_MIN_MEMORY_GB if flash_1214 else 224
+    hardware = "Apple Silicon" if flash_1214 else "256 GB Apple Silicon"
     inner = 60
 
     def _row(text: str) -> str:
@@ -16111,12 +16162,12 @@ def _format_v41_product_info(model_name: str) -> str:
             "┌" + "─" * (inner + 2) + "┐",
             _row(f"Model: {model_name}"),
             _row("─" * inner),
-            _row("Status       : ⚠ experimental; 256 GB Apple Silicon"),
+            _row(f"Status       : ⚠ experimental; {hardware}"),
             _row("Architecture : DeepSeek V4.1 MoE; native MLX runtime"),
             _row("Decode       : target-authoritative DSpark K4; greedy"),
             _row("Serving      : single-worker serial OpenAI chat"),
             _row("Limits       : 8,192 input / 4,096 output tokens"),
-            _row("Memory gate  : hard refusal below 224 GiB unified memory"),
+            _row(f"Memory gate  : hard refusal below {floor} GiB unified memory"),
             _row("Tools / MCP  : not qualified"),
             "└" + "─" * (inner + 2) + "┘",
         ]
@@ -18442,6 +18493,13 @@ def main(*, _supervise=False):
                 exit_exc._rapid_mlx_serve_failure_reported = True  # type: ignore[attr-defined]
                 raise exit_exc from exc
 
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_ALIAS,
+        is_flash_1214,
+    )
+
+    _v41_flash_1214 = is_flash_1214(getattr(args, "model", None))
+
     # Bring-your-own-model preflight: an uncataloged repo or local path that
     # provably cannot run here (GGUF/.bin-only, unsupported architecture, too
     # big for this Mac) stops BEFORE the size gate and any download. Silent for
@@ -18483,7 +18541,18 @@ def main(*, _supervise=False):
     _attached_remote = getattr(args, "command", None) in {"chat", "run", "bench"} and (
         getattr(args, "base_url", None) or getattr(args, "port", None) is not None
     )
-    if (
+    if args.command in _GATED_COMMANDS and _v41_flash_1214 and not _attached_remote:
+        from ._download_gate import confirm_or_abort
+
+        missing = _flash_1214_missing_bytes()
+        if missing and not _chat_spawn_child:
+            confirm_or_abort(
+                FLASH_1214_ALIAS,
+                missing,
+                threshold_bytes=1,
+                suggest_pull=args.command != "pull",
+            )
+    elif (
         getattr(args, "command", None) in _GATED_COMMANDS
         and hasattr(args, "model")
         and args.model
