@@ -16,6 +16,7 @@ from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException, Inexact, Rounded, localcontext
+from functools import lru_cache
 from threading import RLock
 from typing import Annotated, Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
@@ -330,6 +331,13 @@ def _path_has_action_prefix(goal: str, pattern: str) -> bool:
     return False
 
 
+# Anchored on the word rather than on the whitespace before it: a pattern that
+# opens with ``\s+`` is retried from every position of a long whitespace run.
+_TRASH_DESTINATION_SUFFIX = re.compile(
+    r"(?<=\s)(?:to|into)\s+(?:the\s+)?Trash\.?\s*$", re.IGNORECASE
+)
+
+
 def _sole_explicit_path(goal: str) -> str | None:
     """Return the one local path a goal names, or ``None`` when it names 0 or 2+."""
 
@@ -341,12 +349,9 @@ def _sole_explicit_path(goal: str) -> str | None:
         else:
             # Preserve ordinary words inside filenames. Only the one
             # unambiguous action suffix belongs outside the pathname.
-            text = re.sub(
-                r"\s+(?:to|into)\s+(?:the\s+)?Trash\.?\s*$",
-                "",
-                text,
-                flags=re.IGNORECASE,
-            )
+            suffix = _TRASH_DESTINATION_SUFFIX.search(text)
+            if suffix is not None:
+                text = text[: suffix.start()].rstrip()
         found.append(text)
     return found[0] if len(found) == 1 else None
 
@@ -430,6 +435,26 @@ _INVENTED_HOME_PREFIX = re.compile(
 _EXPLICIT_USERS_PREFIX = re.compile(r"/(?:Users|home)/[^/\s\"']+")
 
 
+@lru_cache(maxsize=4)
+def _explicit_home_paths(goal: str) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Account prefixes and ``~/`` paths the goal names.
+
+    Cached because one model turn canonicalizes every argv item against the
+    same goal; rescanning the goal per item multiplies the two sizes.
+    """
+
+    explicit_paths = {
+        matched.strip().strip("\"'")
+        for _, matched in _local_path_matches(goal)
+        if matched.strip().strip("\"'").startswith("~/")
+    }
+    sole_path = _sole_explicit_path(goal)
+    if sole_path is not None and sole_path.startswith("~/"):
+        explicit_paths.add(sole_path)
+    account_prefixes = tuple(dict.fromkeys(_EXPLICIT_USERS_PREFIX.findall(goal)))
+    return account_prefixes, frozenset(explicit_paths)
+
+
 def _canonical_home_path(value: str, goal: str = "") -> str:
     """Rewrite a home path the model invented into the ``~/`` form.
 
@@ -444,20 +469,13 @@ def _canonical_home_path(value: str, goal: str = "") -> str:
     invented.
     """
 
-    for prefix in _EXPLICIT_USERS_PREFIX.findall(goal):
+    account_prefixes, explicit_paths = _explicit_home_paths(goal)
+    for prefix in account_prefixes:
         if value == prefix or value.startswith(prefix + "/"):
             return value
     normalized = _INVENTED_HOME_PREFIX.sub("~", value, count=1)
     if normalized == value:
         return value
-    explicit_paths = {
-        matched.strip().strip("\"'")
-        for _, matched in _local_path_matches(goal)
-        if matched.strip().strip("\"'").startswith("~/")
-    }
-    sole_path = _sole_explicit_path(goal)
-    if sole_path is not None and sole_path.startswith("~/"):
-        explicit_paths.add(sole_path)
     if (
         normalized in explicit_paths
         or any(normalized.startswith(path.rstrip("/") + "/") for path in explicit_paths)
@@ -544,7 +562,7 @@ _EXPLICIT_WEATHER_REQUEST = re.compile(
     r"\b(?:weather|temperature)\s+(?:in|for)\b|"
     r"^\s*forecast\s+(?:in|for)\b|"
     r"^\s*(?!(?:write|draft|create)\b)[\w.'-]+(?:\s+[\w.'-]+){0,2}\s+"
-    r"(?:weather|temperature|forecast)\s*\??\s*$|"
+    r"(?:weather|temperature|forecast)\s*(?:\?\s*)?$|"
     r"(?:查|看看|告诉|给我).{0,40}(?:天气|温度|气温|预报)|"
     r"(?:天气|温度|气温|预报).{0,20}(?:怎么样|如何|多少)",
     re.IGNORECASE,
@@ -1400,21 +1418,56 @@ def _compiler_compile_only_index(argv: list[Any]) -> int | None:
     return None
 
 
+_COMPILE_WORD = re.compile(r"\bcompile\b", re.IGNORECASE)
+_RUN_SOURCE_PATH = re.compile(
+    r"\b(?:and\s+)?((?:then\s+)?(run\s+[\"']?(?:~/|/|\./)))", re.IGNORECASE
+)
+_C_SOURCE_EXTENSION = re.compile(r"\.(?:c|cc|cpp|cxx)\b", re.IGNORECASE)
+_SOURCE_PATH_BREAK = re.compile(r"[\"'\n,;]")
+
+
+def _requests_compile_then_run_source(goal: str) -> bool:
+    """Whether "compile … run <path>.c" appears with at most 120 chars between.
+
+    Equivalent to searching ``\\bcompile\\b.{0,120}\\b(?:and\\s+)?(?:then\\s+)?``
+    ``run\\s+["']?(?:~/|/|\\./)[^"'\\n,;]+?\\.(?:c|cc|cpp|cxx)\\b`` but resolved
+    from precomputed positions, so no part of the goal is scanned repeatedly.
+    """
+
+    compile_ends = [match.end() for match in _COMPILE_WORD.finditer(goal)]
+    if not compile_ends:
+        return False
+    extensions = [match.start() for match in _C_SOURCE_EXTENSION.finditer(goal)]
+    if not extensions:
+        return False
+    breaks = [match.start() for match in _SOURCE_PATH_BREAK.finditer(goal)]
+    for match in _RUN_SOURCE_PATH.finditer(goal):
+        path_start = match.end()
+        index = bisect_right(breaks, path_start - 1)
+        path_limit = breaks[index] if index < len(breaks) else len(goal)
+        index = bisect_right(extensions, path_start)
+        if index == len(extensions) or extensions[index] >= path_limit:
+            continue
+        for start in {match.start(), match.start(1), match.start(2)}:
+            index = bisect_right(compile_ends, start)
+            if index == 0:
+                continue
+            compile_end = compile_ends[index - 1]
+            if start - compile_end <= 120 and "\n" not in goal[compile_end:start]:
+                return True
+    return False
+
+
 def _requests_compile_and_run(goal: str) -> bool:
     """Whether the user explicitly asks to execute the compiled output."""
 
-    return (
-        re.search(
-            r"\bcompile\b.{0,120}\b(?:and\s+)?(?:then\s+)?run\s+"
-            r"(?:it|code|the\s+(?:program|code|binary|output|executable))\b|"
-            r"\bcompile\b.{0,120}\b(?:and\s+)?(?:then\s+)?run\s+"
-            r"[\"']?(?:~/|/|\./)[^\"'\n,;]+?\.(?:c|cc|cpp|cxx)\b|"
-            r"编译.{0,80}(?:然后|并且|再)?(?:运行|执行)(?:它|该程序|这个程序)?",
-            goal,
-            re.IGNORECASE,
-        )
-        is not None
-    )
+    return re.search(
+        r"\bcompile\b.{0,120}\b(?:and\s+)?(?:then\s+)?run\s+"
+        r"(?:it|code|the\s+(?:program|code|binary|output|executable))\b|"
+        r"编译.{0,80}(?:然后|并且|再)?(?:运行|执行)(?:它|该程序|这个程序)?",
+        goal,
+        re.IGNORECASE,
+    ) is not None or _requests_compile_then_run_source(goal)
 
 
 _SCRIPT_TOKEN = re.compile(r"[^\s,;]+")
@@ -1751,9 +1804,7 @@ def _normalize_local_workspace_turn(goal: str, turn: AgentModelTurn) -> AgentMod
             # step at a time; _next_visible_tools offers local_run again for
             # the resulting executable after compilation succeeds.
             segments = [
-                part.strip()
-                for part in re.split(r"\s*(?:&&|;)\s*", raw_command)
-                if part.strip()
+                part.strip() for part in re.split(r"&&|;", raw_command) if part.strip()
             ]
             recovered: list[str] | None = None
             for segment in segments:

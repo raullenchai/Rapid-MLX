@@ -6195,6 +6195,10 @@ async def test_client_schema_misses_stop_when_the_goal_path_is_not_mechanical():
         "a.py ",
         "run a/",
         "不要输出",
+        "compile run ./",
+        "compile and then run /a ",
+        "to ",
+        " ~/a,",
     ],
 )
 def test_request_text_heuristics_stay_linear_in_goal_size(seed):
@@ -6212,6 +6216,11 @@ def test_request_text_heuristics_stay_linear_in_goal_size(seed):
     agent_server._has_explicit_write_destination(goal)
     agent_server._sole_explicit_path(goal)
     agent_server._requests_multiple_local_runs(goal)
+    agent_server._requests_compile_and_run(goal)
+    agent_server._route_desktop_client_tools(goal, ["weather", "local_run"])
+    agent_server._canonicalize_local_run_argv(
+        "gcc", [f"/home/u/x{index}.c" for index in range(100)], goal
+    )
     agent_server._repair_version_source_output(
         goal, [], agent_server.AgentModelTurn(content="v1.2.3")
     )
@@ -6318,3 +6327,91 @@ def test_script_name_spans_take_one_name_per_token(goal, expected):
     from rapid_mlx.agent_runtime import server as agent_server
 
     assert agent_server._script_name_spans(goal) == expected
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Paris weather" + " " * 65_522 + "x",
+        "read ~/x" + " " * 65_527 + "y",
+        "compile and" + " " * 65_000 + "then run ./a.c",
+    ],
+)
+def test_long_interior_whitespace_run_stays_linear(goal):
+    import time
+
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    started = time.perf_counter()
+    agent_server._route_desktop_client_tools(goal, ["weather", "local_read"])
+    agent_server._sole_explicit_path(goal)
+    agent_server._requests_compile_and_run(goal)
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("Paris weather", True),
+        ("Paris weather ? ", True),
+        ("Paris weather ?? ", False),
+        ("write Paris weather", False),
+    ],
+)
+def test_bare_place_weather_request_allows_one_trailing_question_mark(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert (agent_server._EXPLICIT_WEATHER_REQUEST.search(goal) is not None) is expected
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("move ~/a b.txt  into the Trash.", "~/a b.txt"),
+        ("move ~/a to trash", "~/a"),
+        ("move ~/photo to Trash can", "~/photo to Trash can"),
+        ("move ~/pinto Trash", "~/pinto Trash"),
+    ],
+)
+def test_sole_explicit_path_drops_only_a_trailing_trash_destination(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._sole_explicit_path(goal) == expected
+
+
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("compile and then run ~/p/main.c", True),
+        ("Compile it, then run './a b.cpp'", True),
+        ("compile it and run it", True),
+        ("run ./a.c", False),
+        ("compile this", False),
+        ("compile then run ./a.py", False),
+        ("compile then run ./a, b.c", False),
+        ("run ./a.c then compile", False),
+        ("compile\nrun ./a.c", False),
+        ("compile " + "x" * 121 + " run ./a.c", False),
+        ("compile " + "x" * 110 + " and then run ./a.c", True),
+        ("compile now run ./a.h\nthen run ./b.cc", False),
+    ],
+)
+def test_compile_and_run_needs_a_nearby_run_of_a_c_source_path(goal, expected):
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    assert agent_server._requests_compile_and_run(goal) is expected
+
+
+def test_invented_home_prefix_is_rewritten_only_for_paths_the_goal_names():
+    from rapid_mlx.agent_runtime import server as agent_server
+
+    goal = "read ~/notes/a.txt and /Users/sam/keep.txt"
+    assert agent_server._canonical_home_path("/home/u/notes/a.txt", goal) == (
+        "~/notes/a.txt"
+    )
+    assert agent_server._canonical_home_path("/Users/sam/keep.txt", goal) == (
+        "/Users/sam/keep.txt"
+    )
+    assert agent_server._canonical_home_path("/home/u/other.txt", goal) == (
+        "/home/u/other.txt"
+    )
