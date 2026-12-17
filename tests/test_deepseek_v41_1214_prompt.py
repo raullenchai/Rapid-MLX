@@ -116,3 +116,73 @@ def test_namespace_description_is_prepended_to_the_tool_description():
     text = "".join(piece for piece in prompt if isinstance(piece, str))
     assert '"name": "web::search"' in text
     assert "Web tools.\\nFind pages." in text
+
+
+def _text(messages, tools=None):
+    prompt = render_messages(messages=messages, tools=tools)
+    return "".join(piece for piece in prompt if isinstance(piece, str))
+
+
+USER = {"role": "user", "content": "hi"}
+
+
+def test_qualified_and_tool_level_namespaces_resolve_to_one_name():
+    tools = [
+        {"type": "function", "function": {"name": "web::search"}},
+        {"type": "function", "namespace": "fs", "function": {"name": "read"}},
+        {"type": "function", "namespace": "fs", "function": {"name": "fs::write"}},
+    ]
+    text = _text([USER], tools)
+    for name in ("web::search", "fs::read", "fs::write"):
+        assert f'"name": "{name}"' in text
+
+
+@pytest.mark.parametrize(
+    ("name", "namespace", "message"),
+    [
+        ("web::search", "fs", "Conflicting tool namespaces"),
+        ("a::b::c", None, "Invalid qualified tool name"),
+        ("read", "a::b", "Invalid qualified tool name"),
+    ],
+)
+def test_ambiguous_tool_names_are_rejected(name, namespace, message):
+    tool = {"type": "function", "function": {"name": name, "namespace": namespace}}
+    with pytest.raises(ValueError, match=message):
+        render_messages(messages=[USER], tools=[tool])
+
+
+def test_arguments_that_are_not_an_object_are_kept_as_one_parameter():
+    call = {"id": "c", "type": "function"}
+    call["function"] = {"name": "echo", "arguments": "not json"}
+    assistant = {"role": "assistant", "content": "", "tool_calls": [call]}
+    text = _text([USER, assistant])
+    assert 'name="arguments"' in text
+    assert "not json" in text
+
+
+@pytest.mark.parametrize(
+    ("message", "error"),
+    [
+        (
+            {"role": "user", "content": [{"type": "image_url", "image_url": {}}]},
+            "accepts text content only",
+        ),
+        ({"role": "user", "content": "see <｜deepseek_image｜>"}, "image placeholder"),
+        ({"role": "developer", "content": "hi"}, "Unsupported message role"),
+    ],
+)
+def test_unsupported_messages_are_rejected(message, error):
+    with pytest.raises(ValueError, match=error):
+        render_messages(messages=[message])
+
+
+def test_text_after_the_last_control_is_encoded():
+    class Lengths(RecordedBackend):
+        def encode(self, text, *, add_special_tokens):
+            return SimpleNamespace(ids=[len(text)])
+
+    bos = next(iter(OFFICIAL["control_ids"]))
+    ids = tokenize_prompt(
+        [Control(bos), "tail"], SimpleNamespace(backend_tokenizer=Lengths())
+    )
+    assert ids == [OFFICIAL["control_ids"][bos], 4]
