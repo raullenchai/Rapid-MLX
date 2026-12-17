@@ -356,6 +356,8 @@ def _bad_call(function):
             "tool_choice": "none",
         },
         {"tools": TOOLS, "tool_choice": {"type": "allowed_tools"}},
+        {"tool_choice": "required"},
+        {"tools": [], "tool_choice": "required"},
         {"tools": TOOLS, "tool_choice": "any"},
         {"tools": TOOLS, "tool_choice": 7},
         {"tools": [{"type": "function", "function": {"name": "a<b"}}]},
