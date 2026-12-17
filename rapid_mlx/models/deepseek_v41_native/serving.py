@@ -22,6 +22,7 @@ from mlx_lm.tokenizer_utils import NaiveStreamingDetokenizer  # noqa: E402
 
 from . import draft_kernels
 from .affine_route_qmv import affine2_route_down_qmv
+from .artifacts_1214 import Flash1214Paths
 from .draft_depth import DraftDepthPolicy, draft_depth
 from .dspark import (
     DSpark,
@@ -62,6 +63,13 @@ class DSparkRuntime:
     drafter_revision: str
     kind: str = "dspark"
     algorithm: str = "dspark-k4"
+    prefill_chunk: int = 512
+    stop_ids: frozenset[int] = frozenset()
+    mappings: contextlib.ExitStack | None = None
+
+    def close(self) -> None:
+        if self.mappings is not None:
+            self.mappings.close()
 
     def reset(self) -> None:
         self.drafter.position = -1
@@ -285,14 +293,7 @@ def load_product_runtime(
     installed = install_target_qmv(model)
     if not mixed_target_precision and installed != len(model.layers):
         raise RuntimeError("qualified REAP target QMV must be installed on every layer")
-    weights = DSparkWeights(mtp_path)
-    weights.attach_target(model)
-    weights.pin_mtp()
-    target = SimpleNamespace(w=weights, c=weights.config, execution_mode="compiled")
-    with contextlib.redirect_stdout(__import__("sys").stderr):
-        draft = DSpark(target, pin_weights=False)
-    _install_vectorized_mtp_attention(draft)
-    _install_packed_mtp_moe(draft)
+    draft = _attach_draft(model, DSparkWeights(mtp_path))
     tokenizer = PreTrainedTokenizerFast.from_pretrained(
         target_path, local_files_only=True
     )
@@ -302,6 +303,79 @@ def load_product_runtime(
         target_revision=target_revision,
         drafter_revision=mtp_revision,
     )
+    return model, tokenizer, runtime
+
+
+def _attach_draft(model, weights):
+    weights.attach_target(model)
+    weights.pin_mtp()
+    target = SimpleNamespace(w=weights, c=weights.config, execution_mode="compiled")
+    with contextlib.redirect_stdout(__import__("sys").stderr):
+        draft = DSpark(target, pin_weights=False)
+    _install_vectorized_mtp_attention(draft)
+    _install_packed_mtp_moe(draft)
+    return draft
+
+
+def load_flash_1214_runtime(paths: Flash1214Paths):
+    from .gguf import open_gguf_shards
+    from .gguf_load import load_gguf
+    from .iq_codebook import _FORMATS
+    from .iq_tables import iq_table
+
+    if not custom_kernels_enabled() or mx.default_device() != mx.gpu:
+        raise RuntimeError("DeepSeek V4.1 Flash 1214 requires Metal and custom kernels")
+    mx.set_wired_limit(int(mx.device_info()["max_recommended_working_set_size"]))
+    with contextlib.ExitStack() as mappings:
+        metadata, tensors = mappings.enter_context(
+            open_gguf_shards(paths.target_shards)
+        )
+        tokenizer = PreTrainedTokenizerFast.from_pretrained(
+            str(paths.tokenizer_dir), local_files_only=True
+        )
+        vocabulary = metadata["tokenizer.ggml.tokens"]
+        backend = tokenizer.backend_tokenizer
+        # Equal size as well: an extra tokenizer ID would index past the
+        # model's embedding table.
+        if backend.get_vocab_size(with_added_tokens=True) != len(vocabulary) or any(
+            backend.id_to_token(index) != token
+            for index, token in enumerate(vocabulary)
+        ):
+            raise ValueError(
+                "1214 tokenizer vocabulary IDs differ from the target GGUF"
+            )
+
+        signs = mx.array(iq_table("signs"))
+        iq_tables = {}
+        for kind in sorted(
+            {tensor.type for tensor in tensors.values()} & _FORMATS.keys()
+        ):
+            _, shape, _ = _FORMATS[kind]
+            grid = iq_table(kind, dtype="int8" if kind == "IQ1_S" else "uint8")
+            iq_tables[kind] = (
+                mx.array(grid.reshape(shape)),
+                None if kind in ("IQ1_S", "IQ2_S") else signs,
+            )
+        weights = DSparkWeights(paths.draft_path)
+        model = load_gguf(metadata, tensors, iq_tables, draft_config=weights.config)
+        model.eval_interval = TARGET_EVAL_INTERVAL
+        inventory = paths.inventory
+        runtime = DSparkRuntime(
+            drafter=_attach_draft(model, weights),
+            drafter_repo=inventory.draft.repo,
+            target_revision=inventory.target.revision,
+            drafter_revision=inventory.draft.revision,
+            prefill_chunk=32,
+            stop_ids=frozenset(
+                metadata[key]
+                for key in (
+                    "tokenizer.ggml.eos_token_id",
+                    "tokenizer.ggml.eot_token_id",
+                )
+                if key in metadata
+            ),
+            mappings=mappings.pop_all(),
+        )
     return model, tokenizer, runtime
 
 
@@ -416,7 +490,8 @@ def generation_kwargs(
 
 
 def _match(candidate, target_logits, eos_id, seed_already_emitted, expected_ids=None):
-    if not seed_already_emitted and candidate[0] == eos_id:
+    stop_ids = eos_id if isinstance(eos_id, frozenset) else (eos_id,)
+    if not seed_already_emitted and candidate[0] in stop_ids:
         return [candidate[0]], None, True, 0
     committed = [] if seed_already_emitted else [candidate[0]]
     accepted = 0
@@ -428,9 +503,9 @@ def _match(candidate, target_logits, eos_id, seed_already_emitted, expected_ids=
     for index, expected in enumerate(expected_ids, 1):
         committed.append(expected)
         if candidate[index] != expected:
-            return committed, index, expected == eos_id, accepted
+            return committed, index, expected in stop_ids, accepted
         accepted += 1
-        if expected == eos_id:
+        if expected in stop_ids:
             return committed, None, True, accepted
     return committed, None, False, accepted
 
@@ -477,9 +552,10 @@ def stream_generate(
     policy = DraftDepthPolicy(draft_depth())
     track_draft = policy.mode != 0
     logits = hidden = None
-    for start in range(0, len(input_ids), 512):
+    prefill_chunk = runtime.prefill_chunk
+    for start in range(0, len(input_ids), prefill_chunk):
         logits, hidden = model(
-            mx.array([input_ids[start : start + 512]]),
+            mx.array([input_ids[start : start + prefill_chunk]]),
             cache,
             last_logit_only=False,
             return_dspark_hidden=True,
@@ -507,7 +583,7 @@ def stream_generate(
                             layer_cache.comp_state.score_state,
                         )
                     )
-            if start + 512 >= len(input_ids):
+            if start + prefill_chunk >= len(input_ids):
                 mx.eval(logits, hidden, state)
             else:
                 mx.eval(hidden, state)
@@ -518,7 +594,7 @@ def stream_generate(
                 runtime.drafter.observe(hidden[:, index], start + index)
     assert logits is not None
     logits = logits[:, -1]
-    eos_id = processor.eos_token_id
+    stop_ids = runtime.stop_ids or frozenset((processor.eos_token_id,))
     detokenizer = NaiveStreamingDetokenizer(processor)
     emitted_text = ""
     generated = 0
@@ -599,7 +675,7 @@ def stream_generate(
         tokens, mismatch, hit_eos, accepted = _match(
             candidate,
             target_logits,
-            -1 if ignore_eos else eos_id,
+            frozenset() if ignore_eos else stop_ids,
             seed_already_emitted,
             expected_ids,
         )
@@ -631,10 +707,10 @@ def stream_generate(
             generated += 1
             # EOS is control state, not user-visible text. The release
             # tokenizer otherwise decodes it to a literal marker.
-            if token != eos_id:
+            if token not in stop_ids:
                 detokenizer.add_token(token)
             current = detokenizer.text
-            ending = (token == eos_id and not ignore_eos) or generated >= max_tokens
+            ending = (token in stop_ids and not ignore_eos) or generated >= max_tokens
             if ending:
                 detokenizer.finalize()
                 current = detokenizer.text

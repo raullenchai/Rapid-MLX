@@ -28,6 +28,14 @@ class Flash1214Inventory:
     draft: ArtifactComponent
     tokenizer: ArtifactComponent
 
+    @property
+    def total_bytes(self) -> int:
+        return sum(
+            file.size
+            for component in (self.target, self.draft, self.tokenizer)
+            for file in component.files
+        )
+
     def snapshot_groups(self) -> dict[tuple[str, str], tuple[ArtifactFile, ...]]:
         groups: dict[tuple[str, str], tuple[ArtifactFile, ...]] = {}
         for component in (self.target, self.draft, self.tokenizer):
@@ -39,6 +47,8 @@ class Flash1214Inventory:
 _GGUF_REPO = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"
 _GGUF_REVISION = "d84dcdef7b153330554f89c54070152486b12b8f"
 _SHARD_PREFIX = "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS"
+FLASH_1214_ALIAS = "deepseek-v41-flash-1214"
+FLASH_1214_MIN_MEMORY_GB = 192
 
 FLASH_1214 = Flash1214Inventory(
     target=ArtifactComponent(
@@ -121,12 +131,37 @@ class Flash1214Paths:
     inventory: Flash1214Inventory
 
 
+def is_flash_1214(model_name: str | None) -> bool:
+    return model_name in (FLASH_1214_ALIAS, FLASH_1214.target.repo)
+
+
+def require_flash_1214_memory() -> None:
+    import psutil
+
+    total = psutil.virtual_memory().total / (1024**3)
+    if total < FLASH_1214_MIN_MEMORY_GB:
+        raise RuntimeError(
+            f"{FLASH_1214_ALIAS} requires at least {FLASH_1214_MIN_MEMORY_GB} GiB "
+            f"unified memory; this Mac reports {total:.1f} GiB"
+        )
+
+
 def _file_size(path: Path) -> int | None:
     try:
         info = path.stat()
     except (FileNotFoundError, NotADirectoryError):
         return None
     return info.st_size if S_ISREG(info.st_mode) else None
+
+
+def _snapshot(cache: Path, repo: str, revision: str) -> Path:
+    return cache / f"models--{repo.replace('/', '--')}" / "snapshots" / revision
+
+
+def _missing_bytes(snapshot: Path, files: tuple[ArtifactFile, ...]) -> int:
+    return sum(
+        file.size for file in files if _file_size(snapshot / file.name) != file.size
+    )
 
 
 def _hashed_once(repo_root: Path, path: Path, sha256: str) -> bool:
@@ -174,30 +209,32 @@ def flash_1214_cache_status() -> Flash1214CacheStatus:
     from ..._mirror import _hf_cache_root
 
     cache = _hf_cache_root()
-    total = missing = 0
-    for (repo, revision), files in FLASH_1214.snapshot_groups().items():
-        root = cache / f"models--{repo.replace('/', '--')}"
-        snapshot = root / "snapshots" / revision
-        for file in files:
-            total += file.size
-            if _file_size(snapshot / file.name) != file.size:
-                missing += file.size
-    return Flash1214CacheStatus(total_bytes=total, missing_bytes=missing)
+    missing = sum(
+        _missing_bytes(_snapshot(cache, repo, revision), files)
+        for (repo, revision), files in FLASH_1214.snapshot_groups().items()
+    )
+    return Flash1214CacheStatus(
+        total_bytes=FLASH_1214.total_bytes, missing_bytes=missing
+    )
 
 
 def resolve_flash_1214_paths() -> Flash1214Paths:
     """Resolve and verify the exact 1214 product selection before loading."""
-    from ..._mirror import pinned_snapshot_download
+    from ..._mirror import _hf_cache_root, pinned_snapshot_download
+    from ...model_metadata import hub_offline_mode_active
 
     inventory = FLASH_1214
     groups = inventory.snapshot_groups()
+    cache = _hf_cache_root()
     snapshots = {}
     for (repo, revision), files in groups.items():
-        root = Path(
-            pinned_snapshot_download(
-                repo, revision, allow_patterns=[file.name for file in files]
+        root = _snapshot(cache, repo, revision)
+        if _missing_bytes(root, files) and not hub_offline_mode_active():
+            root = Path(
+                pinned_snapshot_download(
+                    repo, revision, allow_patterns=[file.name for file in files]
+                )
             )
-        )
         snapshots[(repo, revision)] = root
         # Check the whole selection's metadata before hashing any payloads.
         for file in files:

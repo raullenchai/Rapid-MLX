@@ -145,6 +145,15 @@ def open_gguf(directory):
     paths = sorted(Path(directory).glob("*.gguf"))
     if not paths:
         raise ValueError(f"no GGUF shards in {directory}")
+    with open_gguf_shards(paths) as checkpoint:
+        yield checkpoint
+
+
+@contextmanager
+def open_gguf_shards(paths):
+    """Map exactly the ordered shard paths selected by the product contract."""
+    if not paths:
+        raise ValueError("no GGUF shards selected")
     with ExitStack() as stack:
         tensors, metadata, splits, totals = {}, {}, set(), set()
         for path in paths:
