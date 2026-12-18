@@ -138,7 +138,7 @@ def startup_loading(base_url: str) -> bool:
             return isinstance(payload, dict) and payload.get("ready") is False
     except urllib.error.HTTPError as exc:
         return exc.code == 503
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 
@@ -318,7 +318,7 @@ def _default_endpoint_ready() -> tuple[bool, bool]:
         # Only an owning serve process makes an unhealthy listener a loading
         # server. A foreign process must not hide a server on another port.
         return False, True
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False, False
 
 
@@ -339,7 +339,7 @@ def requires_missing_key(port: int) -> bool:
             exc.close()
             if exc.code in (401, 403):
                 return True
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
     return False
 
@@ -398,7 +398,7 @@ def _probe_chat_eligibility(
     try:
         with urllib.request.urlopen(request, timeout=0.25) as response:
             payload = json.loads(response.read())
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return None, False
     models = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(models, list):
@@ -595,7 +595,7 @@ class Progress:
                 response = exc
             with response:
                 payload = json.loads(response.read())
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
         if not isinstance(payload, dict):
             payload = {}
