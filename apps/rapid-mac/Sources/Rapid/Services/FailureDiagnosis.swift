@@ -584,6 +584,11 @@ enum FailureDiagnoser {
             // above so it gets the memory-specific card instead of a retry that
             // would fail identically.
             return .requestFailed
+        case "gpu_interrupted":
+            // macOS stopped GPU work that held the device too long while the
+            // display needed it. The engine shrinks long-prompt steps after
+            // the first stop, so a retry is expected to succeed.
+            return .requestFailed
         case "context_length_exceeded":
             // The prompt/conversation is past the window. A retry of the same
             // input fails identically, so this must NOT collapse to the
