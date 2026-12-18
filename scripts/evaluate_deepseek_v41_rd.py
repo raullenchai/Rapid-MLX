@@ -371,15 +371,28 @@ def collect(a):
     (a.output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
 
+# SHA-256 of the sorted, compact JSON of checkpoint_hashes() over the official
+# FP4/FP8 source snapshot at the pinned revision (config, index and 48 shards).
+FLASH_1214_SOURCE_SHA256 = (
+    "3e1bc8774ede25c93167cfc7d527260ea216d07709c7c1ab32af0f4897229077"
+)
+
+
 def flash_1214_checkpoint(reference):
     from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import FLASH_1214
 
+    source = json.dumps(
+        reference.get("source_checkpoint_sha256"),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     if (
         reference["model_revision"] != FLASH_1214.tokenizer.revision
         or reference["tokenizer_sha256"] != FLASH_1214.tokenizer.files[0].sha256
+        or hashlib.sha256(source.encode()).hexdigest() != FLASH_1214_SOURCE_SHA256
     ):
         raise ValueError(
-            "reference must use the pinned Flash 1214 revision and tokenizer"
+            "reference must use the pinned Flash 1214 revision, tokenizer and source weights"
         )
     return {file.name: file.sha256 for file in FLASH_1214.target.files}
 

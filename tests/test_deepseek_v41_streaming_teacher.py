@@ -1,5 +1,6 @@
 """CPU contracts for layer-major scheduling and raw-source teacher weights."""
 
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -481,6 +482,20 @@ def test_reference_and_candidate_cli(tmp_path, monkeypatch, official, compact):
             artifacts_1214,
             "resolve_flash_1214_paths",
             lambda *, max_download_bytes: max_download_bytes,
+        )
+        pinned = json.dumps(
+            json.loads((ref / "metadata.json").read_text())["source_checkpoint_sha256"],
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        with pytest.raises(ValueError, match="source weights"):
+            evaluator.flash_1214_checkpoint(
+                json.loads((ref / "metadata.json").read_text())
+            )
+        monkeypatch.setattr(
+            evaluator,
+            "FLASH_1214_SOURCE_SHA256",
+            hashlib.sha256(pinned.encode()).hexdigest(),
         )
         closed = []
 
