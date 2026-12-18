@@ -1965,6 +1965,72 @@ def test_qsa_attention_filter_leaves_padding_when_longest_row_stays():
     assert worst < 1e-5
 
 
+@pytest.mark.parametrize(
+    "prefill, steps, drops",
+    [(12, 3, [1, 3]), (40, 3, [0, 3]), (40, 2, [2, 0]), (12, 3, [2, 2])],
+)
+def test_qsa_attention_matches_single_requests_after_ragged_rollback(
+    monkeypatch, prefill, steps, drops
+):
+    # Speculative decoding rejects a different number of tokens per request.
+    # The KV cache then rolls the rows that dropped more to the right; the
+    # index cache must track that, or those rows attend to the wrong tokens.
+    import mlx_lm.models.cache as cache_module
+
+    from rapid_mlx.spec_decode.mtp import ragged_cache as ragged
+
+    ops = ragged._DefaultArrayOps(cache_module)
+    specs, classes = ragged._patch_specs(cache_module, None, QSAIndexCache, ops)
+    for cls in classes:
+        monkeypatch.setattr(cls, "_rapid_ragged_ops", ops, raising=False)
+    monkeypatch.setattr(
+        BatchKVCache, "_rapid_ragged_batch_kv_base", BatchKVCache, raising=False
+    )
+    for cls, name, function in specs:
+        monkeypatch.setattr(cls, name, function, raising=False)
+
+    mx.random.seed(0)
+    args = _args(
+        indexer_budget=4,
+        indexer_compress_ratio=4,
+        rope_parameters={"rope_theta": 10_000_000, "partial_rotary_factor": 0.5},
+    )
+    attention = QSAAttention(args)
+    rows = len(drops)
+    prompts = [mx.random.normal((1, prefill, args.hidden_size)) for _ in range(rows)]
+    drafted = mx.random.normal((steps, rows, 1, args.hidden_size))
+    later = mx.random.normal((8, rows, 1, args.hidden_size))
+
+    def single(row, kept):
+        cache = CacheList(KVCache(), QSAIndexCache(compress_ratio=4))
+        mx.eval(attention(prompts[row], cache), cache.state)
+        for step in range(kept):
+            mx.eval(attention(drafted[step, row : row + 1], cache), cache.state)
+        return cache
+
+    batch = CacheList.merge([single(row, 0) for row in range(rows)])
+    for step in range(steps):
+        mx.eval(attention(drafted[step], batch), batch.state)
+    ragged.trim_ragged_cache(batch, drops, verify_size=steps)
+    np.testing.assert_array_equal(
+        np.array(batch[1].left_padding), np.array(batch[0].left_padding)
+    )
+
+    singles = [single(row, steps - drops[row]) for row in range(rows)]
+    worst = 0.0
+    for step in later:
+        batched = attention(step, batch)
+        alone = [
+            attention(step[row : row + 1], cache) for row, cache in enumerate(singles)
+        ]
+        mx.eval(batched, alone, batch.state, [cache.state for cache in singles])
+        for row, output in enumerate(alone):
+            worst = max(
+                worst, float(mx.abs(batched[row : row + 1] - output).max().item())
+            )
+    assert worst < 1e-5
+
+
 def test_qsa_attention_fresh_left_padded_batch_aligns_with_main_kv():
     args = _args(
         indexer_budget=2,
