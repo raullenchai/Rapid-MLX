@@ -6500,3 +6500,73 @@ def test_local_run_long_command_does_not_stall_normalization(command):
         "Run the script in ~/Documents", _local_run_recipe_turn(command)
     )
     assert time.perf_counter() - started < 1.0
+
+
+def test_local_run_resolution_keeps_exact_matches_with_indexed_lookup():
+    svc = AgentServerService
+    messages = [
+        {
+            "role": "assistant",
+            "tool_calls": [
+                _call("wa", "local_write", {"path": "~/Projects/demo/app.c"}),
+                _call("wb", "local_write", {"path": "~/Documents/tool.py"}),
+            ],
+        },
+        {"role": "tool", "tool_call_id": "wa", "content": "Wrote 1 byte"},
+        {"role": "tool", "tool_call_id": "wb", "content": "Wrote 1 byte"},
+    ]
+    run = _fake_run(messages, goal="Build it in ~/Projects/demo/")
+    turn = AgentModelTurn(
+        tool_calls=[
+            AgentToolCall(
+                id="r",
+                name="local_run",
+                arguments={
+                    "command": "gcc",
+                    "argv": ["gcc", "app.c", "Documents/tool.py", "demo/app.c"],
+                    "working_directory": "~/Projects/demo/",
+                },
+            )
+        ]
+    )
+    arguments = (
+        svc._resolve_local_run_against_written_files(run, turn).tool_calls[0].arguments
+    )
+    # The duplicated compiler is dropped because app.c is grounded in the
+    # working directory; a home-relative entry gains its prefix; a path that
+    # matches neither form is left exactly as written.
+    assert arguments["argv"] == ["app.c", "~/Documents/tool.py", "demo/app.c"]
+    assert arguments["working_directory"] == "~/Projects/demo/"
+
+
+def test_local_run_resolution_is_linear_in_directory_and_argv_size():
+    import time
+
+    svc = AgentServerService
+    working_directory = "~/" + "d" * 1_000_000
+    messages = [
+        {
+            "role": "assistant",
+            "tool_calls": [
+                _call("w", "local_write", {"path": f"{working_directory}/app.c"})
+            ],
+        },
+        {"role": "tool", "tool_call_id": "w", "content": "Wrote 1 byte"},
+    ]
+    turn = AgentModelTurn(
+        tool_calls=[
+            AgentToolCall(
+                id="r",
+                name="local_run",
+                arguments={
+                    "command": "gcc",
+                    "argv": ["app.c"] + ["x"] * 20_000,
+                    "working_directory": working_directory,
+                },
+            )
+        ]
+    )
+    started = time.perf_counter()
+    resolved = svc._resolve_local_run_against_written_files(_fake_run(messages), turn)
+    assert time.perf_counter() - started < 1.0
+    assert resolved.tool_calls[0].arguments["argv"][0] == "app.c"
