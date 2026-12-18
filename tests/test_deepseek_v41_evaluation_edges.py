@@ -14,6 +14,18 @@ from tests.test_deepseek_v41_evaluation import checkpoint_fixture, write_cache
 
 
 @pytest.mark.parametrize(
+    "convention", [{"bos_token_id": 0}, {"official_activation_rounding": True}]
+)
+def test_collect_flash_1214_requires_rounded_bos_reference(tmp_path, convention):
+    metadata = dict(mode="unpruned_reference", slices={"a": {}}, **convention)
+    (tmp_path / "metadata.json").write_text(json.dumps(metadata))
+    args = SimpleNamespace(reference=tmp_path, output=tmp_path / "candidate")
+    with pytest.raises(ValueError, match="official activation rounding and a BOS"):
+        evaluator.collect_flash_1214(args)
+    assert not args.output.exists()
+
+
+@pytest.mark.parametrize(
     "bad", ["mode", "unsafe", "reference", "count", "shape", "ruler"]
 )
 def test_compare_rejects_incompatible_cache_metadata(tmp_path, bad):

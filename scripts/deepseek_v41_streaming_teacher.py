@@ -27,6 +27,7 @@ from scripts.deepseek_v41_public_ruler import (
     create_compact,
     read_slice_manifest,
     retain_ruler_manifest,
+    ruler_bos_id,
     slice_tokens,
     validate_ruler_manifest,
     verify_input_hashes,
@@ -36,13 +37,14 @@ from scripts.repack_deepseek_v41_native import CheckpointIndex
 
 
 class SourceWeights:
-    def __init__(self, source, args=None):
+    def __init__(self, source, args=None, *, official_activation_rounding=False):
         from rapid_mlx.models.deepseek_v41_native.config import ModelArgs
 
         self.source = Path(source)
         self.config = json.loads((self.source / "config.json").read_text())
         self.args = args or ModelArgs.from_dict(self.config)
         self.index = CheckpointIndex(self.source)
+        self.official_activation_rounding = official_activation_rounding
         if (
             self.config.get("quantization_config", {}).get("expert_dtype", "fp4")
             != "fp4"
@@ -120,6 +122,8 @@ class SourceWeights:
         block.eval()
         if mx.default_device() == mx.cpu:
             install_cpu_gather(block)
+        if self.official_activation_rounding:
+            install_official_activation_rounding(block, prefix, self.index)
         return block
 
 
@@ -231,7 +235,7 @@ def stream_forward(
             ids,
             h,
             make_identity_pre_mix(1, n, args.hc_mult),
-            SimpleNamespace(layers=[None] * args.n_layers),
+            SimpleNamespace(layers=[None] * args.n_layers, max_seq_len=n),
             [SharedState() for _ in range(0, n, prefill_chunk)]
             if prefill_chunk
             else SharedState(),
@@ -309,6 +313,55 @@ def install_cpu_gather(block):
         block.ffn.experts.down_proj,
     ):
         projection.__class__ = CPUSwitchLinear
+
+
+def install_official_activation_rounding(block, prefix, index):
+    import mlx.core as mx
+    import mlx.nn as nn
+
+    from rapid_mlx.models.deepseek_v41_native.fakequant import fake_quant_fp8_ue8m0
+    from rapid_mlx.models.deepseek_v41_native.moe import MoE
+
+    class SourceFP8Linear(nn.Linear):
+        def __call__(self, x):
+            # The E4M3 codes times their power-of-two scale fit in BF16.
+            # The source weights have already been dequantized by the loader.
+            return super().__call__(fake_quant_fp8_ue8m0(x))
+
+    class SourceMoE(MoE):
+        def __call__(self, x):
+            xf = x.reshape(-1, self.dim)
+            weights, indices = self.gate(xf)
+            # The official loop accumulates in increasing expert ID order.
+            order = mx.argsort(indices, axis=-1)
+            indices = mx.take_along_axis(indices, order, axis=-1)
+            weights = mx.take_along_axis(weights, order, axis=-1)
+            experts = self.experts
+            inputs = fake_quant_fp8_ue8m0(xf)[:, None, None, :]
+            up = experts.up_proj(inputs, indices)
+            gate = experts.gate_proj(inputs, indices)
+            # The route weight participates in both BF16 and FP8 rounding
+            # before down_proj. Applying it after the GEMM changes the result.
+            hidden = (experts.activation(up, gate) * weights[..., None, None]).astype(
+                x.dtype
+            )
+            routed = experts.down_proj(fake_quant_fp8_ue8m0(hidden), indices)
+            routed = routed.squeeze(-2).astype(mx.float32)
+            y = routed[:, 0]
+            for i in range(1, indices.shape[-1]):
+                y = y + routed[:, i]
+            return (y + self.shared_experts(xf)).reshape(x.shape).astype(x.dtype)
+
+    for name, module in block.named_modules():
+        if isinstance(module, nn.Linear) and f"{prefix}{name}.scale" in index.tensors:
+            module.__class__ = SourceFP8Linear
+    block.attn._official_activation_rounding = True
+    if block.attn.is_index_source:
+        block.attn.indexer._official_activation_rounding = True
+    # Every V4.1 block's feed-forward is a routed MoE (model.py builds no dense variant).
+    if not isinstance(block.ffn, MoE):
+        raise TypeError(f"expected MoE feed-forward, found {type(block.ffn).__name__}")
+    block.ffn.__class__ = SourceMoE
 
 
 def install_prefill_probe(block, observer):
@@ -420,9 +473,23 @@ def main():
     p.add_argument(
         "--compact-k", type=int, help="store top-k plus tail instead of full logits"
     )
+    p.add_argument(
+        "--bos",
+        action="store_true",
+        help="prepend BOS at fixed slice length (reference only)",
+    )
+    p.add_argument(
+        "--official-activation-rounding",
+        action="store_true",
+        help="apply the official FP8 and BF16 activation rounding (reference only)",
+    )
     p.add_argument("--estimate-only", action="store_true")
     p.add_argument("--cpu", action="store_true")
     a = p.parse_args()
+    if a.bos and a.mode != "reference":
+        p.error("--bos requires reference mode")
+    if a.official_activation_rounding and a.mode != "reference":
+        p.error("--official-activation-rounding requires reference mode")
     import mlx.core as mx
     from tokenizers import Tokenizer
 
@@ -433,7 +500,9 @@ def main():
     if a.cpu:
         mx.set_default_device(mx.cpu)
     source_identity = None if a.estimate_only else checkpoint_hashes(a.source)
-    weights = SourceWeights(a.source)
+    weights = SourceWeights(
+        a.source, official_activation_rounding=a.official_activation_rounding
+    )
     if source_identity is not None and checkpoint_hashes(a.source) != source_identity:
         raise ValueError("checkpoint changed during initialization")
     args = weights.args
@@ -479,9 +548,11 @@ def main():
     ):
         raise ValueError("slice manifest tokenizer mismatch")
     input_hashes.update({p: file_hash(p) for paths in slices.values() for p in paths})
-    tokens = []
-    for paths in slices.values():
-        tokens.append(slice_tokens(paths, tokenizer, a.tokens))
+    bos_token_id = ruler_bos_id(tokenizer) if a.bos else None
+    tokens = [
+        slice_tokens(paths, tokenizer, a.tokens, bos_token_id=bos_token_id)
+        for paths in slices.values()
+    ]
     a.output.parent.mkdir(parents=True, exist_ok=True)
     hasher = None
     if args.engram_layer_ids:
@@ -557,6 +628,10 @@ def main():
             for n, ps in slices.items()
         },
     )
+    if a.bos:
+        metadata["bos_token_id"] = bos_token_id
+    if a.official_activation_rounding:
+        metadata["official_activation_rounding"] = True
     if a.mode == "calibrate":
         verify_input_hashes(input_hashes)
         if checkpoint_hashes(a.source) != source_identity:

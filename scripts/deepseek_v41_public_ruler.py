@@ -191,7 +191,35 @@ def retain_ruler_manifest(path, cache, expected_digest):
         raise ValueError("public ruler snapshot mismatch")
 
 
-def slice_tokens(paths, tokenizer, count):
+def ruler_bos_id(tokenizer):
+    token_id = tokenizer.token_to_id("<｜begin▁of▁sentence｜>")
+    if token_id is None:
+        raise ValueError("ruler tokenizer lacks the DeepSeek BOS token")
+    return token_id
+
+
+def cache_bos_id(metadata):
+    if "bos_token_id" not in metadata:
+        return None
+    token_id = metadata["bos_token_id"]
+    if type(token_id) is not int or token_id < 0:
+        raise ValueError("invalid cache BOS token ID")
+    return token_id
+
+
+def slice_with_bos(ids, bos_token_id):
+    """Prepend BOS, dropping the last input ID to preserve the row count."""
+    if bos_token_id is None:
+        return ids
+    if not len(ids):
+        raise ValueError("BOS requires a nonempty slice")
+    shifted = np.empty_like(ids)
+    shifted[0] = bos_token_id
+    shifted[1:] = ids[:-1]
+    return shifted
+
+
+def slice_tokens(paths, tokenizer, count, *, bos_token_id=None):
     """NPY slices are authoritative token IDs; text retains the existing recipe."""
     if any(p.suffix == ".npy" for p in paths):
         if len(paths) != 1 or paths[0].suffix != ".npy":
@@ -207,7 +235,7 @@ def slice_tokens(paths, tokenizer, count):
         ids = tokenizer.encode("\n\n".join(p.read_text() for p in paths)).ids
         if len(ids) < count:
             raise ValueError(f"slice has {len(ids)} tokens; need {count}")
-    return np.asarray(ids[:count], np.int32)
+    return slice_with_bos(np.asarray(ids[:count], np.int32), bos_token_id)
 
 
 def log_softmax(x):
