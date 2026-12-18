@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Setup discovery and startup lifetime contracts, with a fake clock."""
 
+import http.client
 import json
 import urllib.error
 from io import BytesIO
@@ -2093,3 +2094,48 @@ def test_resolve_endpoint_attaches_pid_when_default_health_not_ready(monkeypatch
     endpoint = discovery.resolve_endpoint(agent="opencode")
     assert endpoint.base_url == "http://localhost:8000/v1"
     assert endpoint.server == loading_server
+
+
+class _TruncatedBody:
+    """A response the server closed before sending its announced body."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    status = 200
+
+    def read(self, _size=-1):
+        raise http.client.IncompleteRead(b"", 94)
+
+
+def _bad_status_line(*_a, **_k):
+    raise http.client.BadStatusLine("")
+
+
+@pytest.mark.parametrize(
+    "urlopen", [lambda *_a, **_k: _TruncatedBody(), _bad_status_line]
+)
+def test_broken_http_reply_during_startup_is_a_failed_poll(
+    monkeypatch, capsys, urlopen
+):
+    """#6251: a poll that lands while the server swaps listeners must not crash."""
+    from rapid_mlx.agents import isolated
+
+    monkeypatch.delenv("RAPID_MLX_API_KEY", raising=False)
+    monkeypatch.setattr(discovery.urllib.request, "urlopen", urlopen)
+    url = "http://localhost:8462/v1"
+    discovery.Progress().show(url, 0)
+    assert "downloading or preparing" in capsys.readouterr().out
+    assert discovery.startup_loading(url) is False
+    assert discovery.requires_missing_key(8462) is False
+    assert discovery._probe_chat_eligibility(8462) == (None, False)
+    monkeypatch.setattr(discovery, "_default_endpoint_ready", _REAL_DEFAULT_READY)
+    # A listener that answered 200 and then cut the body is answering but not
+    # ready; one that sent no status line is treated like a failed connection.
+    expected = (False, True) if urlopen is not _bad_status_line else (False, False)
+    assert discovery._default_endpoint_ready() == expected
+    # The launch loop keeps waiting on "server-error".
+    assert isolated.connection_status(8462, "key", "model") == "server-error"
