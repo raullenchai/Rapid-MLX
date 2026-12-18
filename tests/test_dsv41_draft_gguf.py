@@ -136,7 +136,7 @@ def test_check_tensor_table_before_mapping(tmp_path, tiny_specs):
 
 
 @pytest.mark.requires_mlx
-def test_in_memory_weights_and_packed_moe(tmp_path, tiny_specs):
+def test_in_memory_weights_and_packed_moe(tmp_path, tiny_specs, monkeypatch):
     from types import SimpleNamespace
 
     probe = subprocess.run(
@@ -162,6 +162,11 @@ def test_in_memory_weights_and_packed_moe(tmp_path, tiny_specs):
         )
         with pytest.raises(MemoryError, match="safety reserve"):
             DSparkWeights(path)
+    # The rest must not depend on how much memory this host has free: the tiny
+    # fixture needs almost none, but the guard keeps an 8 GB reserve.
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(available=64 * 10**9)
+    )
     with mx.stream(mx.cpu):
         weights = DSparkWeights(path)
         assert weights.read("mtp.2.markov_head.head.weight").dtype == mx.bfloat16
