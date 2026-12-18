@@ -2879,14 +2879,68 @@ def _flash_1214_missing_bytes() -> int:
     return missing
 
 
+# The Flash 1214 download this process may make without asking again: the
+# amount shown at the most recent download gate, then zero once the files are
+# in place. None means nothing was admitted here (an internal start that never
+# went through a gate).
+_flash_1214_admitted_bytes: int | None = None
+_FLASH_1214_ADMITTED_ENV = "RAPID_MLX_FLASH_1214_ADMITTED_BYTES"
+
+
+def _admit_flash_1214_download(missing: int) -> None:
+    global _flash_1214_admitted_bytes
+    _flash_1214_admitted_bytes = missing
+    # Every server this process starts (chat, run, bench) inherits the
+    # environment and reads the amount back in main(), so none of them can
+    # download more than was shown here.
+    os.environ[_FLASH_1214_ADMITTED_ENV] = str(missing)
+
+
+def _admit_flash_1214_switch() -> bool:
+    """Download gate for an in-chat switch to Flash 1214.
+
+    The repository gate never sees this alias, so show what is missing and
+    ask, like the command-line gate, and admit that amount for the download
+    that follows. False means the user declined or the download is refused.
+    """
+    from ._download_gate import confirm_or_abort
+    from .models.deepseek_v41_native.artifacts_1214 import FLASH_1214_ALIAS
+
+    try:
+        missing = _flash_1214_missing_bytes()
+        if missing:
+            confirm_or_abort(FLASH_1214_ALIAS, missing, threshold_bytes=1)
+    except SystemExit:
+        return False
+    _admit_flash_1214_download(missing)
+    return True
+
+
 def _prefetch_flash_1214(*, force_disk_check: bool, report_cached: bool = False):
-    from .models.deepseek_v41_native.artifacts_1214 import resolve_flash_1214_paths
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_ALIAS,
+        resolve_flash_1214_paths,
+    )
     from .telemetry.server_start import failure_stage
 
     with failure_stage("download"):
         missing = _flash_1214_missing_bytes()
+        admitted = _flash_1214_admitted_bytes
+        if admitted is not None and missing > admitted:
+            # Files that were present when the download was shown (or already
+            # fetched) are gone, for example an external model folder that was
+            # disconnected. Never fetch the difference without asking.
+            print(
+                f"Error: {FLASH_1214_ALIAS} now needs a "
+                f"{_format_bytes(missing)} download, more than the "
+                f"{_format_bytes(admitted)} shown before. Check that "
+                "your model folder is still connected, then run the command again.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         _check_download_disk_space(missing, force=force_disk_check)
         paths = resolve_flash_1214_paths(max_download_bytes=missing)
+    _admit_flash_1214_download(0)
     if report_cached and not missing:
         print("  Flash 1214 is already available. Nothing to download.")
     return paths
@@ -10238,6 +10292,17 @@ def bench_command(args):
     # required ``buckets`` field carries comparable numbers (the
     # lightweight tier-speed probe is NEVER submitted — its results
     # aren't apples-to-apples with the community DB).
+    if getattr(args, "tier", None) and not getattr(args, "base_url", None):
+        from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
+        if is_flash_1214(args.model):
+            # Tier runs start a server per stage and restart it after a
+            # failure. Fetch here, once, so the admitted download is spent in
+            # this process and every server it starts is admitted nothing.
+            _prefetch_flash_1214(
+                force_disk_check=getattr(args, "force_disk_check", False)
+            )
+
     if getattr(args, "tier", None) and getattr(args, "submit", False):
         sys.exit(_run_tier_submit_flow(args))
 
@@ -15664,7 +15729,16 @@ def chat_command(args):
         #     swap when the user opted into AUTO_PULL or is on non-TTY
         #     stdin. ``confirm_or_abort`` self-skips again internally
         #     but skipping ``estimate_repo_size_bytes`` saves the wait.
-        if "/" in resolved and not os.path.exists(resolved):
+        from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
+        if is_flash_1214(resolved):
+            if not _admit_flash_1214_switch():
+                print(
+                    f"  {YELLOW}Model switch cancelled{RESET} "
+                    f"{DIM}(previous server still running).{RESET}\n"
+                )
+                return
+        elif "/" in resolved and not os.path.exists(resolved):
             _auto_yes = env_truthy("RAPID_MLX_AUTO_PULL")
             _interactive = sys.stdin.isatty()
             if not _auto_yes and _interactive:
@@ -18559,6 +18633,7 @@ def main(*, _supervise=False):
     # user hook, a doctor self-probe, or some future hub helper) does
     # NOT inherit the bypass. Codex round-2 BLOCKING #2.
     _chat_spawn_child = os.environ.pop("RAPID_MLX_CHAT_SPAWN", "") == "1"
+    _parent_admitted_flash_1214 = os.environ.pop(_FLASH_1214_ADMITTED_ENV, "")
 
     _GATED_COMMANDS = {"chat", "run", "serve", "pull", "bench"}
     # Attached client (chat/bench pointed at an existing server via
@@ -18581,6 +18656,12 @@ def main(*, _supervise=False):
                 threshold_bytes=1,
                 suggest_pull=args.command != "pull",
             )
+        if _parent_admitted_flash_1214.isdigit():
+            # Started by a command that already showed the download: its
+            # amount stands, whatever this process measures now.
+            _admit_flash_1214_download(int(_parent_admitted_flash_1214))
+        elif not _chat_spawn_child:
+            _admit_flash_1214_download(missing)
     elif (
         getattr(args, "command", None) in _GATED_COMMANDS
         and hasattr(args, "model")
