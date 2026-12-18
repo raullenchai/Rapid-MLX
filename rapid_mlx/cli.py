@@ -10292,6 +10292,17 @@ def bench_command(args):
     # required ``buckets`` field carries comparable numbers (the
     # lightweight tier-speed probe is NEVER submitted — its results
     # aren't apples-to-apples with the community DB).
+    if getattr(args, "tier", None) and not getattr(args, "base_url", None):
+        from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
+        if is_flash_1214(args.model):
+            # Tier runs start a server per stage and restart it after a
+            # failure. Fetch here, once, so the admitted download is spent in
+            # this process and every server it starts is admitted nothing.
+            _prefetch_flash_1214(
+                force_disk_check=getattr(args, "force_disk_check", False)
+            )
+
     if getattr(args, "tier", None) and getattr(args, "submit", False):
         sys.exit(_run_tier_submit_flow(args))
 

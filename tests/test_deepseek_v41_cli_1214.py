@@ -366,3 +366,22 @@ def test_chat_model_switch_declined_downloads_nothing(host, monkeypatch):
     monkeypatch.setattr(_download_gate, "confirm_or_abort", decline)
     assert cli._admit_flash_1214_switch() is False
     assert not resolved and cli._flash_1214_admitted_bytes == 0
+
+
+def test_tier_bench_fetches_once_before_starting_servers(host, monkeypatch):
+    # Tier runs restart their server after a failure. The download shown at
+    # the gate is spent by the bench process itself, so a restarted server
+    # can never repeat it.
+    run, resolved = host
+    monkeypatch.setenv("RAPID_MLX_AUTO_PULL", "1")
+    seen = []
+
+    def tiers(*_args, **_kwargs):
+        seen.append((len(resolved), os.environ.get(ADMITTED_ENV)))
+        return 0
+
+    monkeypatch.setattr("rapid_mlx.bench.tier_runner.run_tier", tiers)
+    with pytest.raises(SystemExit) as done:
+        run("bench", TOTAL, "--tier", "smoke")
+    assert done.value.code == 0
+    assert seen == [(1, "0")]
