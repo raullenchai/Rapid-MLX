@@ -358,6 +358,9 @@ def install_official_activation_rounding(block, prefix, index):
     block.attn._official_activation_rounding = True
     if block.attn.is_index_source:
         block.attn.indexer._official_activation_rounding = True
+    # Every V4.1 block's feed-forward is a routed MoE (model.py builds no dense variant).
+    if not isinstance(block.ffn, MoE):
+        raise TypeError(f"expected MoE feed-forward, found {type(block.ffn).__name__}")
     block.ffn.__class__ = SourceMoE
 
 
