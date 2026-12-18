@@ -142,7 +142,7 @@ def test_gguf_runtime_lifetime(
     def mapping(shards):
         assert shards == paths.target_shards
         assert current_thread() is not caller
-        cache_limit_request.assert_called_once_with(32 * 1024**3)
+        cache_limit_request.assert_called_once_with(2 * 1024**3)
         events.append("opened")
         try:
             yield metadata, tensors
@@ -218,7 +218,7 @@ def test_gguf_runtime_lifetime(
         with pytest.raises(error, match=failure):
             server.run_server(**args)
     assert events == ["opened", "closed"]
-    cache_limit_request.assert_called_once_with(32 * 1024**3)
+    cache_limit_request.assert_called_once_with(2 * 1024**3)
 
 
 @pytest.mark.parametrize("lanes", [1, 2])
