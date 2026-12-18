@@ -366,6 +366,12 @@ _PREFILL_TILE_ROWS = 32
 _PREFILL_COST_SAMPLES = 4
 _PREFILL_COST_MIN_TOKENS = 32
 _PREFILL_COST_COLD_ROW_TOKENS = 256
+# GPU-hold bound: the chunk a long-context prefill starts with before any
+# chunk has been timed.
+_PREFILL_HOLD_COLD_CHUNK_TOKENS = 512
+# Lower-cased marker of the Metal status macOS reports when it stops GPU work
+# that held the device too long while a display needed it.
+_GPU_HOLD_ABORT_SIGNAL = "impactinginteractivity"
 # Agent-session prefix policy (docs/engineering/decisions/
 # 2026-09-27-agent-session-prefix-cache.md).
 #
@@ -772,7 +778,26 @@ class SchedulerConfig:
     # Appended to preserve positional callers; explicit depths bypass the lattice.
     mtp_depth_explicit: bool = False
 
+    # GPU-hold bound for long-context prefill. One prompt chunk is one
+    # uninterrupted stretch of GPU work whose time grows with the context
+    # already in the cache, and macOS stops GPU work that holds the device
+    # too long on a machine that is also driving a display. Smaller chunks
+    # cost throughput (about a quarter at 137k tokens on an M3 Ultra), so the
+    # bound arms only after the server has seen that stop once. From then on,
+    # past ``adaptive_prefill_min_tokens``, the chunk is halved until its
+    # predicted time, from the last timed chunk, is near this target (never
+    # below ``adaptive_prefill_min_chunk_size``). ``0`` disables the bound.
+    # Appended for positional callers.
+    prefill_gpu_hold_target_ms: float = 1000.0
+
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.prefill_gpu_hold_target_ms, bool)
+            or not isinstance(self.prefill_gpu_hold_target_ms, (int, float))
+            or not math.isfinite(self.prefill_gpu_hold_target_ms)
+            or self.prefill_gpu_hold_target_ms < 0
+        ):
+            raise ValueError("prefill_gpu_hold_target_ms must be finite and >= 0")
         if (
             isinstance(self.shared_prefix_wait_tokens, bool)
             or not isinstance(self.shared_prefix_wait_tokens, int)
@@ -4972,6 +4997,12 @@ class Scheduler:
         self._last_adaptive_prefill_size = self.config.prefill_step_size
         self._adaptive_prefill_protected_chunks = 0
         self._adaptive_prefill_reduced_chunks = 0
+        # (seconds per row-token, prompt length) of the last timed chunk, and
+        # the prompt length of the chunk being dispatched.
+        self._prefill_hold_sample: tuple[float, int] | None = None
+        self._prefill_hold_context = 0
+        self._prefill_hold_chunk_size: int | None = None
+        self._prefill_hold_armed = False
         self._shared_prefix_waits = 0
         # Recent prefill cost samples (seconds per row-token) feeding the
         # decode-stall bound; kept for the scheduler's lifetime so a
@@ -7277,9 +7308,15 @@ class Scheduler:
             if selected < configured:
                 self._adaptive_prefill_reduced_chunks += 1
         # The memory policy above is sticky within one prefill; the decode
-        # bound is not, so it is applied to the dispatched size only and
-        # never recorded as the memory-selected chunk.
-        dispatched = self._bound_prefill_chunk_for_decode(selected)
+        # and GPU-hold bounds are not, so they are applied to the dispatched
+        # size only and never recorded as the memory-selected chunk.
+        self._prefill_hold_context = prompt_tokens
+        dispatched = min(
+            self._bound_prefill_chunk_for_decode(selected),
+            self._bound_prefill_chunk_for_gpu_hold(
+                selected, prompt_tokens if prompt_tokens >= minimum_prompt else 0
+            ),
+        )
         bg.prefill_step_size = dispatched
         prompt_batch = getattr(bg, "_prompt_batch", None)
         if prompt_batch is not None:
@@ -7324,6 +7361,78 @@ class Scheduler:
         samples = getattr(self, "_prefill_cost_samples", None)
         if samples is not None:
             samples.append(elapsed / tokens)
+        self._prefill_hold_sample = (
+            elapsed / tokens,
+            int(getattr(self, "_prefill_hold_context", 0)),
+        )
+
+    def _arm_prefill_gpu_hold(self, exc: BaseException) -> None:
+        """Turn the GPU-hold bound on once macOS has stopped a long GPU job."""
+        if _GPU_HOLD_ABORT_SIGNAL not in str(exc).lower() or getattr(
+            self, "_prefill_hold_armed", False
+        ):
+            return
+        self._prefill_hold_armed = True
+        logger.warning(
+            "[prefill_gpu_hold] macOS stopped GPU work that held the device "
+            "too long; long-context prompt chunks are now bounded to ~%.0fms",
+            getattr(self.config, "prefill_gpu_hold_target_ms", 0) or 0,
+        )
+
+    def _bound_prefill_chunk_for_gpu_hold(self, selected: int, context: int) -> int:
+        """Halve a long-context chunk until its predicted time nears the target.
+
+        ``context`` is the prompt length of the active prefill, or ``0`` when
+        it is below the long-context threshold. The prediction is the cost of
+        the last timed chunk, scaled up when that chunk belonged to a shorter
+        prompt: attention cost grows with the context a chunk attends to, so
+        a sample from a short request understates a long one. Halving keeps
+        every multiple of ``selected`` a chunk boundary.
+        """
+        target_ms = getattr(self.config, "prefill_gpu_hold_target_ms", 0) or 0
+        floor = max(
+            1, int(getattr(self.config, "adaptive_prefill_min_chunk_size", 256))
+        )
+        armed = getattr(self, "_prefill_hold_armed", False)
+        if not armed or target_ms <= 0 or context <= 0 or selected <= floor:
+            self._prefill_hold_chunk_size = None
+            return selected
+        bg = getattr(self, "batch_generator", None)
+        processing = getattr(bg, "_currently_processing", ()) or ()
+        sample = getattr(self, "_prefill_hold_sample", None)
+        if sample is None:
+            allowed = float(_PREFILL_HOLD_COLD_CHUNK_TOKENS)
+        else:
+            cost, sampled_context = sample
+            cost *= max(1.0, context / max(1, sampled_context))
+            rows = len(processing)
+            queued = getattr(bg, "_unprocessed_sequences", ()) or ()
+            if queued:
+                slots = max(0, int(getattr(bg, "prefill_batch_size", 1)) - rows)
+                rows += min(len(queued), slots)
+            allowed = (target_ms / 1000.0) / (cost * max(1, rows))
+        bounded = selected
+        # Exact halves only, so every size stays a divisor of ``selected``.
+        while bounded > allowed and bounded % 2 == 0 and bounded // 2 >= floor:
+            bounded //= 2
+        size = bounded
+        # A chunk that grows back mid-prompt must not step over a multiple of
+        # ``selected``; stop at the nearest one, as the decode bound does.
+        for item in processing:
+            try:
+                bounded = min(bounded, selected - int(item[1]) % selected)
+            except (IndexError, TypeError, ValueError):
+                continue
+        if size != getattr(self, "_prefill_hold_chunk_size", None):
+            logger.info(
+                "[prefill_gpu_hold] chunk %d -> %d tokens prompt=%d target=%.0fms",
+                selected,
+                size,
+                context,
+                target_ms,
+            )
+            self._prefill_hold_chunk_size = size
+        return bounded
 
     def _bound_prefill_chunk_for_decode(
         self, selected: int, *, extra_rows: int = 0
@@ -12323,6 +12432,7 @@ class Scheduler:
     def fail_step(self, exc: Exception) -> SchedulerOutput:
         """Retire failed work on the step thread, preserving unscheduled work."""
         request_id = getattr(self, "_step_request_id", None)
+        self._arm_prefill_gpu_hold(exc)
         # Recovery may retire request objects; preserve logical usage for the
         # route's memory-window classification before any cleanup runs.
         token_counts = {
