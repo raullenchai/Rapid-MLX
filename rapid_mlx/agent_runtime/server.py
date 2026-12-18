@@ -3893,17 +3893,20 @@ class AgentServerService:
         working_directory = supplied_working_directory
         if not isinstance(working_directory, str) or not working_directory:
             working_directory = "~/Rapid Workspace"
+        # Index the written files by how argv can name them once, so each
+        # argv entry is one lookup instead of a new joined path string.
+        cwd_prefix = f"{working_directory.rstrip('/')}/"
+        cwd_relative = {
+            path[len(cwd_prefix) :] for path in written if path.startswith(cwd_prefix)
+        }
+        home_relative = {path[2:] for path in written if path.startswith("~/")}
         if (
             command in _COMPILER_COMMANDS
             and argv
             and argv[0] == command
             and any(
                 isinstance(item, str)
-                and (
-                    item in written
-                    or f"~/{item}" in written
-                    or f"{working_directory.rstrip('/')}/{item}" in written
-                )
+                and (item in written or item in home_relative or item in cwd_relative)
                 for item in argv[1:]
             )
         ):
@@ -3918,13 +3921,11 @@ class AgentServerService:
                 and item
                 and not item.startswith(("-", "~/", "/", "./"))
             ):
-                cwd_target = f"{working_directory.rstrip('/')}/{item}"
-                home_target = f"~/{item}"
-                if cwd_target in written:
+                if item in cwd_relative:
                     resolved.append(item)
                     continue
-                if home_target in written:
-                    resolved.append(home_target)
+                if item in home_relative:
+                    resolved.append(f"~/{item}")
                     continue
             resolved.append(item)
         # Preserve a cwd only when the user's own request names it. A
