@@ -470,9 +470,9 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # so the child's B2 download gate no-ops (parent already gated).
         # Pure UX flag — never read by the engine or scheduler.
         "RAPID_MLX_CHAT_SPAWN",
-        # Set by ``rapid-mlx chat`` on the spawned ``serve`` subprocess: the
-        # Flash 1214 download size the parent already admitted, so the child
-        # never downloads more. Download gate only; never model routing.
+        # Set by a command that showed the Flash 1214 download size and
+        # inherited by every server it starts (chat, run, bench), so none of
+        # them downloads more. Download gate only; never model routing.
         "RAPID_MLX_FLASH_1214_ADMITTED_BYTES",
         # Child-only telemetry context; never consulted by model routing.
         "RAPID_MLX_AUTO_SELECTED",

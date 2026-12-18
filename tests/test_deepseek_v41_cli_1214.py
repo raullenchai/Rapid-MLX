@@ -13,6 +13,7 @@ from rapid_mlx.model_sizes import size_bytes
 from rapid_mlx.models.deepseek_v41_native import artifacts_1214 as product
 
 ALIAS = product.FLASH_1214_ALIAS
+ADMITTED_ENV = "RAPID_MLX_FLASH_1214_ADMITTED_BYTES"
 REPO = product.FLASH_1214.target.repo
 TOTAL = product.FLASH_1214.total_bytes
 GIB = 1 << 30
@@ -38,6 +39,9 @@ def host(monkeypatch):
         monkeypatch.delenv(flag, raising=False)
     monkeypatch.setenv("RAPID_MLX_DISABLE_VERSION_CHECK", "1")
     monkeypatch.setattr(cli, "_flash_1214_admitted_bytes", None)
+    # Registered through setenv so teardown removes what the gate writes.
+    monkeypatch.setenv(ADMITTED_ENV, "")
+    monkeypatch.delenv(ADMITTED_ENV)
     monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: 256 * GIB)
     monkeypatch.setattr(preflight, "mlx_recommended_working_set_bytes", lambda: None)
     monkeypatch.setattr(
@@ -285,56 +289,80 @@ def test_prefetch_admits_nothing_more_once_files_are_in_place(host, monkeypatch)
     assert len(resolved) == 1
 
 
+@pytest.mark.parametrize("chat_spawn", [True, False])
 @pytest.mark.parametrize(
     ("parent_admitted", "downloads"), [("0", False), (None, True), ("junk", True)]
 )
-def test_chat_child_keeps_the_parent_admitted_amount(
-    host, monkeypatch, parent_admitted, downloads
+def test_started_server_keeps_the_parent_admitted_amount(
+    host, monkeypatch, parent_admitted, downloads, chat_spawn
 ):
+    # chat marks the servers it starts; run and bench servers only inherit
+    # the environment. Both must follow the amount their parent showed.
     run, resolved = host
-    monkeypatch.setenv("RAPID_MLX_CHAT_SPAWN", "1")
+    monkeypatch.setenv("RAPID_MLX_AUTO_PULL", "1")
+    if chat_spawn:
+        monkeypatch.setenv("RAPID_MLX_CHAT_SPAWN", "1")
     if parent_admitted is not None:
-        monkeypatch.setenv("RAPID_MLX_FLASH_1214_ADMITTED_BYTES", parent_admitted)
+        monkeypatch.setenv(ADMITTED_ENV, parent_admitted)
     if downloads:
         run("serve", TOTAL)
     else:
         with pytest.raises(SystemExit):
             run("serve", TOTAL)
     assert len(resolved) == (1 if downloads else 0)
-    assert "RAPID_MLX_FLASH_1214_ADMITTED_BYTES" not in os.environ
+    # What this process admitted is what its own children will inherit.
+    assert os.environ.get(ADMITTED_ENV) == (
+        "0" if downloads or parent_admitted == "0" else None
+    )
 
 
-@pytest.mark.parametrize("admitted", [None, 0, 6_400_000])
-def test_chat_spawn_passes_the_admitted_amount(monkeypatch, tmp_path, admitted):
-    captured = {}
+@pytest.mark.parametrize("admitted", [0, 6_400_000])
+def test_every_started_server_inherits_the_admitted_amount(monkeypatch, admitted):
+    # Registered through setenv so teardown removes what the gate writes.
+    monkeypatch.setenv(ADMITTED_ENV, "")
+    monkeypatch.delenv(ADMITTED_ENV)
+    monkeypatch.setattr(cli, "_flash_1214_admitted_bytes", None)
+    cli._admit_flash_1214_download(admitted)
+    # The chat, run and bench spawners all start from a copy of os.environ.
+    assert os.environ.copy()[ADMITTED_ENV] == str(admitted)
 
-    class Popen:
-        def __init__(self, cmd, **kwargs):
-            captured.update(kwargs)
 
-        def poll(self):
-            return None
+def test_chat_model_switch_asks_again_and_admits_the_new_amount(
+    host, monkeypatch, capsys
+):
+    # Flash 1214 loaded earlier in this chat (nothing more admitted), the
+    # files have since gone, and the user switches back to it.
+    _, resolved = host
+    monkeypatch.setattr(cli, "_flash_1214_admitted_bytes", 0)
+    monkeypatch.setattr(
+        product,
+        "flash_1214_cache_status",
+        lambda: product.Flash1214CacheStatus(TOTAL, TOTAL),
+    )
+    answers = []
+    monkeypatch.setattr(
+        _download_gate,
+        "confirm_or_abort",
+        lambda name, size, **kwargs: answers.append((name, size, kwargs)),
+    )
+    assert cli._admit_flash_1214_switch() is True
+    assert answers == [(ALIAS, TOTAL, {"threshold_bytes": 1})]
+    cli._prefetch_flash_1214(force_disk_check=False)
+    assert len(resolved) == 1 and cli._flash_1214_admitted_bytes == 0
 
-    class Socket:
-        def __init__(self, *_, **__):
-            pass
 
-        def __enter__(self):
-            return self
+def test_chat_model_switch_declined_downloads_nothing(host, monkeypatch):
+    _, resolved = host
+    monkeypatch.setattr(cli, "_flash_1214_admitted_bytes", 0)
+    monkeypatch.setattr(
+        product,
+        "flash_1214_cache_status",
+        lambda: product.Flash1214CacheStatus(TOTAL, TOTAL),
+    )
 
-        def __exit__(self, *_):
-            return False
+    def decline(*_args, **_kwargs):
+        raise SystemExit(1)
 
-        def bind(self, _address):
-            pass
-
-        def getsockname(self):
-            return ("127.0.0.1", 54321)
-
-    monkeypatch.setattr("socket.socket", Socket)
-    monkeypatch.setattr("subprocess.Popen", Popen)
-    monkeypatch.setenv("RAPID_MLX_FLASH_1214_ADMITTED_BYTES", "999")
-    monkeypatch.setattr(cli, "_flash_1214_admitted_bytes", admitted)
-    cli._spawn_chat_server(ALIAS, str(tmp_path / "serve.log"))
-    passed = captured["env"].get("RAPID_MLX_FLASH_1214_ADMITTED_BYTES")
-    assert passed == (None if admitted is None else str(admitted))
+    monkeypatch.setattr(_download_gate, "confirm_or_abort", decline)
+    assert cli._admit_flash_1214_switch() is False
+    assert not resolved and cli._flash_1214_admitted_bytes == 0

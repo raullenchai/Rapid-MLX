@@ -125,6 +125,9 @@ def test_external_selection_is_available_to_info_and_pull(
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("RAPID_MLX_DISABLE_MODEL_DOWNLOADS", "1")
     monkeypatch.setenv("RAPID_MLX_DISABLE_VERSION_CHECK", "1")
+    # The pull gate records the admitted download here for servers it starts.
+    monkeypatch.setenv("RAPID_MLX_FLASH_1214_ADMITTED_BYTES", "")
+    monkeypatch.setattr(cli, "_flash_1214_admitted_bytes", None)
     monkeypatch.setattr(_mirror, "pinned_snapshot_download", _unexpected_download)
     monkeypatch.setattr(_mirror, "_cache_disk_space", _unexpected_download)
     for command, message in (
