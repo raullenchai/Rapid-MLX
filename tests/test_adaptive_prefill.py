@@ -35,6 +35,12 @@ def _scheduler(*, prompt_tokens=100_000, active=0, rss=0, cap=100_000):
     return scheduler
 
 
+def _armed(**kwargs):
+    scheduler = _scheduler(**kwargs)
+    scheduler._prefill_hold_armed = True
+    return scheduler
+
+
 def test_short_prefill_keeps_configured_chunk():
     scheduler = _scheduler(prompt_tokens=8_000, active=95_000)
     assert scheduler._select_adaptive_prefill_size() == 2048
@@ -120,3 +126,116 @@ def test_zero_minimum_threshold_restores_on_idle():
     scheduler.batch_generator._currently_processing = []
     scheduler.batch_generator._prompt_batch.tokens = []
     assert scheduler._apply_adaptive_prefill_size() == 2048
+
+
+def _timed(scheduler, *, cost, context):
+    scheduler._prefill_hold_sample = (cost, context)
+    return scheduler
+
+
+def test_gpu_hold_bound_halves_a_slow_long_context_chunk():
+    # 2.9 ms per token at ~117k context: a 2048-token chunk would hold the
+    # GPU for about six seconds, 256 tokens for well under one.
+    scheduler = _timed(_armed(prompt_tokens=117_049), cost=0.0029, context=117_049)
+    assert scheduler._apply_adaptive_prefill_size() == 256
+    assert scheduler.batch_generator._prompt_batch.prefill_step_size == 256
+    # The memory-selected size is untouched, so the bound is not sticky.
+    assert scheduler._last_adaptive_prefill_size == 2048
+    _timed(scheduler, cost=0.0009, context=117_049)
+    assert scheduler._apply_adaptive_prefill_size() == 1024
+
+
+def test_gpu_hold_bound_leaves_fast_chunks_and_short_prompts_alone():
+    fast = _timed(_armed(prompt_tokens=117_049), cost=0.0004, context=117_049)
+    assert fast._apply_adaptive_prefill_size() == 2048
+    short = _timed(_armed(prompt_tokens=8_000), cost=0.0029, context=8_000)
+    assert short._apply_adaptive_prefill_size() == 2048
+    assert short._prefill_hold_chunk_size is None
+
+
+def test_gpu_hold_bound_scales_a_short_prompt_sample_to_the_long_one():
+    # 0.2 ms per token on a 10k prompt predicts 2 ms per token at 100k.
+    scheduler = _timed(_armed(prompt_tokens=100_000), cost=0.0002, context=10_000)
+    assert scheduler._apply_adaptive_prefill_size() == 256
+    # A sample from a longer prompt is never scaled down.
+    _timed(scheduler, cost=0.0004, context=200_000)
+    assert scheduler._apply_adaptive_prefill_size() == 2048
+
+
+def test_gpu_hold_bound_starts_small_before_any_chunk_is_timed():
+    scheduler = _armed(prompt_tokens=100_000)
+    assert scheduler._apply_adaptive_prefill_size() == 512
+
+
+def test_gpu_hold_bound_shares_the_target_between_prefilling_rows():
+    scheduler = _timed(_armed(prompt_tokens=100_000), cost=0.0006, context=100_000)
+    assert scheduler._apply_adaptive_prefill_size() == 1024
+    scheduler.batch_generator._currently_processing.append(
+        [[list(range(1))], 0, 100_000]
+    )
+    assert scheduler._apply_adaptive_prefill_size() == 512
+    # Rows about to be admitted from the queue share the same forward.
+    bg = scheduler.batch_generator
+    bg._unprocessed_sequences = [(7, [[1]], None, None, []), (8, [[1]], None, None, [])]
+    bg.prefill_batch_size = 4
+    assert scheduler._apply_adaptive_prefill_size() == 256
+
+
+def test_gpu_hold_bound_only_takes_exact_halves_of_the_chunk():
+    scheduler = _timed(_armed(prompt_tokens=100_000), cost=1.0, context=100_000)
+    scheduler.config.prefill_step_size = 1536
+    scheduler._last_adaptive_prefill_size = 1536
+    assert scheduler._apply_adaptive_prefill_size() == 384
+
+
+def test_gpu_hold_bound_stops_at_the_configured_grid_when_growing_back():
+    scheduler = _timed(_armed(prompt_tokens=100_000), cost=0.0001, context=100_000)
+    scheduler.batch_generator._currently_processing = [
+        [[list(range(1))], 1536, 100_000],
+        ["malformed"],
+    ]
+    assert scheduler._apply_adaptive_prefill_size() == 512
+
+
+def test_gpu_hold_bound_respects_floor_memory_policy_and_off_switch():
+    scheduler = _timed(_armed(prompt_tokens=100_000), cost=1.0, context=100_000)
+    assert scheduler._apply_adaptive_prefill_size() == 256
+    # Memory pressure already chose the floor: nothing left to halve.
+    pressured = _timed(
+        _armed(prompt_tokens=100_000, active=90_000), cost=1.0, context=100_000
+    )
+    assert pressured._apply_adaptive_prefill_size() == 256
+    scheduler.config.prefill_gpu_hold_target_ms = 0
+    assert scheduler._apply_adaptive_prefill_size() == 2048
+
+
+def test_timed_chunk_records_cost_with_its_prompt_length():
+    scheduler = _armed(prompt_tokens=100_000)
+    scheduler._apply_adaptive_prefill_size()
+    bg = scheduler.batch_generator
+    bg._prompt_tokens_counter, bg._prompt_time_counter = 0, 0.0
+    before = scheduler._prefill_cost_probe()
+    bg._prompt_tokens_counter, bg._prompt_time_counter = 512, 1.024
+    scheduler._record_prefill_cost(before)
+    assert scheduler._prefill_hold_sample == (pytest.approx(0.002), 100_000)
+
+
+@pytest.mark.parametrize("value", [-1, float("nan"), True, "1000"])
+def test_gpu_hold_target_is_validated(value):
+    with pytest.raises(ValueError, match="prefill_gpu_hold_target_ms"):
+        SchedulerConfig(prefill_gpu_hold_target_ms=value)
+
+
+def test_gpu_hold_bound_is_idle_until_the_gpu_stop_is_seen():
+    scheduler = _timed(_scheduler(prompt_tokens=117_049), cost=0.0029, context=117_049)
+    assert scheduler._apply_adaptive_prefill_size() == 2048
+    scheduler._arm_prefill_gpu_hold(RuntimeError("[METAL] out of memory"))
+    assert scheduler._apply_adaptive_prefill_size() == 2048
+    error = RuntimeError(
+        "[METAL] Command buffer execution failed: Impacting Interactivity "
+        "(0000000e:kIOGPUCommandBufferCallbackErrorImpactingInteractivity)."
+    )
+    scheduler._arm_prefill_gpu_hold(error)
+    scheduler._arm_prefill_gpu_hold(error)
+    assert scheduler._prefill_hold_armed is True
+    assert scheduler._apply_adaptive_prefill_size() == 256
