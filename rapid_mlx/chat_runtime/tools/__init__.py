@@ -49,6 +49,8 @@ class TurnDeps:
     web_bytes: int = 0
     # Lifetime totals are independent of the remaining model-context estimate.
     result_bytes: int = 0
+    # Model-facing tool output allowed in one turn; see turn_result_byte_limit.
+    result_byte_limit: int = 16000
     result_budget_exhausted: bool = False
     delegation: Any = None
     subagent_id: str = ""
@@ -67,6 +69,17 @@ class TurnDeps:
 RESULT_BYTE_LIMIT = 16000
 
 
+def turn_result_byte_limit(context_budget_tokens: int) -> int:
+    """Tool output one turn may hand to the model, in bytes.
+
+    Half of the turn's context budget at a conservative three bytes per token,
+    and never less than the fixed allowance small windows have always had.
+    The context manager still compacts or ends the tool phase when the window
+    itself fills, so this only stops a turn from spending the window on tools.
+    """
+    return max(RESULT_BYTE_LIMIT, context_budget_tokens * 3 // 2)
+
+
 def bounded_result(function, *, debit_context=False):
     """Bound model-facing returns; original events and action receipts stay durable."""
 
@@ -77,7 +90,7 @@ def bounded_result(function, *, debit_context=False):
         result = await function(ctx, *args, **kwargs)
         # No await between checking and debiting: parallel tool completions share
         # one allowance. ApprovalRequired and cancellation never consume it.
-        available = max(0, RESULT_BYTE_LIMIT - ctx.deps.result_bytes)
+        available = max(0, ctx.deps.result_byte_limit - ctx.deps.result_bytes)
         if debit_context:
             available = min(available, max(0, ctx.deps.read_budget_bytes - 256))
         if len(result.encode("utf-8")) > available:
@@ -118,7 +131,9 @@ async def _web_call(ctx, name, args) -> str:
     call_id = ctx.tool_call_id or ""
     pending_sources = []
     # Reserve before awaiting: parallel calls share the same per-turn limit.
-    permitted = ctx.deps.web_calls < 4 and ctx.deps.web_bytes < 16000
+    permitted = (
+        ctx.deps.web_calls < 4 and ctx.deps.web_bytes < ctx.deps.result_byte_limit
+    )
     ctx.deps.web_calls += 1
     await ctx.deps.emit(
         {"type": "tool.started", "call_id": call_id, "name": name, "args": args}
@@ -157,7 +172,10 @@ async def _web_call(ctx, name, args) -> str:
                 8000,
                 max(
                     0,
-                    min(ctx.deps.read_budget_bytes, 16000 - ctx.deps.web_bytes)
+                    min(
+                        ctx.deps.read_budget_bytes,
+                        ctx.deps.result_byte_limit - ctx.deps.web_bytes,
+                    )
                     - 512
                     - len(header.encode()),
                 ),
@@ -195,7 +213,10 @@ async def _web_call(ctx, name, args) -> str:
                     4000,
                     max(
                         0,
-                        min(ctx.deps.read_budget_bytes, 16000 - ctx.deps.web_bytes)
+                        min(
+                            ctx.deps.read_budget_bytes,
+                            ctx.deps.result_byte_limit - ctx.deps.web_bytes,
+                        )
                         - 512,
                     ),
                 ):
@@ -214,7 +235,12 @@ async def _web_call(ctx, name, args) -> str:
         else:
             result = response.content
         available = max(
-            0, min(ctx.deps.read_budget_bytes, 16000 - ctx.deps.web_bytes) - 512
+            0,
+            min(
+                ctx.deps.read_budget_bytes,
+                ctx.deps.result_byte_limit - ctx.deps.web_bytes,
+            )
+            - 512,
         )
         if len(result.encode()) > available:
             result = error_result(
