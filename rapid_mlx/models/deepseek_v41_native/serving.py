@@ -326,6 +326,9 @@ def _attach_draft(model, weights):
 
 
 def load_flash_1214_runtime(paths: Flash1214Paths):
+    from rapid_mlx._mlx_cache_limit import request_cache_limit
+    from rapid_mlx.lattice.memory import memory_policy
+
     from .gguf import open_gguf_shards
     from .gguf_load import load_gguf
     from .iq_codebook import _FORMATS
@@ -334,6 +337,9 @@ def load_flash_1214_runtime(paths: Flash1214Paths):
     if not custom_kernels_enabled() or mx.default_device() != mx.gpu:
         raise RuntimeError("DeepSeek V4.1 Flash 1214 requires Metal and custom kernels")
     mx.set_wired_limit(int(mx.device_info()["max_recommended_working_set_size"]))
+    # The weights alone keep about 167 GiB active, and prefill is equally fast
+    # with a 2, 8 or 32 GiB buffer cache, so retain only the policy minimum.
+    request_cache_limit(memory_policy().metal_cache_floor_bytes)
     with contextlib.ExitStack() as mappings:
         metadata, tensors = mappings.enter_context(
             open_gguf_shards(paths.target_shards)

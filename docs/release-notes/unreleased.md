@@ -3,7 +3,7 @@
 
 ## Engine & Agents
 
-<!-- Nothing yet. Delete this section in the version-bump PR if it is still empty. -->
+**Flash 1214 memory use** — The native server keeps at most 2 GiB of spare MLX buffers. Before, this grew with prompt length (43 GiB after a 35k-token prompt on a 256 GB Mac Studio) and was never returned. Prefill speed is unchanged.
 
 ## Desktop
 
