@@ -381,6 +381,11 @@ FLASH_1214_SOURCE_SHA256 = (
 def flash_1214_checkpoint(reference):
     from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import FLASH_1214
 
+    if (
+        reference.get("official_activation_rounding") is not True
+        or cache_bos_id(reference) is None
+    ):
+        raise ValueError("reference requires official activation rounding and a BOS ID")
     source = json.dumps(
         reference.get("source_checkpoint_sha256"),
         sort_keys=True,
@@ -403,10 +408,8 @@ def collect_flash_1214(a):
     rm = json.loads(raw)
     if rm["mode"] != "unpruned_reference" or not rm["slices"]:
         raise ValueError("expected a completed unpruned Flash 1214 reference")
-    bos = cache_bos_id(rm)
-    if rm.get("official_activation_rounding") is not True or bos is None:
-        raise ValueError("reference requires official activation rounding and a BOS ID")
     checkpoint = flash_1214_checkpoint(rm)
+    bos = cache_bos_id(rm)
 
     import mlx.core as mx
 
