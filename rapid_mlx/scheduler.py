@@ -192,6 +192,7 @@ from .repetition_guard import (
     detect_repeated_token_suffix,
 )
 from .request import (
+    GPU_HOLD_ABORT_SIGNAL,
     InferenceAbortedError,
     Request,
     RequestOutput,
@@ -369,9 +370,6 @@ _PREFILL_COST_COLD_ROW_TOKENS = 256
 # GPU-hold bound: the chunk a long-context prefill starts with before any
 # chunk has been timed.
 _PREFILL_HOLD_COLD_CHUNK_TOKENS = 512
-# Lower-cased marker of the Metal status macOS reports when it stops GPU work
-# that held the device too long while a display needed it.
-_GPU_HOLD_ABORT_SIGNAL = "impactinginteractivity"
 # Agent-session prefix policy (docs/engineering/decisions/
 # 2026-09-27-agent-session-prefix-cache.md).
 #
@@ -7368,7 +7366,7 @@ class Scheduler:
 
     def _arm_prefill_gpu_hold(self, exc: BaseException) -> None:
         """Turn the GPU-hold bound on once macOS has stopped a long GPU job."""
-        if _GPU_HOLD_ABORT_SIGNAL not in str(exc).lower() or getattr(
+        if GPU_HOLD_ABORT_SIGNAL not in str(exc).lower() or getattr(
             self, "_prefill_hold_armed", False
         ):
             return
