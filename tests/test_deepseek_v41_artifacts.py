@@ -346,6 +346,7 @@ def test_product_info_reports_dedicated_runtime_instead_of_generic_guess(capsys)
     output = capsys.readouterr().out
     assert "DeepSeek V4.1 MoE; native MLX runtime" in output
     assert "target-authoritative DSpark K4; greedy" in output
+    assert "8,192 input / 4,096 output tokens" in output
     assert "hard refusal below 224 GiB" in output
     assert "no MTP/drafter trained" not in output
     assert "DFlash eligibility" not in output
@@ -361,6 +362,7 @@ def test_flash_1214_info_reports_tool_calling(capsys):
     )
     output = capsys.readouterr().out
     assert "Tools / MCP  : tool calling supported; MCP not qualified" in output
+    assert "65,536 input / 4,096 output tokens" in output
     assert "hard refusal below 192 GiB" in output
 
 

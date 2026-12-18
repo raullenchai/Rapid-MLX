@@ -109,13 +109,16 @@ The default serves one request at a time. For concurrent requests, pass `--dsv41
 `deepseek-v41-flash-1214` serves experimental text-only OpenAI chat on Apple
 Silicon. It requires 192 GiB of unified memory and has an estimated resident
 footprint of 165 GiB. The default uses serial greedy decoding with DSpark at
-depth 2. The input limit is 8,192 tokens and the output limit is 4,096 tokens.
+depth 2. The input limit is 65,536 tokens and the output limit is 4,096 tokens.
 Thinking defaults to on at the official template's high effort (75). Set
 `chat_template_kwargs.enable_thinking` to `false` for direct answers.
 The lane supports function tools in both streaming and non-streaming chat,
 including the OpenAI `tool_choice` modes and `parallel_tool_calls`.
 A follow-up request that extends the previous delivered one resumes from the
 longest shared prefix (in 32-token steps) instead of processing it again.
+A new prompt is read at about 60–70 tokens per second on a 256 GB Mac Studio,
+so a 65,536-token prompt takes about 17 minutes the first time. Follow-up turns
+in the same conversation start in 1–2 seconds.
 
 ```bash
 rapid-mlx pull deepseek-v41-flash-1214

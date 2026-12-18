@@ -190,6 +190,7 @@ enum ModelInfoCatalog {
         if has("glm-4.7") || has("glm47") { return ("GLM 4.7", 131_072) }
         if has("glm-4") || has("glm4") { return ("GLM 4", 131_072) }
         // DeepSeek
+        if has("deepseek-v41-flash-1214") || has("deepseek-v4.1-flash-1214") { return ("DeepSeek V4.1", 65_536) }
         if has("deepseek-v4.1") || has("deepseek-v41") { return ("DeepSeek V4.1", 131_072) }
         if has("deepseek-v4") { return ("DeepSeek V4", 131_072) }
         if has("deepseek-v3") { return ("DeepSeek V3", 131_072) }

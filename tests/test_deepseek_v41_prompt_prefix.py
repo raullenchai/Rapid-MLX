@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 
 from rapid_mlx.models.deepseek_v41_native.draft_depth import DraftDepthPolicy
 from rapid_mlx.models.deepseek_v41_native.prompt_prefix import PromptPrefix
@@ -90,17 +91,27 @@ def lane():
         node
         for node in tree.body
         if isinstance(node, ast.ImportFrom)
-        and node.module == "__future__"
+        and node.module in {"__future__", "http_1214"}
+        or isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "MAX_INPUT_TOKENS"
         or isinstance(node, (ast.FunctionDef, ast.ClassDef))
         and node.name
-        in {"GenerationChunk", "stream_generate", "_match", "_observe_verified"}
+        in {
+            "GenerationChunk",
+            "render_prompt",
+            "stream_generate",
+            "_match",
+            "_observe_verified",
+        }
     ]
     namespace = {
+        "__package__": "rapid_mlx.models.deepseek_v41_native",
+        "HTTPException": HTTPException,
         "dataclass": dataclass,
         "time": time,
         "logger": logging.getLogger(__name__),
         "PromptPrefix": PromptPrefix,
-        "MAX_INPUT_TOKENS": 8192,
         "DraftDepthPolicy": DraftDepthPolicy,
         "draft_depth": lambda: 1,
         "DSpark": Drafter,
@@ -129,12 +140,12 @@ def lane():
             generation_succeeded=succeeded,
         )
 
-    return stream, runtime, prefills, fail
+    return stream, runtime, prefills, fail, namespace["render_prompt"]
 
 
 @pytest.mark.parametrize("suffix,reused", [([52, 53, 54], 10), ([], 8)])
 def test_longest_full_chunk_matches_cold(lane, suffix, reused):
-    stream, _, prefills, _ = lane
+    stream, _, prefills, *_ = lane
     prompt = list(range(1, 11))
     followup = prompt + suffix
     cold = list(stream(followup))
@@ -145,8 +156,36 @@ def test_longest_full_chunk_matches_cold(lane, suffix, reused):
     assert prefills == list(range(reused, len(followup), 2))
 
 
+def test_long_prompt_retains_1214_prefix(lane):
+    stream, runtime, prefills, *_ = lane
+    prompt = [1] * 8224
+    receipt = Event()
+    list(stream(prompt, receipt))
+    receipt.set()
+    assert runtime.prompt_prefix is not None
+    assert runtime.prompt_prefix.cache.engram_ids.shape[1] == len(prompt) + 1 + 8
+    list(stream(prompt + [2], Event()))
+    assert prefills == [len(prompt)]
+
+
+def test_1017_prompt_rejects_above_8192(lane):
+    *_, render_prompt = lane
+    tokenizer = SimpleNamespace(bos_token=None, eos_token=None)
+    tokenizer.encode = lambda *_args, **_kwargs: [1] * 8193
+    request = SimpleNamespace(
+        tools=None, messages=[SimpleNamespace(role="user", content="prompt")]
+    )
+    with pytest.raises(HTTPException) as exc:
+        render_prompt(tokenizer, None, request)
+    assert exc.value.status_code == 400
+    assert exc.value.detail == (
+        "DeepSeek V4.1 Flash currently supports at most 8192 input tokens "
+        "in the qualified product lane"
+    )
+
+
 def test_divergence_and_unconfirmed_requests(lane):
-    stream, runtime, prefills, fail = lane
+    stream, runtime, prefills, fail, _ = lane
     prompt = list(range(12))
     followup = prompt[:9] + [77, 35]
     cold = list(stream(followup))
@@ -170,7 +209,7 @@ def test_divergence_and_unconfirmed_requests(lane):
 
 
 def test_a_prompt_that_differs_in_the_first_chunk_starts_cold(lane):
-    stream, _, prefills, _ = lane
+    stream, _, prefills, *_ = lane
     unrelated = [90, 91, 92, 93, 94]
     cold = list(stream(unrelated))
     receipt = Event()

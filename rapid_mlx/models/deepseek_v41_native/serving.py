@@ -35,6 +35,7 @@ from .dspark import (
     quantize_cache,
     rotate_positions as _rotate_positions,
 )
+from .http_1214 import MAX_INPUT_TOKENS as FLASH_1214_MAX_INPUT_TOKENS
 from .kernels import custom_kernels_enabled
 from .load import load, supports_engram_ssd_offload
 from .moe import ClampedSwiGLU
@@ -587,7 +588,7 @@ def stream_generate(
     if (
         generation_succeeded is not None
         and policy.mode != "auto"
-        and len(input_ids) <= MAX_INPUT_TOKENS
+        and len(input_ids) <= FLASH_1214_MAX_INPUT_TOKENS
         and max_tokens <= 4096
         and all(
             layer.window >= prefill_chunk

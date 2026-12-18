@@ -16248,8 +16248,10 @@ def _format_v41_product_info(model_name: str) -> str:
         FLASH_1214_MIN_MEMORY_GB,
         is_flash_1214,
     )
+    from .models.deepseek_v41_native.http_1214 import MAX_INPUT_TOKENS
 
     flash_1214 = is_flash_1214(model_name)
+    input_limit = MAX_INPUT_TOKENS if flash_1214 else 8192
     floor = FLASH_1214_MIN_MEMORY_GB if flash_1214 else 224
     hardware = "Apple Silicon" if flash_1214 else "256 GB Apple Silicon"
     tools = (
@@ -16269,7 +16271,7 @@ def _format_v41_product_info(model_name: str) -> str:
             _row("Architecture : DeepSeek V4.1 MoE; native MLX runtime"),
             _row("Decode       : target-authoritative DSpark K4; greedy"),
             _row("Serving      : single-worker serial OpenAI chat"),
-            _row("Limits       : 8,192 input / 4,096 output tokens"),
+            _row(f"Limits       : {input_limit:,} input / 4,096 output tokens"),
             _row(f"Memory gate  : hard refusal below {floor} GiB unified memory"),
             _row(f"Tools / MCP  : {tools}"),
             "└" + "─" * (inner + 2) + "┘",

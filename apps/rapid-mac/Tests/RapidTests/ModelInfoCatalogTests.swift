@@ -41,6 +41,8 @@ struct ModelInfoCatalogTests {
         ("gemma-3-27b-4bit", "Gemma 3", 8_192),
         ("deepseek-v41-flash-1017", "DeepSeek V4.1", 131_072),
         ("deepseek-v4.1-flash-1017", "DeepSeek V4.1", 131_072),
+        ("deepseek-v41-flash-1214", "DeepSeek V4.1", 65_536),
+        ("unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "DeepSeek V4.1", 65_536),
         ("deepseek-v4-flash-4bit", "DeepSeek V4", 131_072),
         ("qwen3.8-27b-4bit", "Qwen 3.8", 32_768),
         ("qwen3-8b-4bit", "Qwen 3", 32_768),
