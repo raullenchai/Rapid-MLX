@@ -382,6 +382,17 @@ def _qsa_trim(self, n, *, verify_size=None, validate: bool = True, _plan=None):
     self._compressed_counts = [
         offset // self.compress_ratio for offset in self._offsets
     ]
+    # The paired BatchKVCache removes the drop shared by every row from its
+    # cursor, then rolls each row right by what it dropped beyond that and
+    # adds the same amount to its left padding. Sparse attention locates a
+    # row's token zero in the KV tensors through this cache's padding, so it
+    # has to move with them or the row gathers the wrong tokens afterwards.
+    uniform = min(drops, default=0)
+    residual = [drop - uniform for drop in drops]
+    if max(residual, default=0):
+        shifts = self._rapid_ragged_ops.vector(residual)
+        padding = getattr(self, "left_padding", None)
+        self.left_padding = shifts if padding is None else padding + shifts
     return drops
 
 
