@@ -1900,7 +1900,10 @@ def test_qsa_attention_continuous_batch_decode_matches_cache_lengths():
     np.testing.assert_array_equal(np.array(batch_cache[1].offset), np.array([4, 6]))
 
 
-def test_qsa_attention_filter_preserves_shorter_row_padding_during_decode():
+def _qsa_filter_decode_divergence(lengths, keep, steps=8):
+    """Largest difference between rows kept by filter and the same rows extracted."""
+
+    mx.random.seed(0)
     args = _args(
         indexer_budget=2,
         indexer_compress_ratio=2,
@@ -1908,26 +1911,58 @@ def test_qsa_attention_filter_preserves_shorter_row_padding_during_decode():
     )
     attention = QSAAttention(args)
     caches = []
-    for length in (3, 5):
+    for length in lengths:
         cache = CacheList(KVCache(), QSAIndexCache(compress_ratio=2))
-        output = attention(mx.zeros((1, length, args.hidden_size)), cache)
+        output = attention(mx.random.normal((1, length, args.hidden_size)), cache)
         mx.eval(output, cache.state)
         caches.append(cache)
 
     filtered = CacheList.merge(caches)
-    compact = filtered.extract(0)
-    filtered.filter(mx.array([0]))
-    np.testing.assert_array_equal(np.array(filtered[1].left_padding), np.array([2]))
-
-    compact_output = attention(mx.zeros((1, 1, args.hidden_size)), compact)
-    filtered_output = attention(mx.zeros((1, 1, args.hidden_size)), filtered)
-    mx.eval(compact_output, filtered_output, compact.state, filtered.state)
-
-    np.testing.assert_allclose(
-        np.array(filtered_output), np.array(compact_output), rtol=0, atol=0
+    singles = [filtered.extract(index) for index in keep]
+    filtered.filter(mx.array(keep))
+    np.testing.assert_array_equal(
+        np.array(filtered[1].left_padding), np.array(filtered[0].left_padding)
     )
-    np.testing.assert_array_equal(np.array(filtered[0].offset), np.array([4]))
-    np.testing.assert_array_equal(np.array(filtered[1].offset), np.array([4]))
+
+    worst = 0.0
+    for _ in range(steps):
+        step = mx.random.normal((len(keep), 1, args.hidden_size))
+        batched = attention(step, filtered)
+        alone = [
+            attention(step[row : row + 1], single) for row, single in enumerate(singles)
+        ]
+        mx.eval(batched, alone, filtered.state, [single.state for single in singles])
+        for row, single_output in enumerate(alone):
+            worst = max(
+                worst,
+                float(mx.abs(batched[row : row + 1] - single_output).max().item()),
+            )
+    return worst, filtered
+
+
+@pytest.mark.parametrize("lengths", [(3, 5), (9, 40), (40, 9)])
+def test_qsa_attention_filter_follows_kv_shift_when_shorter_row_stays(lengths):
+    # The longer request finishes; the shorter one keeps decoding. The KV
+    # cache drops the now-unneeded left padding, and the index cache must
+    # follow, or the surviving request attends to the wrong tokens.
+    keep = [0] if lengths[0] < lengths[1] else [1]
+    worst, filtered = _qsa_filter_decode_divergence(lengths, keep)
+    np.testing.assert_array_equal(np.array(filtered[1].left_padding), np.array([0]))
+    assert worst == 0.0
+
+
+def test_qsa_attention_filter_keeps_relative_padding_between_survivors():
+    # Rows of 5 and 9 tokens survive a 20-token row: both lose the shared
+    # 11 tokens of padding and keep the 4 that still separate them.
+    worst, filtered = _qsa_filter_decode_divergence((5, 9, 20), [0, 1])
+    np.testing.assert_array_equal(np.array(filtered[1].left_padding), np.array([4, 0]))
+    assert worst < 1e-5
+
+
+def test_qsa_attention_filter_leaves_padding_when_longest_row_stays():
+    worst, filtered = _qsa_filter_decode_divergence((5, 9, 20), [0, 2])
+    np.testing.assert_array_equal(np.array(filtered[1].left_padding), np.array([15, 0]))
+    assert worst < 1e-5
 
 
 def test_qsa_attention_fresh_left_padded_batch_aligns_with_main_kv():
