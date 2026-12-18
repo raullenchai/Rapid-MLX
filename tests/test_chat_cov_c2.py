@@ -320,6 +320,7 @@ async def test_segment_calibrates_provider_usage(monkeypatch):
         result_bytes=0,
         web=None,
         read_budget_bytes=16000,
+        result_byte_limit=16000,
         token_counter=counter,
     )
     runtime = Runtime(SimpleNamespace(), web_enabled=False)
