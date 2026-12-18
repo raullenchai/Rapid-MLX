@@ -385,6 +385,16 @@ def flash_1214_checkpoint(reference):
 
 
 def collect_flash_1214(a):
+    reference_path = a.reference / "metadata.json"
+    raw = reference_path.read_bytes()
+    rm = json.loads(raw)
+    if rm["mode"] != "unpruned_reference" or not rm["slices"]:
+        raise ValueError("expected a completed unpruned Flash 1214 reference")
+    bos = cache_bos_id(rm)
+    if rm.get("official_activation_rounding") is not True or bos is None:
+        raise ValueError("reference requires official activation rounding and a BOS ID")
+    checkpoint = flash_1214_checkpoint(rm)
+
     import mlx.core as mx
 
     from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import (
@@ -392,13 +402,6 @@ def collect_flash_1214(a):
     )
     from rapid_mlx.models.deepseek_v41_native.serving import load_flash_1214_runtime
 
-    reference_path = a.reference / "metadata.json"
-    raw = reference_path.read_bytes()
-    rm = json.loads(raw)
-    if rm["mode"] != "unpruned_reference" or not rm["slices"]:
-        raise ValueError("expected a completed unpruned Flash 1214 reference")
-    checkpoint = flash_1214_checkpoint(rm)
-    bos = cache_bos_id(rm)
     a.output.mkdir(parents=True)
     retain_ruler_manifest(
         a.reference / "ruler/manifest.json", a.output, rm.get("ruler_manifest_sha256")

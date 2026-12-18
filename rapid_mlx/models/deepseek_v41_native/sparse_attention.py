@@ -80,6 +80,7 @@ def sparse_attn_bf16_weights(
     for start in range(0, q.shape[1], chunk):
         qc = q[:, start : start + chunk].astype(mx.float32)
         idxs = topk_idxs[:, start : start + chunk]
+        # The finite max floor keeps the rescale at 1 for fully masked rows.
         running_max = mx.full((*qc.shape[:-1], 1), NEG_INF, dtype=mx.float32)
         denom = mx.zeros_like(running_max)
         numer = mx.zeros_like(qc)
