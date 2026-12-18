@@ -157,7 +157,7 @@ async def test_response_send_failure_does_not_confirm_generation(lane, stream):
 def test_input_limit_uses_exact_ids(lane):
     client, state, _ = lane
     # Each "é" is two byte-level IDs, so characters and IDs differ.
-    fits = "é" * 4094
+    fits = "é" * 32766
 
     def post(content):
         return client.post(
@@ -170,10 +170,12 @@ def test_input_limit_uses_exact_ids(lane):
 
     response = post(fits + "x")
     assert response.status_code == 400
-    assert "8192 input tokens" in response.text
+    assert response.json()["error"]["message"] == (
+        "DeepSeek V4.1 Flash 1214 supports at most 65536 input tokens"
+    )
     assert not state.prompts
     assert post(fits).status_code == 200
-    assert len(state.prompts[-1]) == 8192
+    assert len(state.prompts[-1]) == 65536
 
 
 TOOL_INPUT = json.loads(

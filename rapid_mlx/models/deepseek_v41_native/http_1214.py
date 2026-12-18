@@ -16,7 +16,7 @@ from rapid_mlx.utils.deepseek_v41_1214 import (
 if TYPE_CHECKING:
     from rapid_mlx.speculative.dflash.server import PreparedPrompt
 
-MAX_INPUT_TOKENS = 8192
+MAX_INPUT_TOKENS = 65536
 
 
 def _prompt_tools(request, messages: list[dict]) -> list[dict]:
