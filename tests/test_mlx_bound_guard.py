@@ -166,7 +166,7 @@ def test_image_extra_tracks_mlx_032_compatible_mflux_line():
     assert len(image_specs) == 1
     assert Version("0.32.4") in core_specs[0].specifier
     assert Version("0.32.3") not in core_specs[0].specifier
-    assert Version("0.33.0") not in core_specs[0].specifier
+    assert Version("0.32.5") not in core_specs[0].specifier
     assert Version("0.23.0") in image_specs[0].specifier
     assert Version("0.24.0") not in image_specs[0].specifier
     assert Version("0.24.9") not in image_specs[0].specifier
@@ -373,4 +373,4 @@ class TestDesktopManifestSynced:
         spec = SpecifierSet(table["mlx"])
         assert Version("0.32.3") not in spec
         assert Version("0.32.4") in spec
-        assert Version("0.33.0") not in spec
+        assert Version("0.32.5") not in spec

@@ -25,7 +25,7 @@ SUPPORTED_MLX_VERSIONS_TEXT = ", ".join(SUPPORTED_MLX_VERSIONS)
 SUPPORTED_MLX_AUDIO_VERSION = "0.5.3"
 INSTALL_HINT = (
     "Install the qualified TensorFold runtime from its pinned revision with:\n"
-    f'    {shlex.quote(sys.executable)} -m pip install "mlx>=0.32.4,<=0.32.5" '
+    f'    {shlex.quote(sys.executable)} -m pip install "mlx>=0.32.4,<0.32.5" '
     f'"mlx-audio=={SUPPORTED_MLX_AUDIO_VERSION}"\n'
     f'    {shlex.quote(sys.executable)} -m pip install --no-deps "tensorfold @ '
     f'git+{SUPPORTED_RUNTIME_URL}@{SUPPORTED_REVISION}"'

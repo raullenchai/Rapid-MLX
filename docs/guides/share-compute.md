@@ -72,7 +72,7 @@ that runtime. For the curl installer (`curl -fsSL https://rapidmlx.com/install.s
 install its qualified revision once into Rapid’s environment:
 
 ```bash
-~/.rapid-mlx/bin/python -m pip install 'mlx>=0.32.4,<=0.32.5' 'mlx-audio==0.5.3'
+~/.rapid-mlx/bin/python -m pip install 'mlx>=0.32.4,<0.32.5' 'mlx-audio==0.5.3'
 ~/.rapid-mlx/bin/python -m pip install --no-deps \
   'tensorfold @ git+https://github.com/ashhart/TensorFold.git@cb2ebf0540f42604e2759b2ddef497861e928248'
 ```
