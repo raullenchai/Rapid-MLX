@@ -1889,6 +1889,18 @@
     "dflash_algorithm": "dflash",
     "min_memory_gb": 48
   },
+  "muse-glimmer-1.5-30b-4bit": {
+    "hf_path": "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit",
+    "revision": "1ede117ae1ba2dc0b9fa8bc840bf5bd809d6b607",
+    "is_text_only": true,
+    "tool_call_parser": "muse",
+    "reasoning_parser": "muse",
+    "is_hybrid": false,
+    "is_hybrid_explicit": true,
+    "is_moe": false,
+    "supports_spec_decode": false,
+    "min_memory_gb": 24
+  },
   "ling-3.0-tiny-4bit": {
     "hf_path": "rapid-mlx/Ling-3.0-tiny-MLX-4bit",
     "revision": "9ff45b05f51c42631b70f8d2f8e0d9fd4470edfe",

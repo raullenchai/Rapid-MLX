@@ -96,6 +96,7 @@
     "mlx-community/Mistral-Small-3.1-24B-Instruct-2503-4bit": 14119055427,
     "mlx-community/Mistral-Small-4-119B-2603-4bit": 67790336757,
     "mlx-community/Mistral-Small-4-119B-2603-8bit": 127279723730,
+    "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit": 19542723207,
     "mlx-community/Muse-Glimmer-30B-4bit": 19443239525,
     "mlx-community/Muse-Glimmer-30B-8bit": 33404526711,
     "mlx-community/Muse-Glimmer-30B-bf16": 59581776079,
