@@ -200,6 +200,7 @@ def test_muse_glimmer_1_5_dflash_requires_opt_in() -> None:
     alias = "muse-glimmer-1.5-30b-4bit"
     args = _dflash_cli_args(model=alias)
     _normalize_speculative_config_or_exit(args)
+    _resolve_dflash_launch_or_exit(args)
     assert args.enable_dflash is False
 
     args = _dflash_cli_args(model=alias, speculative_config='{"method":"dflash"}')
