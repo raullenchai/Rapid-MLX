@@ -1527,6 +1527,15 @@ def _check_catalog_memory_fit(args: Any) -> None:
         # hatch for moving files to a bigger Mac.
         if result is None:
             return
+        # ``serve`` keeps the full admission decision, GPU-budget rule
+        # included. The first-download entry points refuse only below the
+        # published floor: a Mac that meets the floor loads the alias once
+        # it is cached (cached models skip the budget rule), so refusing
+        # the download would remove the only path that works today on such
+        # machines (#6222 review). Floor values themselves stay the
+        # maintainer's call.
+        if args.command != "serve" and result.kind != "memory_floor":
+            return
         budget = result.budget_bytes or _working_set_budget(ram, None)
         footprint = result.footprint_bytes
         if ram is None or (

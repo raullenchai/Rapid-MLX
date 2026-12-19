@@ -307,31 +307,24 @@ def test_gate_refuses_offline_uncached_before_notices(monkeypatch, capsys):
 def test_memory_admission_refuses_before_consent_prompt(command, monkeypatch, capsys):
     """#6222: every entry point that may trigger a download runs catalog
     memory admission BEFORE the B2 consent gate. With memory simulated just
-    below the alias's GPU-budget limit, ``main()`` must exit(1) at the
+    below the alias's published floor, ``main()`` must exit(1) at the
     admission gate — the "About to download" consent prompt, the size
     estimate, and command dispatch are never reached."""
     import rapid_mlx._download_gate as gate
     from rapid_mlx.byom import preflight
+    from rapid_mlx.model_aliases import resolve_profile
 
     # Simulate a host without an MLX-reported working-set recommendation so
-    # the budget is the plain 2/3-of-RAM rule the boundary search below uses.
+    # the budget is the plain 2/3-of-RAM rule.
     monkeypatch.setattr(preflight, "_mlx_recommended_working_set_bytes", lambda: None)
 
-    alias = "qwen3.8-27b-4bit"
+    alias = "adaptive-harmonic-inkling-2-mini-4bit"
     gib = 1 << 30
-
-    # Simulated RAM just below the alias's budget limit (the gate compares
-    # the catalog footprint against the working-set budget).
-    def fits_at(ram_gb):
-        return preflight.catalog_memory_fit(
-            alias, ram_bytes=ram_gb * gib, recommended_working_set_bytes=None
-        ).fits
-
-    ram = 1
-    while fits_at(ram) is False:
-        ram += 1
-    assert fits_at(ram) is True
-    ram_below = ram - 1
+    profile = resolve_profile(alias)
+    assert profile is not None and profile.min_memory_gb is not None
+    # Simulated RAM just below the published floor (first-download entry
+    # points refuse below the floor; the budget rule alone never gates them).
+    ram_below = int(profile.min_memory_gb) - 1
     assert ram_below >= 1
     monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: ram_below * gib)
 

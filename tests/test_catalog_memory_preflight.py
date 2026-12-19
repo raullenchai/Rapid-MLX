@@ -428,12 +428,13 @@ def test_bypasses(mode, monkeypatch):
     run("qwen3.8-27b-4bit", 24, monkeypatch, **overrides)
 
 
-def test_pull_refuses_gpu_budget_like_serve(monkeypatch, capsys, offline_preflight):
-    # #6222: ``pull`` applies the same admission decision as an uncached
-    # ``serve``; the budget refusal used to be floor-only for pull, so a Mac
-    # could download 308 GB that ``serve`` would then refuse.
+def test_pull_refuses_below_floor(monkeypatch, capsys, offline_preflight):
+    # #6222: ``pull`` refuses below the published floor, before any download
+    # is offered — a Mac that can never load the alias must not be asked to
+    # fetch it first. At/above the floor the budget rule does not gate the
+    # download (cached models skip it, so the load path still works).
     with pytest.raises(SystemExit) as exc:
-        run("qwen3.8-27b-4bit", 24, monkeypatch, command="pull")
+        run("adaptive-harmonic-inkling-2-mini-4bit", 31, monkeypatch, command="pull")
     assert exc.value.code == 1
     from rapid_mlx.telemetry import server_start
 
@@ -443,6 +444,8 @@ def test_pull_refuses_gpu_budget_like_serve(monkeypatch, capsys, offline_preflig
     # The move-to-a-bigger-Mac escape hatch stays documented for pull.
     assert "To download anyway" in output
     assert "--no-preflight" in output
+    # At the floor (32 GB) the same alias is admitted.
+    run("adaptive-harmonic-inkling-2-mini-4bit", 32, monkeypatch, command="pull")
 
 
 def test_pull_cached_still_bypasses(monkeypatch, offline_preflight):
@@ -472,9 +475,13 @@ def test_download_commands_refuse_before_the_consent_prompt(
     command, monkeypatch, capsys, offline_preflight
 ):
     # #6222: the download consent prompt must not offer a model this Mac
-    # will refuse at load time.
+    # will refuse at load time. Below the published floor the admission
+    # gate refuses before the consent prompt; the budget rule alone never
+    # gates a first download (cached models skip it).
     with pytest.raises(SystemExit) as exc:
-        _run_memory_fit(command, "qwen3.8-27b-4bit", 24, monkeypatch)
+        _run_memory_fit(
+            command, "adaptive-harmonic-inkling-2-mini-4bit", 31, monkeypatch
+        )
     assert exc.value.code == 1
     output = capsys.readouterr().err
     assert "Nothing was downloaded" in output
@@ -505,24 +512,18 @@ def test_omitted_model_skips_admission(monkeypatch, offline_preflight):
     )
 
 
-def _limit_boundary(alias):
-    """The GiB-of-RAM boundary where the working-set budget covers the alias.
+def _floor_boundary(alias):
+    """``(ram_below, ram_at)`` — whole GiB either side of the published floor.
 
-    Returns ``(ram_below, ram_above)`` — the largest and smallest whole GiB
-    counts on either side of the alias's GPU-budget limit.
+    First-download entry points refuse below the floor and admit at it, so
+    the admission limit the entry points enforce is the floor, not the
+    working-set budget.
     """
-
-    def fits_at(ram_gb):
-        return preflight.catalog_memory_fit(
-            alias, ram_bytes=ram_gb * GIB, recommended_working_set_bytes=None
-        ).fits
-
-    ram = 1
-    while fits_at(ram) is False:
-        ram += 1
-        assert ram <= 64, "boundary search did not converge"
-    assert fits_at(ram) is True
-    return ram - 1, ram
+    profile = resolve_profile(alias)
+    assert profile is not None and profile.min_memory_gb is not None
+    floor = int(profile.min_memory_gb)
+    assert floor >= 2, "floor too small for a below/at pair"
+    return floor - 1, floor
 
 
 @pytest.mark.parametrize("command", ["pull", "chat", "run", "bench"])
@@ -530,11 +531,11 @@ def test_admission_around_the_limit_per_entry_point(
     command, monkeypatch, capsys, offline_preflight
 ):
     # #6222 review ask: a test per entry point with simulated memory just
-    # below and just above the limit. Below → refused before any download and
-    # before the consent prompt; above → admitted.
-    alias = "qwen3.8-27b-4bit"
-    ram_below, ram_above = _limit_boundary(alias)
-    assert ram_below >= 1
+    # below and just above the limit. Below the published floor → refused
+    # before any download and before the consent prompt; at the floor →
+    # admitted.
+    alias = "adaptive-harmonic-inkling-2-mini-4bit"
+    ram_below, ram_at = _floor_boundary(alias)
 
     def invoke(ram_gb):
         monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: ram_gb * GIB)
@@ -556,7 +557,50 @@ def test_admission_around_the_limit_per_entry_point(
     # runs before the download gate for every one of these entry points.
     assert "About to download" not in captured.out + captured.err
 
-    invoke(ram_above)  # must not raise
+    invoke(ram_at)  # must not raise
+
+
+@pytest.mark.parametrize("command", ["pull", "chat", "run", "bench"])
+def test_at_floor_over_budget_admitted_per_entry_point(
+    command, monkeypatch, capsys, offline_preflight
+):
+    # #6222 review (raullenchai): RAM at the published floor with only the
+    # GPU-budget rule failing must be admitted by the first-download entry
+    # points — a cached model skips the budget rule, so refusing the
+    # download would remove the only path that works today on such Macs.
+    # A tight MLX working set makes the budget rule fail at the floor.
+    monkeypatch.setattr(
+        preflight, "_mlx_recommended_working_set_bytes", lambda: 1 * GIB
+    )
+    alias = "adaptive-harmonic-inkling-2-mini-4bit"
+    _ram_below, ram_at = _floor_boundary(alias)
+    # Sanity: the refusal the gate sees really is the budget rule, not floor.
+    refusal = preflight.catalog_memory_refusal(
+        alias,
+        ram_bytes=ram_at * GIB,
+        recommended_working_set_bytes=1 * GIB,
+        cached=False,
+    )
+    assert refusal is not None and refusal.kind == "gpu_budget"
+
+    if command == "pull":
+        run(alias, ram_at, monkeypatch, command="pull")
+    else:
+        _run_memory_fit(command, alias, ram_at, monkeypatch)
+
+
+def test_at_floor_over_budget_still_refuses_serve(
+    monkeypatch, capsys, offline_preflight
+):
+    # ``serve`` keeps the full admission decision, GPU-budget rule included:
+    # the same at-floor/over-budget setup still refuses an uncached serve.
+    monkeypatch.setattr(
+        preflight, "_mlx_recommended_working_set_bytes", lambda: 1 * GIB
+    )
+    with pytest.raises(SystemExit) as exc:
+        run("adaptive-harmonic-inkling-2-mini-4bit", 32, monkeypatch)
+    assert exc.value.code == 1
+    assert "Nothing was downloaded" in capsys.readouterr().err
 
 
 def test_metal_budget(monkeypatch):
