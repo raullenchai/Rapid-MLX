@@ -102,6 +102,16 @@ HY3_TEMPLATE_CLAUSE = (
     "['high', 'low', 'no_think'] %}{%- set reasoning_effort = 'no_think' %}{%- endif %}"
 )
 
+# Muse Glimmer 1.5 validates the keys of a map before rendering the strength.
+GLIMMER15_TEMPLATE_CLAUSE = """\
+{%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}
+{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}
+{%- if not (reasoning_effort is string and reasoning_effort in reasoning_effort_map) -%}
+    {{- raise_exception('Unsupported reasoning_effort: ' ~ reasoning_effort) -}}
+{%- endif -%}
+{{- 'Reasoning strength: ' ~ reasoning_effort_map[reasoning_effort] -}}
+"""
+
 # GLM-5.3 shape (#3714): a *coercion* rather than a validation block — the
 # accepted set is the ``in`` list of a conditional expression whose fallback
 # is the default level.
@@ -162,6 +172,46 @@ class TestDetectNativeLevels:
             "low",
             "no_think",
         )
+
+    @pytest.mark.parametrize("string_check", ["reasoning_effort is string and ", ""])
+    def test_glimmer15_dictionary_guard(self, string_check):
+        clause = GLIMMER15_TEMPLATE_CLAUSE.replace(
+            "reasoning_effort is string and ", string_check
+        )
+        assert detect_native_reasoning_effort_levels(clause) == (
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        )
+
+    @pytest.mark.parametrize(
+        "clause",
+        [
+            GLIMMER15_TEMPLATE_CLAUSE.replace(
+                "set reasoning_effort_map =", "set unrelated_map ="
+            ),
+            "{% macro raise_exception(message) %}{{ message }}{% endmacro %}"
+            + GLIMMER15_TEMPLATE_CLAUSE,
+            GLIMMER15_TEMPLATE_CLAUSE.replace("'low': 8", "8: 'low'"),
+            GLIMMER15_TEMPLATE_CLAUSE.replace(
+                "reasoning_effort is string", "unrelated is string"
+            ),
+            GLIMMER15_TEMPLATE_CLAUSE.replace(
+                "{{- raise_exception('Unsupported reasoning_effort: ' ~ reasoning_effort) -}}",
+                "{% set reasoning_effort = 'xhigh' %}",
+            ),
+        ],
+        ids=[
+            "unbound_map",
+            "shadowed_raise",
+            "non_string_key",
+            "other_test",
+            "no_raise",
+        ],
+    )
+    def test_glimmer15_dictionary_guard_requires_validation(self, clause):
+        assert detect_native_reasoning_effort_levels(clause) is None
 
     def test_harmony_interpolation_only_publishes_nothing(self):
         """Harmony renders whatever it is given; it never validates, so it
@@ -925,6 +975,22 @@ class TestDetectionRequiresAValidationBlock:
 
 class TestMapToNative:
     QWEN38 = ("xhigh", "medium", "low")
+
+    @pytest.mark.parametrize(
+        ("effort", "expected"),
+        [
+            ("none", None),
+            ("minimal", "low"),
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+        ],
+    )
+    def test_glimmer15_mapping(self, effort, expected):
+        levels = detect_native_reasoning_effort_levels(GLIMMER15_TEMPLATE_CLAUSE)
+        assert levels is not None
+        assert map_reasoning_effort_to_native(effort, levels) == expected
 
     @pytest.mark.parametrize(
         ("effort", "expected"),
