@@ -37,6 +37,8 @@ separate reasoning output, and streaming and non-streaming function calls.
 rapid-mlx serve muse-glimmer-1.5-30b-4bit
 ```
 
+The alias defaults to `low` reasoning effort for quick replies. For harder problems send `reasoning_effort` (`medium`, `high` or `xhigh`) per request, or pass `--default-reasoning-effort` at startup.
+
 To opt in to DFlash, add `--speculative-config '{"method":"dflash"}'`.
 The pinned draft model adds about 5.5 GB to the download.
 

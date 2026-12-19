@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..model_profile import VALID_REASONING_EFFORTS
 from .image_loras import ImageLoras
 from .sampler_compat import apply_sampler_compat, parse_sequence_breakers
 
@@ -545,14 +546,7 @@ def _validate_seed(v) -> int | None:
 # level it advertises. Anthropic Claude's ``thinking.type`` enum is
 # intentionally NOT included — that's a different surface (the
 # Anthropic adapter handles its own translation).
-_VALID_REASONING_EFFORTS: tuple[str, ...] = (
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-)
+_VALID_REASONING_EFFORTS = VALID_REASONING_EFFORTS
 
 #: Route-layer translation of the graded OpenAI ``reasoning_effort`` values
 #: into a concrete ``reasoning_max_tokens`` cap, applied by

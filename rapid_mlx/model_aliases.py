@@ -29,6 +29,7 @@ from typing import cast
 
 from .engine_startup_errors import startup_failure_boundary
 from .model_profile import (
+    VALID_REASONING_EFFORTS,
     VIDEO_GENERATION_MODES,
     Modality,
     ModelProfile,
@@ -257,6 +258,7 @@ def _coerce(alias: str, value: object) -> AliasProfile:
             "supports_image_input",
             "tool_call_parser",
             "reasoning_parser",
+            "default_reasoning_effort",
             "chat_template_id",
             "is_hybrid",
             # r6-A R6-C1: pin the JSON-declared is_hybrid value so the
@@ -877,6 +879,16 @@ def _coerce(alias: str, value: object) -> AliasProfile:
             "or mtp_draft_model"
         )
 
+    default_reasoning_effort = value.get("default_reasoning_effort")
+    if "default_reasoning_effort" in value and (
+        not isinstance(default_reasoning_effort, str)
+        or default_reasoning_effort not in VALID_REASONING_EFFORTS
+    ):
+        raise ValueError(
+            f"alias {alias!r}: default_reasoning_effort must be one of "
+            f"{VALID_REASONING_EFFORTS}"
+        )
+
     chat_template_id = value.get("chat_template_id")
     if chat_template_id is not None:
         if not isinstance(chat_template_id, str):
@@ -922,6 +934,7 @@ def _coerce(alias: str, value: object) -> AliasProfile:
         is_text_only=is_text_only,
         tool_call_parser=value.get("tool_call_parser"),
         reasoning_parser=value.get("reasoning_parser"),
+        default_reasoning_effort=default_reasoning_effort,
         chat_template_id=chat_template_id,
         is_hybrid=_strict_bool("is_hybrid", False),
         is_hybrid_explicit=_strict_bool("is_hybrid_explicit", False),

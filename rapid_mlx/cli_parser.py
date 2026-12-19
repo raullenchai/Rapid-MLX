@@ -1699,7 +1699,8 @@ def _add_serve_parser(
             "nearest native level in the prompt, any other template gets "
             "the matching thinking-token cap. Use it for models whose "
             "template default is the most expensive level (GLM-5.3 renders "
-            "'Reasoning Effort: Max' unless told otherwise). Options: "
+            "'Reasoning Effort: Max' unless told otherwise). Some catalog "
+            "aliases set their own default. Options: "
             "none, minimal, low, medium, high, xhigh."
         ),
     )

@@ -8335,6 +8335,21 @@ def serve_command(args):
 
     logger = logging.getLogger(__name__)
     uvicorn_log_level = server.configure_logging(args.log_level)
+    # Hub repo IDs can also set _original_alias when their spelling is normalized.
+    original_alias = getattr(args, "_original_alias", None)
+    if (
+        original_alias
+        and "/" not in original_alias
+        and getattr(args, "default_reasoning_effort", None) is None
+        and _serve_profile is not None
+        and _serve_profile.default_reasoning_effort is not None
+    ):
+        args.default_reasoning_effort = _serve_profile.default_reasoning_effort
+        logger.info(
+            "Default reasoning effort: %s (from model catalog; "
+            "override with --default-reasoning-effort)",
+            args.default_reasoning_effort,
+        )
     _log_disk_cache_policy(args, logger)
 
     # Validate tool calling arguments

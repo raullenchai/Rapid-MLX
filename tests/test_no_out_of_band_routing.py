@@ -1691,6 +1691,7 @@ def test_alias_profile_str_fields_are_explicitly_listed():
             "subfolder",
             "tool_call_parser",  # parser key, see PARSER_REGISTRY
             "reasoning_parser",  # parser key, see PARSER_REGISTRY
+            "default_reasoning_effort",  # validated generation default for serve
             # Closed, validated key into the load-time template registry.
             # It selects prompt serialization, not an engine/runtime lane.
             "chat_template_id",

@@ -70,6 +70,7 @@ ALLOWED_PROFILE_KEYS: frozenset[str] = frozenset(
         "supports_image_input",
         "tool_call_parser",
         "reasoning_parser",
+        "default_reasoning_effort",
         "chat_template_id",
         "is_hybrid",
         # r6-A R6-C1: explicit-pin flag that suppresses the runtime
@@ -155,6 +156,20 @@ def test_resident_memory_alias_contract():
     for invalid in (0, -1, True, "204"):
         with pytest.raises(ValueError, match="resident_memory_gb"):
             _coerce("example", {"hf_path": "org/model", "resident_memory_gb": invalid})
+
+
+def test_default_reasoning_effort_alias_contract():
+    from rapid_mlx.api.models import _VALID_REASONING_EFFORTS
+    from rapid_mlx.model_aliases import _coerce
+
+    entry = {"hf_path": "org/model"}
+    assert _coerce("example", entry).default_reasoning_effort is None
+    for effort in _VALID_REASONING_EFFORTS:
+        profile = _coerce("example", dict(entry, default_reasoning_effort=effort))
+        assert profile.default_reasoning_effort == effort
+    for invalid in ("max", "", True, 512, [], None):
+        with pytest.raises(ValueError, match="default_reasoning_effort"):
+            _coerce("example", dict(entry, default_reasoning_effort=invalid))
 
 
 def test_qwen38_flash_next_alias_is_experimental_and_memory_gated() -> None:
@@ -2367,6 +2382,7 @@ def test_muse_glimmer_1_5_alias_pins_text_serving_contract() -> None:
     profile = resolve_profile(alias)
     assert profile is not None
     assert profile.tool_call_parser == profile.reasoning_parser == "muse"
+    assert profile.default_reasoning_effort == "low"
     assert profile.modality == "text"
     assert profile.is_text_only is True
     assert profile.supports_image_input is False
