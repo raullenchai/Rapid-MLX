@@ -400,6 +400,12 @@ _PREFILL_ATTENTION_SCORE_COPIES = 8
 # 6.22 GB vs 6.29 GB peak growth from admission (two rows: 12.35 vs 12.04 GB).
 # Step peak - active misses persistent non-KV growth (~0.2 GB at 49k).
 _PREFILL_WORKSPACE_MEASURED_HEADROOM = 1.25
+# Prefill memory samples the workspace estimate is the maximum of. Older
+# samples age out, so one unrepresentative forward (an allocation made by
+# another thread inside the sampling window, say) cannot price every later
+# prompt for the rest of the process's life. Contexts longer than any sample
+# still in the window are extrapolated upward, exactly as after a restart.
+_PREFILL_WORKSPACE_SAMPLES = 512
 
 
 @dataclass
@@ -10666,6 +10672,10 @@ class Scheduler:
             self.config.prefill_step_size,
             max(1, _prompt_len(request) - request.cached_tokens),
         )
+        # A short suffix deep in a long context is not cheap in proportion to
+        # its length: extending the resident context costs memory whatever the
+        # chunk. Price it, as the sampler records it, as a full chunk.
+        chunk = max(chunk, min(self.config.prefill_step_size, request.cached_tokens))
         beta = self._resolve_prefill_attention_beta()
         if beta is not None:
             rate = getattr(self, "_prefill_workspace_per_chunk", 0.0)
@@ -10849,28 +10859,51 @@ class Scheduler:
         minimum = self._prefill_memory_sample_minimum()
         if not rows or max(chunk for _, chunk, _ in rows) < minimum:
             return
-        units = sum(chunk * max(1, _prompt_len(r)) for r, chunk, _ in rows)
-        chunks = sum(chunk for _, chunk, _ in rows)
         # Include KV allocation and simultaneous decode in the residual rather
         # than trying to subtract uncertain allocator/copy lifetimes. This is
-        # deliberately conservative; the high-water can only rise.
+        # deliberately conservative.
         delta = max(0, int(mx.get_peak_memory()) - active)
         # Validate after the read so a reset racing with it also discards the
         # sample. No lock spans the forward pass or serializes schedulers.
         if not sample_window_intact(token):
             return
-        self._prefill_workspace_high_water = max(
-            getattr(self, "_prefill_workspace_high_water", 0.0), delta / max(1, units)
-        )
-        # A long-context observation must not underprice shorter contexts:
-        # activation/recurrent workspace can be independent of context length.
-        self._prefill_workspace_per_chunk = max(
-            getattr(self, "_prefill_workspace_per_chunk", 0.0), delta / max(1, chunks)
-        )
-        self._prefill_workspace_max_context = max(
-            getattr(self, "_prefill_workspace_max_context", 0),
+        # A chunk shorter than the context already resident before it (the
+        # tail of a long prompt, a short suffix after a prefix hit, or a chunk
+        # the adaptive policy shrank under pressure) is dominated by memory
+        # that scales with that context, not with the chunk. Dividing it by
+        # the short chunk and scaling back up to a full chunk would multiply
+        # it by step/chunk for every later prompt, so such a row counts as
+        # the full chunk _prefill_workspace_bytes prices it as.
+        step = self.config.prefill_step_size
+        sizes = [
+            (r, max(chunk, min(step, context - chunk))) for r, chunk, context in rows
+        ]
+        sample = (
+            delta / max(1, sum(size * max(1, _prompt_len(r)) for r, size in sizes)),
+            # A long-context observation must not underprice shorter contexts:
+            # activation/recurrent workspace can be independent of context.
+            delta / max(1, sum(size for _, size in sizes)),
             min(context for _, _, context in rows),
         )
+        samples = getattr(self, "_prefill_workspace_samples", None)
+        if samples is None:
+            # Seed with any state already present so it ages like a sample.
+            samples = self._prefill_workspace_samples = deque(
+                [
+                    (
+                        getattr(self, "_prefill_workspace_high_water", 0.0),
+                        getattr(self, "_prefill_workspace_per_chunk", 0.0),
+                        getattr(self, "_prefill_workspace_max_context", 0),
+                    )
+                ],
+                maxlen=_PREFILL_WORKSPACE_SAMPLES,
+            )
+        samples.append(sample)
+        (
+            self._prefill_workspace_high_water,
+            self._prefill_workspace_per_chunk,
+            self._prefill_workspace_max_context,
+        ) = map(max, zip(*samples))
         for request, chunk, _ in rows:
             if chunk >= minimum:
                 request._prefill_memory_sampled = True
