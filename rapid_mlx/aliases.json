@@ -1899,6 +1899,12 @@
     "is_hybrid_explicit": true,
     "is_moe": false,
     "supports_spec_decode": false,
+    "supports_dflash": true,
+    "dflash_draft_model": "meta-models/Muse-Glimmer-1.5-30B-assistant",
+    "dflash_target_revision": "1ede117ae1ba2dc0b9fa8bc840bf5bd809d6b607",
+    "dflash_draft_revision": "f8417c127ef82fd30337acd210ea2a89c9f9f65c",
+    "dflash_algorithm": "dflash2",
+    "mtp_default_enabled": false,
     "min_memory_gb": 24
   },
   "ling-3.0-tiny-4bit": {

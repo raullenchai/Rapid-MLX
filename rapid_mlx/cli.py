@@ -11827,6 +11827,18 @@ def _available_models_json_payload() -> dict:
                 p, "mtp_continuous_batching_tier", "unknown"
             ),
             "mtp_default_enabled": bool(getattr(p, "mtp_default_enabled", True)),
+            # Advertise the standard DFlash2 preset to Desktop.
+            **(
+                {
+                    "supports_dflash": True,
+                    "dflash_draft_model": p.dflash_draft_model,
+                    "dflash_algorithm": p.dflash_algorithm,
+                }
+                if p.supports_dflash
+                and p.dflash_algorithm == "dflash2"
+                and p.dflash_backend is None
+                else {}
+            ),
             "tensorfold_mtp": bool(getattr(p, "tensorfold_mtp", False)),
             "tensorfold_kernel": bool(getattr(p, "tensorfold_kernel", False)),
             "tensorfold_target_revision": getattr(

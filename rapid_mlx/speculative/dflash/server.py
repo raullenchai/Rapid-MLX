@@ -42,6 +42,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,6 +63,7 @@ from rapid_mlx.api.models import (
 )
 from rapid_mlx.config import get_config
 from rapid_mlx.engine import GenerationOutput
+from rapid_mlx.reasoning import get_parser
 from rapid_mlx.routes.metrics import model_performance_router
 from rapid_mlx.runtime.model_performance import get_model_performance_ledger
 from rapid_mlx.service.helpers import (
@@ -1765,9 +1767,18 @@ async def _stream_completion(
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
     created = int(time.time())
     postprocessor: StreamingPostProcessor | None = None
-    if request.tools or enable_thinking:
+    cfg = get_config()
+    parser_cls = None
+    if cfg.reasoning_parser_name:
+        with suppress(KeyError):
+            parser_cls = get_parser(cfg.reasoning_parser_name)
+    if (
+        request.tools
+        or enable_thinking
+        or getattr(parser_cls, "sanitize_when_thinking_disabled", False) is True
+    ):
         postprocessor = StreamingPostProcessor(
-            get_config(),
+            cfg,
             tools_requested=bool(request.tools),
             enable_thinking=enable_thinking,
             request=request.model_dump(),
@@ -2687,8 +2698,6 @@ async def _non_stream_completion(
     reasoning_content: str | None = None
     cfg = get_config()
     if cfg.reasoning_parser_name:
-        from ...reasoning import get_parser
-
         parser_cls = get_parser(cfg.reasoning_parser_name)
         reasoning_parser = parser_cls()
         from ...service.helpers import _should_start_in_thinking
@@ -2720,10 +2729,12 @@ async def _non_stream_completion(
         reasoning_content, parsed_content = reasoning_parser.extract_reasoning(
             result.text, **extraction_kwargs
         )
-        if parsed_content is not None:
+        if (
+            parsed_content is not None
+            or reasoning_content is not None
+            or getattr(reasoning_parser, "raw_parse_content_authoritative", False)
+        ):
             content = parsed_content
-        elif reasoning_content is not None:
-            content = None
 
     tool_calls = None
     if request.tools:

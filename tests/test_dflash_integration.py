@@ -190,6 +190,35 @@ def test_unverified_dflash_profile_cannot_inherit_residual_drafter() -> None:
     assert _resolve_dflash_drafter_repo(args, profile) is None
 
 
+def test_muse_glimmer_1_5_dflash_requires_opt_in() -> None:
+    from rapid_mlx.cli import (
+        _available_models_json_payload,
+        _normalize_speculative_config_or_exit,
+        _resolve_dflash_launch_or_exit,
+    )
+
+    alias = "muse-glimmer-1.5-30b-4bit"
+    args = _dflash_cli_args(model=alias)
+    _normalize_speculative_config_or_exit(args)
+    assert args.enable_dflash is False
+
+    args = _dflash_cli_args(model=alias, speculative_config='{"method":"dflash"}')
+    _normalize_speculative_config_or_exit(args)
+    _resolve_dflash_launch_or_exit(args)
+    assert args.enable_dflash is True
+    assert args._dflash_drafter_repo == "meta-models/Muse-Glimmer-1.5-30B-assistant"
+    assert args._dflash_experimental is False
+
+    row = next(
+        row for row in _available_models_json_payload()["text"] if row["alias"] == alias
+    )
+    assert row["supports_dflash"] is True
+    assert row["dflash_draft_model"] == args._dflash_drafter_repo
+    assert row["dflash_algorithm"] == "dflash2"
+    # The legacy Desktop catalog uses this key for both MTP and DFlash defaults.
+    assert row["mtp_default_enabled"] is False
+
+
 def test_expected_algorithm_only_applies_to_exact_registry_pair() -> None:
     from types import SimpleNamespace
 
@@ -2509,6 +2538,87 @@ def test_explicit_thinking_is_parsed_into_reasoning_content(
     assert "<think>" not in body
     assert generation_calls[-1]["enable_thinking"] is True
     assert generation_calls[-1]["thinking_budget"] == 23
+
+
+_MUSE_CHANNEL_REPLY = (
+    " to=self<|message|>think<|eom|><|start|>assistant to=user<|message|>answer<|eot|>"
+)
+
+
+@pytest.mark.parametrize(
+    ("parser", "stream", "wire", "expected_reasoning", "expected_content"),
+    [
+        ("muse", True, _MUSE_CHANNEL_REPLY, "think", "answer"),
+        ("muse", False, _MUSE_CHANNEL_REPLY, "think", "answer"),
+        ("muse", False, " to=self<|message|><|eom|>", "", ""),
+        ("qwen3", True, "answer", "", "answer"),
+    ],
+    ids=["muse-stream", "muse-nonstream", "muse-empty-channel", "qwen-stream"],
+)
+def test_dflash_chat_without_tools_or_thinking(
+    monkeypatch, parser, stream, wire, expected_reasoning, expected_content
+) -> None:
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from rapid_mlx.speculative.dflash import server
+
+    chunks = [wire[i : i + 3] for i in range(0, len(wire), 3)]
+
+    def generate(*args, **kwargs):
+        return SimpleNamespace(
+            text=wire, prompt_tokens=5, generation_tokens=len(chunks)
+        )
+
+    def stream_generate(*args, **kwargs):
+        for index, chunk in enumerate(chunks, start=1):
+            yield SimpleNamespace(
+                text=chunk, token=index, prompt_tokens=5, generation_tokens=index
+            )
+
+    renderer = MagicMock(return_value="prompt")
+    postprocessor = MagicMock(wraps=server.StreamingPostProcessor)
+    monkeypatch.setattr(server, "StreamingPostProcessor", postprocessor)
+    app = server._build_app(
+        model=SimpleNamespace(config={}),
+        processor=SimpleNamespace(eos_token_id=99),
+        runtime=SimpleNamespace(drafter=None, kind="dflash"),
+        served_model_name="dflash-test",
+        default_max_tokens=64,
+        cors_origins=[],
+        tool_call_parser="muse" if parser == "muse" else "hermes",
+        reasoning_parser_name=parser,
+        render_prompt_fn=renderer,
+        generate_fn=generate,
+        stream_generate_fn=stream_generate,
+    )
+    response = TestClient(app, base_url="http://127.0.0.1").post(
+        "/v1/chat/completions",
+        json={
+            "model": "dflash-test",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": stream,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert renderer.call_args.kwargs["enable_thinking"] is False
+    if stream:
+        messages = [
+            json.loads(line.removeprefix("data: "))["choices"][0]["delta"]
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+        ]
+    else:
+        messages = [response.json()["choices"][0]["message"]]
+
+    content = "".join(message.get("content") or "" for message in messages)
+    reasoning = "".join(message.get("reasoning_content") or "" for message in messages)
+    assert "<|" not in content and "to=self" not in content
+    assert content == expected_content
+    assert reasoning == expected_reasoning
+    if parser == "qwen3":
+        postprocessor.assert_not_called()
 
 
 @_skip_without_mlx_vlm
