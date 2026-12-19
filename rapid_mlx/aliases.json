@@ -1895,6 +1895,7 @@
     "is_text_only": true,
     "tool_call_parser": "muse",
     "reasoning_parser": "muse",
+    "default_reasoning_effort": "low",
     "is_hybrid": false,
     "is_hybrid_explicit": true,
     "is_moe": false,

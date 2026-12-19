@@ -13,6 +13,8 @@ Muse Glimmer now keeps its thinking out of the answer when using DFlash. To enab
 
 **Muse Glimmer 1.5 reasoning effort** — `reasoning_effort` (`low`, `medium`, `high`, `xhigh`) now sets the model's own reasoning level instead of capping reasoning tokens. On a short word problem, `low` used 122 tokens and `high` 513.
 
+**Muse Glimmer 1.5 answers faster by default** — The catalog alias now thinks at `low` instead of the model's maximum. On a Mac Studio a greeting went from 19 s to a few seconds, and a 200-word explanation from over a minute to about 20 s. For harder problems send `reasoning_effort` (`medium`, `high` or `xhigh`) per request, or pass `--default-reasoning-effort` at startup.
+
 ## Desktop
 
 <!-- Nothing yet. Delete this section in the version-bump PR if it is still empty. -->

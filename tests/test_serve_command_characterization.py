@@ -38,6 +38,7 @@ from rapid_mlx import cli
 SNAPSHOT = Path(__file__).parent / "fixtures" / "serve_command_snapshot.json"
 
 MODEL = "qwen3.5-4b-8bit"
+GLIMMER = "muse-glimmer-1.5-30b-4bit"
 
 # name -> extra argv after ``serve <MODEL>``.
 SCENARIOS: dict[str, list[str]] = {
@@ -323,10 +324,10 @@ def stub_heavy_serve_deps(monkeypatch):
     return monkeypatch
 
 
-def _parse(extra: list[str]):
+def _parse(extra: list[str], *, model: str = MODEL):
     captured: list = []
     with (
-        patch.object(sys, "argv", ["rapid-mlx", "serve", MODEL, *extra]),
+        patch.object(sys, "argv", ["rapid-mlx", "serve", model, *extra]),
         patch.object(cli, "serve_command", side_effect=captured.append),
     ):
         cli.main()
@@ -419,6 +420,81 @@ def test_serve_command_resolution_matches_snapshot(
         "serve_command resolution changed. If intentional, regenerate with "
         "UPDATE_SERVE_SNAPSHOT=1 and review the fixture diff."
     )
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "dflash", "expected"),
+    [
+        (GLIMMER, None, False, "low"),
+        (GLIMMER, "none", False, "none"),
+        (MODEL, None, False, None),
+        ("mlx-community/muse-glimmer-1.5-30b-mlx-4bit", None, False, None),
+        (f"./{GLIMMER}", None, False, None),
+        (GLIMMER, None, True, "low"),
+        (GLIMMER, "high", True, "high"),
+    ],
+)
+def test_serve_catalog_reasoning_effort(
+    model,
+    effort,
+    dflash,
+    expected,
+    stub_heavy_serve_deps,
+    scheduler_config_stub,
+    monkeypatch,
+    tmp_path,
+    caplog,
+):
+    from rapid_mlx import server
+    from rapid_mlx.speculative.dflash import eligibility
+    from rapid_mlx.speculative.dflash import server as dflash_server
+
+    if model.startswith("./"):
+        checkpoint = tmp_path / model
+        checkpoint.mkdir()
+        (checkpoint / "config.json").write_text('{"model_type":"muse"}')
+        (checkpoint / "model.safetensors").write_bytes(b"stub")
+        model = str(checkpoint)
+
+    flags = ["--default-reasoning-effort", effort] if effort is not None else []
+    if dflash:
+        flags += ["--speculative-config", '{"method":"dflash"}']
+
+    launches = []
+    monkeypatch.setattr(server, "load_model", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        cli,
+        "_run_uvicorn",
+        lambda *a: launches.append(("engine", server._default_reasoning_effort)),
+    )
+    monkeypatch.setattr(cli, "_hard_exit_after_serve", lambda: None)
+    monkeypatch.setattr(eligibility, "have_runtime", lambda: True)
+    monkeypatch.setattr(
+        dflash_server,
+        "run_dflash_server",
+        lambda **kw: launches.append(("dflash", kw["default_reasoning_effort"])),
+    )
+
+    with _pristine_server_state():
+        args = _parse(flags, model=model)
+        cli.serve_command(args)
+        assert args.default_reasoning_effort == expected
+
+    assert launches == [("dflash" if dflash else "engine", expected)]
+    notices = [
+        record
+        for record in caplog.records
+        if "from model catalog" in record.getMessage()
+    ]
+    if model == GLIMMER and effort is None:
+        (notice,) = notices
+        assert notice.levelname == "INFO"
+        assert notice.getMessage() == (
+            "Default reasoning effort: low (from model catalog; "
+            "override with --default-reasoning-effort)"
+        )
+    else:
+        assert notices == []
 
 
 def test_pristine_server_state_restores_process_state(monkeypatch) -> None:

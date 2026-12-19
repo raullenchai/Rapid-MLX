@@ -64,6 +64,16 @@ Modality = Literal[
 VideoGenerationMode = Literal["text-to-video", "image-to-video"]
 VIDEO_GENERATION_MODES: tuple[VideoGenerationMode, ...] = get_args(VideoGenerationMode)
 
+# Closed set shared by catalog defaults, the serve flag, and the OpenAI API.
+VALID_REASONING_EFFORTS: tuple[str, ...] = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)
+
 
 @dataclass(frozen=True, kw_only=True)
 class ModelProfile:
@@ -128,6 +138,8 @@ class ModelProfile:
     # --- Parser defaults ---
     tool_call_parser: str | None = None
     reasoning_parser: str | None = None
+    # Server default used when this alias is selected without a CLI override.
+    default_reasoning_effort: str | None = None
     # Optional key into the bundled chat-template registry.  This is resolved
     # once when the tokenizer/processor is loaded; request rendering never
     # infers a template from a model name or from template contents.
