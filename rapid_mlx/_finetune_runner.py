@@ -4,11 +4,16 @@
 import inspect
 import sys
 
+from ._mlx_compat import native_gated_delta_version_supported
+
 
 def _install_gated_delta():
     import mlx.core as mx
 
-    if not hasattr(mx.fast, "gated_delta_update"):
+    if (
+        not hasattr(mx.fast, "gated_delta_update")
+        or not native_gated_delta_version_supported()
+    ):
         return False
     try:
         from mlx_lm.models import gated_delta, qwen3_5

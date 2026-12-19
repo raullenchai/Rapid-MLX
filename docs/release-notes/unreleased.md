@@ -3,7 +3,7 @@
 
 ## Engine & Agents
 
-**MLX pinned to 0.32.4.** MLX 0.32.5 can stop the Flash 1214 server while it loads. New installs use 0.32.4, which the Desktop app already ships. `rapid-mlx doctor` flags 0.32.5.
+**MLX pinned to 0.32.4.** MLX 0.32.5 can stop the Flash 1214 server while it loads. New installs use 0.32.4, which the Desktop app already ships. `rapid-mlx doctor` flags 0.32.5. MLX 0.32.4's fast prefill kernel gives wrong results, so Qwen4 now uses the standard prefill on 0.32.4. This also fixes Qwen4 in the Desktop app.
 
 **Muse Glimmer 1.5 30B** — Use `muse-glimmer-1.5-30b-4bit` in the CLI or Desktop for text chat, reasoning, and tool calls on Macs with at least 24 GB of unified memory.
 

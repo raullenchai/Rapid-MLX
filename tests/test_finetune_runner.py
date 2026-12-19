@@ -75,6 +75,10 @@ def test_native_gated_delta_gradients_match_stock(monkeypatch):
         import mlx.core as mx
     except ImportError as exc:
         pytest.skip(str(exc))
+    from rapid_mlx._mlx_compat import native_gated_delta_version_supported
+
+    if not native_gated_delta_version_supported():
+        pytest.skip("Native GDN gradients require MLX >= 0.32.5")
     if not mx.metal.is_available() or not hasattr(mx.fast, "gated_delta_update"):
         pytest.skip("requires the MLX gated-delta Metal kernel")
     pytest.importorskip("mlx_lm")
