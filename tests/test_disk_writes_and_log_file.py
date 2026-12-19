@@ -588,6 +588,32 @@ def test_chat_spawn_forwards_settings_and_inherits_stdio(monkeypatch, tmp_path):
     assert not log_path.exists()
 
 
+def test_chat_spawn_forwards_no_preflight(monkeypatch, tmp_path):
+    # #6222 review: ``chat --no-preflight`` must reach the spawned server,
+    # whose own admission gate would otherwise refuse an enforced-floor
+    # alias the parent already let through.
+    from rapid_mlx import cli
+
+    captured = {}
+
+    class FakeProc:
+        pass
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return FakeProc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    cli._spawn_chat_server(
+        "m", str(tmp_path / "chat.log"), no_preflight=True, log_target="/dev/null"
+    )
+    assert "--no-preflight" in captured["cmd"]
+
+    captured.clear()
+    cli._spawn_chat_server("m", str(tmp_path / "chat.log"), log_target="/dev/null")
+    assert "--no-preflight" not in captured["cmd"]
+
+
 def test_chat_spawn_leaves_level_to_environment(monkeypatch, tmp_path):
     from rapid_mlx import cli
 

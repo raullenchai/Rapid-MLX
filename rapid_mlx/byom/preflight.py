@@ -1017,7 +1017,10 @@ def _emit_rejection(args: Any, exc: PreflightRejectedError) -> None:
 
         set_failure_stage("preflight")
         emit_model_serve_failed(exc, alias_or_path=shown, failure_stage="preflight")
-    else:
+    elif args.command == "pull":
+        # Only ``pull`` is a pull. chat/run/bench rejections used to be
+        # recorded as pull failures here; they neither pull nor serve, so
+        # they emit no lifecycle failure event.
         from rapid_mlx.telemetry.model_events import emit_model_pull_failed
 
         emit_model_pull_failed(exc, model_ref=shown)

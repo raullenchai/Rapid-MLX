@@ -14132,6 +14132,7 @@ def _spawn_chat_server(
     disable_disk_caches: bool = False,
     disable_model_downloads: bool = False,
     force_disk_check: bool = False,
+    no_preflight: bool = False,
     log_target: str | None = None,
 ) -> tuple[object, str]:
     """Spawn a `serve` subprocess on an ephemeral port for chat REPL use.
@@ -14199,6 +14200,12 @@ def _spawn_chat_server(
         cmd.append("--disable-model-downloads")
     if force_disk_check:
         cmd.append("--force-disk-check")
+    if no_preflight:
+        # ``chat --no-preflight`` must reach the spawned server too: the
+        # child re-runs the catalog admission gate for ``serve``, and
+        # without the flag it would refuse an enforced-floor alias the
+        # parent already let through.
+        cmd.append("--no-preflight")
     if context_length is not None:
         cmd.extend(["--context-length", str(context_length)])
     log = open(log_path, "w") if log_target is None else None  # noqa: SIM115 — kept open for proc lifetime
@@ -15063,6 +15070,8 @@ def chat_command(args):
         server_spawn_kwargs["disable_disk_caches"] = True
     if getattr(args, "disable_model_downloads", False):
         server_spawn_kwargs["disable_model_downloads"] = True
+    if getattr(args, "no_preflight", False):
+        server_spawn_kwargs["no_preflight"] = True
     if server_log_target is not None:
         server_spawn_kwargs["log_target"] = server_log_target
     # Tracks every spawned server (initial + every /model candidate) so

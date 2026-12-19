@@ -13,6 +13,10 @@ from rapid_mlx.recommendations import fitting_pick, load_recommendation_tiers
 
 pytestmark = pytest.mark.catalog_memory_preflight
 
+# Captured at import time: the ``offline_preflight`` fixture below mocks
+# ``preflight._emit_rejection`` for every test in this module.
+_REAL_EMIT_REJECTION = preflight._emit_rejection
+
 GIB = 1 << 30
 _REAL_PROBE = preflight._mlx_recommended_working_set_bytes
 
@@ -601,6 +605,42 @@ def test_at_floor_over_budget_still_refuses_serve(
         run("adaptive-harmonic-inkling-2-mini-4bit", 32, monkeypatch)
     assert exc.value.code == 1
     assert "Nothing was downloaded" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("serve", "serve_failed"),
+        ("pull", "pull_failed"),
+        ("chat", None),
+        ("run", None),
+        ("bench", None),
+    ],
+)
+def test_emit_rejection_classifies_by_command(command, expected, monkeypatch):
+    # #6222 review: chat/run/bench rejections used to be recorded as pull
+    # failures. Only ``pull`` is a pull and only ``serve`` is a serve; the
+    # other entry points emit no lifecycle failure event.
+    # The module's ``offline_preflight`` fixture mocks ``_emit_rejection``
+    # itself; exercise the real function captured at import time instead.
+    from rapid_mlx.telemetry import model_events
+
+    calls = []
+    monkeypatch.setattr(
+        model_events,
+        "emit_model_pull_failed",
+        lambda *args, **kwargs: calls.append(("pull_failed", args, kwargs)),
+    )
+    monkeypatch.setattr(
+        model_events,
+        "emit_model_serve_failed",
+        lambda *args, **kwargs: calls.append(("serve_failed", args, kwargs)),
+    )
+    _REAL_EMIT_REJECTION(
+        SimpleNamespace(command=command, model="some-alias"),
+        preflight.PreflightRejectedError(preflight.INSUFFICIENT_MEMORY),
+    )
+    assert [kind for kind, *_ in calls] == ([] if expected is None else [expected])
 
 
 def test_metal_budget(monkeypatch):
