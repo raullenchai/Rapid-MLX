@@ -36,7 +36,9 @@ from rapid_mlx.model_aliases import (
     VALID_PFLASH_TIERS,
     VALID_SUFFIX_TIERS,
     list_profiles,
+    resolve_hub_model,
     resolve_profile,
+    resolve_revision,
 )
 from rapid_mlx.model_auto_config import detect_model_config
 from rapid_mlx.reasoning import list_parsers as list_reasoning_parsers
@@ -2350,6 +2352,25 @@ def test_image_input_capability_is_strict_and_explicit() -> None:
                 "is_text_only": True,
             },
         )
+
+
+def test_muse_glimmer_1_5_alias_pins_text_serving_contract() -> None:
+    alias = "muse-glimmer-1.5-30b-4bit"
+    repo = "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit"
+    revision = "1ede117ae1ba2dc0b9fa8bc840bf5bd809d6b607"
+    assert resolve_hub_model(alias) == repo
+    assert resolve_revision(alias) == resolve_revision(repo) == revision
+
+    profile = resolve_profile(alias)
+    assert profile is not None
+    assert profile.tool_call_parser == profile.reasoning_parser == "muse"
+    assert profile.modality == "text"
+    assert profile.is_text_only is True
+    assert profile.supports_image_input is False
+    assert profile.min_memory_gb == 24
+    assert profile.supports_spec_decode is False
+    assert profile.supports_dflash is False
+    assert profile.dflash_draft_model is None
 
 
 def test_bonsai_27b_ternary_routes_through_text_loader() -> None:

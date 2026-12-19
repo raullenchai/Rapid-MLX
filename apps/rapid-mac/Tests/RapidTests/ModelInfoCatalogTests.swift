@@ -121,6 +121,16 @@ struct ModelInfoCatalogTests {
         }
     }
 
+    @Test("Muse Glimmer 1.5 uses the context window reported by the server")
+    func museGlimmer15Context() {
+        let alias = "muse-glimmer-1.5-30b-4bit"
+        #expect(ModelBrandStyle.displayFamily(forAlias: alias) == "Muse Glimmer 1.5")
+        #expect(ModelBrandStyle.modelType(forAlias: alias) == .chat)
+        #expect(ModelInfoCatalog.contextWindowFallback(forAlias: alias) == nil)
+        let info = ModelInfoCatalog.info(for: alias, hfRepo: nil, serverContextWindow: 1_048_576)
+        #expect(info.contextWindow == 1_048_576)
+    }
+
     @Test("Unknown alias families return nil context — meter shows '—', not a guess")
     func unknownFamily() {
         let mystery = ModelInfoCatalog.info(for: "totally-made-up-7b", hfRepo: nil)

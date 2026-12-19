@@ -370,6 +370,11 @@
       "hf_path": "rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX",
       "reason": "experimental alias; clients pull from Hugging Face until the model is promoted and mirrored",
       "since": "2026-12-11"
+    },
+    {
+      "hf_path": "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit",
+      "reason": "new alias; clients pull from Hugging Face until the checkpoint is mirrored",
+      "since": "2026-12-19"
     }
   ]
 }

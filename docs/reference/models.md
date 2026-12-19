@@ -26,6 +26,17 @@ streaming, named XML tools, and thinking on/off use the existing parsers.
 The [October 27 qualification record](../engineering/performance/2026-10-27-trending-models.md)
 records the serving evidence for that checkpoint.
 
+## Muse Glimmer 1.5
+
+Meta's Apache-2.0 Muse Glimmer 1.5 30B is available in the CLI and Desktop as
+`muse-glimmer-1.5-30b-4bit`. The pinned 4-bit checkpoint downloads about
+19.5 GB and requires at least 24 GB of unified memory. It supports text chat,
+separate reasoning output, and streaming and non-streaming function calls.
+
+```bash
+rapid-mlx serve muse-glimmer-1.5-30b-4bit
+```
+
 ## Text and vision
 
 LFM3 1.7B handles text, and LFM3-VL 2B accepts images as well as text.
