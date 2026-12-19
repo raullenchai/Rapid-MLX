@@ -37,6 +37,9 @@ separate reasoning output, and streaming and non-streaming function calls.
 rapid-mlx serve muse-glimmer-1.5-30b-4bit
 ```
 
+To opt in to DFlash, add `--speculative-config '{"method":"dflash"}'`.
+The pinned draft model adds about 5.5 GB to the download.
+
 ## Text and vision
 
 LFM3 1.7B handles text, and LFM3-VL 2B accepts images as well as text.
