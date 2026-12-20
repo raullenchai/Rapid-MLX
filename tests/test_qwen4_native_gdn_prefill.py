@@ -4,18 +4,24 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from packaging.version import Version
 
-mx = pytest.importorskip("mlx.core")
+mx = pytest.importorskip("mlx.core", exc_type=ImportError)
 pytestmark = pytest.mark.requires_mlx
-if not mx.metal.is_available() or not hasattr(mx.fast, "gated_delta_update"):
-    pytest.skip("Native GDN Metal kernel required", allow_module_level=True)
 
 from mlx_lm.models import gated_delta as gd
 
+from rapid_mlx import _mlx_compat
 from rapid_mlx.gdn_prefill import gated_delta_blocked_seq
 from rapid_mlx.models import qwen4_exp as model
 
 ENV = "RAPID_MLX_QWEN4_NATIVE_GDN_PREFILL"
+requires_native_gdn = pytest.mark.skipif(
+    not _mlx_compat.native_gated_delta_version_supported()
+    or not mx.metal.is_available()
+    or not hasattr(mx.fast, "gated_delta_update"),
+    reason="Native GDN parity requires MLX >= 0.32.5 and the gated-delta Metal kernel",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +83,7 @@ def layer():
     return net
 
 
+@requires_native_gdn
 @pytest.mark.parametrize("length", [9, 16, 17, 64])
 @pytest.mark.parametrize("shifts", [(-9, -9), (-9, 9), (0, 0), (9, -9), (9, 9)])
 @pytest.mark.parametrize("heads", sorted(model._NATIVE_GDN_PREFILL_HEADS))
@@ -88,6 +95,7 @@ def test_direct_parity(length, shifts, heads):
         close(actual, reference(args, gated_delta_blocked_seq))
 
 
+@requires_native_gdn
 @pytest.mark.parametrize("length", [100, 128])
 def test_chaining_and_decode_handoff(length, monkeypatch):
     args = inputs(length)
@@ -114,12 +122,36 @@ def test_chaining_and_decode_handoff(length, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "case", ["off", "missing", "one", "eight", "mask", "rollback", "training"]
+    ("version", "eligible"), [("0.32.4", False), ("0.32.5", True), ("0.33.0", True)]
+)
+def test_native_prefill_mlx_version(version, eligible, monkeypatch):
+    monkeypatch.setattr(_mlx_compat, "mlx_version", lambda: Version(version))
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    monkeypatch.setattr(mx.metal, "is_available", lambda: True)
+    result = (object(), object())
+    native = Mock(return_value=result)
+    monkeypatch.setattr(mx.fast, "gated_delta_update", native, raising=False)
+
+    args = inputs(9)
+    actual = model._native_gdn_prefill(*args)
+    if eligible:
+        assert actual == result
+        native.assert_called_once()
+    else:
+        assert actual is None
+        native.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["old_mlx", "off", "missing", "one", "eight", "mask", "rollback", "training"],
 )
 def test_routing_fallback(case, monkeypatch):
     net = layer()
+    version = Version("0.32.4" if case == "old_mlx" else "0.32.5")
+    monkeypatch.setattr(_mlx_compat, "mlx_version", lambda: version)
     native = Mock(side_effect=AssertionError("native route must be bypassed"))
-    monkeypatch.setattr(mx.fast, "gated_delta_update", native)
+    monkeypatch.setattr(mx.fast, "gated_delta_update", native, raising=False)
     if case == "off":
         monkeypatch.setenv(ENV, "0")
     if case == "missing":
@@ -151,6 +183,9 @@ def test_routing_fallback(case, monkeypatch):
     ],
 )
 def test_helper_ineligible(case, monkeypatch):
+    monkeypatch.setattr(_mlx_compat, "mlx_version", lambda: Version("0.32.5"))
+    monkeypatch.setattr(mx, "default_device", lambda: mx.gpu)
+    monkeypatch.setattr(mx.metal, "is_available", lambda: True)
     args = inputs(9, heads=(8, 8) if case == "heads" else (16, 48))
     if case == "key_dim":
         args[0], args[1] = args[0][..., :64], args[1][..., :64]
@@ -169,6 +204,6 @@ def test_helper_ineligible(case, monkeypatch):
             model, "compute_g", lambda *a: mx.zeros((1, 9, 48), mx.bfloat16)
         )
     native = Mock(side_effect=AssertionError("ineligible native call"))
-    monkeypatch.setattr(mx.fast, "gated_delta_update", native)
+    monkeypatch.setattr(mx.fast, "gated_delta_update", native, raising=False)
     assert model._native_gdn_prefill(*args) is None
     native.assert_not_called()

@@ -396,6 +396,7 @@ def _native_gdn_prefill(query, key, value, alpha, beta, a_log, dt_bias, state):
     if (
         native_fn is None
         or env_falsey("RAPID_MLX_QWEN4_NATIVE_GDN_PREFILL")
+        or not _mlx_compat.native_gated_delta_version_supported()
         or mx.default_device() != mx.gpu
         or not mx.metal.is_available()
     ):

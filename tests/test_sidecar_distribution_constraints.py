@@ -187,7 +187,7 @@ def test_tensorfold_repair_installs_pinned_source_without_dependencies(monkeypat
     assert commands == [
         [
             *pip_install,
-            "mlx>=0.32.4,<=0.32.5",
+            "mlx>=0.32.4,<0.32.5",
             f"mlx-audio=={policy.SUPPORTED_MLX_AUDIO_VERSION}",
         ],
         [

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-MLX hardware-compatibility shims.
+MLX runtime compatibility shims.
 
-Currently handles one upstream issue:
+The stream shim handles the following upstream issue:
 
 **M5 single-stream GPU (#404)**: `mlx_lm/generate.py` does
 
@@ -43,8 +43,31 @@ a device-capability check.
 from __future__ import annotations
 
 import logging
+from functools import cache
+
+from packaging.version import InvalidVersion, Version
 
 logger = logging.getLogger(__name__)
+
+# MLX 0.32.4 exposes the native op, but its results diverge from the reference.
+_NATIVE_GATED_DELTA_MIN_MLX = Version("0.32.5")
+
+
+@cache
+def mlx_version() -> Version | None:
+    """Read the loaded MLX core version once per process."""
+    try:
+        import mlx.core as mx
+
+        return Version(str(getattr(mx, "__version__", "")))
+    except (ImportError, InvalidVersion):
+        return None
+
+
+def native_gated_delta_version_supported() -> bool:
+    """Whether MLX is new enough for the native gated-delta numerics."""
+    installed = mlx_version()
+    return installed is not None and installed >= _NATIVE_GATED_DELTA_MIN_MLX
 
 
 def install() -> None:

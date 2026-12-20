@@ -49,10 +49,11 @@ dependencies = [
     # ``mlx_lm.models.qwen3_5.sanitize`` under an existing model — an upstream
     # minor we never validated. MLX 0.32.1 improves long-prompt prefill by about
     # 21-22% on Qwen hybrid/GDN models and passed the #1247 coherence campaign
-    # recorded in the accompanying performance report; retain the next-minor
-    # cap so another runtime change cannot arrive unswept. Raising either bound
+    # recorded in the accompanying performance report. Raising either bound
     # is a gated coherence event — see scripts/check_mlx_bound_move.py.
-    "mlx>=0.32.4,<0.33",
+    # 0.32.5 kills the Flash 1214 server while loading. Desktop and all
+    # qualification use 0.32.4.
+    "mlx>=0.32.4,<0.32.5",
     "mlx-lm>=0.31.3,<0.32",  # 0.31.1+ required for presence_penalty/frequency_penalty kwargs on make_logits_processors (#512); 0.31.3 added thread-local generation_stream but cross-thread eval is still broken (see shim sites). Upper cap <0.32 (#1248).
     #
     # transformers 5.13.0 tightened
