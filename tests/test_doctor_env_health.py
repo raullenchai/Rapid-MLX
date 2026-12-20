@@ -816,7 +816,7 @@ def test_required_packages_all_present_marks_ok(monkeypatch):
     monkeypatch.setattr("rapid_mlx.dependency_repair.missing_modules", lambda: [])
     """When every required dist is installed, every row is OK."""
     supported = {
-        "mlx": "0.32.4",
+        "mlx": "0.32.5",
         "mlx-lm": "0.31.4",
         "transformers": "5.12.1",
     }
@@ -845,7 +845,7 @@ def test_runtime_compatibility_policy_matches_project():
         + project["project"]["optional-dependencies"]["vision"]
     ]
     expected = {
-        "mlx": ">=0.32.4,<0.32.5",
+        "mlx": ">=0.32.4,<0.33",
         "mlx-lm": ">=0.31.3,<0.32",
         "transformers": ">=5.0.0,!=5.13.0,<5.16",
         "mlx-vlm": "==0.7.2",
@@ -974,7 +974,7 @@ def test_importable_layered_package_is_not_reported_missing():
 @pytest.mark.parametrize(
     ("package", "version", "supported"),
     [
-        ("mlx", "0.32.5", ">=0.32.4,<0.32.5"),
+        ("mlx", "0.33.0", ">=0.32.4,<0.33"),
         ("transformers", "5.16.0", ">=5.0.0,!=5.13.0,<5.16"),
     ],
 )
