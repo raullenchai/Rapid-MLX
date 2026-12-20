@@ -1,6 +1,8 @@
 """Model-free checks for local GGUF shards and their packed rows."""
 
+import ctypes
 import mmap
+import os
 import struct
 import subprocess
 import sys
@@ -11,6 +13,7 @@ import pytest
 
 from rapid_mlx.models.deepseek_v41_native import gguf_quants
 from rapid_mlx.models.deepseek_v41_native.gguf import Tensor, open_gguf, release_pages
+from rapid_mlx.runtime import ubc_evict
 
 
 def _string(value):
@@ -141,14 +144,88 @@ def test_invalid_gguf(tmp_path, shards, error):
 @pytest.mark.skipif(
     not hasattr(mmap, "MADV_DONTNEED"), reason="mmap advice unavailable"
 )
-def test_release_pages():
+@pytest.mark.parametrize("advice_error", [None, OSError("unsupported advice")])
+def test_release_pages(monkeypatch, advice_error):
+    monkeypatch.setattr(sys, "platform", "linux")
     page = mmap.PAGESIZE
     mapping = Mock(spec=mmap.mmap)
+    mapping.madvise.side_effect = advice_error
     tensor = Tensor("F32", (page // 4, 3), page, mapping, page + 4)
 
     release_pages(tensor)
 
     mapping.madvise.assert_called_once_with(mmap.MADV_DONTNEED, 2 * page, 2 * page)
+
+
+@pytest.mark.parametrize("result", [0, -1, OSError("msync failed"), None])
+def test_release_pages_darwin_hint(tmp_path, monkeypatch, result):
+    class ReadOnlyMapping(mmap.mmap):
+        madvise = Mock()
+
+    page = mmap.PAGESIZE
+    path = tmp_path / "tensor.bin"
+    path.write_bytes(bytes(5 * page))
+    msync = Mock(return_value=result)
+    if isinstance(result, OSError):
+        msync.side_effect = result
+    libc = None if result is None else Mock(msync=msync)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(ubc_evict, "_get_libc", lambda: libc)
+
+    with (
+        path.open("rb") as file,
+        ReadOnlyMapping(file.fileno(), 0, access=mmap.ACCESS_READ) as mapping,
+    ):
+        addr = np.frombuffer(mapping, dtype=np.uint8).ctypes.data
+        release_pages(Tensor("F32", (page // 4, 3), page, mapping, page + 4))
+        if result is None:
+            msync.assert_not_called()
+        else:
+            msync.assert_called_once_with(addr + 2 * page, 2 * page, 0x0002)
+        if result == 0:
+            mapping.madvise.assert_not_called()
+        else:
+            mapping.madvise.assert_called_once_with(
+                mmap.MADV_DONTNEED, 2 * page, 2 * page
+            )
+
+
+def test_release_pages_without_full_page(monkeypatch):
+    libc = Mock()
+    monkeypatch.setattr(ubc_evict, "_get_libc", lambda: libc)
+    mapping = Mock(spec=mmap.mmap)
+    release_pages(Tensor("F32", (1,), 4, mapping, 4))
+    libc.msync.assert_not_called()
+    mapping.madvise.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="UBC eviction is macOS-only")
+def test_release_pages_evicts_live_mapping(tmp_path):
+    page = mmap.PAGESIZE
+    size = 4 * 1024**2
+    payload = os.urandom(size)
+    path = tmp_path / "tensor.bin"
+    path.write_bytes(payload)
+    libc = ubc_evict._get_libc()
+    assert libc is not None
+    libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+    libc.mincore.restype = ctypes.c_int
+    pages = (ctypes.c_ubyte * (size // page))()
+
+    with (
+        path.open("rb") as file,
+        mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as mapping,
+    ):
+        addr = np.frombuffer(mapping, dtype=np.uint8).ctypes.data
+        assert mapping[::page] == payload[::page]
+        assert libc.mincore(addr, size, pages) == 0, ctypes.get_errno()
+        assert all(state & 1 for state in pages)  # MINCORE_INCORE
+
+        release_pages(Tensor("F32", (size // 4,), size, mapping, 0))
+
+        assert libc.mincore(addr, size, pages) == 0, ctypes.get_errno()
+        assert not any(state & 1 for state in pages)
+        assert mapping[:] == payload
 
 
 def test_invalid_packed_rows():
