@@ -392,3 +392,25 @@ def test_happy_path_unchanged_on_real_hardware():
     with mx.stream(stream):
         result = (mx.array([1.0]) + mx.array([2.0])).item()
     assert result == 3.0
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("0.32.5", "0.32.5"), ("0.32.4", "0.32.4"), ("", None), ("not-a-version", None)],
+)
+def test_mlx_version_parses_or_returns_none(raw, expected, monkeypatch):
+    import mlx.core as mx
+    from packaging.version import Version
+
+    from rapid_mlx import _mlx_compat
+
+    monkeypatch.setattr(mx, "__version__", raw, raising=False)
+    _mlx_compat.mlx_version.cache_clear()
+    try:
+        got = _mlx_compat.mlx_version()
+        assert got == (Version(expected) if expected else None)
+        assert _mlx_compat.native_gated_delta_version_supported() is (
+            expected == "0.32.5"
+        )
+    finally:
+        _mlx_compat.mlx_version.cache_clear()
