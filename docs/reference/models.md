@@ -217,7 +217,7 @@ TensorFold; use a curl or Python install for these profiles. See the
 [Share Compute runtime setup](../guides/share-compute.md) for details:
 
 ```bash
-~/.rapid-mlx/bin/python -m pip install 'mlx>=0.32.4,<0.32.5' 'mlx-audio==0.5.3'
+~/.rapid-mlx/bin/python -m pip install 'mlx>=0.32.4,<=0.32.5' 'mlx-audio==0.5.3'
 ~/.rapid-mlx/bin/python -m pip install --no-deps \
   'tensorfold @ git+https://github.com/ashhart/TensorFold.git@cb2ebf0540f42604e2759b2ddef497861e928248'
 ```
