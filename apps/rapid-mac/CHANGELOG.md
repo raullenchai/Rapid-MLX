@@ -22,6 +22,25 @@ can actually understand.
 
 
 
+
+## [1.2.2] — 2026-12-19
+
+The bundled engine is 1.2.2. It adds Muse Glimmer 1.5 30B, Meta's new open coding and reasoning model, and lets Flash 1214 take prompts up to 65,536 tokens with less memory.
+
+### Added
+
+- **Muse Glimmer 1.5 30B** in the model list (needs 24 GB of unified memory, 19.5 GB download). Chat, reasoning and tool calls work; it thinks at a low level by default so ordinary questions answer in seconds.
+
+### Changed
+
+- **Flash 1214** accepts prompts up to 65,536 tokens (was 8,192) and keeps at most 2 GiB of spare GPU memory.
+
+### Fixed
+
+- Long prompts resume correctly after macOS pauses the GPU, and Qwen4 handles several chats at once without mixing up their state.
+- Qwen4 answers on long prompts are accurate again: the app's MLX version computed one prefill step wrongly, so Qwen4 now uses the standard prefill.
+
+
 ## [1.2.1] — 2026-12-17
 
 The bundled engine is 1.2.1, a security release: a single agent request with a specially shaped, very long goal could keep the engine busy for tens of seconds to minutes and block every other request. Those checks now finish in well under a second.
@@ -4859,7 +4878,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.1...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.2...HEAD
+[1.2.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.1...rapid-mac-v1.2.2
 [1.2.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.0...rapid-mac-v1.2.1
 [1.2.0]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.9...rapid-mac-v1.2.0
 [1.1.9]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...rapid-mac-v1.1.9
