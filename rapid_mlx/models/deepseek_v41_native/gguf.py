@@ -5,9 +5,13 @@ from __future__ import annotations
 import math
 import mmap
 import struct
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
+
+from rapid_mlx.runtime import ubc_evict
 
 # GGML type ID -> (name, elements per block, bytes per block).
 _TYPES = {
@@ -48,18 +52,31 @@ class Tensor:
 
 
 def release_pages(tensor: Tensor) -> None:
-    """Hand a tensor's mapped file pages back once its bytes are copied.
+    """Release fully contained file pages after the tensor bytes are copied.
 
-    The loader copies every tensor into MLX storage, so the mapped pages are
-    a second resident copy. Without this the load peak is weights plus file
-    cache, which exceeds memory on a 256 GB Mac.
+    On macOS, msync(MS_INVALIDATE) evicts the pages from the unified buffer
+    cache. Otherwise, try MADV_DONTNEED as an advisory fallback. The mapping
+    stays open so later readers can fault the file pages back in.
     """
     page = mmap.PAGESIZE
     size = math.prod(tensor.dims[1:]) * tensor.row_bytes
     start = -(-tensor._offset // page) * page
     end = (tensor._offset + size) // page * page
-    if end > start and hasattr(mmap, "MADV_DONTNEED"):
-        tensor._mapping.madvise(mmap.MADV_DONTNEED, start, end - start)
+    if end <= start:
+        return
+
+    mapping = tensor._mapping
+    length = end - start
+    with suppress(Exception):
+        libc = ubc_evict._get_libc()  # Darwin only.
+        if libc is not None:
+            # Read-only mmap needs a read-only buffer export. Keep only the address.
+            addr = np.frombuffer(mapping, dtype=np.uint8, count=1).ctypes.data
+            if libc.msync(addr + start, length, ubc_evict._MS_INVALIDATE) == 0:
+                return
+
+    with suppress(Exception):
+        mapping.madvise(mmap.MADV_DONTNEED, start, length)
 
 
 class _Header:

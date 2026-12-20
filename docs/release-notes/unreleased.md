@@ -3,7 +3,7 @@
 
 ## Engine & Agents
 
-<!-- Nothing yet. Delete this section in the version-bump PR if it is still empty. -->
+- Flash 1214 now drops GGUF file pages as it loads on macOS, keeping the file cache from filling memory, reducing peak memory use, and speeding up loading.
 
 ## Desktop
 
