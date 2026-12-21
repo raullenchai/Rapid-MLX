@@ -23,6 +23,16 @@ can actually understand.
 
 
 
+
+## [1.2.3] — 2026-12-20
+
+The bundled engine is 1.2.3. It fixes Flash 1214 being closed by macOS while loading.
+
+### Fixed
+
+- **Flash 1214** no longer fills memory with file cache while it loads. Switching to it from another model is safe, and it loads about 40% faster.
+
+
 ## [1.2.2] — 2026-12-19
 
 The bundled engine is 1.2.2. It adds Muse Glimmer 1.5 30B, Meta's new open coding and reasoning model, and lets Flash 1214 take prompts up to 65,536 tokens with less memory.
@@ -4878,7 +4888,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.2...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...HEAD
+[1.2.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.2...rapid-mac-v1.2.3
 [1.2.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.1...rapid-mac-v1.2.2
 [1.2.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.0...rapid-mac-v1.2.1
 [1.2.0]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.9...rapid-mac-v1.2.0
