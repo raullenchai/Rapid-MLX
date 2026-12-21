@@ -1609,19 +1609,38 @@ def test_block_without_a_fused_kernel_goes_back_to_the_sliced_path(
 
 @_needs_dense_runtime
 def test_mask_dtype_wider_than_the_queries_still_attends(attention_paths):
-    """bf16 queries with a float32 additive mask worked before the dense path."""
+    """bf16 Q/K/V with a float32 additive mask worked before the dense path."""
     attend, calls = attention_paths
-    queries, q_keys, q_values, mask, scale = _prefill_case("additive", 8, 2, 8, 64)
+    mx.random.seed(6224)
+    rows, ctx, dim = 40, 120, 64
+    queries = mx.random.normal((1, 8, rows, dim)).astype(mx.bfloat16)
+    packed = [
+        tuple(
+            mx.quantize(
+                mx.random.normal((1, 2, ctx, dim)).astype(mx.bfloat16),
+                group_size=64,
+                bits=8,
+            )
+        )
+        for _ in range(2)
+    ]
+    causal = mx.arange(ctx - rows, ctx)[:, None] >= mx.arange(ctx)[None]
+    mask = mx.where(causal, 0.0, -1e9)
     assert mask.dtype == mx.float32
-    out = attend(
-        queries.astype(mx.bfloat16),
-        tuple(q_keys),
-        tuple(q_values),
-        scale=scale,
-        mask=mask,
-    )
+    out = attend(queries, *packed, scale=dim**-0.5, mask=mask)
     mx.eval(out)
-    assert calls[-1][0] in {"dense", "stock"}
+    # Dense attention refuses the wider mask; the stock path promotes it.
+    # (Earlier installs may wrap the stock function and be refused after it.)
+    assert calls[0] == ("dense", rows)
+    assert calls.count(("stock", rows)) == 1
+    with pytest.raises(ValueError, match="Mask type"):
+        mx.fast.scaled_dot_product_attention(
+            queries,
+            *(mx.dequantize(*t, group_size=64, bits=8) for t in packed),
+            scale=dim**-0.5,
+            mask=mask,
+            force_fused=True,
+        )
     assert not mx.isnan(out.astype(mx.float32)).any().item()
 
 
