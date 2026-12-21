@@ -45,6 +45,7 @@ class _Spill(NamedTuple):
     path: Path
     size: int
     non_trimmable: bool
+    memory_bytes: int
 
 
 class PrefixCacheDiskTier:
@@ -124,7 +125,12 @@ class PrefixCacheDiskTier:
                 key, row = result
                 size = sum(file.stat().st_size for file in path.iterdir())
                 self.delete(self.forget(key))
-                self._index[key] = _Spill(path, size, row.get("non_trimmable", False))
+                self._index[key] = _Spill(
+                    path,
+                    size,
+                    row.get("non_trimmable", False),
+                    row["memory_bytes"],
+                )
                 self._bytes += size
             except Exception as exc:
                 self.restore_failures += 1
@@ -186,10 +192,14 @@ class PrefixCacheDiskTier:
                 try:
                     if path.is_symlink() or not path.is_dir():
                         path.unlink(missing_ok=True)
-                    else:
-                        shutil.rmtree(path)
+                        continue
+                    if path.suffix == ".entry":
+                        # One rename takes the entry out of every later scan,
+                        # even if removing its files is interrupted or fails.
+                        path = path.rename(path.with_name(f".spill-{path.name}"))
+                    shutil.rmtree(path)
                 except OSError as exc:
-                    logger.debug("[prefix_cache_disk] deletion failed: %s", exc)
+                    logger.warning("[prefix_cache_disk] deletion failed: %s", exc)
 
     def _make_room(self, incoming, *, free_needed=0):
         while True:
@@ -354,7 +364,9 @@ class PrefixCacheDiskTier:
                 if self._pending.get(key) is not entry or not self._eligible(entry):
                     return False
                 path.rename(destination)
-                self._index[key] = _Spill(destination, size, entry.non_trimmable)
+                self._index[key] = _Spill(
+                    destination, size, entry.non_trimmable, entry.memory_bytes
+                )
                 self._bytes += size
                 self.spills += 1
             return True

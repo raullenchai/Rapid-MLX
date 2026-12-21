@@ -542,19 +542,45 @@ def test_remove_invalidates_inflight_restore(spilled_cache, monkeypatch, load_fa
 def test_remove_detaches_spill_when_deletion_fails(spilled_cache, monkeypatch, caplog):
     cache, path = spilled_cache
 
+    leftover = path.with_name(f".spill-{path.name}")
+
     def fail_delete(directory):
-        assert directory == path
+        assert directory == leftover
         raise PermissionError("spill directory is read-only")
 
     tokens = [1] * 2048
-    with monkeypatch.context() as patch, caplog.at_level("DEBUG"):
+    with monkeypatch.context() as patch, caplog.at_level("WARNING"):
         patch.setattr(prefix_cache_disk.shutil, "rmtree", fail_delete)
         assert cache.remove(tokens)
 
-    assert path.is_dir()
+    # The files could not be removed, but the entry is no longer restorable:
+    # a restart must not bring the removed prefix back.
+    assert leftover.is_dir() and not path.exists()
     assert "spill directory is read-only" in caplog.text
     assert cache.fetch(tokens) == (None, tokens)
     assert cache.get_stats()["disk_tier_bytes"] == 0
+    cache.close_disk_tier()
+    reopened = make_cache(path.parent)
+    try:
+        assert reopened.get_stats()["disk_tier_entries"] == 0
+        assert reopened.fetch(tokens) == (None, tokens)
+        assert not leftover.exists()
+    finally:
+        reopened.close_disk_tier()
+
+
+def test_entry_larger_than_ram_budget_is_not_read_back(spilled_cache, monkeypatch):
+    cache, path = spilled_cache
+    tier = cache._disk_tier
+    monkeypatch.setattr(tier, "load", lambda *_: pytest.fail("spill was read"))
+    monkeypatch.setattr(cache, "_max_memory", 1)
+
+    tokens = [1] * 2048
+    assert cache.fetch(tokens) == (None, tokens)
+    # Kept on disk: a later run with a larger budget can still use it.
+    assert path.is_dir()
+    assert cache.get_stats()["disk_tier_entries"] == 1
+    assert cache.get_stats()["disk_restore_failures"] == 0
 
 
 def test_quota_reclaims_entry_whose_files_disappeared(spilled_cache):

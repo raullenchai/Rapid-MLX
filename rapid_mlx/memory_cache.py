@@ -2446,7 +2446,9 @@ class MemoryAwarePrefixCache:
                 return self._fetch_locked(tokens, tokens_key)
             matched = self._probe_locked(tokens, tokens_key).matched_tokens
             candidate = tier.match(tokens_key, matched)
-            if candidate is None:
+            if candidate is None or candidate[1].memory_bytes > self._max_memory:
+                # An entry spilled under a larger budget can never be admitted
+                # here, so do not read it back on every request.
                 return self._fetch_locked(tokens, tokens_key)
         if (restored := tier.load(*candidate)) is not None:
             key, record = candidate
