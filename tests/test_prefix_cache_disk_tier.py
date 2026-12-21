@@ -2,15 +2,16 @@
 """Exercise the text prefix disk tier with synthetic MLX cache layers."""
 
 import asyncio
+import json
 import weakref
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
 
-from rapid_mlx import disk_caches
+from rapid_mlx import disk_caches, memory_cache, prefix_cache_disk
 from rapid_mlx.memory_cache import MemoryAwarePrefixCache, MemoryCacheConfig
 
 mx = pytest.importorskip("mlx.core")
@@ -40,6 +41,26 @@ def drain(cache):
     if worker is not None:
         worker.join(timeout=10)
         assert not worker.is_alive()
+
+
+@pytest.fixture
+def disk_cache(tmp_path, request):
+    def create(*, gb=0.01):
+        cache = make_cache(tmp_path / "tier", gb)
+        request.addfinalizer(cache.close_disk_tier)
+        return cache
+
+    return create
+
+
+@pytest.fixture
+def spilled_cache(disk_cache):
+    cache = disk_cache()
+    store(cache, 1)
+    store(cache, 2)
+    drain(cache)
+    (path,) = cache._disk_tier.directory.glob("*.entry")
+    return cache, path
 
 
 @pytest.fixture
@@ -155,9 +176,8 @@ def test_pressure_eviction_does_not_spill(open_engine):
     assert cache.get_stats()["disk_spills"] == 0
 
 
-def test_pressure_eviction_drops_queued_spill(open_engine, monkeypatch):
-    from rapid_mlx import prefix_cache_disk
-
+@pytest.mark.parametrize("keep_resident", [False, True])
+def test_pressure_eviction_drops_queued_spill(open_engine, monkeypatch, keep_resident):
     scheduler = open_engine().scheduler
     cache = scheduler.memory_aware_cache
     tier = cache._disk_tier
@@ -177,17 +197,27 @@ def test_pressure_eviction_drops_queued_spill(open_engine, monkeypatch):
         queued = weakref.ref(next(iter(cache._entries.values())).cache[0])
         store(cache, 3)
         assert queued() is not None
+        store(cache, 4)  # The active write and queued spill occupy both slots.
+        assert cache.get_stats()["disk_spill_drops"] == 1
+        assert list(tier._pending) == [(1,) * 2048, (2,) * 2048]
         resident = weakref.ref(next(iter(cache._entries.values())).cache[0])
 
-        assert scheduler._evict_one_prefix_cache_entry()
+        if keep_resident:
+            release = scheduler.retain_prefix_cache(keep_recent=1)
+            assert release["entries_freed"] == release["bytes_freed"] == 0
+            assert release["entries_kept"] == 1
+            assert cache.probe([4] * 2048).match_type == "exact"
+        else:
+            assert scheduler._evict_one_prefix_cache_entry()
+            assert resident() is None
         assert queued() is None
-        assert resident() is None
         assert list(tier._pending) == [(1,) * 2048]
     finally:
         resume.set()
         drain(cache)
 
     assert cache.get_stats()["disk_spills"] == 1
+    assert cache.get_stats()["disk_spill_drops"] == 2
     assert list(tier._index) == [(1,) * 2048]
 
 
@@ -213,8 +243,6 @@ def test_engine_close_preserves_spills_for_in_process_reload(open_engine):
 
 
 def test_close_releases_owner_with_a_spill_in_progress(open_engine, monkeypatch):
-    from rapid_mlx import prefix_cache_disk
-
     engine = open_engine()
     cache = engine.scheduler.memory_aware_cache
     tier = cache._disk_tier
@@ -252,6 +280,9 @@ def test_close_releases_owner_with_a_spill_in_progress(open_engine, monkeypatch)
 
     assert not worker.is_alive()
     assert writes == [2]
+    tier.close()  # Repeated shutdown is safe even after another owner opened the tier.
+    assert not tier._make_room(tier.cap)
+    assert tier.stats()["disk_tier_entries"] == 0
     assert list(tier.directory.glob("*.entry")) == [committed]
     assert not list(tier.directory.glob(".spill-*"))
 
@@ -302,6 +333,9 @@ def test_evicted_prefix_restores_and_keeps_disk_copy(tmp_path):
     store(cache, 1, length=1024)
     drain(cache)
     assert cache.fetch([1] * 1024 + [3])[1] == [3]
+    assert cache.probe([1] * 2048 + [3]).takeable
+    assert cache.take([1] * 2048 + [3]) is None
+    assert cache.probe([1] * 1024).match_type == "exact"
     assert cache.get_stats()["disk_restores"] == 0
     loaded, remaining = cache.fetch([1] * 2048 + [3])
     assert remaining == [3]
@@ -312,6 +346,8 @@ def test_evicted_prefix_restores_and_keeps_disk_copy(tmp_path):
     drain(cache)
     assert cache.get_stats()["disk_spills"] == 2
     assert cache.get_stats()["disk_restores"] == 1
+
+    assert cache.take([3] * 2048)[1:] == ([], "exact")
 
 
 def test_cap_evicts_oldest_spill(tmp_path):
@@ -355,8 +391,13 @@ def test_disk_cache_switch_overrules_tier(tmp_path, monkeypatch):
     store(cache, 1)
     store(cache, 2)
     drain(cache)
+    tier = cache._disk_tier
+    ((key, record),) = tier._index.items()
     monkeypatch.setattr(disk_caches, "_cli_disabled", args.disable_disk_caches)
     assert cache.fetch([1] * 2048)[0] is None
+    assert tier.load(key, record) is None
+    assert record.path.is_dir()
+    assert tier.stats()["disk_restore_failures"] == 0
     store(cache, 3)
     drain(cache)
     assert cache.get_stats()["disk_spills"] == 1
@@ -364,6 +405,303 @@ def test_disk_cache_switch_overrules_tier(tmp_path, monkeypatch):
         make_cache(tmp_path / "disabled", args.prefix_cache_disk_gb)._disk_tier is None
     )
     assert not (tmp_path / "disabled").exists()
+
+    cache.close_disk_tier()
+    reopened = prefix_cache_disk.PrefixCacheDiskTier(directory, tier.config)
+    try:
+        assert reopened.stats()["disk_tier_entries"] == 0
+        assert record.path.is_dir()
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("gb", [-1.0, float("inf"), float("nan")])
+def test_disk_capacity_must_be_finite_and_nonnegative(gb):
+    with pytest.raises(ValueError, match="capacity must be finite and nonnegative"):
+        MemoryCacheConfig(disk_gb=gb)
+
+
+def test_occupied_disk_tier_falls_back_to_ram(spilled_cache, caplog):
+    original, path = spilled_cache
+    fallback = make_cache(path.parent)
+    assert fallback._disk_tier is None
+    assert "cannot open tier" in caplog.text
+    assert fallback.fetch([1] * 2048) == (None, [1] * 2048)
+    store(fallback, 3)
+    assert fallback.fetch([3] * 2048)[0] is not None
+    assert original.get_stats()["disk_tier_entries"] == 1
+    assert path.is_dir()
+
+
+@pytest.mark.parametrize("damage", ["index", "uuid", "tokens", "symlink"])
+def test_startup_discards_invalid_spills(spilled_cache, disk_cache, tmp_path, damage):
+    cache, path = spilled_cache
+    cache.close_disk_tier()
+    index_path = path / "index.json"
+    index = json.loads(index_path.read_text())
+    if damage == "index":
+        index["entries"] = []
+        index_path.write_text(json.dumps(index))
+    elif damage == "uuid":
+        del index["save_uuid"]
+        index_path.write_text(json.dumps(index))
+    elif damage == "tokens":
+        (path / "entry_0_tokens.bin").write_bytes(b"truncated")
+    else:
+        target = tmp_path / "outside-tier"
+        path.rename(target)
+        path.symlink_to(target, target_is_directory=True)
+
+    reopened = disk_cache()
+    stats = reopened.get_stats()
+    assert stats["disk_restore_failures"] == 1
+    assert stats["disk_tier_entries"] == stats["disk_tier_bytes"] == 0
+    assert reopened.fetch([1] * 2048) == (None, [1] * 2048)
+    assert not path.exists() and not path.is_symlink()
+    if damage == "symlink":
+        assert (target / "index.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("class", "incompatible spill cache classes"),
+        ("offset", "cache offset (2047) != tokens length (2048)"),
+        ("empty", "empty spill cache"),
+    ],
+)
+def test_restore_rejects_inconsistent_cache(
+    spilled_cache, monkeypatch, caplog, damage, reason
+):
+    cache, path = spilled_cache
+    if damage == "class":
+        index_path = path / "index.json"
+        index = json.loads(index_path.read_text())
+        index["entries"][0]["cache_types"] = ["QuantizedKVCache"]
+        index_path.write_text(json.dumps(index))
+    else:
+        load = memory_cache._load_prompt_cache_compat
+
+        def load_damaged(entry_path):
+            layers = load(entry_path)
+            if damage == "empty":
+                return []
+            layers[0].offset -= 1
+            return layers
+
+        monkeypatch.setattr(memory_cache, "_load_prompt_cache_compat", load_damaged)
+
+    tokens = [1] * 2048
+    with caplog.at_level("DEBUG", logger=prefix_cache_disk.__name__):
+        assert cache.fetch(tokens) == (None, tokens)
+    assert reason in caplog.text
+    assert cache.get_stats()["disk_restore_failures"] == 1
+    assert cache.get_stats()["disk_restores"] == 0
+    assert not path.exists()
+    assert cache.fetch([2] * 2048)[0] is not None
+
+
+def test_restore_admission_error_rejects_spill(spilled_cache, monkeypatch):
+    cache, path = spilled_cache
+
+    def fail_store(*args, **kwargs):
+        raise RuntimeError("restore admission failed")
+
+    monkeypatch.setattr(cache, "store", fail_store)
+    tokens = [1] * 2048
+    assert cache.fetch(tokens) == (None, tokens)
+    assert cache.get_stats()["disk_restore_failures"] == 1
+    assert not path.exists()
+    assert cache.fetch([2] * 2048)[0] is not None
+
+
+@pytest.mark.parametrize("load_fails", [False, True])
+def test_remove_invalidates_inflight_restore(spilled_cache, monkeypatch, load_fails):
+    cache, path = spilled_cache
+    tokens = [1] * 2048
+    load = memory_cache._load_prompt_cache_compat
+    removed = []
+
+    def remove_after_read(entry_path):
+        layers = load(entry_path)
+        removed.append(cache.remove(tokens))
+        if load_fails:
+            raise OSError("reader failed after invalidation")
+        return layers
+
+    monkeypatch.setattr(memory_cache, "_load_prompt_cache_compat", remove_after_read)
+    assert cache.fetch(tokens) == (None, tokens)
+    assert removed == [True]
+    stats = cache.get_stats()
+    assert stats["disk_restores"] == stats["disk_restore_failures"] == 0
+    assert stats["disk_tier_entries"] == stats["disk_tier_bytes"] == 0
+    assert not path.exists()
+    assert not cache.remove(tokens)
+
+
+def test_remove_detaches_spill_when_deletion_fails(spilled_cache, monkeypatch, caplog):
+    cache, path = spilled_cache
+
+    def fail_delete(directory):
+        assert directory == path
+        raise PermissionError("spill directory is read-only")
+
+    tokens = [1] * 2048
+    with monkeypatch.context() as patch, caplog.at_level("DEBUG"):
+        patch.setattr(prefix_cache_disk.shutil, "rmtree", fail_delete)
+        assert cache.remove(tokens)
+
+    assert path.is_dir()
+    assert "spill directory is read-only" in caplog.text
+    assert cache.fetch(tokens) == (None, tokens)
+    assert cache.get_stats()["disk_tier_bytes"] == 0
+
+
+def test_quota_reclaims_entry_whose_files_disappeared(spilled_cache):
+    cache, path = spilled_cache
+    tier = cache._disk_tier
+    tier.delete([path])
+
+    assert tier._make_room(tier.cap)
+    assert cache.get_stats()["disk_tier_entries"] == 0
+    assert cache.get_stats()["disk_tier_bytes"] == 0
+    assert cache.fetch([1] * 2048) == (None, [1] * 2048)
+
+
+def test_prepare_failure_keeps_resident_cache_usable(disk_cache, monkeypatch, caplog):
+    cache = disk_cache()
+
+    def fail_async_eval(*arrays):
+        raise RuntimeError("array submission failed")
+
+    with monkeypatch.context() as patch, caplog.at_level("DEBUG"):
+        patch.setattr(mx, "async_eval", fail_async_eval)
+        keys, _ = store(cache, 1)
+    assert "array submission failed" in caplog.text
+    loaded, remaining = cache.fetch([1] * 2048 + [3])
+    assert remaining == [3]
+    assert mx.array_equal(loaded[0].keys, keys).item()
+
+
+def test_worker_start_failure_releases_queue_and_allows_retry(disk_cache, monkeypatch):
+    cache = disk_cache()
+    tier = cache._disk_tier
+    store(cache, 1)
+    (entry,) = cache._entries.values()
+
+    def fail_start(self):
+        assert self.name == "prefix-spill"
+        raise RuntimeError("thread unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Thread, "start", fail_start)
+        store(cache, 2)
+    assert tier._worker is None
+    assert not tier._queue and not tier._pending
+    assert cache.get_stats()["disk_spill_drops"] == 1
+    assert cache.fetch([2] * 2048)[0] is not None
+
+    tier.enqueue(entry)
+    drain(cache)
+    assert cache.get_stats()["disk_spills"] == 1
+    assert cache.fetch([1] * 2048 + [3])[1] == [3]
+
+
+@pytest.mark.parametrize("damage", ["write_error", "truncated_tensor"])
+def test_bad_spill_is_never_published(disk_cache, monkeypatch, damage):
+    cache = disk_cache()
+    tier = cache._disk_tier
+    write = prefix_cache_disk._write_persisted_entry
+
+    def write_bad(cache_file, *args):
+        checkpoints = write(cache_file, *args)
+        if damage == "write_error":
+            raise OSError("interrupted write")
+        Path(cache_file).write_bytes(b"truncated")
+        return checkpoints
+
+    with monkeypatch.context() as patch:
+        patch.setattr(prefix_cache_disk, "_write_persisted_entry", write_bad)
+        store(cache, 1)
+        store(cache, 2)
+        drain(cache)
+    assert cache.get_stats()["disk_spill_drops"] == 1
+    assert not list(tier.directory.glob("*.entry"))
+    assert not list(tier.directory.glob(".spill-*"))
+    assert cache.fetch([1] * 2048) == (None, [1] * 2048)
+
+    store(cache, 3)
+    drain(cache)
+    assert cache.get_stats()["disk_spills"] == 1
+    assert cache.fetch([2] * 2048 + [3])[1] == [3]
+
+
+@pytest.mark.parametrize("space_runs_out", ["before_write", "before_publish"])
+def test_spill_respects_disk_reserve(disk_cache, monkeypatch, space_runs_out):
+    cache = disk_cache()
+    tier = cache._disk_tier
+    staged = []
+
+    def free_bytes(directory):
+        staged.append(bool(list(Path(directory).glob(".spill-*"))))
+        if space_runs_out == "before_write" or staged[-1]:
+            return 0
+        return 1 << 30
+
+    monkeypatch.setenv(memory_cache.PREFIX_CACHE_MIN_FREE_DISK_BYTES_ENV, "1")
+    monkeypatch.setattr(prefix_cache_disk, "_free_disk_bytes", free_bytes)
+    store(cache, 1)
+    store(cache, 2)
+    drain(cache)
+
+    assert staged == ([False] if space_runs_out == "before_write" else [False, True])
+    assert cache.get_stats()["disk_spill_drops"] == 1
+    assert cache.get_stats()["disk_tier_bytes"] == 0
+    assert not list(tier.directory.glob("*.entry"))
+    assert not list(tier.directory.glob(".spill-*"))
+    assert cache.fetch([2] * 2048)[0] is not None
+
+
+@pytest.mark.parametrize("invalidate_at", ["before_write", "before_publish"])
+def test_invalidated_spill_is_never_published(disk_cache, monkeypatch, invalidate_at):
+    cache = disk_cache()
+    tier = cache._disk_tier
+    make_room = tier._make_room
+    invalidations = []
+    tokens = [1] * 2048
+
+    def make_room_then_invalidate(*args, **kwargs):
+        allowed = make_room(*args, **kwargs)
+        phase = (
+            "before_publish"
+            if list(tier.directory.glob(".spill-*"))
+            else "before_write"
+        )
+        if phase == invalidate_at:
+            cache.remove(tokens)
+            invalidations.append(phase)
+        return allowed
+
+    monkeypatch.setattr(tier, "_make_room", make_room_then_invalidate)
+    store(cache, 1)
+    store(cache, 2)
+    drain(cache)
+
+    assert invalidations == [invalidate_at]
+    assert cache.get_stats()["disk_spill_drops"] == 1
+    assert not list(tier.directory.glob("*.entry"))
+    assert not list(tier.directory.glob(".spill-*"))
+    assert cache.fetch(tokens) == (None, tokens)
+    assert cache.fetch([2] * 2048)[0] is not None
+
+
+def test_lru_keep_limit_preserves_resident_entry(disk_cache):
+    cache = disk_cache()
+    store(cache, 1)
+    with cache._lock:
+        assert not cache._evict_lru(keep=1)
+    assert cache.fetch([1] * 2048)[0] is not None
+    assert cache.get_stats()["evictions"] == 0
 
 
 def test_startup_rescan_ignores_foreign_model_and_partial_write(tmp_path):

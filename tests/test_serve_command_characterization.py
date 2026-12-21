@@ -422,6 +422,17 @@ def test_serve_command_resolution_matches_snapshot(
     )
 
 
+@pytest.mark.parametrize("capacity", ["-1", "inf", "nan"])
+def test_serve_rejects_invalid_prefix_cache_disk_capacity(
+    capacity, monkeypatch, stub_heavy_serve_deps, scheduler_config_stub
+):
+    with _pristine_server_state():
+        assert _run_scenario(["--prefix-cache-disk-gb", capacity], monkeypatch) == {
+            "exit_code": 1,
+            "message": "Error: --prefix-cache-disk-gb must be finite and >= 0",
+        }
+
+
 @pytest.mark.parametrize(
     ("model", "effort", "dflash", "expected"),
     [
