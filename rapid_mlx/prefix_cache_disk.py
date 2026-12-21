@@ -58,8 +58,8 @@ class PrefixCacheDiskTier:
         self._pending: dict[tuple[int, ...], _CacheEntry] = {}
         self._bytes = 0
         self.spills = self.spill_drops = self.restores = self.restore_failures = 0
-        # Keep the active write at the head so capacity includes its KV arrays.
         self._queue: deque[_CacheEntry] = deque()
+        self._writing = False
         self._worker: threading.Thread | None = None
         self._closed = False
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -158,14 +158,26 @@ class PrefixCacheDiskTier:
                 records = list(self._index.values())
                 self._index.clear()
                 self._pending.clear()
+                self._queue.clear()
                 self._bytes = 0
                 return [record.path for record in records]
-            self._pending.pop(key, None)
+            if self._pending.pop(key, None) is not None:
+                self._queue = deque(
+                    entry for entry in self._queue if entry.tokens != key
+                )
             record = self._index.pop(key, None)
             if record is None:
                 return []
             self._bytes -= record.size
             return [record.path]
+
+    def drop_queued(self) -> None:
+        """Release queued arrays immediately, allowing the active write to finish."""
+        with self._lock:
+            self.spill_drops += len(self._queue)
+            for entry in self._queue:
+                del self._pending[entry.tokens]
+            self._queue.clear()
 
     @staticmethod
     def delete(paths):
@@ -242,7 +254,7 @@ class PrefixCacheDiskTier:
                 or entry.tokens in self._pending
             ):
                 return
-            if len(self._queue) >= 2:
+            if len(self._queue) + self._writing >= 2:
                 self.spill_drops += 1
                 return
             self._pending[entry.tokens] = entry
@@ -267,7 +279,8 @@ class PrefixCacheDiskTier:
                 if not self._queue:
                     self._worker = None
                     return
-                entry = self._queue[0]
+                entry = self._queue.popleft()
+                self._writing = True
             try:
                 spilled = self._write(entry)
             except Exception as exc:
@@ -278,8 +291,8 @@ class PrefixCacheDiskTier:
                     self.spill_drops += 1
                 if self._pending.get(entry.tokens) is entry:
                     del self._pending[entry.tokens]
-                if self._queue:
-                    self._queue.popleft()
+                self._writing = False
+                del entry
 
     def _write(self, entry):
         key = entry.tokens

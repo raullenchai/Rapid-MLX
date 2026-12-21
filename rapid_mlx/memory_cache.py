@@ -3153,7 +3153,7 @@ class MemoryAwarePrefixCache:
                 self._current_memory + self._ledger_cost(entry) > self._max_memory
                 or len(self._entries) >= self._config.max_entries
             ) and self._entries:
-                self._evict_lru()
+                self._evict_lru(spill=True)
 
             # Store entry. Insert into _entries before _sorted_keys so
             # that even if a future change drops the lock, fetch never
@@ -3233,20 +3233,28 @@ class MemoryAwarePrefixCache:
                 freed += size
         self._current_memory -= freed
 
-    def _evict_lru(self) -> None:
+    def _evict_lru(self, *, spill: bool = False, keep: int = 0) -> bool:
         """Evict the least recently used entry.
 
         Caller must hold ``self._lock``.
         """
-        if not self._entries:
-            return
+        if not spill and self._disk_tier is not None:
+            self._disk_tier.drop_queued()
+        if len(self._entries) <= keep:
+            return False
 
         # Peek the oldest key.
         tokens_key = next(iter(self._entries))
-        self._evict_entry_locked(tokens_key, reason="lru_evict")
+        self._evict_entry_locked(tokens_key, reason="lru_evict", spill=spill)
+        return True
 
     def _evict_entry_locked(
-        self, tokens_key: tuple[int, ...], reason: str, *, count_eviction: bool = True
+        self,
+        tokens_key: tuple[int, ...],
+        reason: str,
+        *,
+        count_eviction: bool = True,
+        spill: bool = False,
     ) -> None:
         """Evict one entry by key with full index/ledger bookkeeping.
 
@@ -3266,7 +3274,7 @@ class MemoryAwarePrefixCache:
         self._ledger_remove(entry)
         if count_eviction:
             self._stats.evictions += 1
-        if reason == "lru_evict" and self._disk_tier is not None:
+        if spill and self._disk_tier is not None:
             self._disk_tier.enqueue(entry)
         self._stats.entry_count = len(self._entries)
         self._stats.current_memory_bytes = self._current_memory
@@ -3355,7 +3363,7 @@ class MemoryAwarePrefixCache:
                 self._evict_entry_locked(
                     tokens_key, "explicit-remove", count_eviction=False
                 )
-        if discarded:
+        if tier is not None and discarded:
             tier.delete(discarded)
         return present or bool(discarded)
 
@@ -3384,8 +3392,10 @@ class MemoryAwarePrefixCache:
         Prometheus counter and must be monotonic.
         """
         with self._lock:
-            tier = self._disk_tier if clear_disk else None
-            discarded = tier.forget() if tier is not None else []
+            tier = self._disk_tier
+            discarded = tier.forget() if clear_disk and tier is not None else []
+            if not clear_disk and tier is not None:
+                tier.drop_queued()
             self._entries.clear()
             self._sorted_keys.clear()
             if self._radix_index is not None:
@@ -3414,7 +3424,7 @@ class MemoryAwarePrefixCache:
                     save_drift_drops=previous.save_drift_drops,
                     non_trimmable_skips=previous.non_trimmable_skips,
                 )
-        if discarded:
+        if tier is not None and discarded:
             tier.delete(discarded)
         logger.debug("Cache cleared")
 

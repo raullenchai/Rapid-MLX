@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the text prefix disk tier with synthetic MLX cache layers."""
 
+import asyncio
+import weakref
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -41,20 +43,19 @@ def drain(cache):
 
 
 @pytest.fixture
-def open_engine(tmp_path, monkeypatch, request):
+def open_engine(tmp_path, request):
     from rapid_mlx.engine_core import EngineConfig, EngineCore
     from rapid_mlx.scheduler import SchedulerConfig
 
-    monkeypatch.setattr(
-        "rapid_mlx.runtime.cache.get_cache_dir", lambda cfg: str(tmp_path / "model")
-    )
-    config = EngineConfig(
-        scheduler_config=SchedulerConfig(
-            model_name="example", cache_memory_mb=1, prefix_cache_disk_gb=0.01
+    def open_one(*, resolved=True):
+        config = EngineConfig(
+            scheduler_config=SchedulerConfig(
+                model_name="example",
+                cache_memory_mb=1,
+                prefix_cache_disk_gb=0.01,
+                prefix_cache_snapshot_dir=str(tmp_path / "model") if resolved else None,
+            )
         )
-    )
-
-    def open_one():
         model = SimpleNamespace()
         tokenizer = SimpleNamespace(eos_token_id=2)
         engine = EngineCore(model, tokenizer, config)
@@ -64,6 +65,130 @@ def open_engine(tmp_path, monkeypatch, request):
         return engine
 
     return open_one
+
+
+def test_tier_uses_loaded_engine_snapshot_directory(tmp_path, monkeypatch):
+    from rapid_mlx.engine import batched
+    from rapid_mlx.engine_core import EngineCore
+    from rapid_mlx.runtime import cache as persistence
+    from rapid_mlx.scheduler import SchedulerConfig
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    monkeypatch.setattr(
+        "rapid_mlx.utils.tokenizer.load_model_with_fallback",
+        lambda *a, **kw: (
+            SimpleNamespace(),
+            SimpleNamespace(eos_token_id=2),
+            str(checkpoint),
+        ),
+    )
+    monkeypatch.setattr(
+        batched.BatchedEngine, "_install_resolved_metal_budget", lambda self: None
+    )
+    monkeypatch.setattr(
+        batched.BatchedEngine, "_run_metal_admission_preflight", lambda self: None
+    )
+
+    async def skip_start(self, **kwargs):
+        pass
+
+    monkeypatch.setattr(EngineCore, "start", skip_start)
+    cfg = SimpleNamespace(engine=None, model_path="served/example", model_name="public")
+    monkeypatch.setattr(persistence, "get_config", lambda: cfg)
+    dirs = []
+    for law in (None, "lane-matmul-exact"):
+        monkeypatch.setattr(
+            "rapid_mlx.kernels.lane_matmul.install_lane_matmul",
+            lambda model, law=law: {"law_id": law} if law else None,
+        )
+        engine = batched.BatchedEngine(
+            "loaded/example",
+            force_text=True,
+            prefix_cache_model_name=cfg.model_path,
+            scheduler_config=SchedulerConfig(
+                cache_memory_mb=1, prefix_cache_disk_gb=0.01
+            ),
+        )
+        try:
+            asyncio.run(engine._start_llm())
+            cfg.engine = engine
+            tier = engine._engine.engine.scheduler.memory_aware_cache._disk_tier
+            dirs.append((tier.directory, Path(persistence.get_cache_dir())))
+        finally:
+            if engine._engine is not None:
+                engine._engine.engine.close()
+            engine._model_load_executor.shutdown(wait=True)
+    (stock_tier, _), (exact_tier, _) = dirs
+    assert stock_tier != exact_tier
+    for tier_dir, snapshot_dir in dirs:
+        assert snapshot_dir.name.startswith("served--example--")
+        assert tier_dir == snapshot_dir.with_name(snapshot_dir.name + ".tier-v2")
+
+
+def test_unresolved_snapshot_directory_disables_tier(open_engine):
+    assert open_engine(resolved=False).scheduler.memory_aware_cache._disk_tier is None
+
+
+def test_legacy_tier_is_ignored_even_when_the_snapshot_leaf_matches(
+    open_engine, tmp_path
+):
+    old_tier = make_cache(tmp_path / "model.tier")
+    store(old_tier, 1)
+    store(old_tier, 2)
+    drain(old_tier)
+    assert old_tier.get_stats()["disk_tier_entries"] == 1
+    old_tier.close_disk_tier()
+
+    cache = open_engine().scheduler.memory_aware_cache
+    assert cache.fetch([1] * 2048) == (None, [1] * 2048)
+
+
+def test_pressure_eviction_does_not_spill(open_engine):
+    scheduler = open_engine().scheduler
+    cache = scheduler.memory_aware_cache
+    store(cache, 1)
+
+    assert scheduler._evict_one_prefix_cache_entry()
+    drain(cache)
+    assert cache.get_stats()["disk_spills"] == 0
+
+
+def test_pressure_eviction_drops_queued_spill(open_engine, monkeypatch):
+    from rapid_mlx import prefix_cache_disk
+
+    scheduler = open_engine().scheduler
+    cache = scheduler.memory_aware_cache
+    tier = cache._disk_tier
+    writing, resume = Event(), Event()
+    write = prefix_cache_disk._write_persisted_entry
+
+    def pause_write(*args):
+        writing.set()
+        assert resume.wait(timeout=10)
+        return write(*args)
+
+    monkeypatch.setattr(prefix_cache_disk, "_write_persisted_entry", pause_write)
+    store(cache, 1)
+    store(cache, 2)
+    try:
+        assert writing.wait(timeout=5)
+        queued = weakref.ref(next(iter(cache._entries.values())).cache[0])
+        store(cache, 3)
+        assert queued() is not None
+        resident = weakref.ref(next(iter(cache._entries.values())).cache[0])
+
+        assert scheduler._evict_one_prefix_cache_entry()
+        assert queued() is None
+        assert resident() is None
+        assert list(tier._pending) == [(1,) * 2048]
+    finally:
+        resume.set()
+        drain(cache)
+
+    assert cache.get_stats()["disk_spills"] == 1
+    assert list(tier._index) == [(1,) * 2048]
 
 
 def test_engine_close_preserves_spills_for_in_process_reload(open_engine):
@@ -173,6 +298,7 @@ def test_evicted_prefix_restores_and_keeps_disk_copy(tmp_path):
     keys, values = store(cache, 1)
     store(cache, 2)
     drain(cache)
+    assert cache.get_stats()["disk_spills"] == 1
     store(cache, 1, length=1024)
     drain(cache)
     assert cache.fetch([1] * 1024 + [3])[1] == [3]
@@ -256,3 +382,24 @@ def test_startup_rescan_ignores_foreign_model_and_partial_write(tmp_path):
     foreign = tmp_path / "other-model"
     directory.rename(foreign)
     assert make_cache(foreign).get_stats()["disk_tier_entries"] == 0
+
+
+def test_cache_budget_trim_spills(open_engine, monkeypatch):
+    """A trim for the cache's own budget, with Metal below its threshold, is
+    not a memory emergency: the victim goes to the disk tier."""
+    scheduler = open_engine().scheduler
+    cache = scheduler.memory_aware_cache
+    cache._config = replace(cache._config, max_entries=2)
+    store(cache, 1)
+    store(cache, 2)
+    over_budget = iter([2, 0])
+    monkeypatch.setattr(scheduler, "_current_metal_active_bytes", lambda: 0)
+    monkeypatch.setattr(scheduler, "_cache_self_pressure_threshold_bytes", lambda: 1)
+    monkeypatch.setattr(
+        scheduler, "_cache_self_pressure_current_bytes", lambda: next(over_budget)
+    )
+
+    assert scheduler.evict_prefix_cache_under_pressure() == 1
+    drain(cache)
+    assert cache.get_stats()["disk_spills"] == 1
+    assert list(cache._disk_tier._index) == [(1,) * 2048]

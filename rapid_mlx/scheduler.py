@@ -789,6 +789,8 @@ class SchedulerConfig:
     prefill_gpu_hold_target_ms: float = 1000.0
 
     prefix_cache_disk_gb: float = 0.0
+    # Resolved by the loaded engine from its pinned persistence identity.
+    prefix_cache_snapshot_dir: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -4845,18 +4847,13 @@ class Scheduler:
                             "falling back to hash index"
                         )
                         radix_idx = None
-                disk_dir = None
-                if cache_config.disk_gb and self.config.model_name:
-                    from . import disk_caches
-                    from .runtime.cache import get_cache_dir
-
-                    if not disk_caches.disabled():
-                        disk_dir = get_cache_dir(self.config) + ".tier"
+                snapshot_dir = self.config.prefix_cache_snapshot_dir
                 self.memory_aware_cache = MemoryAwarePrefixCache(
                     model=model,
                     config=cache_config,
                     radix_index=radix_idx,
-                    disk_dir=disk_dir,
+                    # Legacy .tier directories could mix numerical laws.
+                    disk_dir=snapshot_dir + ".tier-v2" if snapshot_dir else None,
                 )
                 logger.info(
                     f"Memory-aware cache enabled: "
@@ -6040,7 +6037,9 @@ class Scheduler:
         """
         cap = self._resolve_metal_cap_bytes()
         mac = self.memory_aware_cache
-        if cap <= 0 or mac is None or not mac._entries:  # noqa: SLF001
+        if cap <= 0 or mac is None:
+            return 0
+        if mac._disk_tier is None and not mac._entries:  # noqa: SLF001
             return 0
         footprint = self._prefill_reclaim_footprint()
         if footprint is None and cohort_need is None:
@@ -8204,10 +8203,12 @@ class Scheduler:
         # evicts the least recently used entries first (this runs before the
         # fetch, so the entry this request would hit is not refreshed yet).
         if self.memory_aware_cache is not None:
-            for dropped in range(1, 65):
-                if not self._evict_one_prefix_cache_entry():
-                    break
-                self.num_prefix_cache_pressure_evictions += 1
+            dropped = 0
+            for _ in range(64):
+                evicted = self._evict_one_prefix_cache_entry()
+                dropped += int(evicted)
+                self.num_prefix_cache_pressure_evictions += int(evicted)
+                # Queued spills can release memory even with no resident victim.
                 active = self._current_metal_active_bytes()
                 if active < cap and (active + reserved_kv + projected_kv) < cap:
                     logger.info(
@@ -8218,6 +8219,8 @@ class Scheduler:
                     )
                     self.observe_idle_resident_floor(active)
                     return
+                if not evicted:
+                    break
 
         # ── Hermes patch: force-evict paged KV before rejecting ──
         # D-METAL-CAP wedge root cause: the paged cache keeps KV
@@ -8585,11 +8588,15 @@ class Scheduler:
                     should_evict = True
                     at_metal_cap = active >= metal_cap
                     triggered_metal = True
+            ledger_trim = False
             if not should_evict and cache_self_threshold > 0:
                 current_cache = self._cache_self_pressure_current_bytes()
                 if current_cache >= cache_self_threshold:
                     should_evict = True
                     triggered_cache_self = True
+                    # Over the cache's own budget with Metal below its
+                    # threshold: the victim may go to the disk tier.
+                    ledger_trim = True
             if not should_evict:
                 break
             # The most-recently-used entry is what the next agent turn
@@ -8605,7 +8612,9 @@ class Scheduler:
             #   turn and made every other turn a full re-prefill.
             # At or over the cap itself every entry may go; the admission
             # gate also reclaims the cache before admitting new work.
-            if not self._evict_one_prefix_cache_entry(keep_mru=not at_metal_cap):
+            if not self._evict_one_prefix_cache_entry(
+                keep_mru=not at_metal_cap, spill=ledger_trim
+            ):
                 break
             # The entry has been removed from the cache trie — count
             # this as a successful eviction REGARDLESS of whether the
@@ -8661,7 +8670,7 @@ class Scheduler:
         return evicted
 
     def _evict_one_prefix_cache_entry(
-        self, keep_mru: bool = False, *, keep_recent: int = 0
+        self, keep_mru: bool = False, *, keep_recent: int = 0, spill: bool = False
     ) -> bool:
         """Evict a single LRU prefix-cache entry across all cache variants.
 
@@ -8695,11 +8704,9 @@ class Scheduler:
         """
         if self.memory_aware_cache is not None:
             with self.memory_aware_cache._lock:  # noqa: SLF001 — coordinated eviction
-                remaining = len(self.memory_aware_cache._entries)  # noqa: SLF001
-                if remaining <= max(keep_recent, int(keep_mru)):
-                    return False
-                self.memory_aware_cache._evict_lru()  # noqa: SLF001
-            return True
+                return self.memory_aware_cache._evict_lru(  # noqa: SLF001
+                    spill=spill, keep=max(keep_recent, int(keep_mru))
+                )
         if self.prefix_cache is not None:
             if len(self.prefix_cache._lru) <= keep_recent:
                 return False
@@ -13429,6 +13436,8 @@ class Scheduler:
         ):
             raise ValueError("keep_recent must be a nonnegative integer")
         before_entries, before_bytes = self._prefix_cache_usage()
+        if self.memory_aware_cache is not None and before_entries <= keep_recent:
+            self._evict_one_prefix_cache_entry(keep_recent=keep_recent)
         for _ in range(max(0, before_entries - keep_recent)):
             if not self._evict_one_prefix_cache_entry(keep_recent=keep_recent):
                 break
