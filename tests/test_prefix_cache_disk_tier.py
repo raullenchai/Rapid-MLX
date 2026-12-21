@@ -403,3 +403,21 @@ def test_cache_budget_trim_spills(open_engine, monkeypatch):
     drain(cache)
     assert cache.get_stats()["disk_spills"] == 1
     assert list(cache._disk_tier._index) == [(1,) * 2048]
+
+
+def test_non_persistent_store_invalidates_spilled_copy(tmp_path):
+    cache = make_cache(tmp_path / "tier")
+    store(cache, 1)
+    store(cache, 2)
+    drain(cache)
+    assert list(cache._disk_tier._index) == [(1,) * 2048]
+
+    layer = KVCache()
+    keys = mx.full((1, 1, 2048, 4), 1, dtype=mx.float32)
+    layer.update_and_fetch(keys, keys + 1)
+    assert cache.store([1] * 2048, [layer], cache_persist=False)
+    drain(cache)
+
+    # Storing key 1 again evicted key 2, which is the only copy left on disk.
+    assert list(cache._disk_tier._index) == [(2,) * 2048]
+    assert len(list((tmp_path / "tier").glob("*.entry"))) == 1

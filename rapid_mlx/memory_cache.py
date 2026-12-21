@@ -3083,6 +3083,10 @@ class MemoryAwarePrefixCache:
         tier = self._disk_tier
         if tier is not None:
             tier.prepare(entry)
+            if not cache_persist:
+                # A prefix excluded from persistence must not come back from
+                # an earlier spill of the same key.
+                tier.delete(tier.forget(tokens_key))
 
         with self._lock:
             # Re-check exact match: a concurrent store may have inserted
