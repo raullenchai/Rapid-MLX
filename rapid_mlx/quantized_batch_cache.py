@@ -834,17 +834,30 @@ def _install_batched_mask_safe_quantized_sdpa() -> None:
             or not isinstance(mask, mx.array)
             or mask.ndim <= 2
         ) and _dense_prefill_fits(queries, q_keys, q_values, group_size):
-            out = mx.fast.scaled_dot_product_attention(
-                queries,
-                _dense_history(q_keys, group_size, bits),
-                _dense_history(q_values, group_size, bits),
-                scale=scale,
-                mask=dense_mask,
-            )
-            # Left lazy, every layer's dense K/V would stay alive until the
-            # chunk is evaluated. Legal here for the reason given below.
-            mx.eval(out)
-            return out
+            # ``force_fused``: the budget above assumes no score tensor. Left
+            # to its own heuristics MLX picks an unfused path for some shapes
+            # (head dim 256 on 0.32.5), which materializes rows x context
+            # scores, 8 GiB for a 2048-row block over 65k tokens. When no
+            # fused kernel takes this call, or the mask dtype is one only the
+            # stock path promotes, the error is raised here, before any
+            # work, and the block goes to the sliced path below.
+            try:
+                out = mx.fast.scaled_dot_product_attention(
+                    queries,
+                    _dense_history(q_keys, group_size, bits),
+                    _dense_history(q_values, group_size, bits),
+                    scale=scale,
+                    mask=dense_mask,
+                    force_fused=True,
+                )
+            except (TypeError, ValueError):
+                out = None
+            if out is not None:
+                # Left lazy, every layer's dense K/V would stay alive until
+                # the chunk is evaluated. Legal here for the reason given
+                # below.
+                mx.eval(out)
+                return out
         rows = _score_rows_per_block(queries, q_keys)
         if queries.shape[-2] <= rows:
             return _orig(

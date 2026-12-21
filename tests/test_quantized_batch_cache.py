@@ -1476,6 +1476,8 @@ def attention_paths(monkeypatch):
 
     def counting_dense(queries, *args, **kwargs):
         calls.append(("dense", queries.shape[-2]))
+        # The dense budget holds only without a score tensor (see below).
+        assert kwargs.get("force_fused") is True
         return dense(queries, *args, **kwargs)
 
     monkeypatch.setattr(
@@ -1511,6 +1513,16 @@ def _prefill_case(mask_kind, n_q, n_kv, bits, group_size, rows=40, ctx=120, dim=
     return queries, q_keys, q_values, mask, dim**-0.5
 
 
+# Dense-path expectations only hold where the production gate opens it; the
+# supported floor (MLX 0.32.4) keeps the sliced path, which
+# ``test_older_runtimes_keep_the_sliced_path`` covers on every runtime.
+_needs_dense_runtime = pytest.mark.skipif(
+    not qbc._prefix_views_readable(),
+    reason="this MLX runtime does not pass the prefix-view probe",
+)
+
+
+@_needs_dense_runtime
 @pytest.mark.parametrize("n_q,n_kv", [(8, 2), (4, 4)])
 @pytest.mark.parametrize("bits,group_size", [(8, 64), (4, 32)])
 @pytest.mark.parametrize(
@@ -1573,6 +1585,47 @@ def test_decode_sized_blocks_never_take_the_dense_path(attention_paths, rows):
     assert calls == [("stock", rows)]
 
 
+@pytest.mark.parametrize("error", [ValueError, TypeError])
+def test_block_without_a_fused_kernel_goes_back_to_the_sliced_path(
+    monkeypatch, attention_paths, error
+):
+    """No fused kernel means a score tensor the dense budget never counted."""
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case("causal", 8, 2, 8, 64)
+    monkeypatch.setattr(qbc, "_prefix_views_readable", lambda: True)
+
+    def no_fused_kernel(*_args, **kwargs):
+        calls.append(("refused", kwargs.get("force_fused")))
+        raise error("no fused kernel is available")
+
+    monkeypatch.setattr(mx.fast, "scaled_dot_product_attention", no_fused_kernel)
+    out = attend(queries, q_keys, q_values, scale=scale, mask=mask)
+    # An earlier install in this process may wrap the patched function again,
+    # so the refusal can be logged once per layer of wrapping.
+    assert calls[-1] == ("stock", 40)
+    assert set(calls[:-1]) == {("refused", True)}
+    assert out.shape == (1, 8, 40, 64)
+
+
+@_needs_dense_runtime
+def test_mask_dtype_wider_than_the_queries_still_attends(attention_paths):
+    """bf16 queries with a float32 additive mask worked before the dense path."""
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case("additive", 8, 2, 8, 64)
+    assert mask.dtype == mx.float32
+    out = attend(
+        queries.astype(mx.bfloat16),
+        tuple(q_keys),
+        tuple(q_values),
+        scale=scale,
+        mask=mask,
+    )
+    mx.eval(out)
+    assert calls[-1][0] in {"dense", "stock"}
+    assert not mx.isnan(out.astype(mx.float32)).any().item()
+
+
+@_needs_dense_runtime
 def test_dense_prefill_budget_counts_both_dequantized_histories():
     queries = mx.zeros((2, 8, 9, 64))
     q_keys = tuple(mx.quantize(mx.zeros((2, 2, 100, 64)), group_size=32, bits=4))
