@@ -469,6 +469,18 @@ class QuantizedBatchKVCache(_BaseCache):
         return n
 
     def make_mask(self, n: int, return_array: bool = False, **kwargs):
+        # An unpadded block needs no mask array: every attention path builds or
+        # fuses the causal pattern itself, as it does for the unquantized
+        # single-sequence cache. A materialized mask of rows x context slows
+        # long prefill attention by 40-50% (#6224). Decode keeps its array.
+        if (
+            n > 1
+            and not return_array
+            and not any(value is not None for value in kwargs.values())
+            and self._right_padding is None
+            and self.left_padding.max().item() == 0
+        ):
+            return "causal"
         return create_causal_mask(
             n, offset=self._idx, left_padding=self.left_padding, **kwargs
         )
@@ -702,6 +714,34 @@ def _score_rows_per_block(queries: mx.array, q_keys) -> int:
     return int(max(_MIN_SCORE_ROWS, _SCORE_ELEMENTS_PER_BLOCK // per_row))
 
 
+# The fused affine8 kernel attends at most this many query rows; blocks up to
+# it are decode steps and keep reading the packed history.
+_DECODE_MAX_QUERY_ROWS = 8
+
+
+def _dense_prefill_fits(queries: mx.array, q_keys, q_values, group_size: int) -> bool:
+    """True for a prefill block whose dequantized K and V fit the block budget.
+
+    Dense attention keeps no score tensor, so its transient is the two
+    dequantized histories: ``scales.size * group_size`` elements each. Holding
+    them to the element budget one sliced score tensor already gets means this
+    path never needs more working memory than the sliced one may take (#6224).
+
+    That property is only established on runtimes that pass the prefix-view
+    probe (MLX 0.32.5 and later); older ones keep the sliced path.
+    """
+    if queries.shape[-2] <= _DECODE_MAX_QUERY_ROWS or not _prefix_views_readable():
+        return False
+    dense = sum(triple[1].size * group_size for triple in (q_keys, q_values))
+    return bool(dense <= _SCORE_ELEMENTS_PER_BLOCK)
+
+
+def _dense_history(triple, group_size: int, bits: int) -> mx.array:
+    """Dequantize packed K or V for one dense attention call."""
+    packed, scales, biases = triple
+    return mx.dequantize(packed, scales, biases, group_size=group_size, bits=bits)
+
+
 def _mask_rows(mask, start: int, stop: int, n_queries: int):
     """The query rows ``start:stop`` of a mask laid out ``[..., L, S]``."""
     if not isinstance(mask, mx.array) or mask.ndim < 2:
@@ -758,13 +798,15 @@ def _install_batched_mask_safe_quantized_sdpa() -> None:
         # (n_repeats == 1) scores stay rank 4 and a ``[B, 1, L, S]`` mask
         # already broadcasts correctly — inserting an axis there would
         # CREATE the misalignment this wrapper prevents.
-        if (
+        dense_mask = mask
+        batch_mask = (
             n_q_heads // n_kv_heads > 1
             and isinstance(mask, mx.array)
             and mask.ndim == 4
             and mask.shape[0] == queries.shape[0]
             and mask.shape[1] == 1
-        ):
+        )
+        if batch_mask:
             mask = mask[:, None]
         from .kernels.affine8_attention import try_affine8_attention
 
@@ -779,6 +821,43 @@ def _install_batched_mask_safe_quantized_sdpa() -> None:
         )
         if fused is not None:
             return fused
+        # A prefill block misses the fused kernel, and the stock path below
+        # runs two quantized matmuls over the whole history, a cost that grows
+        # with context. Dense attention on K/V dequantized for this call alone
+        # takes what unquantized attention takes: 66k-token prefill on a
+        # 28-layer model, 154 s against 176 s (#6224). ``dense_mask`` is the caller's mask: it lines up with
+        # ``[B, heads, L, S]`` scores unless it was laid out for the stock
+        # path's grouped-query axes, which only the stock path can read.
+        if (
+            batch_mask
+            or n_q_heads == n_kv_heads
+            or not isinstance(mask, mx.array)
+            or mask.ndim <= 2
+        ) and _dense_prefill_fits(queries, q_keys, q_values, group_size):
+            # ``force_fused``: the budget above assumes no score tensor. Left
+            # to its own heuristics MLX picks an unfused path for some shapes
+            # (head dim 256 on 0.32.5), which materializes rows x context
+            # scores, 8 GiB for a 2048-row block over 65k tokens. When no
+            # fused kernel takes this call, or the mask dtype is one only the
+            # stock path promotes, the error is raised here, before any
+            # work, and the block goes to the sliced path below.
+            try:
+                out = mx.fast.scaled_dot_product_attention(
+                    queries,
+                    _dense_history(q_keys, group_size, bits),
+                    _dense_history(q_values, group_size, bits),
+                    scale=scale,
+                    mask=dense_mask,
+                    force_fused=True,
+                )
+            except (TypeError, ValueError):
+                out = None
+            if out is not None:
+                # Left lazy, every layer's dense K/V would stay alive until
+                # the chunk is evaluated. Legal here for the reason given
+                # below.
+                mx.eval(out)
+                return out
         rows = _score_rows_per_block(queries, q_keys)
         if queries.shape[-2] <= rows:
             return _orig(
