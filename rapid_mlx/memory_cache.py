@@ -2390,6 +2390,7 @@ class MemoryAwarePrefixCache:
         # Guards _entries / _sorted_keys mutations against concurrent
         # fetch/store/evict from multiple threads (asyncio loop + mlx-step).
         self._lock = threading.Lock()
+        self._restore_lock = threading.Lock()
         self._disk_tier = None
         if self._config.disk_gb and disk_dir is not None and not disk_caches.disabled():
             from .prefix_cache_disk import PrefixCacheDiskTier
@@ -2445,26 +2446,35 @@ class MemoryAwarePrefixCache:
             if tier is None or disk_caches.disabled():
                 return self._fetch_locked(tokens, tokens_key)
             matched = self._probe_locked(tokens, tokens_key).matched_tokens
-            candidate = tier.match(tokens_key, matched, self._max_memory)
-            if candidate is None:
+            if tier.match(tokens_key, matched, self._max_memory) is None:
                 return self._fetch_locked(tokens, tokens_key)
-        if (restored := tier.load(*candidate)) is not None:
-            key, record = candidate
-            cache, boundary = restored
-            try:
-                if not (key == tokens_key and _cache_has_non_trimmable(cache)):
-                    if self.store(
-                        list(key),
-                        cache,
-                        evict_prefixes=False,
-                        message_boundary=boundary,
-                        _disk_record=record,
-                    ):
-                        tier.record_restore()
-            except Exception as exc:
-                tier.reject(key, record, exc)
+        # One restore at a time: concurrent requests for a spilled prefix must
+        # not each materialize it. Later arrivals find it resident instead.
+        with self._restore_lock:
+            with self._lock:
+                matched = self._probe_locked(tokens, tokens_key).matched_tokens
+                candidate = tier.match(tokens_key, matched, self._max_memory)
+            if candidate is not None:
+                self._restore_from_disk(tier, tokens_key, *candidate)
         with self._lock:
             return self._fetch_locked(tokens, tokens_key)
+
+    def _restore_from_disk(self, tier, tokens_key, key, record) -> None:
+        if (restored := tier.load(key, record)) is None:
+            return
+        cache, boundary = restored
+        try:
+            if not (key == tokens_key and _cache_has_non_trimmable(cache)):
+                if self.store(
+                    list(key),
+                    cache,
+                    evict_prefixes=False,
+                    message_boundary=boundary,
+                    _disk_record=record,
+                ):
+                    tier.record_restore()
+        except Exception as exc:
+            tier.reject(key, record, exc)
 
     def shared_prefix_length(self, tokens: list[int]) -> int:
         """Most leading tokens ``tokens`` shares with any stored entry.

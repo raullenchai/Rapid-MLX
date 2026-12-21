@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import time
 import weakref
 from dataclasses import replace
 from pathlib import Path
@@ -597,6 +598,7 @@ def test_unadmittable_spill_does_not_block_takeover(disk_cache, monkeypatch):
     record = tier._index[(1,) * 2048]
     tier._index[tuple(request)] = record._replace(size=2**60)
     assert cache.take(request) is not None
+    assert cache.take([]) is None
 
 
 def test_quota_reclaims_entry_whose_files_disappeared(spilled_cache):
@@ -852,3 +854,43 @@ def test_non_persistent_store_drops_copy_of_restored_entry(tmp_path):
     assert cache.store([1] * 2048, [layer], cache_persist=False)
 
     assert (1,) * 2048 not in cache._disk_tier._index
+
+
+def test_concurrent_fetches_restore_a_spill_once(spilled_cache):
+    cache, _ = spilled_cache
+    tier = cache._disk_tier
+    load, loads, gate = tier.load, [], Event()
+
+    def slow_load(key, record):
+        loads.append(key)
+        gate.wait(5)
+        return load(key, record)
+
+    tier.load = slow_load
+    tokens = [1] * 2048 + [3]
+    results = []
+    threads = [
+        Thread(target=lambda: results.append(cache.fetch(tokens))) for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    # Give the other requests time to reach the restore before it completes.
+    time.sleep(0.3)
+    gate.set()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(loads) == 1
+    assert [remaining for _, remaining in results] == [[3]] * 3
+    assert cache.get_stats()["disk_restores"] == 1
+
+
+def test_cancelled_spill_is_not_written(spilled_cache):
+    cache, _ = spilled_cache
+    tier = cache._disk_tier
+    entry = cache._entries[(2,) * 2048]
+
+    # Not queued (already dropped or invalidated): the worker must skip it.
+    assert not tier._write(entry)
+    assert not list(tier.directory.glob(".spill-*"))
+    assert cache.get_stats()["disk_tier_entries"] == 1
