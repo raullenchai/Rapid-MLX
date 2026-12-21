@@ -795,6 +795,7 @@ def test_chat_exit_agent_tip_fires_once_after_response(monkeypatch, tmp_path, ag
         "github",
         "integrated",
         "serve_seen",
+        "legacy_chat_tip_seen",
         "unwritable",
     ],
 )
@@ -817,6 +818,8 @@ def test_chat_exit_connection_hint_suppressed(monkeypatch, tmp_path, reason):
                 else "serve_next_tip_shown"
             )
         ).touch()
+    if reason == "legacy_chat_tip_seen":
+        (tmp_path / "chat_agent_tip_shown").touch()
     if reason == "unwritable":
 
         def fail():

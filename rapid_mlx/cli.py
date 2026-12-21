@@ -16226,7 +16226,13 @@ def _print_next_step(
             from rapid_mlx.first_run import _state_dir, claim_serve_next_tip
             from rapid_mlx.onboarding import detected_launch_agents, track_next_step
 
-            if (_state_dir() / "first_integration_seen").exists():
+            state_dir = _state_dir()
+            # An install that already saw the earlier post-chat tip has had
+            # its one tip; do not show it a second one after upgrading.
+            if any(
+                (state_dir / marker).exists()
+                for marker in ("first_integration_seen", "chat_agent_tip_shown")
+            ):
                 return
             agents = detected_launch_agents()
             # Chat's temporary server has stopped; launch owns its server.
