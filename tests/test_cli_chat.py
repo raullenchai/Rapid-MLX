@@ -1980,6 +1980,7 @@ def test_chat_command_forwards_cache_policies_and_log_target(monkeypatch, capsys
         ns.force_disk_check = True
         ns.disable_disk_caches = True
         ns.disable_model_downloads = True
+        ns.no_preflight = True
         ns.log_file = "/dev/null"
         cli.chat_command(ns)
 
@@ -1987,6 +1988,7 @@ def test_chat_command_forwards_cache_policies_and_log_target(monkeypatch, capsys
     assert spawn_kwargs["force_disk_check"] is True
     assert spawn_kwargs["disable_disk_caches"] is True
     assert spawn_kwargs["disable_model_downloads"] is True
+    assert spawn_kwargs["no_preflight"] is True
     assert spawn_kwargs["log_target"] == "/dev/null"
     assert "log: discarded (/dev/null)" in capsys.readouterr().out
 
