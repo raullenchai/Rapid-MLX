@@ -372,7 +372,7 @@ def _call_save_cache_to_disk(engine, cache_dir: str, should_abort):
     return engine.save_cache_to_disk(cache_dir)
 
 
-def get_cache_dir() -> str:
+def get_cache_dir(cfg=None) -> str:
     """Get cache persistence directory based on actual model path.
 
     The model name comes from CLI / config and is interpolated into a
@@ -391,8 +391,8 @@ def get_cache_dir() -> str:
     on-disk caches one time, but the loader's persistence path is
     best-effort and will silently rebuild them.
     """
-    cfg = get_config()
-    model_name = cfg.model_path or cfg.model_name or "default"
+    cfg = get_config() if cfg is None else cfg
+    model_name = getattr(cfg, "model_path", None) or cfg.model_name or "default"
     raw = str(model_name)
     safe_name = (
         raw.replace("/", "--").replace("\\", "--").replace("..", "--").lstrip(".")

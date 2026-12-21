@@ -37,6 +37,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import disk_caches
 from .hybrid_state_checkpoints import (
     StateCheckpoints,
     achievable_position,
@@ -710,6 +711,41 @@ def _persist_entry_disk_bytes(persist_cache: list[Any], num_tokens: int) -> int:
     )
 
 
+def _persistable_cache(cache: list[Any]) -> list[Any]:
+    """Save standard quantized layers in their dequantized form."""
+    from mlx_lm.models.cache import QuantizedKVCache
+
+    return (
+        _dequantize_cache(cache)
+        if any(isinstance(layer, QuantizedKVCache) for layer in cache)
+        else cache
+    )
+
+
+def _write_persisted_entry(entry_path, tokens_path, cache, tokens, save_uuid) -> bool:
+    _save_prompt_cache_compat(
+        entry_path, cache, metadata={"num_tokens": str(len(tokens))}
+    )
+    try:
+        _fsync_file(entry_path)
+    except OSError as exc:
+        logger.debug("[cache_persist] fsync(%s) failed: %s", entry_path, exc)
+    _write_tokens_bin_v3(tokens_path, list(tokens), save_uuid)
+    return _save_checkpoints_sidecar(_checkpoints_sidecar_path(entry_path), cache)
+
+
+def _load_persisted_entry(entry_path, num_tokens, checkpoints) -> list[Any]:
+    cache = _load_prompt_cache_compat(entry_path)
+    offset = getattr(cache[0], "offset", None) if cache else None
+    if offset is not None and offset != num_tokens:
+        raise ValueError(f"cache offset ({offset}) != tokens length ({num_tokens})")
+    if checkpoints:
+        _attach_checkpoints_sidecar(
+            _checkpoints_sidecar_path(entry_path), cache, num_tokens
+        )
+    return cache
+
+
 def _persist_index_row_bytes(row: dict[str, Any]) -> int:
     """Upper bound on what one entry row adds to ``index.json``.
 
@@ -1290,8 +1326,13 @@ class MemoryCacheConfig:
     # :func:`session_floor_bytes`. Explicit ``max_memory_mb`` and the operator
     # env override are never raised by it. ``0`` = no floor.
     min_memory_bytes: int = 0
+    disk_gb: float = 0.0
 
     def __post_init__(self) -> None:
+        if not math.isfinite(self.disk_gb) or self.disk_gb < 0:
+            raise ValueError(
+                "prefix-cache disk capacity must be finite and nonnegative"
+            )
         if not 0.0 < self.max_memory_percent <= 1.0:
             raise ValueError(
                 f"max_memory_percent must be in (0, 1], got {self.max_memory_percent}"
@@ -2272,6 +2313,8 @@ class MemoryAwarePrefixCache:
         model: Any,
         config: MemoryCacheConfig | None = None,
         radix_index: Any = None,
+        *,
+        disk_dir: str | os.PathLike | None = None,
     ) -> None:
         """
         Initialize the memory-aware prefix cache.
@@ -2347,6 +2390,14 @@ class MemoryAwarePrefixCache:
         # Guards _entries / _sorted_keys mutations against concurrent
         # fetch/store/evict from multiple threads (asyncio loop + mlx-step).
         self._lock = threading.Lock()
+        self._disk_tier = None
+        if self._config.disk_gb and disk_dir is not None and not disk_caches.disabled():
+            from .prefix_cache_disk import PrefixCacheDiskTier
+
+            try:
+                self._disk_tier = PrefixCacheDiskTier(disk_dir, self._config)
+            except OSError as exc:
+                logger.warning("[prefix_cache_disk] cannot open tier: %s", exc)
 
         logger.info(
             f"MemoryAwarePrefixCache initialized: "
@@ -2389,6 +2440,29 @@ class MemoryAwarePrefixCache:
 
         tokens_key = tuple(tokens)
 
+        with self._lock:
+            tier = self._disk_tier
+            if tier is None or disk_caches.disabled():
+                return self._fetch_locked(tokens, tokens_key)
+            matched = self._probe_locked(tokens, tokens_key).matched_tokens
+            candidate = tier.match(tokens_key, matched)
+            if candidate is None:
+                return self._fetch_locked(tokens, tokens_key)
+        if (restored := tier.load(*candidate)) is not None:
+            key, record = candidate
+            cache, boundary = restored
+            try:
+                if not (key == tokens_key and _cache_has_non_trimmable(cache)):
+                    if self.store(
+                        list(key),
+                        cache,
+                        evict_prefixes=False,
+                        message_boundary=boundary,
+                        _disk_record=record,
+                    ):
+                        tier.record_restore()
+            except Exception as exc:
+                tier.reject(key, record, exc)
         with self._lock:
             return self._fetch_locked(tokens, tokens_key)
 
@@ -2517,6 +2591,12 @@ class MemoryAwarePrefixCache:
         tokens_key = tuple(tokens)
         with self._lock:
             probe = self._probe_locked(tokens, tokens_key)
+            if (
+                self._disk_tier is not None
+                and not disk_caches.disabled()
+                and self._disk_tier.match(tokens_key, probe.matched_tokens) is not None
+            ):
+                return None
             entry = None
             if probe.takeable:
                 exact = self._entries.get(tokens_key)
@@ -2881,6 +2961,7 @@ class MemoryAwarePrefixCache:
         *,
         message_boundary: bool = False,
         cache_persist: bool = True,
+        _disk_record=None,
     ) -> bool:
         """
         Store KV cache for future reuse.
@@ -2999,10 +3080,23 @@ class MemoryAwarePrefixCache:
             )
             return False
 
+        tier = self._disk_tier
+        if tier is not None:
+            tier.prepare(entry)
+
         with self._lock:
             # Re-check exact match: a concurrent store may have inserted
             # the same key while we were trimming/compressing outside the
             # lock. Just bump LRU and bail.
+            if _disk_record is not None:
+                tier = self._disk_tier
+                if (
+                    tier is None
+                    or disk_caches.disabled()
+                    or not tier.contains(tokens_key, _disk_record)
+                ):
+                    return False
+                entry.from_disk = True
             if tokens_key in self._entries:
                 self._entries[tokens_key].cache_persist &= cache_persist
                 if message_boundary:
@@ -3172,6 +3266,8 @@ class MemoryAwarePrefixCache:
         self._ledger_remove(entry)
         if count_eviction:
             self._stats.evictions += 1
+        if reason == "lru_evict" and self._disk_tier is not None:
+            self._disk_tier.enqueue(entry)
         self._stats.entry_count = len(self._entries)
         self._stats.current_memory_bytes = self._current_memory
 
@@ -3252,24 +3348,26 @@ class MemoryAwarePrefixCache:
         """
         tokens_key = tuple(tokens)
         with self._lock:
-            if tokens_key not in self._entries:
-                return False
-            self._remove_from_sorted(tokens_key)
-            if self._radix_index is not None:
-                try:
-                    self._radix_index.remove(tokens_key)
-                except Exception as exc:  # pragma: no cover — defensive
-                    logger.warning(
-                        f"[radix] explicit-remove failed for {len(tokens_key)} tokens: {exc}"
-                    )
-            entry = self._entries.pop(tokens_key)
-            self._ledger_remove(entry)
-            self._stats.entry_count = len(self._entries)
-            self._stats.current_memory_bytes = self._current_memory
-        return True
+            tier = self._disk_tier
+            discarded = tier.forget(tokens_key) if tier is not None else []
+            present = tokens_key in self._entries
+            if present:
+                self._evict_entry_locked(
+                    tokens_key, "explicit-remove", count_eviction=False
+                )
+        if discarded:
+            tier.delete(discarded)
+        return present or bool(discarded)
 
-    def clear(self, *, reset_stats: bool = True) -> None:
-        """Clear all cached entries.
+    def close_disk_tier(self) -> None:
+        """Release the disk tier on teardown while preserving committed entries."""
+        with self._lock:
+            if self._disk_tier is not None:
+                self._disk_tier.close()
+                self._disk_tier = None
+
+    def clear(self, *, reset_stats: bool = True, clear_disk: bool = True) -> None:
+        """Clear resident entries and, by default, invalidate spilled entries.
 
         R10-D codex round 2 HIGH: ``load_skipped`` is cumulative —
         it backs the ``rapid_mlx_prefix_cache_load_skipped_total``
@@ -3286,6 +3384,8 @@ class MemoryAwarePrefixCache:
         Prometheus counter and must be monotonic.
         """
         with self._lock:
+            tier = self._disk_tier if clear_disk else None
+            discarded = tier.forget() if tier is not None else []
             self._entries.clear()
             self._sorted_keys.clear()
             if self._radix_index is not None:
@@ -3314,6 +3414,8 @@ class MemoryAwarePrefixCache:
                     save_drift_drops=previous.save_drift_drops,
                     non_trimmable_skips=previous.non_trimmable_skips,
                 )
+        if discarded:
+            tier.delete(discarded)
         logger.debug("Cache cleared")
 
     def get_stats(self) -> dict[str, Any]:
@@ -3325,6 +3427,9 @@ class MemoryAwarePrefixCache:
         legacy cache counters.
         """
         out = self._stats.to_dict()
+        tier = self._disk_tier
+        if tier is not None:
+            out.update(tier.stats())
         # #1103: live count of retained non-trimmable (hybrid recurrent-state)
         # entries — drives the ``rapid_mlx_prefix_cache_non_trimmable_entries``
         # gauge so operators can verify the hybrid-reuse bound holds (0 when
@@ -3676,17 +3781,7 @@ class MemoryAwarePrefixCache:
             entry_path, tokens_path = _entry_paths(i)
             entry_t0 = _time.monotonic()
             try:
-                # Dequantize QuantizedKVCache layers before saving.
-                # save_prompt_cache requires .state and .meta_state which
-                # the wrapper does not provide; dequantizing restores the
-                # original cache types that do.
-                from mlx_lm.models.cache import QuantizedKVCache
-
-                persist_cache = (
-                    _dequantize_cache(entry.cache)
-                    if any(isinstance(c, QuantizedKVCache) for c in entry.cache)
-                    else entry.cache
-                )
+                persist_cache = _persistable_cache(entry.cache)
                 # Record the per-layer cache class names so loaders can
                 # gate on cache-type compatibility (#198 BUG B). Read from
                 # ``persist_cache`` (post-dequantize), not ``entry.cache``,
@@ -3740,43 +3835,9 @@ class MemoryAwarePrefixCache:
                         continue
                 if not entry.cache_persist:
                     continue
-                _save_prompt_cache_compat(
-                    entry_path,
-                    persist_cache,
-                    metadata={"num_tokens": str(len(tokens_key))},
+                index_row["checkpoints"] = _write_persisted_entry(
+                    entry_path, tokens_path, persist_cache, tokens_key, save_uuid
                 )
-                # R8-M7 codex r1 BLOCKING #3: durably commit the
-                # safetensors file. ``mx.save_safetensors`` (which
-                # ``save_prompt_cache`` calls) writes through to the
-                # kernel page cache but does not fsync — under
-                # SIGTERM-driven shutdown the body can still be in
-                # cache when the dir rename publishes its name,
-                # leaving a renamed entry with empty/partial contents
-                # on a hard reset / power loss. Open + fsync after
-                # the write so the file body hits durable storage
-                # BEFORE the rename. Open errors are non-fatal —
-                # they may indicate the file already vanished, and
-                # the subsequent verify loop already catches that.
-                try:
-                    _fsync_file(entry_path)
-                except OSError as fs_err:
-                    logger.debug(
-                        f"[cache_persist] fsync({entry_path}) failed: {fs_err}; "
-                        "continuing — verify-loop will catch real file loss"
-                    )
-                # R10-D: write tokens.bin via the v3 helper — magic +
-                # length prefix + save_uuid + int32 LE payload. Every
-                # branch above (fsync, dir-fsync, size cross-check) keeps
-                # working unchanged because the helper writes a
-                # self-describing file whose total length is deterministic
-                # given (token_count, uuid_len). Width pinned to 4 bytes
-                # per token regardless of host ``array.array("i").itemsize``
-                # — wire format must be portable.
-                _write_tokens_bin_v3(tokens_path, list(tokens_key), save_uuid)
-                has_checkpoints = _save_checkpoints_sidecar(
-                    _checkpoints_sidecar_path(entry_path), persist_cache
-                )
-                index_row["checkpoints"] = has_checkpoints
                 entry_lru_rank = lru_rank[tokens_key]
                 # Feed the throughput estimator. We measure including
                 # both the safetensors write and the tokens sidecar so
@@ -4627,30 +4688,9 @@ class MemoryAwarePrefixCache:
                     duplicate_skipped += 1
                     continue
 
-                # Load KV cache (header completeness already validated above).
-                cache = _load_prompt_cache_compat(entry_path)
-
-                # Invariant: a well-formed entry has cache.offset == len(tokens).
-                # Any deviation means BUG A poisoning slipped through earlier
-                # checks; drop it rather than risk corrupting fetch output.
-                if cache:
-                    head_offset = getattr(cache[0], "offset", None)
-                    if head_offset is not None and head_offset != len(tokens):
-                        logger.warning(
-                            f"[cache_persist] entry {i} cache offset "
-                            f"({head_offset}) != tokens length ({len(tokens)}) "
-                            f"— corruption, skipping"
-                        )
-                        corrupt_skipped += 1
-                        if replace:
-                            replace_aborted = True
-                            break
-                        continue
-
-                if entry_meta.get("checkpoints"):
-                    _attach_checkpoints_sidecar(
-                        _checkpoints_sidecar_path(entry_path), cache, len(tokens)
-                    )
+                cache = _load_persisted_entry(
+                    entry_path, len(tokens), entry_meta.get("checkpoints")
+                )
 
                 # Estimate memory (includes re-attached checkpoints)
                 memory = estimate_kv_cache_memory(cache)

@@ -788,6 +788,8 @@ class SchedulerConfig:
     # Appended for positional callers.
     prefill_gpu_hold_target_ms: float = 1000.0
 
+    prefix_cache_disk_gb: float = 0.0
+
     def __post_init__(self) -> None:
         if (
             isinstance(self.prefill_gpu_hold_target_ms, bool)
@@ -4825,6 +4827,7 @@ class Scheduler:
                     # #1103: bounded trim-free hybrid reuse (0 = #1075 policy).
                     hybrid_reuse_max_entries=self.config.hybrid_cache_entries,
                     min_memory_bytes=session_floor,
+                    disk_gb=self.config.prefix_cache_disk_gb,
                 )
                 # R15-P1 (task #303): radix-tree prefix-cache index.
                 # Constructed when ``prefix_cache_index == "radix"`` and
@@ -4842,10 +4845,18 @@ class Scheduler:
                             "falling back to hash index"
                         )
                         radix_idx = None
+                disk_dir = None
+                if cache_config.disk_gb and self.config.model_name:
+                    from . import disk_caches
+                    from .runtime.cache import get_cache_dir
+
+                    if not disk_caches.disabled():
+                        disk_dir = get_cache_dir(self.config) + ".tier"
                 self.memory_aware_cache = MemoryAwarePrefixCache(
                     model=model,
                     config=cache_config,
                     radix_index=radix_idx,
+                    disk_dir=disk_dir,
                 )
                 logger.info(
                     f"Memory-aware cache enabled: "
@@ -13449,7 +13460,7 @@ class Scheduler:
         return cleared
 
     def reset(self) -> None:
-        """Reset the scheduler state.
+        """Reset the scheduler and its resident cache state for reuse.
 
         M-01 codex r8 BLOCKING #1: the cancellation dedupe ledgers
         (``_cancelled_request_ids`` / ``_disconnect_abort_ids``)
@@ -13512,18 +13523,15 @@ class Scheduler:
         if self.block_aware_cache is not None:
             self.block_aware_cache.clear()
         if self.memory_aware_cache is not None:
-            self.memory_aware_cache.clear()
+            self.memory_aware_cache.clear(clear_disk=False)
         if self.prefix_cache is not None:
             self.prefix_cache.clear()
 
     def deep_reset(self) -> None:
-        """
-        Deep reset that clears ALL cache state including model-level caches.
+        """Release scheduler and model cache resources during teardown."""
+        if self.memory_aware_cache is not None:
+            self.memory_aware_cache.close_disk_tier()
 
-        This is more aggressive than reset() and should be used when
-        switching engines or recovering from errors.
-        """
-        # Standard reset first
         self.reset()
 
         # Clear any model-level cache state
@@ -13544,7 +13552,7 @@ class Scheduler:
 
         gc.collect()
 
-        logger.info("Deep reset completed - all caches cleared")
+        logger.info("Deep reset completed")
 
     # -----------------------------------------------------------------
     # Cache persistence
