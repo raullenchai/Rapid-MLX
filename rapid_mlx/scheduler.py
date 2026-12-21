@@ -6039,7 +6039,7 @@ class Scheduler:
         mac = self.memory_aware_cache
         if cap <= 0 or mac is None:
             return 0
-        if mac._disk_tier is None and not mac._entries:  # noqa: SLF001
+        if getattr(mac, "_disk_tier", None) is None and not mac._entries:  # noqa: SLF001
             return 0
         footprint = self._prefill_reclaim_footprint()
         if footprint is None and cohort_need is None:
@@ -8704,9 +8704,19 @@ class Scheduler:
         """
         if self.memory_aware_cache is not None:
             with self.memory_aware_cache._lock:  # noqa: SLF001 — coordinated eviction
-                return self.memory_aware_cache._evict_lru(  # noqa: SLF001
-                    spill=spill, keep=max(keep_recent, int(keep_mru))
-                )
+                tier = getattr(self.memory_aware_cache, "_disk_tier", None)
+                if tier is not None and not spill:
+                    # Giving memory back: queued spills release their arrays
+                    # even when no resident entry may be evicted.
+                    tier.drop_queued()
+                remaining = len(self.memory_aware_cache._entries)  # noqa: SLF001
+                if remaining <= max(keep_recent, int(keep_mru)):
+                    return False
+                if spill and tier is not None:
+                    self.memory_aware_cache._evict_lru(spill=True)  # noqa: SLF001
+                else:
+                    self.memory_aware_cache._evict_lru()  # noqa: SLF001
+            return True
         if self.prefix_cache is not None:
             if len(self.prefix_cache._lru) <= keep_recent:
                 return False
