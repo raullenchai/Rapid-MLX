@@ -595,7 +595,7 @@ def test_unadmittable_spill_does_not_block_takeover(disk_cache, monkeypatch):
     # over the resident match.
     tier = cache._disk_tier
     record = tier._index[(1,) * 2048]
-    tier._index[tuple(request)] = record._replace(memory_bytes=2**60)
+    tier._index[tuple(request)] = record._replace(size=2**60)
     assert cache.take(request) is not None
 
 

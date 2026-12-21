@@ -45,7 +45,6 @@ class _Spill(NamedTuple):
     path: Path
     size: int
     non_trimmable: bool
-    memory_bytes: int
 
 
 class PrefixCacheDiskTier:
@@ -125,12 +124,7 @@ class PrefixCacheDiskTier:
                 key, row = result
                 size = sum(file.stat().st_size for file in path.iterdir())
                 self.delete(self.forget(key))
-                self._index[key] = _Spill(
-                    path,
-                    size,
-                    row.get("non_trimmable", False),
-                    row["memory_bytes"],
-                )
+                self._index[key] = _Spill(path, size, row.get("non_trimmable", False))
                 self._bytes += size
             except Exception as exc:
                 self.restore_failures += 1
@@ -147,8 +141,9 @@ class PrefixCacheDiskTier:
             for key, record in self._index.items():
                 if (
                     matched < len(key) <= len(tokens)
-                    # An entry spilled under a larger budget cannot be admitted.
-                    and record.memory_bytes <= max_memory
+                    # Spills hold full-precision tensors, so the file size is
+                    # what a restore allocates before the entry is admitted.
+                    and record.size <= max_memory
                     and (len(key) < len(tokens) or not record.non_trimmable)
                     and tokens[: len(key)] == key
                 ):
@@ -367,9 +362,7 @@ class PrefixCacheDiskTier:
                 if self._pending.get(key) is not entry or not self._eligible(entry):
                     return False
                 path.rename(destination)
-                self._index[key] = _Spill(
-                    destination, size, entry.non_trimmable, entry.memory_bytes
-                )
+                self._index[key] = _Spill(destination, size, entry.non_trimmable)
                 self._bytes += size
                 self.spills += 1
             return True
