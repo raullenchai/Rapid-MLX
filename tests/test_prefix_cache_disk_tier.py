@@ -698,7 +698,10 @@ def test_spill_respects_disk_reserve(disk_cache, monkeypatch, space_runs_out):
     store(cache, 2)
     drain(cache)
 
-    assert staged == ([False] if space_runs_out == "before_write" else [False, True])
+    # Checked before converting tensors, before staging, and before publishing.
+    assert staged == (
+        [False] if space_runs_out == "before_write" else [False, False, True]
+    )
     assert cache.get_stats()["disk_spill_drops"] == 1
     assert cache.get_stats()["disk_tier_bytes"] == 0
     assert not list(tier.directory.glob("*.entry"))
@@ -894,3 +897,44 @@ def test_cancelled_spill_is_not_written(spilled_cache):
     assert not tier._write(entry)
     assert not list(tier.directory.glob(".spill-*"))
     assert cache.get_stats()["disk_tier_entries"] == 1
+
+
+def test_restore_makes_room_before_loading(spilled_cache):
+    cache, _ = spilled_cache
+    tier = cache._disk_tier
+    load, resident_at_load = tier.load, []
+
+    def spy(key, record):
+        resident_at_load.append(list(cache._entries))
+        return load(key, record)
+
+    tier.load = spy
+    # The budget fits the spilled entry only once the resident one is gone.
+    cache._max_memory = tier._index[(1,) * 2048].size
+    assert cache.fetch([1] * 2048 + [3])[1] == [3]
+    drain(cache)
+
+    assert resident_at_load == [[]]
+    # The entry that made way was spilled, not lost.
+    assert (2,) * 2048 in tier._index
+
+
+def test_oversized_spill_is_refused_before_conversion(spilled_cache, monkeypatch):
+    cache, _ = spilled_cache
+    tier = cache._disk_tier
+    entry = cache._entries[(2,) * 2048]
+    tier._pending[entry.tokens] = entry
+    monkeypatch.setattr(
+        prefix_cache_disk,
+        "_persistable_cache",
+        lambda *_: pytest.fail("tensors were converted"),
+    )
+
+    monkeypatch.setattr(tier, "cap", entry.memory_bytes - 1)
+    assert not tier._write(entry)
+    monkeypatch.setattr(tier, "cap", 10**9)
+    monkeypatch.setattr(
+        prefix_cache_disk, "_resolve_persist_min_free_disk_bytes", lambda: 1
+    )
+    monkeypatch.setattr(prefix_cache_disk, "_free_disk_bytes", lambda _: 1)
+    assert not tier._write(entry)

@@ -307,8 +307,15 @@ class PrefixCacheDiskTier:
         with self._lock:
             if self._pending.get(key) is not entry or not self._eligible(entry):
                 return False
-        cache = _persistable_cache(entry.cache)
         minimum = _resolve_persist_min_free_disk_bytes()
+        # Spills are full precision, so they are never smaller than the entry.
+        # Refuse a hopeless one before converting its tensors.
+        if entry.memory_bytes > self.cap or (
+            minimum
+            and _free_disk_bytes(str(self.directory)) < minimum + entry.memory_bytes
+        ):
+            return False
+        cache = _persistable_cache(entry.cache)
         estimate = _persist_entry_disk_bytes(cache, len(key))
         payload = estimate - _PERSIST_ENTRY_OVERHEAD_BYTES
         if (
