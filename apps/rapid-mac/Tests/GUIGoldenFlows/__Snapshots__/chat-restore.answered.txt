@@ -36,6 +36,8 @@ AXApplication title="Rapid-MLX"
             AXButton id="ChatView.Message.SelectText.<uuid>" desc="Select text" help="Select text" enabled=true
             AXButton id="ChatView.Message.Retry.<uuid>" desc="Retry response" enabled=true
             AXButton id="ChatView.Message.Delete.<uuid>" desc="Delete message" help="Delete message" enabled=true
+          AXLink id="Chat.NextStep.OpenLaunch" desc="Connect an agent or client" enabled=true
+          AXButton id="Chat.NextStep.Dismiss" desc="Dismiss connection hint" help="Dismiss connection hint" enabled=true
           AXStaticText value=text enabled=true
           AXScrollArea
             AXTextArea id="rapid.chat.compose" desc="Message compose field" value=empty
