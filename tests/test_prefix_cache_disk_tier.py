@@ -425,20 +425,24 @@ def test_non_persistent_store_invalidates_spilled_copy(tmp_path):
 
 def test_non_persistent_store_beats_concurrent_eviction(tmp_path):
     cache = make_cache(tmp_path / "tier")
-    store(cache, 1)
     tier = cache._disk_tier
-    forget, prepare, held = tier.forget, tier.prepare, []
+    forget, prepare, held, raced = tier.forget, tier.prepare, [], []
 
     def racing_forget(key=None):
         held.append(cache._lock.locked())
         return forget(key)
 
     def racing_prepare(entry):
-        # Another store evicts the resident persistent copy while this one
-        # is still working outside the cache lock.
         prepare(entry)
+        if raced:
+            return
+        # Another store inserts a persistent copy of the same key and it is
+        # evicted to the spill queue while this store is outside the lock.
+        raced.append(True)
+        store(cache, 1)
         with cache._lock:
             cache._evict_lru(spill=True)
+        raced.append((1,) * 2048 in tier._pending or (1,) * 2048 in tier._index)
 
     tier.prepare, tier.forget = racing_prepare, racing_forget
     layer = KVCache()
@@ -447,7 +451,8 @@ def test_non_persistent_store_beats_concurrent_eviction(tmp_path):
     assert cache.store([1] * 2048, [layer], cache_persist=False)
     drain(cache)
 
-    assert held and all(held)
+    assert raced == [True, True]
+    assert held == [True]
     assert not tier._index
     assert not list((tmp_path / "tier").glob("*.entry"))
 
