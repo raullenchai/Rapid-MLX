@@ -421,3 +421,49 @@ def test_non_persistent_store_invalidates_spilled_copy(tmp_path):
     # Storing key 1 again evicted key 2, which is the only copy left on disk.
     assert list(cache._disk_tier._index) == [(2,) * 2048]
     assert len(list((tmp_path / "tier").glob("*.entry"))) == 1
+
+
+def test_non_persistent_store_beats_concurrent_eviction(tmp_path):
+    cache = make_cache(tmp_path / "tier")
+    store(cache, 1)
+    tier = cache._disk_tier
+    forget, prepare, held = tier.forget, tier.prepare, []
+
+    def racing_forget(key=None):
+        held.append(cache._lock.locked())
+        return forget(key)
+
+    def racing_prepare(entry):
+        # Another store evicts the resident persistent copy while this one
+        # is still working outside the cache lock.
+        prepare(entry)
+        with cache._lock:
+            cache._evict_lru(spill=True)
+
+    tier.prepare, tier.forget = racing_prepare, racing_forget
+    layer = KVCache()
+    keys = mx.full((1, 1, 2048, 4), 1, dtype=mx.float32)
+    layer.update_and_fetch(keys, keys + 1)
+    assert cache.store([1] * 2048, [layer], cache_persist=False)
+    drain(cache)
+
+    assert held and all(held)
+    assert not tier._index
+    assert not list((tmp_path / "tier").glob("*.entry"))
+
+
+def test_non_persistent_store_drops_copy_of_restored_entry(tmp_path):
+    cache = make_cache(tmp_path / "tier")
+    store(cache, 1)
+    store(cache, 2)
+    drain(cache)
+    assert cache.fetch([1] * 2048)[0] is not None
+    drain(cache)
+    assert (1,) * 2048 in cache._entries and (1,) * 2048 in cache._disk_tier._index
+
+    layer = KVCache()
+    keys = mx.full((1, 1, 2048, 4), 1, dtype=mx.float32)
+    layer.update_and_fetch(keys, keys + 1)
+    assert cache.store([1] * 2048, [layer], cache_persist=False)
+
+    assert (1,) * 2048 not in cache._disk_tier._index

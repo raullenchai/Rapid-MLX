@@ -3032,6 +3032,10 @@ class MemoryAwarePrefixCache:
         # Holds the lock briefly so the bump is consistent with concurrent fetch.
         with self._lock:
             if tokens_key in self._entries:
+                if not cache_persist and self._disk_tier is not None:
+                    # A resident entry restored from disk still has its
+                    # spilled copy; it must go with the persistence opt-out.
+                    self._disk_tier.delete(self._disk_tier.forget(tokens_key))
                 self._entries[tokens_key].cache_persist &= cache_persist
                 if message_boundary:
                     self._message_boundary_sequence += 1
@@ -3083,10 +3087,6 @@ class MemoryAwarePrefixCache:
         tier = self._disk_tier
         if tier is not None:
             tier.prepare(entry)
-            if not cache_persist:
-                # A prefix excluded from persistence must not come back from
-                # an earlier spill of the same key.
-                tier.delete(tier.forget(tokens_key))
 
         with self._lock:
             # Re-check exact match: a concurrent store may have inserted
@@ -3101,6 +3101,11 @@ class MemoryAwarePrefixCache:
                 ):
                     return False
                 entry.from_disk = True
+            if not cache_persist and self._disk_tier is not None:
+                # A prefix excluded from persistence must not come back from
+                # an earlier spill of the same key. Runs under the cache lock
+                # so no concurrent eviction can re-queue the resident copy.
+                self._disk_tier.delete(self._disk_tier.forget(tokens_key))
             if tokens_key in self._entries:
                 self._entries[tokens_key].cache_persist &= cache_persist
                 if message_boundary:
