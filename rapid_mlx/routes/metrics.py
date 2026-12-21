@@ -1799,6 +1799,23 @@ def _render_prometheus(cfg: Any) -> str:
             monotonic = _cache_counter_accumulator.advance(metric_name, raw)
             lines.extend(_fmt_metric(metric_name, "counter", help_text, monotonic))
 
+        for key, description in (
+            ("disk_spills", "Prefix-cache entries written to the disk tier."),
+            ("disk_spill_drops", "Prefix-cache spills dropped by the disk tier."),
+            ("disk_restores", "Prefix-cache entries restored from the disk tier."),
+            ("disk_restore_failures", "Unreadable or incompatible disk-tier entries."),
+            ("disk_tier_bytes", "Bytes in committed prefix-cache disk-tier entries."),
+            ("disk_tier_entries", "Committed entries in the prefix-cache disk tier."),
+        ):
+            if key in cache_stats:
+                name = f"rapid_mlx_prefix_cache_{key}"
+                kind = "gauge" if key.startswith("disk_tier_") else "counter"
+                value = int(_coerce_number(cache_stats[key]))
+                if kind == "counter":
+                    name += "_total"
+                    value = _cache_counter_accumulator.advance(name, value)
+                lines.extend(_fmt_metric(name, kind, description, value))
+
         # ---- R7-M1: prefix-cache cap + current-usage gauges ----------
         # Dogfood-088 (Talia r2) flagged that operators tuning the
         # ``RAPID_MLX_PREFIX_CACHE_MAX_BYTES`` env override had NO

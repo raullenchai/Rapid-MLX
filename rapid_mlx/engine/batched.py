@@ -1184,6 +1184,7 @@ class BatchedEngine(BaseEngine):
         chat_template_id: str | None = None,
         profile_name: str | None = None,
         serving_lane_reason: str | None = None,
+        prefix_cache_model_name: str | None = None,
     ):
         """
         Initialize the batched engine.
@@ -1231,6 +1232,8 @@ class BatchedEngine(BaseEngine):
             serving_lane_reason: Machine-readable reason from the shared
                 serving-lane decision. Kept on the live engine so model and
                 residency APIs report the decision that was actually loaded.
+            prefix_cache_model_name: Server snapshot directory's display name
+                when the checkpoint is loaded using a different path.
         """
         self._loop = loop
         self._loop_adaptive = loop_adaptive
@@ -1275,6 +1278,7 @@ class BatchedEngine(BaseEngine):
             )
             no_spec_decode = True
         self._model_name = model_name
+        self._prefix_cache_model_name = prefix_cache_model_name or model_name
         self._profile_name = profile_name or model_name
         if chat_template_id is None:
             from ..model_aliases import resolve_profile
@@ -2610,14 +2614,18 @@ class BatchedEngine(BaseEngine):
         # ServerConfig and concurrent cache load/save tasks can observe it.
         # This is deliberately outside the eager branch so disk-stream engines
         # receive the same single, immutable namespace.
-        from ..runtime.cache import inkling2_gear_law, pin_prefix_cache_identity
+        from ..runtime.cache import (
+            inkling2_gear_law,
+            pin_prefix_cache_identity,
+            prefix_cache_dir_for_identity,
+        )
 
         kv_dtype = str(
             getattr(self._scheduler_config, "kv_cache_dtype", None) or "bf16"
         )
         lane = getattr(self, "_lane_matmul_receipt", None)
         laws = [lane["law_id"] if lane else None, inkling2_gear_law(self._model)]
-        pin_prefix_cache_identity(
+        identity = pin_prefix_cache_identity(
             self,
             raw_model_name=self.model_name,
             checkpoint_source=checkpoint_source,
@@ -2690,6 +2698,20 @@ class BatchedEngine(BaseEngine):
 
         # Create engine config
         scheduler_config = self._scheduler_config or SchedulerConfig()
+        self._rapid_mlx_prefix_cache_snapshot_dir = None
+        if identity and scheduler_config.prefix_cache_disk_gb:
+            from .. import disk_caches
+
+            if not disk_caches.disabled():
+                self._rapid_mlx_prefix_cache_snapshot_dir = (
+                    prefix_cache_dir_for_identity(
+                        self._prefix_cache_model_name, identity
+                    )
+                )
+                scheduler_config = replace(
+                    scheduler_config,
+                    prefix_cache_snapshot_dir=self._rapid_mlx_prefix_cache_snapshot_dir,
+                )
         engine_config = EngineConfig(
             model_name=self.model_name,
             profile_name=self._profile_name,

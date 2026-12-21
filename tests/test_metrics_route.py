@@ -344,6 +344,41 @@ def test_metrics_prefers_memory_aware_cache_when_present(metrics_client):
     assert "rapid_mlx_prefix_cache_hits_total 999" not in body
 
 
+def test_metrics_disk_tier_counters_survive_reset_and_gauges_follow_usage(
+    metrics_client,
+):
+    counters = {
+        "disk_spills_total": 7,
+        "disk_spill_drops_total": 3,
+        "disk_restores_total": 5,
+        "disk_restore_failures_total": 2,
+    }
+    gauges = {"disk_tier_entries": 4, "disk_tier_bytes": 4096}
+    cache_stats = {
+        "hits": 0,
+        **{name.removesuffix("_total"): value for name, value in counters.items()},
+        **gauges,
+    }
+    metrics_client.cfg.engine = _fake_engine({"memory_aware_cache": cache_stats})
+
+    def assert_metrics(expected_counters, expected_gauges):
+        response = metrics_client.client.get("/metrics")
+        assert response.status_code == 200
+        lines = response.text.splitlines()
+        for kind, metrics in (
+            ("counter", expected_counters),
+            ("gauge", expected_gauges),
+        ):
+            for key, value in metrics.items():
+                name = f"rapid_mlx_prefix_cache_{key}"
+                assert f"# TYPE {name} {kind}" in lines
+                assert f"{name} {value}" in lines
+
+    assert_metrics(counters, gauges)
+    cache_stats.update(dict.fromkeys(cache_stats, 0))
+    assert_metrics(counters, dict.fromkeys(gauges, 0))
+
+
 def test_metrics_omits_cache_series_when_no_cache_active(metrics_client):
     """No cache stats key → cache series are silently omitted, not zero.
 

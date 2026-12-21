@@ -231,11 +231,13 @@ def _log_disk_cache_policy(args, logger) -> None:
         return
     logger.info(
         "Disk caches disabled by %s: no prefix-cache snapshot, KV checkpoints "
-        "or vision prefix-cache disk tier is written",
+        "or text or vision prefix-cache disk tier is written",
         source,
     )
     for setting in disk_caches.overruled_settings(
-        kv_disk_checkpoint_interval=getattr(args, "kv_disk_checkpoint_interval", 0) or 0
+        kv_disk_checkpoint_interval=getattr(args, "kv_disk_checkpoint_interval", 0)
+        or 0,
+        prefix_cache_disk_gb=getattr(args, "prefix_cache_disk_gb", 0),
     ):
         logger.warning("%s ignored: disk caches disabled by %s", setting, source)
 
@@ -8409,6 +8411,11 @@ def serve_command(args):
         _serve_usage_exit(1)
     import math
 
+    disk_gb = getattr(args, "prefix_cache_disk_gb", 0)
+    if not math.isfinite(disk_gb) or disk_gb < 0:
+        print("Error: --prefix-cache-disk-gb must be finite and >= 0")
+        _serve_usage_exit(1)
+
     idle_cache_clear_seconds = getattr(args, "idle_cache_clear_seconds", None)
     if idle_cache_clear_seconds is not None:
         if not math.isfinite(idle_cache_clear_seconds) or idle_cache_clear_seconds < 0:
@@ -9217,6 +9224,7 @@ def serve_command(args):
         prefix_cache_size=args.prefix_cache_size,
         # R15-P1 (task #303): radix-tree prefix-cache index.
         prefix_cache_index=getattr(args, "prefix_cache_index", "radix"),
+        prefix_cache_disk_gb=getattr(args, "prefix_cache_disk_gb", 0),
         # Memory-aware cache options
         use_memory_aware_cache=not args.no_memory_aware_cache,
         cache_memory_mb=args.cache_memory_mb,

@@ -168,7 +168,7 @@ def _add_disable_disk_caches_arg(parser: argparse.ArgumentParser) -> None:
         help=(
             "Write no optional caches to disk: no prefix-cache snapshot at "
             "shutdown or idle unload (and none loaded at startup), no KV "
-            "checkpoints, no vision prefix-cache disk tier. Takes precedence "
+            "checkpoints, no text or vision prefix-cache disk tier. Takes precedence "
             "over periodic KV checkpoints and APC_DISK_ENABLED. Also "
             "set by RAPID_MLX_DISABLE_DISK_CACHES=1."
         ),
@@ -893,6 +893,15 @@ def _add_serve_parser(
         help="Max entries in prefix cache (default: 100, legacy mode only)",
     )
     # Memory-aware cache options (recommended for large models)
+    serve_parser.add_argument(
+        "--prefix-cache-disk-gb",
+        type=float,
+        default=0.0,
+        help=(
+            "Disk tier capacity in GiB for evicted text prefix-cache entries "
+            "(default: 0, disabled). Overruled by --disable-disk-caches."
+        ),
+    )
     serve_parser.add_argument(
         "--cache-memory-mb",
         type=int,

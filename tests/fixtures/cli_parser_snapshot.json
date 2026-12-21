@@ -2758,7 +2758,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [
@@ -5509,7 +5509,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [
@@ -6140,7 +6140,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [
@@ -6178,6 +6178,21 @@
        ],
        "required": false,
        "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 0.0,
+       "dest": "prefix_cache_disk_gb",
+       "help": "Disk tier capacity in GiB for evicted text prefix-cache entries (default: 0, disabled). Overruled by --disable-disk-caches.",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--prefix-cache-disk-gb"
+       ],
+       "required": false,
+       "type": "builtins.float"
       },
       {
        "class": "argparse._StoreAction",
@@ -8234,6 +8249,7 @@
         "disable_disk_caches",
         "disable_model_downloads",
         "prefix_cache_size",
+        "prefix_cache_disk_gb",
         "cache_memory_mb",
         "cache_memory_percent",
         "idle_cache_clear_seconds",
@@ -9987,7 +10003,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [
@@ -10361,7 +10377,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [

@@ -372,7 +372,7 @@ def _call_save_cache_to_disk(engine, cache_dir: str, should_abort):
     return engine.save_cache_to_disk(cache_dir)
 
 
-def get_cache_dir() -> str:
+def get_cache_dir(cfg=None) -> str:
     """Get cache persistence directory based on actual model path.
 
     The model name comes from CLI / config and is interpolated into a
@@ -391,18 +391,30 @@ def get_cache_dir() -> str:
     on-disk caches one time, but the loader's persistence path is
     best-effort and will silently rebuild them.
     """
-    cfg = get_config()
-    model_name = cfg.model_path or cfg.model_name or "default"
+    cfg = get_config() if cfg is None else cfg
+    directory = getattr(
+        getattr(cfg, "engine", None), "_rapid_mlx_prefix_cache_snapshot_dir", None
+    )
+    if isinstance(directory, str) and directory:
+        return directory
+    model_name = getattr(cfg, "model_path", None) or cfg.model_name or "default"
     raw = str(model_name)
+    return prefix_cache_dir_for_identity(raw, _semantic_cache_identity(cfg, raw))
+
+
+def prefix_cache_dir_for_identity(model_name: str, identity: str) -> str:
+    """Format a snapshot directory from its display name and semantic identity."""
     safe_name = (
-        raw.replace("/", "--").replace("\\", "--").replace("..", "--").lstrip(".")
+        model_name.replace("/", "--")
+        .replace("\\", "--")
+        .replace("..", "--")
+        .lstrip(".")
     ) or "default"
     # 16 hex chars of SHA-256 (64 bits) make accidental semantic namespace
     # collisions negligible even across large fleets and long-lived caches.
     # Persisted KV tensors are reusable only for the exact model revision and
     # effective KV dtype that produced them. Tensor shape/type validation cannot
     # prove that semantic identity, so keep those axes in the directory key.
-    identity = _semantic_cache_identity(cfg, raw)
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
     leaf = f"{safe_name}--{digest}"
     # ~/.cache/rapid-mlx/ (was ~/.cache/vllm-mlx/ pre-rename). The cache is
