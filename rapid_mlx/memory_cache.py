@@ -2445,10 +2445,8 @@ class MemoryAwarePrefixCache:
             if tier is None or disk_caches.disabled():
                 return self._fetch_locked(tokens, tokens_key)
             matched = self._probe_locked(tokens, tokens_key).matched_tokens
-            candidate = tier.match(tokens_key, matched)
-            if candidate is None or candidate[1].memory_bytes > self._max_memory:
-                # An entry spilled under a larger budget can never be admitted
-                # here, so do not read it back on every request.
+            candidate = tier.match(tokens_key, matched, self._max_memory)
+            if candidate is None:
                 return self._fetch_locked(tokens, tokens_key)
         if (restored := tier.load(*candidate)) is not None:
             key, record = candidate
@@ -2596,7 +2594,10 @@ class MemoryAwarePrefixCache:
             if (
                 self._disk_tier is not None
                 and not disk_caches.disabled()
-                and self._disk_tier.match(tokens_key, probe.matched_tokens) is not None
+                and self._disk_tier.match(
+                    tokens_key, probe.matched_tokens, self._max_memory
+                )
+                is not None
             ):
                 return None
             entry = None

@@ -583,6 +583,22 @@ def test_entry_larger_than_ram_budget_is_not_read_back(spilled_cache, monkeypatc
     assert cache.get_stats()["disk_restore_failures"] == 0
 
 
+def test_unadmittable_spill_does_not_block_takeover(disk_cache, monkeypatch):
+    cache = disk_cache()
+    store(cache, 1)
+    store(cache, 2)
+    drain(cache)
+    request = [2] * 2048 + [3]
+    assert cache.probe(request).takeable
+
+    # A longer spilled prefix that no longer fits must not suppress handing
+    # over the resident match.
+    tier = cache._disk_tier
+    record = tier._index[(1,) * 2048]
+    tier._index[tuple(request)] = record._replace(memory_bytes=2**60)
+    assert cache.take(request) is not None
+
+
 def test_quota_reclaims_entry_whose_files_disappeared(spilled_cache):
     cache, path = spilled_cache
     tier = cache._disk_tier

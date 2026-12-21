@@ -138,7 +138,8 @@ class PrefixCacheDiskTier:
                 self.delete([path])
         self._make_room(0)
 
-    def match(self, tokens, matched):
+    def match(self, tokens, matched, max_memory):
+        """Longest spilled prefix beyond ``matched`` that fits ``max_memory``."""
         if matched >= len(tokens):
             return None
         with self._lock:
@@ -146,6 +147,8 @@ class PrefixCacheDiskTier:
             for key, record in self._index.items():
                 if (
                     matched < len(key) <= len(tokens)
+                    # An entry spilled under a larger budget cannot be admitted.
+                    and record.memory_bytes <= max_memory
                     and (len(key) < len(tokens) or not record.non_trimmable)
                     and tokens[: len(key)] == key
                 ):
