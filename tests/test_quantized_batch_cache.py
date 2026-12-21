@@ -1600,10 +1600,10 @@ def test_block_without_a_fused_kernel_goes_back_to_the_sliced_path(
 
     monkeypatch.setattr(mx.fast, "scaled_dot_product_attention", no_fused_kernel)
     out = attend(queries, q_keys, q_values, scale=scale, mask=mask)
-    # An earlier install in this process may wrap the patched function again,
-    # so the refusal can be logged once per layer of wrapping.
-    assert calls[-1] == ("stock", 40)
-    assert set(calls[:-1]) == {("refused", True)}
+    # Earlier installs in this process may still wrap the stock function, and
+    # each of those layers is refused in turn before the sliced path runs.
+    assert calls.count(("stock", 40)) == 1
+    assert set(calls) == {("refused", True), ("stock", 40)}
     assert out.shape == (1, 8, 40, 64)
 
 
