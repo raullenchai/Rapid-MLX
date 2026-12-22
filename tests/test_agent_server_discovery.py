@@ -391,6 +391,32 @@ def test_progress_reports_phase_and_measured_bytes(monkeypatch, capsys):
     assert "initializing" in capsys.readouterr().out
 
 
+def test_progress_later_lines_are_short_and_a_missed_poll_keeps_the_stage(
+    monkeypatch, capsys
+):
+    state = {"payload": {"phase": "loading_weights"}}
+
+    def response(*_a, **_k):
+        if state["payload"] is None:
+            raise urllib.error.URLError(TimeoutError())
+        return BytesIO(json.dumps(state["payload"]).encode())
+
+    monkeypatch.setattr(discovery.urllib.request, "urlopen", response)
+    progress = discovery.Progress()
+    url = "http://localhost:8462/v1"
+    progress.show(url, 0)
+    state["payload"] = {"phase": "warming_up"}
+    progress.show(url, 1)
+    state["payload"] = None
+    progress.show(url, 2)
+    progress.show(url, 12)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("  Waiting for the Rapid-MLX server at")
+    assert "(loading_weights)" in lines[0]
+    assert lines[1:] == ["  … still waiting (warming_up)"] * 2
+    assert all(len(line) <= 80 for line in lines[1:])
+
+
 def test_scan_prefers_socket_and_ignores_caffeinate(
     monkeypatch, agent_discovery_defaults
 ):

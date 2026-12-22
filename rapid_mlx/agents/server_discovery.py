@@ -582,8 +582,9 @@ def server_for_url(base_url: str) -> Server | None:
 
 class Progress:
     def __init__(self) -> None:
-        self.phase = None
+        self.phase: object = None
         self.last = float("-inf")
+        self.reported = False
 
     def show(self, base_url: str, now: float) -> None:
         root = base_url.rstrip("/").removesuffix("/v1")
@@ -599,9 +600,16 @@ class Progress:
             pass
         if not isinstance(payload, dict):
             payload = {}
-        phase = payload.get("phase", "downloading or preparing")
+        phase = payload.get("phase")
+        if phase is None:
+            # A missed poll (the server is busy loading) must not walk the
+            # reported stage back to the generic one.
+            phase = self.phase if self.reported else "downloading or preparing"
+        else:
+            self.reported = True
         if phase == self.phase and now - self.last < 10:
             return
+        first = self.phase is None
         self.phase, self.last = phase, now
         detail = phase
         progress = payload.get("progress", {})
@@ -613,8 +621,12 @@ class Progress:
                 and total > 0
             ):
                 detail = f"{phase} {min(100, int(100 * done / total))}%"
-        print(
-            f"  Waiting for the Rapid-MLX server at {root} to finish "
-            f"downloading/loading the model ({detail})…",
-            flush=True,
-        )
+        if first:
+            print(
+                f"  Waiting for the Rapid-MLX server at {root} to finish "
+                f"downloading/loading the model ({detail})…",
+                flush=True,
+            )
+        else:
+            # Later updates stay short so they fit an 80-column terminal.
+            print(f"  … still waiting ({detail})", flush=True)
