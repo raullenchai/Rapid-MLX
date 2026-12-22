@@ -14,11 +14,7 @@ import Darwin
 ///      previous run gets reaped first (cross-version
 ///      compatibility — rapid-mlx pre-0.7.3 doesn't always SIGTERM
 ///      cleanly on parent Force-Quit).
-///   2. Open a ``SOCK_STREAM`` socket, ``setsockopt SO_REUSEADDR``
-///      so lingering TIME_WAIT sockets from the previous bind don't
-///      block us, then ``bind`` to ``127.0.0.1:<candidate>``.
-///   3. First bind that returns success wins — close the probe
-///      socket and return the port.
+///   2. Return the first candidate that ``canBind(port:host:)`` accepts.
 ///
 /// A bind-probe is preferred over checking ``lsof`` because it sees
 /// every socket state the kernel knows about (LISTEN, TIME_WAIT,
@@ -148,39 +144,41 @@ enum PortAllocator {
         return nil
     }
 
-    /// Open a fresh socket, set ``SO_REUSEADDR``, bind to
-    /// ``host:port``, close. Returns true iff bind succeeded.
-    /// ``SO_REUSEADDR`` is critical — without it, a TIME_WAIT socket
-    /// from the previous rapid-mlx instance (the upgrade race the
-    /// user hit on v0.5.4 → v0.5.5) would return EADDRINUSE for ~60 s.
+    /// Try an exclusive bind first. On EADDRINUSE, allow TIME_WAIT with
+    /// SO_REUSEADDR, checking both addresses because Darwin can let a
+    /// reused specific-address bind succeed under a live wildcard listener.
     static func canBind(port: Int, host: String) -> Bool {
         guard (1...65_535).contains(port) else { return false }
         let parsedHost = inet_addr(host)
         guard parsedHost != INADDR_NONE else { return false }
 
-        let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-        guard sock >= 0 else { return false }
-        defer { close(sock) }
-
-        var yes: Int32 = 1
-        setsockopt(
-            sock, SOL_SOCKET, SO_REUSEADDR,
-            &yes, socklen_t(MemoryLayout<Int32>.size)
-        )
-
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = UInt16(port).bigEndian
-        // 127.0.0.1 — never bind 0.0.0.0 from a desktop app; that
-        // would expose rapid-mlx to the LAN without consent.
-        addr.sin_addr.s_addr = parsedHost
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
 
-        let bindResult = withUnsafePointer(to: &addr) { ptr -> Int32 in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(sock, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+        func probe(_ address: in_addr_t, reuseAddress: Bool = false) -> Int32 {
+            let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+            guard sock >= 0 else { return errno }
+            defer { close(sock) }
+
+            if reuseAddress {
+                var yes: Int32 = 1
+                guard setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes,
+                                 socklen_t(MemoryLayout<Int32>.size)) == 0 else { return errno }
             }
+            addr.sin_addr.s_addr = address
+            let result = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.bind(sock, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            return result == 0 ? 0 : errno
         }
-        return bindResult == 0
+
+        let result = probe(parsedHost)
+        if result != EADDRINUSE { return result == 0 }
+        return probe(parsedHost, reuseAddress: true) == 0
+            && (parsedHost == INADDR_ANY || probe(INADDR_ANY, reuseAddress: true) == 0)
     }
 }

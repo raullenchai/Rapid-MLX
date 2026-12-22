@@ -356,20 +356,37 @@ def _is_ipv6_host(host: str) -> bool:
 def _port_collision_host(host: str, port: int) -> str | None:
     """Return the first bind address that collides, or ``None`` if free.
 
-    Wildcard hosts use the same loopback-shadow check as the serve preflight.
+    Wildcard IPv4 binds also check loopback. Specific IPv4 binds check for
+    wildcard listeners when an exclusive bind fails with EADDRINUSE.
     The sockets are probes only: each is closed before this function returns.
     """
     import errno
     import socket
 
-    if host in _wildcard_host_aliases():
+    wildcard = host in _wildcard_host_aliases()
+    if wildcard:
         hosts_to_probe: tuple[str, ...] = (host, "127.0.0.1")
+    elif sys.platform == "darwin" and not _is_ipv6_host(host):
+        # Only Darwin lets a reused specific-address bind succeed under a
+        # live wildcard listener. Elsewhere the wildcard probe would collide
+        # with unrelated listeners on other addresses.
+        hosts_to_probe = (host, "0.0.0.0")
     else:
         hosts_to_probe = (host,)
 
     for probe_host in hosts_to_probe:
         family = socket.AF_INET6 if _is_ipv6_host(probe_host) else socket.AF_INET
         with socket.socket(family, socket.SOCK_STREAM) as probe:
+            if not wildcard and family == socket.AF_INET and probe_host == host:
+                try:
+                    probe.bind((probe_host, port))
+                except OSError as exc:
+                    if exc.errno != errno.EADDRINUSE:
+                        raise
+                else:
+                    return None
+                # Allow TIME_WAIT, but check both addresses because reused
+                # specific binds can succeed under a live wildcard listener.
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind((probe_host, port))
@@ -464,8 +481,7 @@ def _port_preflight_or_die(
     entrypoints to actually close the bypass).
 
     ``::1`` is intentionally NOT probed when the user binds an IPv4
-    wildcard: macOS treats v4 and v6 loopback as distinct stacks, and
-    uvicorn's IPv4 bind never collides with an IPv6 listener. When the
+    wildcard because an IPv6-only listener does not overlap IPv4. When the
     user EXPLICITLY binds an IPv6 host, we switch the probe family to
     ``AF_INET6`` so the bind doesn't spuriously fail (codex round-1
     MED #6 on PR #855 — pre-fix ``--host ::1`` raised ``OSError`` from

@@ -8,3 +8,7 @@
 ## Desktop
 
 <!-- Nothing yet. Delete this section in the version-bump PR if it is still empty. -->
+
+## Fixes
+
+- On macOS, the desktop app and `rapid-mlx serve` now detect when another service is already using a port on all network interfaces.
