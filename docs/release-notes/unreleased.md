@@ -11,4 +11,5 @@
 
 ## Fixes
 
+- Desktop web search now blocks redirects so your search provider key stays with the provider you selected.
 - On macOS, the desktop app and `rapid-mlx serve` now detect when another service is already using a port on all network interfaces.
