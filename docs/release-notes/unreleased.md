@@ -11,4 +11,5 @@
 
 ## Fixes
 
+- Desktop apps built from source and signed locally can now start their own bundled engine.
 - On macOS, the desktop app and `rapid-mlx serve` now detect when another service is already using a port on all network interfaces.
