@@ -582,7 +582,7 @@ def server_for_url(base_url: str) -> Server | None:
 
 class Progress:
     def __init__(self) -> None:
-        self.phase = None
+        self.phase: object = None
         self.last = float("-inf")
         self.reported = False
 
