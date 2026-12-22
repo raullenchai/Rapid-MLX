@@ -1017,7 +1017,10 @@ def _emit_rejection(args: Any, exc: PreflightRejectedError) -> None:
 
         set_failure_stage("preflight")
         emit_model_serve_failed(exc, alias_or_path=shown, failure_stage="preflight")
-    else:
+    elif args.command == "pull":
+        # Only ``pull`` is a pull. chat/run/bench rejections used to be
+        # recorded as pull failures here; they neither pull nor serve, so
+        # they emit no lifecycle failure event.
         from rapid_mlx.telemetry.model_events import emit_model_pull_failed
 
         emit_model_pull_failed(exc, model_ref=shown)
@@ -1487,7 +1490,8 @@ def inform_if_footprint_exceeds_memory(
 def _check_catalog_memory_fit(args: Any) -> None:
     try:
         if (
-            args.command not in ("serve", "pull")
+            args.command not in ("serve", "pull", "chat", "run", "bench")
+            or not getattr(args, "model", None)
             or getattr(args, "no_preflight", False)
             or getattr(args, "disk_stream", False)
             or os.path.exists(args.model)
@@ -1520,7 +1524,20 @@ def _check_catalog_memory_fit(args: Any) -> None:
             recommended_working_set_bytes=recommended,
             cached=cached,
         )
-        if result is None or (args.command == "pull" and result.kind != "memory_floor"):
+        # ``pull`` applies the same admission decision as an uncached
+        # ``serve`` (#6222): a Mac that cannot load the alias must not be
+        # asked to download it first. ``--no-preflight`` remains the escape
+        # hatch for moving files to a bigger Mac.
+        if result is None:
+            return
+        # ``serve`` keeps the full admission decision, GPU-budget rule
+        # included. The first-download entry points refuse only below the
+        # published floor: a Mac that meets the floor loads the alias once
+        # it is cached (cached models skip the budget rule), so refusing
+        # the download would remove the only path that works today on such
+        # machines (#6222 review). Floor values themselves stay the
+        # maintainer's call.
+        if args.command != "serve" and result.kind != "memory_floor":
             return
         budget = result.budget_bytes or _working_set_budget(ram, None)
         footprint = result.footprint_bytes

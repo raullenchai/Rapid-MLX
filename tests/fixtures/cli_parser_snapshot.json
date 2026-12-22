@@ -791,6 +791,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "no_preflight",
+       "help": "Skip the catalog memory admission check that runs before the model download prompt.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--no-preflight"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "disk_stream",
        "help": "Stream MoE routed-expert weights from disk instead of holding them resident (opt-in). See `rapid-mlx serve --help`.",
        "metavar": null,
@@ -1444,6 +1459,7 @@
        "dests": [
         "help",
         "force_disk_check",
+        "no_preflight",
         "disk_stream",
         "disk_stream_cache_gb",
         "num_prompts",
@@ -2482,6 +2498,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "no_preflight",
+       "help": "Skip the catalog memory admission check that runs before the model download prompt.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--no-preflight"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "harness",
        "help": "Use the experimental persistent built-in chat harness",
        "metavar": null,
@@ -2817,6 +2848,7 @@
        "dests": [
         "help",
         "force_disk_check",
+        "no_preflight",
         "harness",
         "approvals",
         "action_tools",
@@ -5233,6 +5265,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "no_preflight",
+       "help": "Skip the catalog memory admission check that runs before the model download prompt.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--no-preflight"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "harness",
        "help": "Use the experimental persistent built-in chat harness",
        "metavar": null,
@@ -5568,6 +5615,7 @@
        "dests": [
         "help",
         "force_disk_check",
+        "no_preflight",
         "harness",
         "approvals",
         "action_tools",

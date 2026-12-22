@@ -13,6 +13,10 @@ from rapid_mlx.recommendations import fitting_pick, load_recommendation_tiers
 
 pytestmark = pytest.mark.catalog_memory_preflight
 
+# Captured at import time: the ``offline_preflight`` fixture below mocks
+# ``preflight._emit_rejection`` for every test in this module.
+_REAL_EMIT_REJECTION = preflight._emit_rejection
+
 GIB = 1 << 30
 _REAL_PROBE = preflight._mlx_recommended_working_set_bytes
 
@@ -418,16 +422,225 @@ def test_tier_picks_pass_at_floor(monkeypatch):
             run(pick.alias, tier.floor_gb, monkeypatch)
 
 
-@pytest.mark.parametrize("mode", ["disk_stream", "no_preflight", "pull", "cached"])
+@pytest.mark.parametrize("mode", ["disk_stream", "no_preflight", "cached"])
 def test_bypasses(mode, monkeypatch):
     overrides = {}
-    if mode == "pull":
-        overrides["command"] = "pull"
-    elif mode == "cached":
+    if mode == "cached":
         monkeypatch.setattr("rapid_mlx._download_gate.is_repo_cached", lambda _: True)
     else:
         overrides[mode] = True
     run("qwen3.8-27b-4bit", 24, monkeypatch, **overrides)
+
+
+def test_pull_refuses_below_floor(monkeypatch, capsys, offline_preflight):
+    # #6222: ``pull`` refuses below the published floor, before any download
+    # is offered — a Mac that can never load the alias must not be asked to
+    # fetch it first. At/above the floor the budget rule does not gate the
+    # download (cached models skip it, so the load path still works).
+    with pytest.raises(SystemExit) as exc:
+        run("adaptive-harmonic-inkling-2-mini-4bit", 31, monkeypatch, command="pull")
+    assert exc.value.code == 1
+    from rapid_mlx.telemetry import server_start
+
+    assert server_start.exit_reason_for(exc.value) == "memory_refused"
+    output = capsys.readouterr().err
+    assert "Nothing was downloaded" in output
+    # The move-to-a-bigger-Mac escape hatch stays documented for pull.
+    assert "To download anyway" in output
+    assert "--no-preflight" in output
+    # At the floor (32 GB) the same alias is admitted.
+    run("adaptive-harmonic-inkling-2-mini-4bit", 32, monkeypatch, command="pull")
+
+
+def test_pull_cached_still_bypasses(monkeypatch, offline_preflight):
+    # A cached pull downloads nothing, so admission stays out of the way.
+    monkeypatch.setattr("rapid_mlx._download_gate.is_repo_cached", lambda _: True)
+    run("qwen3.8-27b-4bit", 24, monkeypatch, command="pull")
+
+
+def _run_memory_fit(command, alias, ram, monkeypatch, **overrides):
+    """Call the catalog admission check the way main() does for chat/run/bench."""
+    profile = resolve_profile(alias)
+    assert profile is not None
+    monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: ram * GIB)
+    args = dict(
+        command=command,
+        model=profile.hf_path,
+        _original_alias=alias,
+        no_preflight=False,
+        disk_stream=False,
+    )
+    args.update(overrides)
+    preflight._check_catalog_memory_fit(SimpleNamespace(**args))
+
+
+@pytest.mark.parametrize("command", ["chat", "run", "bench"])
+def test_download_commands_refuse_before_the_consent_prompt(
+    command, monkeypatch, capsys, offline_preflight
+):
+    # #6222: the download consent prompt must not offer a model this Mac
+    # will refuse at load time. Below the published floor the admission
+    # gate refuses before the consent prompt; the budget rule alone never
+    # gates a first download (cached models skip it).
+    with pytest.raises(SystemExit) as exc:
+        _run_memory_fit(
+            command, "adaptive-harmonic-inkling-2-mini-4bit", 31, monkeypatch
+        )
+    assert exc.value.code == 1
+    output = capsys.readouterr().err
+    assert "Nothing was downloaded" in output
+    assert "--no-preflight" in output
+
+
+@pytest.mark.parametrize("command", ["chat", "bench"])
+def test_download_commands_pass_when_the_model_fits(
+    command, monkeypatch, offline_preflight
+):
+    _run_memory_fit(command, "qwen3.5-4b-4bit", 16, monkeypatch)
+
+
+@pytest.mark.parametrize("command", ["chat", "bench"])
+def test_download_commands_no_preflight_bypasses(
+    command, monkeypatch, offline_preflight
+):
+    _run_memory_fit(command, "qwen3.8-27b-4bit", 24, monkeypatch, no_preflight=True)
+
+
+def test_omitted_model_skips_admission(monkeypatch, offline_preflight):
+    # ``chat`` without an explicit model picks a locally-fitting one itself.
+    monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: 24 * GIB)
+    preflight._check_catalog_memory_fit(
+        SimpleNamespace(
+            command="chat", model=None, no_preflight=False, disk_stream=False
+        )
+    )
+
+
+def _floor_boundary(alias):
+    """``(ram_below, ram_at)`` — whole GiB either side of the published floor.
+
+    First-download entry points refuse below the floor and admit at it, so
+    the admission limit the entry points enforce is the floor, not the
+    working-set budget.
+    """
+    profile = resolve_profile(alias)
+    assert profile is not None and profile.min_memory_gb is not None
+    floor = int(profile.min_memory_gb)
+    assert floor >= 2, "floor too small for a below/at pair"
+    return floor - 1, floor
+
+
+@pytest.mark.parametrize("command", ["pull", "chat", "run", "bench"])
+def test_admission_around_the_limit_per_entry_point(
+    command, monkeypatch, capsys, offline_preflight
+):
+    # #6222 review ask: a test per entry point with simulated memory just
+    # below and just above the limit. Below the published floor → refused
+    # before any download and before the consent prompt; at the floor →
+    # admitted.
+    alias = "adaptive-harmonic-inkling-2-mini-4bit"
+    ram_below, ram_at = _floor_boundary(alias)
+
+    def invoke(ram_gb):
+        monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: ram_gb * GIB)
+        if command == "pull":
+            run(alias, ram_gb, monkeypatch, command="pull")
+        else:
+            _run_memory_fit(command, alias, ram_gb, monkeypatch)
+
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        invoke(ram_below)
+    assert exc.value.code == 1
+    from rapid_mlx.telemetry import server_start
+
+    assert server_start.exit_reason_for(exc.value) == "memory_refused"
+    captured = capsys.readouterr()
+    assert "Nothing was downloaded" in captured.err
+    # The consent prompt ("About to download …") must never appear: admission
+    # runs before the download gate for every one of these entry points.
+    assert "About to download" not in captured.out + captured.err
+
+    invoke(ram_at)  # must not raise
+
+
+@pytest.mark.parametrize("command", ["pull", "chat", "run", "bench"])
+def test_at_floor_over_budget_admitted_per_entry_point(
+    command, monkeypatch, capsys, offline_preflight
+):
+    # #6222 review (raullenchai): RAM at the published floor with only the
+    # GPU-budget rule failing must be admitted by the first-download entry
+    # points — a cached model skips the budget rule, so refusing the
+    # download would remove the only path that works today on such Macs.
+    # A tight MLX working set makes the budget rule fail at the floor.
+    monkeypatch.setattr(
+        preflight, "_mlx_recommended_working_set_bytes", lambda: 1 * GIB
+    )
+    alias = "adaptive-harmonic-inkling-2-mini-4bit"
+    _ram_below, ram_at = _floor_boundary(alias)
+    # Sanity: the refusal the gate sees really is the budget rule, not floor.
+    refusal = preflight.catalog_memory_refusal(
+        alias,
+        ram_bytes=ram_at * GIB,
+        recommended_working_set_bytes=1 * GIB,
+        cached=False,
+    )
+    assert refusal is not None and refusal.kind == "gpu_budget"
+
+    if command == "pull":
+        run(alias, ram_at, monkeypatch, command="pull")
+    else:
+        _run_memory_fit(command, alias, ram_at, monkeypatch)
+
+
+def test_at_floor_over_budget_still_refuses_serve(
+    monkeypatch, capsys, offline_preflight
+):
+    # ``serve`` keeps the full admission decision, GPU-budget rule included:
+    # the same at-floor/over-budget setup still refuses an uncached serve.
+    monkeypatch.setattr(
+        preflight, "_mlx_recommended_working_set_bytes", lambda: 1 * GIB
+    )
+    with pytest.raises(SystemExit) as exc:
+        run("adaptive-harmonic-inkling-2-mini-4bit", 32, monkeypatch)
+    assert exc.value.code == 1
+    assert "Nothing was downloaded" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("serve", "serve_failed"),
+        ("pull", "pull_failed"),
+        ("chat", None),
+        ("run", None),
+        ("bench", None),
+    ],
+)
+def test_emit_rejection_classifies_by_command(command, expected, monkeypatch):
+    # #6222 review: chat/run/bench rejections used to be recorded as pull
+    # failures. Only ``pull`` is a pull and only ``serve`` is a serve; the
+    # other entry points emit no lifecycle failure event.
+    # The module's ``offline_preflight`` fixture mocks ``_emit_rejection``
+    # itself; exercise the real function captured at import time instead.
+    from rapid_mlx.telemetry import model_events
+
+    calls = []
+    monkeypatch.setattr(
+        model_events,
+        "emit_model_pull_failed",
+        lambda *args, **kwargs: calls.append(("pull_failed", args, kwargs)),
+    )
+    monkeypatch.setattr(
+        model_events,
+        "emit_model_serve_failed",
+        lambda *args, **kwargs: calls.append(("serve_failed", args, kwargs)),
+    )
+    _REAL_EMIT_REJECTION(
+        SimpleNamespace(command=command, model="some-alias"),
+        preflight.PreflightRejectedError(preflight.INSUFFICIENT_MEMORY),
+    )
+    assert [kind for kind, *_ in calls] == ([] if expected is None else [expected])
 
 
 def test_metal_budget(monkeypatch):
