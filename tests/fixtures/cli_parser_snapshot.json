@@ -7167,6 +7167,21 @@
        "type": null
       },
       {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
+       "dest": "admin",
+       "help": "Mount the read-only web management dashboard at ``/admin``. Off by default; without this flag /admin answers 404.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--admin"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
        "class": "argparse._StoreAction",
        "completer": null,
        "const": null,
@@ -8357,6 +8372,7 @@
         "paged_cache_block_size",
         "max_cache_blocks",
         "enable_audio",
+        "admin",
         "prefill_step_size",
         "vision_prefill_token_budget",
         "vision_min_pixels",

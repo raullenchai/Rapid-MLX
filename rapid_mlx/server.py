@@ -248,6 +248,10 @@ _telemetry_model_served_locks = {
 # that intentionally want the audio routes mounted (e.g. side-car patterns
 # where the audio backend lives in a separate process the routes proxy to).
 _enable_audio_lane: bool = False
+# Opt-in for the read-only web dashboard at /admin (``--admin``). The
+# dashboard router is attached by :func:`register_dashboard_router_if_enabled`
+# only when this is set; without the flag /admin answers the stock 404.
+_dashboard_enabled: bool = False
 _model_path: str | None = (
     None  # Actual model path (for cache dir, not affected by --served-model-name)
 )
@@ -3567,6 +3571,12 @@ def load_model(
     # behaviour the Bo R13/R14 fuzz wave asked for.
     register_audio_routes_if_enabled()
 
+    # The dashboard router is attached only when the server was started
+    # with ``--admin``; without the flag /admin stays a stock 404. Calling
+    # the helper here keeps the decision close to the boot state that
+    # drives it, next to the audio gate above.
+    register_dashboard_router_if_enabled()
+
 
 async def _load_dynamic_resident_model(
     model_name: str,
@@ -4170,7 +4180,6 @@ from .routes.residency import router as _residency_router
 from .routes.responses import router as _responses_router
 from .routes.runtime_config import router as _runtime_config_router
 from .routes.video import router as _video_router
-from .web.dashboard import router as _dashboard_router
 
 _mount_control_status(app)
 app.include_router(_probe_router)
@@ -4208,9 +4217,24 @@ app.include_router(_mcp_admin_router)
 # stock 404 instead of advertising routes that 500 on first call.
 app.include_router(_cache_router)
 app.include_router(_prefill_router)
-# Read-only web management dashboard (HTML/JS) at /admin. Registered
-# unconditionally so a server can always be inspected from a browser.
-app.include_router(_dashboard_router)
+# The read-only web dashboard at /admin is opt-in: it is attached by
+# register_dashboard_router_if_enabled() (called from load_model and the
+# serve entrypoints) only when the server is started with --admin.
+
+
+def register_dashboard_router_if_enabled() -> bool:
+    """Attach the ``/admin`` dashboard router only when ``--admin`` was passed.
+
+    Returns True when the router was attached on this call, False
+    otherwise. Idempotent: called from ``load_model`` and from the
+    ``rapid-mlx serve`` / ``python -m rapid_mlx.server`` entrypoints, and
+    guarded by an app-local sentinel in ``register_dashboard_router``.
+    """
+    if not _dashboard_enabled:
+        return False
+    from .web.dashboard import register_dashboard_router
+
+    return register_dashboard_router(app)
 
 
 def register_audio_routes_if_enabled() -> bool:
@@ -4735,6 +4759,16 @@ Examples:
             "this flag is only needed on text-mode boots."
         ),
     )
+    # Opt-in for the read-only web dashboard at /admin.
+    parser.add_argument(
+        "--admin",
+        action="store_true",
+        default=False,
+        help=(
+            "Mount the read-only web management dashboard at ``/admin``. "
+            "Off by default; without this flag /admin answers 404."
+        ),
+    )
 
     return parser
 
@@ -4875,6 +4909,7 @@ def main():
         _context_length
     global _default_temperature, _default_top_p, _default_top_k
     global _enable_audio_lane
+    global _dashboard_enabled
     # Task #292: forward ``--enable-audio`` to the gate that decides
     # whether ``load_model``'s post-load hook attaches the audio router.
     # Codex r2 NIT #2: assign from the parsed value directly so a second
@@ -4883,6 +4918,7 @@ def main():
     # without this the gate would silently advertise audio on the next
     # text-only boot.
     _enable_audio_lane = bool(getattr(args, "enable_audio", False))
+    _dashboard_enabled = bool(getattr(args, "admin", False))
     # Env-fallback for the bearer key: keep it out of argv where
     # ``ps -ef`` would leak it. ``_resolve_api_key`` is the single
     # SSOT for the policy (inline-wins, env-fallback) — see its

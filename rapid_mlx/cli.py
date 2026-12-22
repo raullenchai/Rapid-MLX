@@ -8630,6 +8630,10 @@ def serve_command(args):
     # run — the singleton ``server`` module persists across calls in
     # the same process.
     server._enable_audio_lane = bool(getattr(args, "enable_audio", False))
+    # Forward the ``--admin`` opt-in the same way: ``load_model``'s
+    # post-load hook reads ``server._dashboard_enabled`` to decide
+    # whether to mount the dashboard router.
+    server._dashboard_enabled = bool(getattr(args, "admin", False))
 
     # Configure server security settings. ``RAPID_MLX_API_KEY`` env var
     # is the secret-friendly form ``rapid-mlx share`` uses to avoid
@@ -9614,6 +9618,8 @@ def serve_command(args):
     # is idempotent (app-local sentinel) so the second call is a
     # cheap attribute read.
     server.register_audio_routes_if_enabled()
+    # Same defense-in-depth for the --admin dashboard router.
+    server.register_dashboard_router_if_enabled()
 
     # Start server
     # Note: Metal shader warmup runs in the FastAPI lifespan hook (server.py).
