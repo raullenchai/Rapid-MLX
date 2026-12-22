@@ -160,6 +160,82 @@ def test_live_port_probe_detects_loopback_listener(host, capsys):
     assert f"Port {port} is already in use" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("host", ["0.0.0.0", "::"])
+@pytest.mark.parametrize("reuse_address", [False, True])
+def test_live_loopback_probe_detects_wildcard_listener(host, reuse_address):
+    family = socket.AF_INET6 if host == "::" else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as listener:
+        if family == socket.AF_INET6:
+            listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, reuse_address)
+        listener.bind((host, 0))
+        listener.listen(1)
+        collision = cli._port_collision_host("127.0.0.1", listener.getsockname()[1])
+    assert collision == "0.0.0.0" or (
+        sys.platform != "darwin" and collision == "127.0.0.1"
+    )
+
+
+def test_wildcard_probe_is_darwin_only(monkeypatch):
+    probed = []
+
+    class Probe:
+        def __init__(self, *_):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def setsockopt(self, *_):
+            pass
+
+        def bind(self, address):
+            probed.append(address[0])
+            if len(probed) == 1:
+                raise OSError(errno.EADDRINUSE, "in use")
+
+    monkeypatch.setattr(socket, "socket", Probe)
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    # The exclusive bind fails (TIME_WAIT), the reusable one succeeds, and no
+    # other address is consulted.
+    assert cli._port_collision_host("127.0.0.1", 8000) is None
+    assert probed == ["127.0.0.1", "127.0.0.1"]
+
+
+def test_live_loopback_probe_accepts_free_port():
+    listener, port = _claim_loopback_port()
+    listener.close()
+    assert cli._port_collision_host("127.0.0.1", port) is None
+
+
+def test_live_loopback_probe_ignores_ipv6_only_listener():
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        listener.bind(("::", 0))
+        listener.listen(1)
+        assert cli._port_collision_host("127.0.0.1", listener.getsockname()[1]) is None
+
+
+def test_live_loopback_probe_allows_time_wait():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        address = listener.getsockname()
+        with socket.create_connection(address, timeout=2) as client:
+            connection, _ = listener.accept()
+            with connection:
+                connection.settimeout(2)
+                connection.shutdown(socket.SHUT_WR)
+                assert client.recv(1) == b""
+                client.shutdown(socket.SHUT_WR)
+                assert connection.recv(1) == b""
+    assert cli._port_collision_host(*address) is None
+
+
 def test_implicit_busy_default_selects_next_port_and_stamps_user_urls(
     capsys, scan_base
 ):
