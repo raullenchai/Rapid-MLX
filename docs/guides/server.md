@@ -626,6 +626,36 @@ For Responses, send `seed` in the JSON body; with the OpenAI Python SDK, use
 `client.responses.create(model="default", input="Name a color.",
 extra_body={"seed": 0})`.
 
+#### Keeping answers stable across upgrades
+
+A new release can change some answers at temperature 0. Performance work often
+changes the order in which numbers are rounded, and when two tokens are almost
+equally likely, a tiny difference can pick the other one. The rest of the answer
+can then differ. This does not by itself mean the new answers are worse. A
+different Mac, quantization or MLX version can have the same effect.
+
+If your application depends on specific answers:
+
+- Pin the version you tested, for example `rapid-mlx==1.2.2`, along with its
+  dependencies and the model revision.
+- Run your own test set before you upgrade, and compare results rather than
+  exact text.
+
+For Qwen 4 models, two optimizations first released in 1.1.6 changed rounding.
+You can turn them off when starting the server:
+
+```bash
+RAPID_MLX_QWEN4_FUSED_QSA_DECODE=0 \
+RAPID_MLX_QWEN4_NATIVE_GDN_PREFILL=0 \
+rapid-mlx serve qwen4-35b-a3b-4bit
+```
+
+On an M3 Ultra with this 4-bit model, 21 of 47 short test replies differed in
+wording between 1.1.5 and 1.2.2. With both settings off, 1.2.2 matched 1.1.5 on
+all 47. We have not checked other Macs or quantizations, and later releases may
+differ in other ways. Turning them off also makes generation slower: 65 instead
+of 81 tokens per second with 4,000 tokens of context on the same Mac.
+
 ### Completions
 
 On the standard text batching engine, `echo: true` with `logprobs: N`
@@ -974,7 +1004,7 @@ curl http://localhost:8000/v1/messages/count_tokens \
 | `max_tokens` | int | yes | - | Maximum number of tokens to generate |
 | `system` | string or list | no | null | System prompt (string or list of `{"type": "text", "text": "..."}` blocks) |
 | `stream` | bool | no | false | Enable SSE streaming |
-| `temperature` | float | no | *(resolved — see below)* | Sampling temperature (0.0 = deterministic, 1.0 = creative). Must be in `[0, 1]` — out-of-range values are rejected with HTTP 422 |
+| `temperature` | float | no | *(resolved — see below)* | Sampling temperature (0.0 = always pick the most likely token, 1.0 = creative). Must be in `[0, 1]` — out-of-range values are rejected with HTTP 422 |
 | `top_p` | float | no | *(resolved — see below)* | Nucleus sampling threshold. Must be in `(0, 1]` — out-of-range values are rejected with HTTP 422 |
 | `top_k` | int | no | null | Top-k sampling |
 | `stop_sequences` | list | no | null | Sequences that stop generation |
