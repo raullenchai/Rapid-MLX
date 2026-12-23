@@ -640,6 +640,10 @@ If your application depends on specific answers:
   dependencies and the model revision.
 - Run your own test set before you upgrade, and compare results rather than
   exact text.
+- When you compare versions, start both servers with `--disable-prefix-cache`.
+  Reusing a cached prompt prefix splits the prompt at a different point, which
+  also changes rounding, and saved prefixes carry over between restarts. Turn
+  the cache back on afterwards: without it, repeated prompts take longer.
 
 For Qwen 4 models, two optimizations first released in 1.1.6 changed rounding.
 You can turn them off when starting the server:
