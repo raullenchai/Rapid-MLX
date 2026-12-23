@@ -372,6 +372,7 @@ _SERVER_SERVE_CONFIG_GLOBALS = (
     "_audio_lane_idle_ttl",
     "_body_receive_timeout_seconds",
     "_context_length",
+    "_dashboard_enabled",
     "_default_frequency_penalty",
     "_default_max_tokens",
     "_default_max_tokens_is_explicit",

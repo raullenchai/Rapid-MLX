@@ -26,7 +26,7 @@ Design choices
 
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -63,5 +63,15 @@ async def dashboard_index() -> HTMLResponse:
 
     A single self-contained page: its styles and script are inline, so
     the dashboard needs no other assets and no second request to render.
+
+    The handler follows the ``--admin`` flag at request time, not just at
+    router registration: once the router is attached it stays on the
+    shared app, so a second serve without the flag must still answer 404.
     """
+    # Lazy import: keeps this module engine-free at import time and
+    # avoids a circular import (server imports this module lazily).
+    from rapid_mlx import server as _server
+
+    if not _server._dashboard_enabled:
+        raise HTTPException(status_code=404)
     return HTMLResponse(_read_static("index.html"))

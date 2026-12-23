@@ -14,14 +14,19 @@ from fastapi.testclient import TestClient
 from rapid_mlx.web.dashboard import register_dashboard_router, router
 
 
-def _make_client() -> TestClient:
+def _make_client(monkeypatch=None) -> TestClient:
+    if monkeypatch is not None:
+        # The handler gates on server._dashboard_enabled at request time.
+        import rapid_mlx.server as server
+
+        monkeypatch.setattr(server, "_dashboard_enabled", True)
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
 
 
-def test_admin_serves_self_contained_page():
-    client = _make_client()
+def test_admin_serves_self_contained_page(monkeypatch):
+    client = _make_client(monkeypatch)
     r = client.get("/admin")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/html")
@@ -38,8 +43,8 @@ def test_admin_serves_self_contained_page():
     assert 'data-tab="config"' not in r.text
 
 
-def test_admin_page_polls_management_endpoints():
-    client = _make_client()
+def test_admin_page_polls_management_endpoints(monkeypatch):
+    client = _make_client(monkeypatch)
     r = client.get("/admin")
     # Same-origin endpoint (no /api proxy prefix) — the browser reads the
     # server's own management API directly.
@@ -50,11 +55,29 @@ def test_admin_page_polls_management_endpoints():
     assert "/v1/runtime/config" not in r.text
 
 
-def test_dashboard_router_registers_idempotently():
+def test_dashboard_router_registers_idempotently(monkeypatch):
+    import rapid_mlx.server as server
+
+    monkeypatch.setattr(server, "_dashboard_enabled", True)
     app = FastAPI()
     assert register_dashboard_router(app) is True
     assert register_dashboard_router(app) is False
     assert TestClient(app).get("/admin").status_code == 200
+
+
+def test_admin_follows_flag_on_off_on(monkeypatch):
+    import rapid_mlx.server as server
+
+    app = FastAPI()
+    assert register_dashboard_router(app) is True
+    client = TestClient(app)
+    # The router stays attached; the handler must follow the flag.
+    monkeypatch.setattr(server, "_dashboard_enabled", True)
+    assert client.get("/admin").status_code == 200
+    monkeypatch.setattr(server, "_dashboard_enabled", False)
+    assert client.get("/admin").status_code == 404
+    monkeypatch.setattr(server, "_dashboard_enabled", True)
+    assert client.get("/admin").status_code == 200
 
 
 def test_dashboard_flag_defaults_off(monkeypatch):

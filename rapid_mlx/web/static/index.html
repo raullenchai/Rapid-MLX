@@ -291,7 +291,8 @@ function renderRequestsTable(s) {
 
 let lastResidency, lastModels, lastModelsSig = "";
 function renderModelsIfChanged() {
-  const sig = JSON.stringify(lastResidency || null) + JSON.stringify(lastModels || null);
+  const sig = JSON.stringify(lastResidency || null) + JSON.stringify(lastModels || null)
+    + JSON.stringify(sortState);
   if (sig === lastModelsSig) return;
   lastModelsSig = sig;
   renderModels();
@@ -379,7 +380,8 @@ async function fetchJson(path) {
   const ctrl = new AbortController();
   const to = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(path, { headers, cache: "no-store", signal: ctrl.signal });
+    const res = await fetch(path, { headers, cache: "no-store", signal: ctrl.signal,
+      redirect: "error", mode: "same-origin" });
     if (!res.ok) throw new Error(path + " → HTTP " + res.status);
     return await res.json();
   } finally {
@@ -409,11 +411,17 @@ async function tick() {
   if (inFlight || document.hidden) return;
   inFlight = true;
   try {
-    const [status, residency, models] = await Promise.all([
+    // Wait for all three before releasing the in-flight guard: Promise.all
+    // would reject on the first failure while the others were still pending.
+    const results = await Promise.allSettled([
       fetchJson("/v1/status"),
       fetchJson("/v1/models/residency"),
       fetchJson("/v1/models"),
     ]);
+    if (!results.every((r) => r.status === "fulfilled")) {
+      throw new Error("poll failed");
+    }
+    const [status, residency, models] = results.map((r) => r.value);
     lastStatus = status;
     lastResidency = residency;
     lastModels = models;
