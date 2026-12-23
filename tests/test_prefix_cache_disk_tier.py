@@ -25,15 +25,16 @@ def make_cache(directory: Path, gb=0.01):
     )
 
 
-def store(cache, token, length=2048):
+def store(cache, token, length=2048, *, suffix=()):
+    tokens = [token] * length + list(suffix)
     # A lazy graph belonging to the producer stream cannot be evaluated for
     # the first time by the spill worker.
     with mx.stream(mx.new_thread_local_stream(mx.default_device())):
-        keys = mx.full((1, 1, length, 4), token, dtype=mx.float32)
+        keys = mx.full((1, 1, len(tokens), 4), token, dtype=mx.float32)
         values = keys + 1
         layer = KVCache()
         layer.update_and_fetch(keys, values)
-        assert cache.store([token] * length, [layer])
+        assert cache.store(tokens, [layer])
     return keys, values
 
 
@@ -62,6 +63,17 @@ def spilled_cache(disk_cache):
     drain(cache)
     (path,) = cache._disk_tier.directory.glob("*.entry")
     return cache, path
+
+
+@pytest.fixture
+def spilled_conversation(disk_cache):
+    cache = disk_cache()
+    store(cache, 1, suffix=(2, 3))
+    store(cache, 1, length=16)
+    drain(cache)
+    prefix = [1] * 2048
+    assert tuple(prefix + [2, 3]) in cache._disk_tier._index
+    return cache, prefix
 
 
 @pytest.fixture
@@ -886,6 +898,95 @@ def test_concurrent_fetches_restore_a_spill_once(spilled_cache):
     assert len(loads) == 1
     assert [remaining for _, remaining in results] == [[3]] * 3
     assert cache.get_stats()["disk_restores"] == 1
+
+
+@pytest.mark.parametrize("suffix", [[4, 5], []], ids=["diverged", "shorter"])
+def test_disk_restores_shared_prefix(spilled_conversation, suffix):
+    cache, prefix = spilled_conversation
+    tokens = prefix + suffix
+    assert cache.probe(tokens).matched_tokens == 16
+
+    loaded, remaining = cache.fetch(tokens)
+
+    assert remaining == suffix
+    assert loaded[0].offset == len(prefix)
+    assert cache.get_stats()["disk_restores"] == 1
+
+
+@pytest.mark.parametrize("ineligible", ["non_trimmable", "too_short", "no_gain"])
+def test_disk_skips_unusable_shared_prefix(
+    spilled_conversation, monkeypatch, ineligible
+):
+    cache, prefix = spilled_conversation
+    tier = cache._disk_tier
+    key = tuple(prefix + [2, 3])
+    monkeypatch.setattr(tier, "load", lambda *_: pytest.fail("spill was read"))
+    matched = 16
+    if ineligible == "non_trimmable":
+        tier._index[key] = tier._index[key]._replace(non_trimmable=True)
+    elif ineligible == "too_short":
+        prefix = prefix[:-1]
+    else:
+        store(cache, 1)
+        matched = len(prefix)
+    tokens = prefix + [4, 5]
+
+    loaded, remaining = cache.fetch(tokens)
+
+    assert remaining == tokens[matched:]
+    assert loaded[0].offset == matched
+    assert cache.get_stats()["disk_restores"] == 0
+
+
+def test_disk_prefers_longest_reuse_and_exact_prefix_on_tie(disk_cache):
+    cache = disk_cache()
+    store(cache, 1, suffix=(2, 3))
+    store(cache, 1)
+    store(cache, 2)
+    drain(cache)
+    tier = cache._disk_tier
+    prefix = (1,) * 2048
+    # Strict prefixes are reusable without trimming, even for hybrid caches.
+    tier._index[prefix] = tier._index[prefix]._replace(non_trimmable=True)
+    assert tier.match(prefix + (4,), 0, cache._max_memory)[0] == prefix
+    assert tier.match(prefix + (2, 4), 0, cache._max_memory)[0] == prefix + (2, 3)
+    assert tier.match(prefix, 0, cache._max_memory)[0] == prefix + (2, 3)
+
+
+def test_take_defers_to_longer_spilled_shared_prefix(spilled_conversation):
+    cache, prefix = spilled_conversation
+    tokens = prefix + [4, 5]
+    assert cache.probe(tokens).takeable
+    assert cache.take(tokens) is None
+    assert cache.probe(tokens).matched_tokens == 16
+    assert cache.get_stats()["disk_restores"] == 0
+
+
+def test_unsuccessful_disk_rewind_is_not_read_again(spilled_conversation, monkeypatch):
+    cache, prefix = spilled_conversation
+    cache._config = replace(cache._config, max_entries=2)
+    tier = cache._disk_tier
+    load, reads = tier.load, []
+
+    def count_read(key, record):
+        reads.append(key)
+        return load(key, record)
+
+    monkeypatch.setattr(tier, "load", count_read)
+    monkeypatch.setattr(memory_cache, "_rewind_feasible", lambda *_: False)
+    tokens = prefix + [4, 5]
+    key = tuple(prefix + [2, 3])
+    assert cache.fetch(tokens)[1] == tokens[16:]
+    assert reads == [key]
+
+    assert cache.fetch(tokens)[1] == tokens[16:]
+    assert reads == [key]
+    assert cache.take(tokens) is not None
+
+    cache.clear(reset_stats=False, clear_disk=False)
+    assert cache.fetch(tokens) == (None, tokens)
+    assert cache.fetch(list(key))[1] == []
+    assert reads == [key, key]
 
 
 def test_cancelled_spill_is_not_written(spilled_cache):

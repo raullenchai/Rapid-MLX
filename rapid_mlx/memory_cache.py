@@ -2454,18 +2454,22 @@ class MemoryAwarePrefixCache:
             with self._lock:
                 matched = self._probe_locked(tokens, tokens_key).matched_tokens
                 candidate = tier.match(tokens_key, matched, self._max_memory)
-                if candidate is not None:
-                    # Make room first so the restored tensors never sit on
-                    # top of a cache that is already at its budget.
-                    while (
-                        self._entries
-                        and self._current_memory + candidate[1].size > self._max_memory
-                    ):
-                        self._evict_lru(spill=True)
-            if candidate is not None:
-                self._restore_from_disk(tier, tokens_key, *candidate)
-        with self._lock:
-            return self._fetch_locked(tokens, tokens_key)
+                if candidate is None:
+                    return self._fetch_locked(tokens, tokens_key)
+                key, record, reusable = candidate
+                # Make room first so the restored tensors never sit on
+                # top of a cache that is already at its budget.
+                while (
+                    self._entries
+                    and self._current_memory + record.size > self._max_memory
+                ):
+                    self._evict_lru(spill=True)
+            self._restore_from_disk(tier, tokens_key, key, record)
+            with self._lock:
+                cache, remaining = self._fetch_locked(tokens, tokens_key)
+                if reusable < len(key) and len(tokens) - len(remaining) <= matched:
+                    tier.note_failed_rewind(key, record, reusable)
+                return cache, remaining
 
     def _restore_from_disk(self, tier, tokens_key, key, record) -> None:
         if (restored := tier.load(key, record)) is None:
