@@ -45,6 +45,7 @@ class _Spill(NamedTuple):
     path: Path
     size: int
     non_trimmable: bool
+    failed_rewinds: frozenset[int] = frozenset()
 
 
 class PrefixCacheDiskTier:
@@ -133,23 +134,55 @@ class PrefixCacheDiskTier:
         self._make_room(0)
 
     def match(self, tokens, matched, max_memory):
-        """Longest spilled prefix beyond ``matched`` that fits ``max_memory``."""
-        if matched >= len(tokens):
+        """Best spill and its reusable prefix length within ``max_memory``."""
+        minimum = max(_MIN_TOKENS, matched + 1)
+        if minimum > len(tokens):
             return None
         with self._lock:
             best = None
+            best_length = matched
             for key, record in self._index.items():
+                limit = min(len(key), len(tokens))
                 if (
-                    matched < len(key) <= len(tokens)
+                    limit < max(minimum, best_length)
                     # Spills hold full-precision tensors, so the file size is
                     # what a restore allocates before the entry is admitted.
-                    and record.size <= max_memory
-                    and (len(key) < len(tokens) or not record.non_trimmable)
-                    and tokens[: len(key)] == key
+                    or record.size > max_memory
+                    or key[0] != tokens[0]
+                    or key[matched] != tokens[matched]
                 ):
-                    best = (key, record)
-                    matched = len(key)
+                    continue
+                if len(key) == limit and tokens[:limit] == key:
+                    if limit == len(tokens) and record.non_trimmable:
+                        continue
+                    # A prefix that needs no rewind wins a tie.
+                    reusable = limit
+                else:
+                    low = max(minimum, best_length + 1)
+                    if record.non_trimmable or low > limit or key[:low] != tokens[:low]:
+                        continue
+                    # Bisect using slice equality so token comparisons run in C.
+                    high = limit
+                    while low < high:
+                        mid = (low + high + 1) // 2
+                        if key[low:mid] == tokens[low:mid]:
+                            low = mid
+                        else:
+                            high = mid - 1
+                    reusable = low
+                    if reusable in record.failed_rewinds:
+                        continue
+                best = (key, record, reusable)
+                best_length = reusable
             return best
+
+    def note_failed_rewind(self, key, record, reusable):
+        """Skip this rewind on later lookups while keeping trim-free reuse."""
+        with self._lock:
+            if self._index.get(key) is record:
+                self._index[key] = record._replace(
+                    failed_rewinds=record.failed_rewinds | {reusable}
+                )
 
     def contains(self, key, record):
         with self._lock:

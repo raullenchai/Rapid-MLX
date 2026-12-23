@@ -2463,7 +2463,13 @@ class MemoryAwarePrefixCache:
                     ):
                         self._evict_lru(spill=True)
             if candidate is not None:
-                self._restore_from_disk(tier, tokens_key, *candidate)
+                key, record, reusable = candidate
+                self._restore_from_disk(tier, tokens_key, key, record)
+                with self._lock:
+                    cache, remaining = self._fetch_locked(tokens, tokens_key)
+                    if reusable < len(key) and len(tokens) - len(remaining) <= matched:
+                        tier.note_failed_rewind(key, record, reusable)
+                    return cache, remaining
         with self._lock:
             return self._fetch_locked(tokens, tokens_key)
 
