@@ -59,6 +59,13 @@ def test_nested_objects_are_closed_and_the_input_is_not_changed():
         _obj(**{"if": {}, "then": {}}),
         {"$ref": "#/$defs/D", "required": ["b"], "$defs": {"D": _obj()}},
         {"anyOf": [_obj(), {"type": "null"}], "minProperties": 2},
+        {
+            "type": "array",
+            "items": [{"$ref": "#/$defs/D", "required": ["b"]}],
+            "$defs": {"D": _obj()},
+        },
+        # An unknown keyword may hide a schema that needs more fields.
+        _obj(futureKeyword={"$ref": "#", "required": ["b"]}),
         # A literal answer may hold undeclared fields.
         _obj(const={"a": "x", "b": 1}),
         _obj(enum=[{"a": "x", "b": 1}]),
@@ -132,3 +139,14 @@ def test_scheduler_processor_compiles_the_closed_schema(monkeypatch):
 )
 def test_schemas_that_need_an_undeclared_field_keep_their_answer(schema):
     assert _accepts(schema, '{"a":"x","b":1}')
+
+
+def test_annotations_do_not_keep_a_schema_open():
+    schema = _obj(
+        title="T",
+        description="d",
+        default={"a": "x"},
+        examples=[{"a": "x"}],
+        **{"x-order": ["a"], "$schema": "https://json-schema.org/draft/2020-12/schema"},
+    )
+    assert close(schema)["additionalProperties"] is False

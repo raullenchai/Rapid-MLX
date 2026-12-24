@@ -154,7 +154,21 @@ _OBJECT_CONSTRAINT_KEYS = frozenset(
 )
 _REFERENCE_KEYS = frozenset({"$ref", "anyOf", "oneOf"})
 _SCHEMA_MAP_KEYS = ("properties", "$defs", "definitions")
-_SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "prefixItems")
+_SCHEMA_LIST_KEYS = ("anyOf", "items", "oneOf", "prefixItems")
+_SCHEMA_KEYS = ("additionalItems", "additionalProperties", "items")
+# Lists and objects under these are data, not schemas.
+_DATA_KEYS = frozenset(
+    {
+        "const",
+        "default",
+        "discriminator",
+        "enum",
+        "example",
+        "examples",
+        "required",
+        "type",
+    }
+)
 
 
 def _combines_objects(node: dict) -> bool:
@@ -171,14 +185,21 @@ def _combines_objects(node: dict) -> bool:
     return any(isinstance(value, (dict, list)) for value in literals)
 
 
-def _child_schemas(node: dict) -> list[Any]:
-    children: list[Any] = [node.get("items"), node.get("additionalProperties")]
-    for key in _SCHEMA_MAP_KEYS:
-        if isinstance(node.get(key), dict):
-            children.extend(node[key].values())
-    for key in _SCHEMA_LIST_KEYS:
-        if isinstance(node.get(key), list):
-            children.extend(node[key])
+def _child_schemas(node: dict) -> list[dict] | None:
+    """Every schema directly below ``node``, or ``None`` if one may be hidden
+    under a keyword this does not know."""
+    children: list[Any] = []
+    for key, value in node.items():
+        if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+            children.extend(value.values())
+        elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
+            children.extend(value)
+        elif key in _SCHEMA_KEYS and isinstance(value, dict):
+            children.append(value)
+        elif isinstance(value, (dict, list)) and not (
+            key in _DATA_KEYS or key.startswith("x-")
+        ):
+            return None
     return [child for child in children if isinstance(child, dict)]
 
 
@@ -200,10 +221,11 @@ def generate_declared_fields_only(json_schema: dict) -> dict:
     to_close = []
     while nodes:
         node = nodes.pop()
-        if _combines_objects(node):
+        children = _child_schemas(node)
+        if children is None or _combines_objects(node):
             return json_schema
         properties = node.get("properties")
-        nodes.extend(_child_schemas(node))
+        nodes.extend(children)
         if (
             isinstance(properties, dict)
             and properties
