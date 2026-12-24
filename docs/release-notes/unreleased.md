@@ -7,4 +7,4 @@
 
 ## Desktop
 
-<!-- Nothing yet. Delete this section in the version-bump PR if it is still empty. -->
+- **Use your local model in your coding agent.** When a reply contains code, or a coding agent such as Claude Code, Codex or OpenCode is installed on your Mac, the chat now shows one row that opens the Agent page. It appears once and goes away when you dismiss it or send another message.
