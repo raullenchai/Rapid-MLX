@@ -3990,6 +3990,7 @@ def test_json_is_content_for_parsers_that_start_in_thinking(
     engine = _Engine(supports_guided=True)
     client = _make_client(engine)
     monkeypatch.setattr(get_config(), "reasoning_parser", get_parser(parser)())
+    monkeypatch.setattr(get_config(), "reasoning_parser_name", parser)
 
     response = client.post(
         "/v1/chat/completions",
@@ -4012,7 +4013,7 @@ def test_json_is_content_for_parsers_that_start_in_thinking(
     assert engine.guided_calls == []
 
 
-@pytest.mark.parametrize("parser", [None, "qwen3"])
+@pytest.mark.parametrize("parser", [None, "qwen3", "cohere_command4", "glm5"])
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("value", [42, True, None, "hello", [1]])
 def test_streamed_json_may_have_any_root_type(monkeypatch, parser, strict, value):
@@ -4028,6 +4029,7 @@ def test_streamed_json_may_have_any_root_type(monkeypatch, parser, strict, value
     client = _make_client(_Engine(supports_guided=True, chat_text=json.dumps(value)))
     if parser:
         monkeypatch.setattr(get_config(), "reasoning_parser", get_parser(parser)())
+        monkeypatch.setattr(get_config(), "reasoning_parser_name", parser)
 
     response = client.post("/v1/chat/completions", json=payload)
 

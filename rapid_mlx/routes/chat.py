@@ -5871,7 +5871,8 @@ async def _create_chat_completion_impl(
                         }
                     )
                     _hit_headers = enable_thinking_warning_header(
-                        request, getattr(cfg, "reasoning_parser_name", None)
+                        request,
+                        getattr(_unconstrained_cfg, "reasoning_parser_name", None),
                     )
                     return Response(
                         content=fresh.model_dump_json(exclude_none=True),
@@ -6113,7 +6114,7 @@ async def _create_chat_completion_impl(
         # parsers via response headers. Merging here lets the SSE
         # ``Cache-Control`` / ``Connection`` headers stay intact.
         _thinking_warning = enable_thinking_warning_header(
-            request, getattr(cfg, "reasoning_parser_name", None)
+            request, getattr(_unconstrained_cfg, "reasoning_parser_name", None)
         )
         if guided_warning:
             _thinking_warning["X-RapidMLX-Warning"] = "; ".join(
@@ -7759,7 +7760,7 @@ async def _create_chat_completion_impl(
     # Empty dict when the client didn't set the flag OR the active
     # parser honors it (qwen3) — kwargs spread is the right shape.
     response_headers = enable_thinking_warning_header(
-        request, getattr(cfg, "reasoning_parser_name", None)
+        request, getattr(_unconstrained_cfg, "reasoning_parser_name", None)
     )
     if guided_warning:
         response_headers["X-RapidMLX-Warning"] = "; ".join(
@@ -7915,12 +7916,12 @@ def _config_for_json_only_output(cfg):
     Some parsers assume that a reply starts inside a thinking block and would
     file the whole JSON answer under reasoning.
     """
-    if cfg.reasoning_parser is None:
-        return cfg
     import copy
 
     cfg = copy.copy(cfg)
     cfg.reasoning_parser = None
+    # The stream postprocessor builds a parser from the name.
+    cfg.reasoning_parser_name = None
     return cfg
 
 
