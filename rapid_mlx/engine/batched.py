@@ -1986,7 +1986,7 @@ class BatchedEngine(BaseEngine):
         """
         from .. import disk_caches
 
-        config = self._scheduler_config
+        config = getattr(self, "_scheduler_config", None)
         if (
             config is None
             or getattr(config, "prefix_cache_disk_gb", 0) <= 0
