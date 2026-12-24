@@ -899,7 +899,8 @@ def _add_serve_parser(
         default=0.0,
         help=(
             "Disk tier capacity in GiB for evicted text prefix-cache entries "
-            "(default: 0, disabled). Overruled by --disable-disk-caches."
+            "(default: 0, disabled). Text lane only: add --no-mllm for a model "
+            "with vision. Overruled by --disable-disk-caches."
         ),
     )
     serve_parser.add_argument(

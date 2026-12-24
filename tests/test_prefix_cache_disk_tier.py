@@ -1039,3 +1039,38 @@ def test_oversized_spill_is_refused_before_conversion(spilled_cache, monkeypatch
     )
     monkeypatch.setattr(prefix_cache_disk, "_free_disk_bytes", lambda _: 1)
     assert not tier._write(entry)
+
+
+@pytest.mark.parametrize(
+    ("disk_gb", "disabled", "falls_back_to_text", "warns"),
+    [
+        (2.0, False, False, True),
+        (0.0, False, False, False),
+        (2.0, True, False, False),
+        (2.0, False, True, False),
+    ],
+)
+def test_multimodal_lane_reports_inactive_disk_tier(
+    monkeypatch, caplog, disk_gb, disabled, falls_back_to_text, warns
+):
+    import logging
+
+    from rapid_mlx.engine.batched import BatchedEngine
+    from rapid_mlx.scheduler import SchedulerConfig
+
+    engine = BatchedEngine(
+        "unit-test/mllm-model",
+        force_mllm=True,
+        scheduler_config=SchedulerConfig(prefix_cache_disk_gb=disk_gb),
+    )
+
+    async def start_mllm():
+        engine._is_mllm = not falls_back_to_text
+
+    monkeypatch.setattr(engine, "_start_mllm", start_mllm)
+    monkeypatch.setattr(disk_caches, "disabled", lambda: disabled)
+
+    with caplog.at_level(logging.WARNING, logger="rapid_mlx.engine.batched"):
+        asyncio.run(engine._start_engine())
+
+    assert ("--prefix-cache-disk-gb has no effect" in caplog.text) is warns

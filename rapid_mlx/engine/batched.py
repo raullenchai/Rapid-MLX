@@ -1958,6 +1958,7 @@ class BatchedEngine(BaseEngine):
 
         if self._is_mllm:
             await self._start_mllm()
+            self._warn_if_disk_tier_inactive()
         else:
             await prepare_execution_host()
             # Another cold-start caller may finish while warmup yields.
@@ -1976,6 +1977,27 @@ class BatchedEngine(BaseEngine):
         self._adapter_cache_scope = None
         if scope is not None:
             scope.close()
+
+    def _warn_if_disk_tier_inactive(self) -> None:
+        """Say so when ``--prefix-cache-disk-gb`` has no effect on this lane.
+
+        Runs after ``_start_mllm``, which can fall back to the text lane,
+        where the tier does work.
+        """
+        from .. import disk_caches
+
+        if (
+            self._is_mllm
+            and getattr(self._scheduler_config, "prefix_cache_disk_gb", 0) > 0
+            and not disk_caches.disabled()
+        ):
+            logger.warning(
+                "--prefix-cache-disk-gb has no effect: '%s' is running on the "
+                "multimodal lane, and the disk tier works on the text lane only. "
+                "To use it, restart with --no-mllm (images, video and audio "
+                "will be rejected).",
+                self._model_name,
+            )
 
     def _validate_lane_capabilities(self) -> None:
         """Fail closed on capabilities the selected serving lane cannot honor.
