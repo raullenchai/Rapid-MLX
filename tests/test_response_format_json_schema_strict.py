@@ -4012,6 +4012,36 @@ def test_json_is_content_for_parsers_that_start_in_thinking(
     assert engine.guided_calls == []
 
 
+@pytest.mark.parametrize("parser", [None, "qwen3"])
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("value", [42, True, None, "hello", [1]])
+def test_streamed_json_may_have_any_root_type(monkeypatch, parser, strict, value):
+    from rapid_mlx.api import guided
+    from rapid_mlx.config import get_config
+    from rapid_mlx.reasoning import get_parser
+
+    monkeypatch.setattr(
+        guided, "build_json_schema_logits_processor", lambda *_a, **_k: object()
+    )
+    payload = _payload(strict=strict, stream=True) | {"enable_thinking": False}
+    payload["response_format"]["json_schema"]["schema"] = {"const": value}
+    client = _make_client(_Engine(supports_guided=True, chat_text=json.dumps(value)))
+    if parser:
+        monkeypatch.setattr(get_config(), "reasoning_parser", get_parser(parser)())
+
+    response = client.post("/v1/chat/completions", json=payload)
+
+    choices = [
+        choice
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+        for choice in json.loads(line[6:])["choices"]
+    ]
+    text = "".join(c["delta"].get("content") or "" for c in choices)
+    assert json.loads(text) == value
+    assert choices[-1]["finish_reason"] == "stop"
+
+
 def test_text_engine_json_falls_back_when_grammar_cannot_be_built(monkeypatch):
     from rapid_mlx.api import guided
 

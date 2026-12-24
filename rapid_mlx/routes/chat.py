@@ -7971,12 +7971,15 @@ async def stream_chat_completion(
         # Content continuations must not inherit a new turn's implicit thinking.
         cfg.reasoning_parser = None
         cfg.reasoning_parser_name = None
-    if (
+    # The route attaches a schema grammar without tools; it owns the reply from
+    # the first token unless a reasoning parser lets the model think first.
+    json_only_output = bool(
         request.response_format
         and not request.tools
         and kwargs.get("grammar_logits_processor") is not None
-        and _resolve_enable_thinking(request) is False
-    ):
+        and (cfg.reasoning_parser is None or _resolve_enable_thinking(request) is False)
+    )
+    if json_only_output:
         cfg = _config_for_json_only_output(cfg)
 
     gc_was_enabled = gc.isenabled()
@@ -8215,9 +8218,12 @@ async def stream_chat_completion(
                 if _continuation_starts_in_thinking(request, cfg)
                 else kwargs.get("enable_thinking")
             ),
+            # JSON mode drops text before the first "{" or "[". A grammar-only
+            # reply has none, and its root may be a number or a string.
             json_mode=bool(
                 request.response_format
                 and getattr(request.response_format, "type", "text") != "text"
+                and not json_only_output
             ),
             request=request_dict,
             tool_authorization_names=getattr(
