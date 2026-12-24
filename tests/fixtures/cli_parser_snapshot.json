@@ -6233,7 +6233,7 @@
        "const": null,
        "default": 0.0,
        "dest": "prefix_cache_disk_gb",
-       "help": "Disk tier capacity in GiB for evicted text prefix-cache entries (default: 0, disabled). Overruled by --disable-disk-caches.",
+       "help": "Disk tier capacity in GiB for evicted text prefix-cache entries (default: 0, disabled). Text lane only: add --no-mllm for a model with vision. Overruled by --disable-disk-caches.",
        "metavar": null,
        "nargs": null,
        "option_strings": [
