@@ -147,8 +147,28 @@ _OBJECT_COMPOSITION_KEYS = frozenset(
         "unevaluatedProperties",
     }
 )
+# The same holds when a node adds one of these to what ``$ref``, ``anyOf`` or
+# ``oneOf`` brings in: ``{"$ref": D, "required": ["b"]}`` needs ``D`` open.
+_OBJECT_CONSTRAINT_KEYS = frozenset(
+    {"additionalProperties", "minProperties", "properties", "required"}
+)
+_REFERENCE_KEYS = frozenset({"$ref", "anyOf", "oneOf"})
 _SCHEMA_MAP_KEYS = ("properties", "$defs", "definitions")
 _SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "prefixItems")
+
+
+def _combines_objects(node: dict) -> bool:
+    if not _OBJECT_COMPOSITION_KEYS.isdisjoint(node):
+        return True
+    if not _REFERENCE_KEYS.isdisjoint(node) and not _OBJECT_CONSTRAINT_KEYS.isdisjoint(
+        node
+    ):
+        return True
+    # A literal object may hold fields that ``properties`` does not name, at
+    # any depth below this node.
+    enum = node.get("enum")
+    literals = [node.get("const"), *(enum if isinstance(enum, list) else ())]
+    return any(isinstance(value, (dict, list)) for value in literals)
 
 
 def _child_schemas(node: dict) -> list[Any]:
@@ -173,18 +193,16 @@ def generate_declared_fields_only(json_schema: dict) -> dict:
     validated against the schema the client sent.
 
     An object that states ``additionalProperties`` keeps it. A schema that
-    composes objects is returned unchanged.
+    composes objects or lists literal ones is returned unchanged.
     """
     closed = copy.deepcopy(json_schema)
     nodes = [closed]
     to_close = []
     while nodes:
         node = nodes.pop()
-        properties = node.get("properties")
-        if not _OBJECT_COMPOSITION_KEYS.isdisjoint(node) or (
-            properties and any(key in node for key in ("$ref", "anyOf", "oneOf"))
-        ):
+        if _combines_objects(node):
             return json_schema
+        properties = node.get("properties")
         nodes.extend(_child_schemas(node))
         if (
             isinstance(properties, dict)
