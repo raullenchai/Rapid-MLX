@@ -392,14 +392,52 @@ struct ChatView: View {
         return .init(id: message.id, text: message.content)
     }
 
+    @State private var nextStepHint = ChatNextStepHint.shared
+
+    private var nextStepRow: some View {
+        HStack(spacing: RapidTheme.Space.sm) {
+            Image(systemName: "terminal")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Use this model in your coding agent").fontWeight(.medium)
+                Text("Claude Code, OpenCode and other tools can run on it, on this Mac.")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Set up") {
+                nextStepHint.dismiss()
+                onOpenAgentSetup()
+            }
+            .controlSize(.small)
+            .accessibilityIdentifier("Chat.NextStep.OpenLaunch")
+            QuietIconButton(symbol: "xmark", label: String(localized: "Dismiss connection hint")) {
+                nextStepHint.dismiss()
+            }
+            .accessibilityIdentifier("Chat.NextStep.Dismiss")
+        }
+        .font(RapidFont.caption)
+        .padding(.horizontal, RapidTheme.Space.md)
+        .padding(.vertical, RapidTheme.Space.sm)
+        .background(RapidTheme.surfaceRaised)
+        .overlay(alignment: .top) { Divider() }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             transcript
+            if nextStepHint.isVisible { nextStepRow }
             Divider()
             composeBar
         }
         .artifactPanel(model: artifactPanel, messages: messages)
         .background(RapidTheme.surfaceCanvas)
+        .onChange(of: viewModel.successfulReplyCount, initial: true) { _, count in
+            if count > 0 { nextStepHint.replySucceeded(containsCode: viewModel.lastSuccessfulReplyHasCode) }
+        }
+        .onChange(of: viewModel.isStreaming) { _, streaming in
+            if streaming { nextStepHint.nextTurnStarted() }
+        }
         // Drop a stale error banner once the server is provably ready.
         .onChange(of: server.state) { _, newState in
             if case .ready = newState { viewModel.clearStaleErrorBanner() }
