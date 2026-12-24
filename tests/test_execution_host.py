@@ -406,6 +406,7 @@ async def test_engine_start_prepares_host_only_for_supported_text_lane(
     engine._loaded = False
     engine._is_mllm = mllm
     engine._model_name = "fixture"
+    engine._scheduler_config = None
     engine._guided_requests_lock = threading.Lock()
     engine._validate_lane_capabilities = lambda: events.append("validate")
     engine._start_llm = load
