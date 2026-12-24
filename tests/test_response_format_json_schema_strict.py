@@ -3963,6 +3963,55 @@ def test_text_engine_json_uses_scheduler_grammar(monkeypatch, strict, stream):
     assert call["kwargs"]["grammar_logits_processor"] is processor
 
 
+@pytest.mark.parametrize(
+    "parser",
+    [
+        "glm5",
+        "k2_horizon",
+        "cohere_command4",
+        "deepseek_r1_distill",
+        "muse",
+        "harmony",
+        "qwen3",
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+def test_json_is_content_for_parsers_that_start_in_thinking(
+    monkeypatch, parser, strict, stream
+):
+    from rapid_mlx.api import guided
+    from rapid_mlx.config import get_config
+    from rapid_mlx.reasoning import get_parser
+
+    monkeypatch.setattr(
+        guided, "build_json_schema_logits_processor", lambda *_a, **_k: object()
+    )
+    engine = _Engine(supports_guided=True)
+    client = _make_client(engine)
+    monkeypatch.setattr(get_config(), "reasoning_parser", get_parser(parser)())
+
+    response = client.post(
+        "/v1/chat/completions",
+        json=_payload(strict=strict, stream=stream) | {"enable_thinking": False},
+    )
+
+    assert response.status_code == 200, response.text
+    if stream:
+        choices = [
+            choice
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+            for choice in json.loads(line[6:])["choices"]
+        ]
+        text = "".join(c["delta"].get("content") or "" for c in choices)
+        assert choices[-1]["finish_reason"] == "stop"
+    else:
+        text = response.json()["choices"][0]["message"]["content"]
+    assert json.loads(text) == json.loads(_VALID_PAYLOAD)
+    assert engine.guided_calls == []
+
+
 def test_text_engine_json_falls_back_when_grammar_cannot_be_built(monkeypatch):
     from rapid_mlx.api import guided
 

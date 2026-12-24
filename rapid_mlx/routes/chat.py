@@ -5335,6 +5335,10 @@ async def _create_chat_completion_impl(
             )
         if engine.is_mllm or _schema_reasoning or _schema_processor is not None:
             _legacy_guided = False
+    # A repair attempt is not constrained, so it keeps the model's own parser.
+    _unconstrained_cfg = cfg
+    if _schema_processor is not None and not _schema_reasoning:
+        cfg = _config_for_json_only_output(cfg)
     if request.tools:
         _fallback_reason = "response_format guided decoding is unavailable with tools"
     if not _legacy_guided and _schema_processor is None:
@@ -6843,8 +6847,9 @@ async def _create_chat_completion_impl(
                     ) from repair_err
             if repair_output is not None:
                 _repair_validation_text = repair_output.text or ""
-                if cfg.reasoning_parser is not None:
-                    _, _repair_content = cfg.reasoning_parser.extract_reasoning(
+                _repair_parser = _unconstrained_cfg.reasoning_parser
+                if _repair_parser is not None:
+                    _, _repair_content = _repair_parser.extract_reasoning(
                         _repair_validation_text, enable_thinking=resolved_thinking
                     )
                     _repair_validation_text = _repair_content or ""
@@ -6866,6 +6871,7 @@ async def _create_chat_completion_impl(
                     # the numeric usage fields are summed.
                     usage_detail_output = repair_output
                     output = _aggregate_generation_attempts(output, repair_output)
+                    cfg = _unconstrained_cfg
                     ok = True
                     failure_details = None
                 else:
@@ -7903,6 +7909,21 @@ async def _stream_buffered_chat_response(
         yield event
 
 
+def _config_for_json_only_output(cfg):
+    """Config for a reply whose grammar allows only JSON from the first token.
+
+    Some parsers assume that a reply starts inside a thinking block and would
+    file the whole JSON answer under reasoning.
+    """
+    if cfg.reasoning_parser is None:
+        return cfg
+    import copy
+
+    cfg = copy.copy(cfg)
+    cfg.reasoning_parser = None
+    return cfg
+
+
 async def stream_chat_completion(
     engine,
     messages: list,
@@ -7950,6 +7971,13 @@ async def stream_chat_completion(
         # Content continuations must not inherit a new turn's implicit thinking.
         cfg.reasoning_parser = None
         cfg.reasoning_parser_name = None
+    if (
+        request.response_format
+        and not request.tools
+        and kwargs.get("grammar_logits_processor") is not None
+        and _resolve_enable_thinking(request) is False
+    ):
+        cfg = _config_for_json_only_output(cfg)
 
     gc_was_enabled = gc.isenabled()
     first_engine_output_task: asyncio.Task | None = None
