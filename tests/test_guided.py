@@ -1759,3 +1759,66 @@ class TestGuidedJsonSchemaPassthrough:
             "generate_json invoked the shallow pydantic converter instead "
             "of grammar_from_json_schema"
         )
+
+
+@requires_guided
+@pytest.mark.parametrize(
+    ("schema", "answer"),
+    [
+        ({"type": "integer"}, "42"),
+        ({"type": "integer"}, "-1207"),
+        ({"type": "number"}, "3.25e4"),
+        ({"type": ["integer", "null"]}, "17"),
+        ({"enum": [1, 12, 123]}, "123"),
+        ({"type": "boolean"}, "true"),
+        ({"type": "string"}, '"hi"'),
+        ({"type": "object"}, '{"n": 42}'),
+    ],
+)
+@pytest.mark.parametrize("gated", [False, True])
+def test_scheduler_processor_lets_the_model_finish_its_value(schema, answer, gated):
+    """A value that is already valid may still be unfinished: 4 on the way to 42."""
+    import mlx.core as mx
+
+    from rapid_mlx.api.guided import build_json_schema_logits_processor
+
+    tokenizer = _build_byte_level_fast_tokenizer()
+    gate = tokenizer.convert_tokens_to_ids("<pad>") if gated else None
+    processor = build_json_schema_logits_processor(
+        tokenizer, schema, reasoning_end_id=gate
+    )
+    assert processor is not None
+    eos = tokenizer.eos_token_id
+    wanted = tokenizer.encode(answer, add_special_tokens=False) + [eos]
+    history = [5, 6]
+    processor(history, mx.zeros((1, len(tokenizer))))
+    if gated:
+        history.append(gate)
+    produced = []
+    while len(produced) < len(wanted):
+        # The model always prefers the next piece of its own answer.
+        logits = mx.zeros((1, len(tokenizer)))
+        logits[0, wanted[len(produced)]] = 9.0
+        token = int(mx.argmax(processor(history, logits)[0]).item())
+        history.append(token)
+        produced.append(token)
+        if token == eos:
+            break
+    assert produced == wanted
+
+
+@requires_guided
+def test_scheduler_processor_forces_the_end_of_a_closed_value():
+    import mlx.core as mx
+
+    from rapid_mlx.api.guided import build_json_schema_logits_processor
+
+    tokenizer = _build_byte_level_fast_tokenizer()
+    processor = build_json_schema_logits_processor(tokenizer, {"type": "object"})
+    history = [5, 6]
+    logits = mx.zeros((1, len(tokenizer)))
+    logits[0, tokenizer.eos_token_id] = -50.0
+    processor(history, logits)
+    history += tokenizer.encode("{}", add_special_tokens=False)
+    masked = processor(history, logits)
+    assert int(mx.argmax(masked[0]).item()) == tokenizer.eos_token_id
