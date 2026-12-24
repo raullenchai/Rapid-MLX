@@ -56,6 +56,7 @@ def test_nested_objects_are_closed_and_the_input_is_not_changed():
         _obj(anyOf=[{"properties": {"b": _TEXT}}]),
         {**_obj(), "$ref": "#/$defs/D", "$defs": {"D": {"properties": {"b": _TEXT}}}},
         _obj(patternProperties={"^x": _TEXT}),
+        _obj(unevaluatedProperties=False),
         _obj(**{"if": {}, "then": {}}),
         {"$ref": "#/$defs/D", "required": ["b"], "$defs": {"D": _obj()}},
         {"anyOf": [_obj(), {"type": "null"}], "minProperties": 2},
