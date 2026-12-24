@@ -16,6 +16,16 @@ import Observation
 @MainActor
 @Observable
 final class ChatViewModel {
+    /// Advances only for a completed, non-empty live reply, never restored history.
+    private(set) var successfulReplyCount = 0
+    /// Whether the reply that last advanced ``successfulReplyCount`` had code.
+    private(set) var lastSuccessfulReplyHasCode = false
+
+    private func noteSuccessfulReply(_ text: String) {
+        lastSuccessfulReplyHasCode = ChatNextStepHint.containsCode(text)
+        successfulReplyCount += 1
+    }
+
     /// The ACTIVE conversation's live message buffer. All streaming /
     /// append / update goes through here; ``persistActive()`` snapshots it
     /// into ``conversations`` + disk at each turn boundary (M3 history).
@@ -1698,6 +1708,10 @@ final class ChatViewModel {
                 messages.replaceSubrange(index..<messages.count, with: rows)
                 treeShapeVersion += 1
                 if snapshot.state == .finished {
+                    if !Task.isCancelled,
+                       let reply = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                        noteSuccessfulReply(reply.content)
+                    }
                     if let row = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.isEmpty }),
                        let reader = await session.completedGenerationReader() { completedGeneration = (reader, row.id) }
                     break
@@ -2953,6 +2967,7 @@ final class ChatViewModel {
                    let delivered = currentMessage(index: currentPlaceholder),
                    delivered.status == .complete,
                    !delivered.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    noteSuccessfulReply(delivered.content)
                     if usedImageInput { onImageReplyDelivered() }
                     else { onProductValueDelivered(.chatReply) }
                 }
