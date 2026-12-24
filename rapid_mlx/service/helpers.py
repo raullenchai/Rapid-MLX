@@ -2942,6 +2942,16 @@ def _extract_streaming_token_logprobs(
     ]
 
 
+def _json_logprob(value) -> float:
+    """A log-probability JSON can carry.
+
+    A grammar gives disallowed tokens ``-inf``, which serializes as ``null``
+    and breaks clients that expect a number. ``-9999.0`` is the value the
+    OpenAI API uses for a token outside the reported range.
+    """
+    return max(float(value), -9999.0)
+
+
 def _extract_token_logprob(
     logprobs_array, token_id: int, tokenizer, top_k: int
 ) -> TokenLogProb:
@@ -2964,7 +2974,7 @@ def _extract_token_logprob(
         top_logprobs.append(
             TopLogProb(
                 token=tok_text,
-                logprob=float(probs[idx]),
+                logprob=_json_logprob(probs[idx]),
                 bytes=tok_bytes,
             )
         )
@@ -2974,7 +2984,7 @@ def _extract_token_logprob(
 
     return TokenLogProb(
         token=sampled_text,
-        logprob=float(probs[token_id]) if token_id < len(probs) else 0.0,
+        logprob=_json_logprob(probs[token_id]) if token_id < len(probs) else 0.0,
         bytes=sampled_bytes,
         top_logprobs=top_logprobs,
     )

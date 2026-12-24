@@ -5282,8 +5282,10 @@ async def _create_chat_completion_impl(
         cfg.reasoning_parser_name = None
 
     # Select the constraint before augmenting messages or counting prompt tokens.
-    # The legacy model-owning decode loop masks token zero; reasoning requests
-    # instead use the scheduler's existing reasoning-gated grammar processor.
+    # The scheduler's grammar processor is the default for every engine: it
+    # keeps the prefix cache and lets other requests run at the same time.
+    # The model-owning decode loop recomputes the whole prompt on each request
+    # and is only the fallback when the processor cannot be built.
     _response_schema = extract_json_schema_for_guided(response_format)
     if getattr(response_format, "type", None) == "json_object":
         # OpenAI's json_object contract is a JSON *object* at the root; a bare
@@ -5301,7 +5303,11 @@ async def _create_chat_completion_impl(
         and engine.supports_guided_generation
     )
     _fallback_reason = "guided decoding unavailable for this engine/tokenizer/schema"
-    if _response_schema and not request.tools and (engine.is_mllm or _schema_reasoning):
+    if (
+        _response_schema
+        and not request.tools
+        and (engine.is_mllm or _schema_reasoning or _legacy_guided)
+    ):
         from ..api.guided import build_json_schema_logits_processor
 
         _end_id = None
@@ -5327,7 +5333,12 @@ async def _create_chat_completion_impl(
                 _response_schema,
                 **_builder_kwargs,
             )
-        _legacy_guided = False
+        if engine.is_mllm or _schema_reasoning or _schema_processor is not None:
+            _legacy_guided = False
+    # A repair attempt is not constrained, so it keeps the model's own parser.
+    _unconstrained_cfg = cfg
+    if _schema_processor is not None and not _schema_reasoning:
+        cfg = _config_for_json_only_output(cfg)
     if request.tools:
         _fallback_reason = "response_format guided decoding is unavailable with tools"
     if not _legacy_guided and _schema_processor is None:
@@ -5860,7 +5871,8 @@ async def _create_chat_completion_impl(
                         }
                     )
                     _hit_headers = enable_thinking_warning_header(
-                        request, getattr(cfg, "reasoning_parser_name", None)
+                        request,
+                        getattr(_unconstrained_cfg, "reasoning_parser_name", None),
                     )
                     return Response(
                         content=fresh.model_dump_json(exclude_none=True),
@@ -6102,7 +6114,7 @@ async def _create_chat_completion_impl(
         # parsers via response headers. Merging here lets the SSE
         # ``Cache-Control`` / ``Connection`` headers stay intact.
         _thinking_warning = enable_thinking_warning_header(
-            request, getattr(cfg, "reasoning_parser_name", None)
+            request, getattr(_unconstrained_cfg, "reasoning_parser_name", None)
         )
         if guided_warning:
             _thinking_warning["X-RapidMLX-Warning"] = "; ".join(
@@ -6836,8 +6848,9 @@ async def _create_chat_completion_impl(
                     ) from repair_err
             if repair_output is not None:
                 _repair_validation_text = repair_output.text or ""
-                if cfg.reasoning_parser is not None:
-                    _, _repair_content = cfg.reasoning_parser.extract_reasoning(
+                _repair_parser = _unconstrained_cfg.reasoning_parser
+                if _repair_parser is not None:
+                    _, _repair_content = _repair_parser.extract_reasoning(
                         _repair_validation_text, enable_thinking=resolved_thinking
                     )
                     _repair_validation_text = _repair_content or ""
@@ -6859,6 +6872,7 @@ async def _create_chat_completion_impl(
                     # the numeric usage fields are summed.
                     usage_detail_output = repair_output
                     output = _aggregate_generation_attempts(output, repair_output)
+                    cfg = _unconstrained_cfg
                     ok = True
                     failure_details = None
                 else:
@@ -7746,7 +7760,7 @@ async def _create_chat_completion_impl(
     # Empty dict when the client didn't set the flag OR the active
     # parser honors it (qwen3) — kwargs spread is the right shape.
     response_headers = enable_thinking_warning_header(
-        request, getattr(cfg, "reasoning_parser_name", None)
+        request, getattr(_unconstrained_cfg, "reasoning_parser_name", None)
     )
     if guided_warning:
         response_headers["X-RapidMLX-Warning"] = "; ".join(
@@ -7896,6 +7910,21 @@ async def _stream_buffered_chat_response(
         yield event
 
 
+def _config_for_json_only_output(cfg):
+    """Config for a reply whose grammar allows only JSON from the first token.
+
+    Some parsers assume that a reply starts inside a thinking block and would
+    file the whole JSON answer under reasoning.
+    """
+    import copy
+
+    cfg = copy.copy(cfg)
+    cfg.reasoning_parser = None
+    # The stream postprocessor builds a parser from the name.
+    cfg.reasoning_parser_name = None
+    return cfg
+
+
 async def stream_chat_completion(
     engine,
     messages: list,
@@ -7943,6 +7972,16 @@ async def stream_chat_completion(
         # Content continuations must not inherit a new turn's implicit thinking.
         cfg.reasoning_parser = None
         cfg.reasoning_parser_name = None
+    # The route attaches a schema grammar without tools; it owns the reply from
+    # the first token unless a reasoning parser lets the model think first.
+    json_only_output = bool(
+        request.response_format
+        and not request.tools
+        and kwargs.get("grammar_logits_processor") is not None
+        and (cfg.reasoning_parser is None or _resolve_enable_thinking(request) is False)
+    )
+    if json_only_output:
+        cfg = _config_for_json_only_output(cfg)
 
     gc_was_enabled = gc.isenabled()
     first_engine_output_task: asyncio.Task | None = None
@@ -8180,9 +8219,12 @@ async def stream_chat_completion(
                 if _continuation_starts_in_thinking(request, cfg)
                 else kwargs.get("enable_thinking")
             ),
+            # JSON mode drops text before the first "{" or "[". A grammar-only
+            # reply has none, and its root may be a number or a string.
             json_mode=bool(
                 request.response_format
                 and getattr(request.response_format, "type", "text") != "text"
+                and not json_only_output
             ),
             request=request_dict,
             tool_authorization_names=getattr(
