@@ -59,6 +59,17 @@ def test_nested_objects_are_closed_and_the_input_is_not_changed():
         _obj(**{"if": {}, "then": {}}),
         {"$ref": "#/$defs/D", "required": ["b"], "$defs": {"D": _obj()}},
         {"anyOf": [_obj(), {"type": "null"}], "minProperties": 2},
+        # The answer must fit both sides.
+        {
+            "$ref": "#/$defs/D",
+            "anyOf": [{"type": "object", "properties": {"b": _TEXT}}],
+            "$defs": {"D": _obj()},
+        },
+        {
+            "$ref": "#/$defs/L",
+            "items": {"type": "object", "properties": {"b": _TEXT}},
+            "$defs": {"L": {"type": "array", "items": _obj()}},
+        },
         {
             "type": "array",
             "items": [{"$ref": "#/$defs/D", "required": ["b"]}],

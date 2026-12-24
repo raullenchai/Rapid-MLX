@@ -148,9 +148,18 @@ _OBJECT_COMPOSITION_KEYS = frozenset(
     }
 )
 # The same holds when a node adds one of these to what ``$ref``, ``anyOf`` or
-# ``oneOf`` brings in: ``{"$ref": D, "required": ["b"]}`` needs ``D`` open.
-_OBJECT_CONSTRAINT_KEYS = frozenset(
-    {"additionalProperties", "minProperties", "properties", "required"}
+# ``oneOf`` brings in (``{"$ref": D, "required": ["b"]}`` needs ``D`` open), or
+# when it has two of those three: the answer must fit both.
+_VALUE_CONSTRAINT_KEYS = frozenset(
+    {
+        "additionalItems",
+        "additionalProperties",
+        "items",
+        "minProperties",
+        "prefixItems",
+        "properties",
+        "required",
+    }
 )
 _REFERENCE_KEYS = frozenset({"$ref", "anyOf", "oneOf"})
 _SCHEMA_MAP_KEYS = ("properties", "$defs", "definitions")
@@ -174,9 +183,8 @@ _DATA_KEYS = frozenset(
 def _combines_objects(node: dict) -> bool:
     if not _OBJECT_COMPOSITION_KEYS.isdisjoint(node):
         return True
-    if not _REFERENCE_KEYS.isdisjoint(node) and not _OBJECT_CONSTRAINT_KEYS.isdisjoint(
-        node
-    ):
+    references = len(_REFERENCE_KEYS.intersection(node))
+    if references > 1 or (references and not _VALUE_CONSTRAINT_KEYS.isdisjoint(node)):
         return True
     # A literal object may hold fields that ``properties`` does not name, at
     # any depth below this node.
