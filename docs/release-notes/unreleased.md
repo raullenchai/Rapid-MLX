@@ -20,3 +20,4 @@
 - Desktop web search now blocks redirects so your search provider key stays with the provider you selected.
 - Desktop apps built from source and signed locally can now start their own bundled engine.
 - On macOS, the desktop app and `rapid-mlx serve` now detect when another service is already using a port on all network interfaces.
+- JSON-schema answers contain only the fields your schema declares. When a schema left out `additionalProperties`, a model that had filled every field could keep adding fields of its own until the token limit cut the JSON off. Set `"additionalProperties": true` to allow extra fields.

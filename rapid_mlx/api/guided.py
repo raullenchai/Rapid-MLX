@@ -25,6 +25,7 @@ Two constraint modes are supported, matching the two the OpenAI
   ``response_format={"type":"json_object"}`` mode).
 """
 
+import copy
 import json
 import logging
 from collections.abc import Callable
@@ -125,6 +126,77 @@ _JSON_WHITESPACE_OVERRIDES = {
     "whitespace_flexible": True,
     "whitespace_pattern": r"[\x20\x0A\x0D\x09]{0,32}",
 }
+
+
+# Keywords that combine or extend an object from several places. Closing one
+# part would reject fields that another part declares, so such schemas are
+# compiled as written.
+_OBJECT_COMPOSITION_KEYS = frozenset(
+    {
+        "$dynamicRef",
+        "allOf",
+        "dependencies",
+        "dependentRequired",
+        "dependentSchemas",
+        "else",
+        "if",
+        "not",
+        "patternProperties",
+        "propertyNames",
+        "then",
+        "unevaluatedProperties",
+    }
+)
+_SCHEMA_MAP_KEYS = ("properties", "$defs", "definitions")
+_SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "prefixItems")
+
+
+def _child_schemas(node: dict) -> list[Any]:
+    children: list[Any] = [node.get("items"), node.get("additionalProperties")]
+    for key in _SCHEMA_MAP_KEYS:
+        if isinstance(node.get(key), dict):
+            children.extend(node[key].values())
+    for key in _SCHEMA_LIST_KEYS:
+        if isinstance(node.get(key), list):
+            children.extend(node[key])
+    return [child for child in children if isinstance(child, dict)]
+
+
+def generate_declared_fields_only(json_schema: dict) -> dict:
+    """Copy of ``json_schema`` whose objects take only the declared fields.
+
+    JSON Schema allows extra fields unless ``additionalProperties`` says
+    otherwise. For generation that lets a model that has already filled every
+    field keep inventing new ones until the token limit cuts the JSON off.
+    This is the default of xgrammar (``strict_mode``) and so of the servers
+    built on it. It only narrows what is generated: the answer is still
+    validated against the schema the client sent.
+
+    An object that states ``additionalProperties`` keeps it. A schema that
+    composes objects is returned unchanged.
+    """
+    closed = copy.deepcopy(json_schema)
+    nodes = [closed]
+    to_close = []
+    while nodes:
+        node = nodes.pop()
+        properties = node.get("properties")
+        if not _OBJECT_COMPOSITION_KEYS.isdisjoint(node) or (
+            properties and any(key in node for key in ("$ref", "anyOf", "oneOf"))
+        ):
+            return json_schema
+        nodes.extend(_child_schemas(node))
+        if (
+            isinstance(properties, dict)
+            and properties
+            and "additionalProperties" not in node
+            and set(node.get("required") or ()) <= set(properties)
+            and (node.get("minProperties") or 0) <= len(properties)
+        ):
+            to_close.append(node)
+    for node in to_close:
+        node["additionalProperties"] = False
+    return closed
 
 
 def is_guided_available() -> bool:
@@ -592,7 +664,7 @@ class GuidedGenerator:
         # ``try`` so a serialization failure follows that same graceful ``None``
         # path rather than escaping as an unhandled error.
         try:
-            schema_str = _json.dumps(json_schema)
+            schema_str = _json.dumps(generate_declared_fields_only(json_schema))
             grammar = LLMatcher.grammar_from_json_schema(
                 schema_str,
                 overrides=_JSON_WHITESPACE_OVERRIDES.copy(),
@@ -712,7 +784,7 @@ def build_json_schema_logits_processor(
         if lltokenizer is None:
             return None
         grammar = LLMatcher.grammar_from_json_schema(
-            json.dumps(json_schema),
+            json.dumps(generate_declared_fields_only(json_schema)),
             overrides=_JSON_WHITESPACE_OVERRIDES.copy(),
         )
         if reasoning_end_id is not None:
