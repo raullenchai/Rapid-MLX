@@ -209,7 +209,7 @@ def generate_declared_fields_only(json_schema: dict) -> dict:
             and properties
             and "additionalProperties" not in node
             and set(node.get("required") or ()) <= set(properties)
-            and (node.get("minProperties") or 0) <= len(properties)
+            and "minProperties" not in node
         ):
             to_close.append(node)
     for node in to_close:

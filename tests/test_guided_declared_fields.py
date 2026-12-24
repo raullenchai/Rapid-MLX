@@ -50,6 +50,7 @@ def test_nested_objects_are_closed_and_the_input_is_not_changed():
         # Closing these would leave no valid answer.
         {"type": "object", "properties": {"a": _TEXT}, "required": ["b"]},
         _obj(minProperties=2),
+        {"type": "object", "properties": {"a": False}, "minProperties": 1},
         # Another part of the schema may declare more fields.
         {"allOf": [_obj(), {"type": "object", "properties": {"b": _TEXT}}]},
         _obj(anyOf=[{"properties": {"b": _TEXT}}]),
