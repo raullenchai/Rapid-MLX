@@ -461,10 +461,12 @@ struct ArtifactSandboxWebKitTests {
     func livenessWatchdog() async throws {
         let harness = ArtifactHarness(
             source: page("<script>window.onload = function () { setTimeout(function () { while (true) {} }, 100); };</script>"),
-            loadTimeout: .milliseconds(300), pingInterval: .milliseconds(300), pingTimeout: .milliseconds(800)
+            // The load must finish inside this limit, or the page fails with
+            // `.timedOut` first. A busy CI runner needs more than 300 ms.
+            loadTimeout: .seconds(5), pingInterval: .milliseconds(300), pingTimeout: .milliseconds(800)
         )
         harness.controller.start()
-        let failed = await harness.wait(until: { $0 == .failed(.unresponsive) }, seconds: 15)
+        let failed = await harness.wait(until: { $0 == .failed(.unresponsive) }, seconds: 30)
         #expect(failed, "state: \(harness.controller.state)")
         #expect(harness.controller.webView == nil)
     }
