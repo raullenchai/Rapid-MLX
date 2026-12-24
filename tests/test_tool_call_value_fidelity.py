@@ -1351,3 +1351,21 @@ def test_json_body_keeps_the_type_the_model_stated(parser_name):
     parser.reset()
     calls = parser.extract_tool_calls(text, request=_REQUEST).tool_calls
     assert json.loads(calls[0]["arguments"]) == {_KEY: 4411}
+
+
+@pytest.mark.parametrize(
+    "tool_name,request_body",
+    [
+        (None, _REQUEST),
+        (_NAME, None),
+        (_NAME, {}),
+        ("another_tool", _REQUEST),
+        (_NAME, {"tools": [{"type": "function", "function": {"name": _NAME}}]}),
+        (_NAME, _typed_request(True)),
+        (_NAME, _typed_request({"anyOf": [{"type": "string"}, True]})),
+    ],
+)
+def test_no_string_parameters_without_a_readable_declaration(tool_name, request_body):
+    from rapid_mlx.tool_parsers.abstract_tool_parser import string_parameter_names
+
+    assert string_parameter_names(tool_name, request_body) == set()
