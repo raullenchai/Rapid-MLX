@@ -1987,7 +1987,11 @@ class BatchedEngine(BaseEngine):
         from .. import disk_caches
 
         config = self._scheduler_config
-        if getattr(config, "prefix_cache_disk_gb", 0) <= 0 or disk_caches.disabled():
+        if (
+            config is None
+            or getattr(config, "prefix_cache_disk_gb", 0) <= 0
+            or disk_caches.disabled()
+        ):
             return
         if self._is_mllm:
             logger.warning(
