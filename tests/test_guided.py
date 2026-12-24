@@ -1718,10 +1718,8 @@ class TestGuidedJsonSchemaPassthrough:
         # The captured schema string must round-trip to the raw schema — no
         # pydantic reduction, all $defs/$ref/enum preserved. The one addition:
         # objects that say nothing about extra fields are closed.
-        assert json.loads(captured["schema_str"]) == {
-            **schema,
-            "additionalProperties": False,
-        }
+        schema["$defs"]["Inner"]["additionalProperties"] = False
+        assert json.loads(captured["schema_str"]) == schema
         # Structural whitespace remains optional, with bounded runs.
         assert captured["overrides"] == {
             "whitespace_flexible": True,
