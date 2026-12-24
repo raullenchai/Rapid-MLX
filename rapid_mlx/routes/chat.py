@@ -5282,8 +5282,10 @@ async def _create_chat_completion_impl(
         cfg.reasoning_parser_name = None
 
     # Select the constraint before augmenting messages or counting prompt tokens.
-    # The legacy model-owning decode loop masks token zero; reasoning requests
-    # instead use the scheduler's existing reasoning-gated grammar processor.
+    # The scheduler's grammar processor is the default for every engine: it
+    # keeps the prefix cache and lets other requests run at the same time.
+    # The model-owning decode loop recomputes the whole prompt on each request
+    # and is only the fallback when the processor cannot be built.
     _response_schema = extract_json_schema_for_guided(response_format)
     if getattr(response_format, "type", None) == "json_object":
         # OpenAI's json_object contract is a JSON *object* at the root; a bare
@@ -5301,7 +5303,11 @@ async def _create_chat_completion_impl(
         and engine.supports_guided_generation
     )
     _fallback_reason = "guided decoding unavailable for this engine/tokenizer/schema"
-    if _response_schema and not request.tools and (engine.is_mllm or _schema_reasoning):
+    if (
+        _response_schema
+        and not request.tools
+        and (engine.is_mllm or _schema_reasoning or _legacy_guided)
+    ):
         from ..api.guided import build_json_schema_logits_processor
 
         _end_id = None
@@ -5327,7 +5333,8 @@ async def _create_chat_completion_impl(
                 _response_schema,
                 **_builder_kwargs,
             )
-        _legacy_guided = False
+        if engine.is_mllm or _schema_reasoning or _schema_processor is not None:
+            _legacy_guided = False
     if request.tools:
         _fallback_reason = "response_format guided decoding is unavailable with tools"
     if not _legacy_guided and _schema_processor is None:
