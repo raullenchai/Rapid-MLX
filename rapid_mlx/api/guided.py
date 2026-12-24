@@ -855,7 +855,7 @@ def build_json_schema_logits_processor(
             tokenizer=tokenizer,
             reasoning_end_id=reasoning_end_id,
             stop_token_ids=model_stop_token_ids(tokenizer),
-            force_stop_when_accepting=True,
+            force_stop_when_complete=True,
         )
         return None if processor.is_broken() else processor
     except Exception:
