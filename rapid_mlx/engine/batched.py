@@ -1958,13 +1958,13 @@ class BatchedEngine(BaseEngine):
 
         if self._is_mllm:
             await self._start_mllm()
-            self._warn_if_disk_tier_inactive()
         else:
             await prepare_execution_host()
             # Another cold-start caller may finish while warmup yields.
             if self._loaded:
                 return
             await self._start_llm()
+        self._warn_if_disk_tier_inactive()
 
         with self._guided_requests_lock:
             self._guided_stopping = False
@@ -1986,17 +1986,30 @@ class BatchedEngine(BaseEngine):
         """
         from .. import disk_caches
 
+        config = getattr(self, "_scheduler_config", None)
         if (
-            self._is_mllm
-            and getattr(self._scheduler_config, "prefix_cache_disk_gb", 0) > 0
-            and not disk_caches.disabled()
+            config is None
+            or getattr(config, "prefix_cache_disk_gb", 0) <= 0
+            or disk_caches.disabled()
         ):
+            return
+        if self._is_mllm:
             logger.warning(
                 "--prefix-cache-disk-gb has no effect: '%s' is running on the "
                 "multimodal lane, and the disk tier works on the text lane only. "
                 "To use it, restart with --no-mllm (images, video and audio "
                 "will be rejected).",
                 self._model_name,
+            )
+        elif (
+            not config.enable_prefix_cache
+            or config.use_paged_cache
+            or not config.use_memory_aware_cache
+        ):
+            logger.warning(
+                "--prefix-cache-disk-gb has no effect: the disk tier works with "
+                "the default memory-aware prefix cache only, and this server "
+                "was started with a different prefix-cache setting."
             )
 
     def _validate_lane_capabilities(self) -> None:

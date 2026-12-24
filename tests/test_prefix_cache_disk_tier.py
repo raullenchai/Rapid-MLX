@@ -1042,6 +1042,71 @@ def test_oversized_spill_is_refused_before_conversion(spilled_cache, monkeypatch
 
 
 @pytest.mark.parametrize(
+    ("available", "working_set", "written"),
+    [(8 << 30, 8 << 30, True), (1 << 30, 8 << 30, False), (8 << 30, 1 << 30, False)],
+)
+def test_quantized_spill_needs_memory_for_its_expansion(
+    disk_cache, monkeypatch, available, working_set, written
+):
+    from mlx_lm.models.cache import QuantizedKVCache
+
+    cache = disk_cache()
+    keys = mx.random.normal((1, 1, 2048, 64))
+    layer = QuantizedKVCache(group_size=64, bits=4)
+    layer.update_and_fetch(keys, keys + 1)
+    mx.eval(layer.state)
+    entry = memory_cache._CacheEntry.create([1] * 2048, [layer])
+    tier = cache._disk_tier
+    tier._pending[entry.tokens] = entry
+    monkeypatch.setattr(prefix_cache_disk, "_get_available_memory", lambda: available)
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+    monkeypatch.setattr(
+        mx, "device_info", lambda: {"max_recommended_working_set_size": working_set}
+    )
+    assert tier._write(entry) is written
+    assert bool(tier._index) is written
+
+
+def test_unquantized_spill_does_not_need_expansion_memory(spilled_cache, monkeypatch):
+    cache, _ = spilled_cache
+    tier = cache._disk_tier
+    entry = cache._entries[(2,) * 2048]
+    tier._pending[entry.tokens] = entry
+    monkeypatch.setattr(prefix_cache_disk, "_get_available_memory", lambda: 0)
+    assert tier._write(entry)
+
+
+def test_headroom_without_a_working_set_limit(monkeypatch):
+    monkeypatch.setattr(prefix_cache_disk, "_get_available_memory", lambda: 3 << 30)
+    monkeypatch.setattr(mx, "device_info", dict)
+    assert prefix_cache_disk._expansion_headroom() == 2 << 30
+
+
+@pytest.mark.parametrize(
+    ("settings", "warns"),
+    [
+        ({}, False),
+        ({"enable_prefix_cache": False}, True),
+        ({"use_paged_cache": True}, True),
+        ({"use_memory_aware_cache": False}, True),
+        ({"use_paged_cache": True, "prefix_cache_disk_gb": 0.0}, False),
+    ],
+)
+def test_text_lane_reports_inactive_disk_tier(caplog, settings, warns):
+    import logging
+
+    from rapid_mlx.engine.batched import BatchedEngine
+    from rapid_mlx.scheduler import SchedulerConfig
+
+    config = SchedulerConfig(**{"prefix_cache_disk_gb": 2.0, **settings})
+    engine = BatchedEngine("unit-test/text-model", scheduler_config=config)
+    engine._is_mllm = False
+    with caplog.at_level(logging.WARNING, logger="rapid_mlx.engine.batched"):
+        engine._warn_if_disk_tier_inactive()
+    assert ("--prefix-cache-disk-gb has no effect" in caplog.text) is warns
+
+
+@pytest.mark.parametrize(
     ("disk_gb", "disabled", "falls_back_to_text", "warns"),
     [
         (2.0, False, False, True),

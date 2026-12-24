@@ -24,6 +24,7 @@ from .memory_cache import (
     _CacheEntry,
     _flatten_state,
     _free_disk_bytes,
+    _get_available_memory,
     _load_persisted_entry,
     _persist_entry_disk_bytes,
     _persistable_cache,
@@ -36,6 +37,8 @@ from .memory_cache import (
 
 logger = logging.getLogger(__name__)
 _MIN_TOKENS = 2048
+# Left free for generation while a spill expands a quantized entry.
+_EXPANSION_RESERVE_BYTES = 1 << 30
 _ENTRY_FILE = "entry_0.safetensors"
 _TOKENS_FILE = "entry_0_tokens.bin"
 _INDEX_FILE = "index.json"
@@ -46,6 +49,18 @@ class _Spill(NamedTuple):
     size: int
     non_trimmable: bool
     failed_rewinds: frozenset[int] = frozenset()
+
+
+def _expansion_headroom() -> int:
+    """Bytes a spill may allocate without crowding out the model."""
+    import mlx.core as mx
+
+    headroom = _get_available_memory()
+    # A CPU device reports no working-set limit; system memory still applies.
+    limit = mx.device_info().get("max_recommended_working_set_size")
+    if limit is not None:
+        headroom = min(headroom, int(limit) - mx.get_active_memory())
+    return headroom - _EXPANSION_RESERVE_BYTES
 
 
 class PrefixCacheDiskTier:
@@ -351,6 +366,14 @@ class PrefixCacheDiskTier:
         cache = _persistable_cache(entry.cache)
         estimate = _persist_entry_disk_bytes(cache, len(key))
         payload = estimate - _PERSIST_ENTRY_OVERHEAD_BYTES
+        # Quantized layers are written at full precision. The arrays are still
+        # lazy here, so refusing costs nothing; losing a spill only costs a
+        # later prefill, while running out of memory costs the server.
+        if cache is not entry.cache and payload > _expansion_headroom():
+            logger.debug(
+                "[prefix_cache_disk] spill skipped: expanding needs %d bytes", payload
+            )
+            return False
         if (
             payload > self.cap
             or not self._make_room(
