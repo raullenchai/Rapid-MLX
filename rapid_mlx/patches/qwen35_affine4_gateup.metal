@@ -4,11 +4,11 @@ const uint lane = thread_index_in_simdgroup;
 const int row0 = int(thread_position_in_grid.y) * ROWS;
 const uint e = thread_position_in_grid.z;
 const uint token = e / TOPK;
-constexpr int KW2 = K / 16;
+constexpr int KB = K * BITS / 8;  // bytes per packed row
 constexpr int KG = K / GS;
 const size_t row = size_t(inds[e]) * (2 * N) + row0;
-const device uint2* gw = (const device uint2*)wg_q + row * KW2 + lane;
-const device uint2* uw = (const device uint2*)wu_q + (row + N) * KW2 + lane;
+const device uchar* gw = (const device uchar*)wg_q + row * KB + lane * 2 * BITS;
+const device uchar* uw = (const device uchar*)wu_q + (row + N) * KB + lane * 2 * BITS;
 const device T* gsc = g_scales;
 const device T* gbi = g_biases;
 const device T* usc = u_scales + N * KG;
@@ -24,8 +24,8 @@ for (int k = 0; k < K; k += 512) {
     const int gi = kk / GS;
     for (int r = 0; r < ROWS; ++r) {
       const size_t sg = (row + r) * KG + gi;
-      ag[r] += float(gsc[sg]) * rapid_affine4_dot16(gw[r * KW2 + k / 16], xr) + float(gbi[sg]) * xs;
-      au[r] += float(usc[sg]) * rapid_affine4_dot16(uw[r * KW2 + k / 16], xr) + float(ubi[sg]) * xs;
+      ag[r] += float(gsc[sg]) * rapid_affine_dot16<BITS>(gw + r * KB + k * BITS / 8, xr) + float(gbi[sg]) * xs;
+      au[r] += float(usc[sg]) * rapid_affine_dot16<BITS>(uw + r * KB + k * BITS / 8, xr) + float(ubi[sg]) * xs;
     }
   }
 }

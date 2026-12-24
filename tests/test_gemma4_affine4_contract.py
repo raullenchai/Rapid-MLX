@@ -385,6 +385,7 @@ def test_kernel_build_cache_and_launch_contract(monkeypatch, combined, tokens):
             ("GS", 64),
             ("TOPK", 8),
             ("SHARED", 0),
+            ("BITS", 4),
         ],
         grid=(32, 2816, tokens),
         threadgroup=(32, 2, 1),

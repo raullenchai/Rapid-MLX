@@ -103,6 +103,8 @@ def setup(monkeypatch, name, device, *, qualified=True):
     elif name == "qwen35_affine4":
         monkeypatch.setattr(module, "_compatible", probe)
         block.shared_expert_gate = MagicMock(bits=4)
+        bank = SimpleNamespace(bits=4)
+        block.switch_mlp = SimpleNamespace(gate_up_proj=bank, down_proj=bank)
         mx.sqrt.return_value.item.return_value = 0.0
         monkeypatch.setattr(module, "forward", lambda *_: MagicMock())
     elif name == "qwen35_moe_router":
