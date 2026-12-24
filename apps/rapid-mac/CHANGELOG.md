@@ -24,6 +24,23 @@ can actually understand.
 
 
 
+
+## [1.2.4] — 2026-12-23
+
+The bundled engine is 1.2.4. Higher-precision Qwen 35B models answer faster, and web search is safer with your own provider key.
+
+### Changed
+
+- **Qwen 3.5, 3.6 and 4 35B** in 5-bit, 6-bit, 8-bit and mixed-precision builds reply 14–18% faster. 4-bit builds are unchanged.
+
+### Fixed
+
+- **Web search** no longer follows redirects, so your search provider key stays with the provider you selected.
+- **Tool calls** keep all-digit order numbers and similar text exactly as written.
+- The app detects when another program already uses its port on all network interfaces.
+- Apps built from source and signed on your own Mac can start their bundled engine.
+
+
 ## [1.2.3] — 2026-12-20
 
 The bundled engine is 1.2.3. It fixes Flash 1214 being closed by macOS while loading.
@@ -4888,7 +4905,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.4...HEAD
+[1.2.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...rapid-mac-v1.2.4
 [1.2.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.2...rapid-mac-v1.2.3
 [1.2.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.1...rapid-mac-v1.2.2
 [1.2.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.0...rapid-mac-v1.2.1
