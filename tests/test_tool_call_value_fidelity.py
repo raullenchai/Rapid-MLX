@@ -242,20 +242,6 @@ KNOWN_BROKEN: dict[tuple[str, str, str], str] = {
     ("minicpm", "minicpm_native", "literal_open_parameter"): "own scan",
     ("minicpm", "minicpm_native", "literal_open_function"): "own scan",
     ("minicpm", "minicpm_native", "literal_open_and_close"): "own scan",
-    # (2) A configured ToolParser decodes arguments without consulting the
-    #     request schema, so a string that merely LOOKS like an object is
-    #     promoted to one even though the schema says string — configuring the
-    #     correct parser gives WORSE type fidelity than leaving it unset.
-    #     Mirror of jundot/omlx#2332 (there: array degraded to string). Only
-    #     the object-looking case reaches this path; `[`-leading values are
-    #     not promoted, so `array_looking` round-trips and is NOT listed.
-    #     Coercing at the parse boundary was tried and reverted: it also
-    #     swallows genuine model type errors, turning the 400 that
-    #     test_anthropic_tool_validation_scope.py locks down into a silent
-    #     200, and the model never learns its call was malformed (omlx#1846).
-    ("hermes", "xml_body", "json_looking"): "parser decodes without schema",
-    ("nemotron", "xml_body", "json_looking"): "parser decodes without schema",
-    ("nemotron3", "xml_body", "json_looking"): "parser decodes without schema",
 }
 
 
@@ -1269,3 +1255,99 @@ def test_raw_value_starting_with_quote_keeps_main_boundaries(value):
     result = parser.extract_tool_calls(text)
     assert result.tools_called and len(result.tool_calls) == 1
     assert json.loads(result.tool_calls[0]["arguments"]) == {"content": value}
+
+
+# ---------------------------------------------------------------------------
+# XML parameters are untyped on the wire. A model that writes
+# ``<parameter=id>4411</parameter>`` for a string parameter did nothing wrong,
+# but the parsers guessed an integer: 400 without streaming, and a wrong type
+# handed to the client's tool with it.
+# ---------------------------------------------------------------------------
+_XML_GUESSING_PARSERS = ["hermes", "nemotron"]
+
+
+def _typed_request(schema):
+    return {
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": _NAME,
+                    "parameters": {"type": "object", "properties": {_KEY: schema}},
+                },
+            }
+        ]
+    }
+
+
+def _parse_xml_value(parser_name, value, schema, *, stream):
+    text = _render_xml_body(_NAME, _KEY, value)
+    request = _typed_request(schema)
+    parser = ToolParserManager.get_tool_parser(parser_name)(None)
+    parser.reset()
+    if not stream:
+        calls = parser.extract_tool_calls(text, request=request).tool_calls
+        return json.loads(calls[0]["arguments"])[_KEY]
+    seen, arguments = "", ""
+    for char in text:
+        delta = parser.extract_tool_calls_streaming(
+            seen, seen + char, char, request=request
+        )
+        seen += char
+        for call in (delta or {}).get("tool_calls", []):
+            arguments += call["function"].get("arguments") or ""
+    return json.loads(arguments)[_KEY]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "stream"])
+@pytest.mark.parametrize("parser_name", _XML_GUESSING_PARSERS)
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "string"},
+        {"type": ["string", "null"]},
+        {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        {"enum": ["4411", "true", "1.10", "007", "[1, 2]"]},
+    ],
+    ids=["string", "nullable", "optional", "enum"],
+)
+@pytest.mark.parametrize("value", ["4411", "true", "1.10", "007", "[1, 2]"])
+def test_string_parameter_keeps_the_text_the_model_wrote(
+    parser_name, schema, value, stream
+):
+    assert _parse_xml_value(parser_name, value, schema, stream=stream) == value
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "stream"])
+@pytest.mark.parametrize("parser_name", _XML_GUESSING_PARSERS)
+@pytest.mark.parametrize(
+    "schema,value,expected",
+    [
+        ({"type": "integer"}, "4411", 4411),
+        ({"type": "boolean"}, "true", True),
+        ({"type": "array"}, "[1, 2]", [1, 2]),
+        ({"type": "object"}, '{"a": 1}', {"a": 1}),
+        ({"type": ["string", "integer"]}, "4411", 4411),
+        ({"anyOf": [{"type": "string"}, {"type": "object"}]}, '{"a": 1}', {"a": 1}),
+        ({"anyOf": [{"type": "string"}, {"$ref": "#/$defs/X"}]}, "4411", 4411),
+        ({}, "4411", 4411),
+        ({"type": "string"}, "null", None),
+        ({"type": "string"}, '"4411"', "4411"),
+    ],
+)
+def test_other_parameters_are_still_decoded(
+    parser_name, schema, value, expected, stream
+):
+    got = _parse_xml_value(parser_name, value, schema, stream=stream)
+    assert got == expected and type(got) is type(expected)
+
+
+@pytest.mark.parametrize("parser_name", _XML_GUESSING_PARSERS)
+def test_json_body_keeps_the_type_the_model_stated(parser_name):
+    """A JSON body is typed, so a wrong type there is the model's error and
+    must reach the validator."""
+    text = f'<tool_call>\n<function={_NAME}>\n{{"{_KEY}": 4411}}\n</function>\n</tool_call>'
+    parser = ToolParserManager.get_tool_parser(parser_name)(None)
+    parser.reset()
+    calls = parser.extract_tool_calls(text, request=_REQUEST).tool_calls
+    assert json.loads(calls[0]["arguments"]) == {_KEY: 4411}

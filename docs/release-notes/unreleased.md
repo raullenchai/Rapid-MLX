@@ -20,3 +20,4 @@
 - Desktop web search now blocks redirects so your search provider key stays with the provider you selected.
 - Desktop apps built from source and signed locally can now start their own bundled engine.
 - On macOS, the desktop app and `rapid-mlx serve` now detect when another service is already using a port on all network interfaces.
+- Tool calls from Qwen 3.5, Nemotron and other models that write arguments as XML no longer turn text into numbers. When a tool declares a string and the model writes an all-digit order number, `true` or `1.10`, the tool now gets that exact text. Before, the request failed with a 400, or the streamed call carried the wrong type.
