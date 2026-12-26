@@ -144,6 +144,7 @@ def prefill_scheduler(monkeypatch):
         "projected_memory_max_context",
         "memory_context_ceiling",
         "_prefill_workspace_units",
+        "_measured_solo_workspace",
         "_prefill_workspace_bytes",
         "_prefill_workspace_at",
         "_prefill_workspace_prior",

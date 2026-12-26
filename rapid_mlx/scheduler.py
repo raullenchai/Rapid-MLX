@@ -20,6 +20,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
+from itertools import chain, islice
 from types import MemberDescriptorType
 from typing import Any, cast
 
@@ -400,6 +401,14 @@ _PREFILL_ATTENTION_SCORE_COPIES = 8
 # 6.22 GB vs 6.29 GB peak growth from admission (two rows: 12.35 vs 12.04 GB).
 # Step peak - active misses persistent non-KV growth (~0.2 GB at 49k).
 _PREFILL_WORKSPACE_MEASURED_HEADROOM = 1.25
+# Longer prompt chunks beside live decode while several long prompts wait.
+# M4 Pro 48 GB, 35B MoE, one writer and two 8k prompts: 500 ms chunks finished
+# all three in 55 s, 1,000 ms chunks in 50 s.
+_DECODE_STALL_BACKLOG_FACTOR = 2
+# Queued requests looked at when counting them.
+_LONG_PROMPT_QUEUE_SCAN = 32
+# Measured prefill shapes kept per model for pricing a prefill that runs alone.
+_PREFILL_SHAPE_SAMPLES_MAX = 32
 
 
 @dataclass
@@ -766,8 +775,9 @@ class SchedulerConfig:
     # a decoding request waits a whole chunk between tokens while a long
     # prompt prefills next to it. While at least one row is decoding, the
     # chunk is capped so its predicted time stays near this target; an
-    # uncontended prefill keeps the configured chunk. ``0`` disables the
-    # bound. Appended for positional callers.
+    # uncontended prefill keeps the configured chunk. The target is doubled
+    # while several long prompts are backed up. ``0`` disables the bound.
+    # Appended for positional callers.
     decode_stall_target_ms: float = 500.0
     # Smallest chunk the cost estimate may select (per prefilling row). The
     # last chunk before a grid position can still be shorter.
@@ -7502,6 +7512,24 @@ class Scheduler:
             self._prefill_hold_chunk_size = size
         return bounded
 
+    def _long_prompts_backed_up(self) -> bool:
+        """Whether several long prompts are being read beside live decode.
+
+        Starts when two prompts still have a full chunk unread and lasts until
+        none has, so the last one of a burst is not slowed down again.
+        """
+        full_chunk = max(1, int(getattr(self.config, "prefill_step_size", 2048)))
+        queued = islice(self.waiting, _LONG_PROMPT_QUEUE_SCAN)
+        unread = sum(
+            _prompt_len(request) - request.cached_tokens - done >= full_chunk
+            for request, done in chain(
+                self._prefill_memory_rows(), ((r, 0) for r in queued)
+            )
+        )
+        if unread != 1:
+            self._long_prompt_backlog = unread > 1
+        return getattr(self, "_long_prompt_backlog", False)
+
     def _bound_prefill_chunk_for_decode(
         self, selected: int, *, extra_rows: int = 0
     ) -> int:
@@ -7510,7 +7538,9 @@ class Scheduler:
         ``selected`` is the chunk the memory policy would dispatch. While a
         row is decoding, the chunk is sized so that its predicted time, at the
         slowest recently observed per-row-token cost, stays near
-        ``decode_stall_target_ms``. Each sample amortizes the fixed
+        ``decode_stall_target_ms``, or twice that while several long prompts
+        are backed up: small chunks repeat the fixed per-forward cost, and
+        every queued prompt waits for it. Each sample amortizes the fixed
         per-forward cost over its chunk, so the bound settles at the chunk
         whose whole forward meets the target rather than collapsing. Chunks
         still end on the ``selected`` grid, so recurrent-state checkpoints
@@ -7532,10 +7562,13 @@ class Scheduler:
             rows += min(len(queued), slots)
         rows += extra_rows
         if decoding <= 0 or rows <= 0:
+            self._long_prompt_backlog = False
             if getattr(self, "_decode_stall_chunk_size", None) is not None:
                 logger.info("[decode_stall] prefill chunk bound released")
                 self._decode_stall_chunk_size = None
             return selected
+        if self._long_prompts_backed_up():
+            target_ms *= _DECODE_STALL_BACKLOG_FACTOR
         samples = getattr(self, "_prefill_cost_samples", None)
         if samples:
             row_tokens = (target_ms / 1000.0) / max(samples)
@@ -10742,8 +10775,54 @@ class Scheduler:
         self._prefill_attention_beta = beta
         return beta
 
+    def _record_prefill_shape(self, chunk: int, context: int, peak: int) -> None:
+        """Keep one measured solo prompt step as evidence for later admissions.
+
+        Stored peaks never fall as the shape grows, so a lucky low reading of
+        a long prompt cannot undercut what a shorter one already needed.
+        """
+        kept: list[tuple[int, int, int]] = []
+        for c, n, p in getattr(self, "_prefill_shape_samples", ()):
+            if c <= chunk and n <= context:
+                peak = max(peak, p)
+        for c, n, p in getattr(self, "_prefill_shape_samples", ()):
+            if c >= chunk and n >= context:
+                p = max(p, peak)
+            if (c, n) != (chunk, context):
+                kept.append((c, n, p))
+        kept.append((chunk, context, peak))
+        kept.sort(key=lambda sample: sample[1])
+        self._prefill_shape_samples = kept[-_PREFILL_SHAPE_SAMPLES_MAX:]
+
+    def _measured_solo_workspace(
+        self, chunk: int, context: int, beta: int
+    ) -> int | None:
+        """Price a solo prefill from measured peaks, or ``None`` if unmeasured.
+
+        A smaller chunk's peak is scaled by the chunk ratio, which can only
+        overstate it because the fixed part is scaled too. Context beyond the
+        sample is charged at the attention upper bound, and nothing is priced
+        below a smaller shape that was measured.
+        """
+        samples = getattr(self, "_prefill_shape_samples", ())
+        if not samples:
+            return None
+        covering = min(
+            peak * max(1.0, chunk / c) + beta * chunk * max(0, context - n)
+            for c, n, peak in samples
+        )
+        floor = max(
+            (p for c, n, p in samples if c <= chunk and n <= context), default=0
+        )
+        return int(max(covering, floor) * _PREFILL_WORKSPACE_MEASURED_HEADROOM)
+
     def _prefill_workspace_bytes(
-        self, request: Request, *, padded_units: int = 0, padded_chunk: int = 0
+        self,
+        request: Request,
+        *,
+        padded_units: int = 0,
+        padded_chunk: int = 0,
+        solo: bool = False,
     ) -> int:
         # The geometry-based cold prior is a floor, not a universal workspace
         # coefficient. Until measured, admit only one prefill row.
@@ -10769,16 +10848,17 @@ class Scheduler:
                 rate += beta * max(
                     0, context - getattr(self, "_prefill_workspace_max_context", 0)
                 )
-            return int(
-                max(
-                    prior * units,
-                    int(
-                        max(chunk, padded_chunk)
-                        * rate
-                        * _PREFILL_WORKSPACE_MEASURED_HEADROOM
-                    ),
-                )
+            measured = int(
+                max(chunk, padded_chunk) * rate * _PREFILL_WORKSPACE_MEASURED_HEADROOM
             )
+            if solo:
+                # ``rate`` divides a peak by its chunk, so the fixed part of a
+                # small chunk is multiplied up for a large one. Steps that ran
+                # alone are kept with their own chunk and context instead.
+                known = self._measured_solo_workspace(chunk, _prompt_len(request), beta)
+                if known is not None:
+                    measured = min(measured, known)
+            return int(max(prior * units, measured))
         return int(
             max(
                 coefficient * units,
@@ -10824,7 +10904,10 @@ class Scheduler:
         padded_units = padded_chunk * max(_prompt_len(r) for r, _ in selected)
         need += sum(
             self._prefill_workspace_bytes(
-                r, padded_units=padded_units, padded_chunk=padded_chunk
+                r,
+                padded_units=padded_units,
+                padded_chunk=padded_chunk,
+                solo=len(selected) == 1,
             )
             for r, _ in selected
         )
@@ -10962,6 +11045,15 @@ class Scheduler:
         for request, chunk, _ in rows:
             if chunk >= minimum:
                 request._prefill_memory_sampled = True
+        if len(rows) == 1:
+            request, chunk, context = rows[0]
+            kept = []
+            for c, n, p in request._prefill_memory_shapes:
+                if c <= chunk and n <= context:
+                    delta = max(delta, p)
+                else:
+                    kept.append((c, n, p))
+            request._prefill_memory_shapes = [*kept, (chunk, context, delta)]
 
     def _schedule_waiting(self) -> list[Request]:
         """
@@ -11473,6 +11565,7 @@ class Scheduler:
                 request.batch_uid = uid
                 request.status = RequestStatus.RUNNING
                 request._prefill_memory_sampled = False
+                request._prefill_memory_shapes = []
                 request._prefill_started_at = time.time()
                 # #558 PR-3 / #558 budget: record this request's FULL processor
                 # list (grammar + penalties + budget) by uid as the authoritative
@@ -11582,6 +11675,8 @@ class Scheduler:
             if getattr(request, "_prefill_memory_sampled", False):
                 if response.finish_reason != "abort":
                     self._prefill_workspace_calibrated = True
+                    for shape in request._prefill_memory_shapes:
+                        self._record_prefill_shape(*shape)
                 request._prefill_memory_sampled = False
 
             # Append token to request
