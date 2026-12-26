@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("mlx_lm")
+pytestmark = pytest.mark.requires_mlx
 
 import mlx.core as mx
 from mlx_lm.generate import BatchGenerator
