@@ -74,6 +74,8 @@ _RAW_MARKUP = (
 )
 _RAW_MARKUP_MAX = max(map(len, _RAW_MARKUP))
 _RAW_MARKUP_RE = re.compile("|".join(map(re.escape, _RAW_MARKUP)))
+# Longest blank or ``null`` start that is examined again on each delta.
+_RAW_UNDECIDED_MAX = 64
 # A close tag followed directly by the next parameter, and any prefix of it.
 _RAW_SIBLING_RE = re.compile(r"</parameter>\s*<parameter=([^>]+)>")
 _RAW_SIBLING_PREFIX_RE = re.compile(
@@ -1029,11 +1031,14 @@ class Qwen3CoderToolParser(ToolParser):
                 out.append(self._raw_string_fragment(text, end))
             elif _is_string_param(name, config):
                 head = text[self._raw_start : end].strip()
-                if head.startswith('"'):
+                # ``null`` is a keyword, and blank text may precede a quote.
+                undecided = "null".startswith(head.lower())
+                if head.startswith('"') or (
+                    undecided and end - self._raw_start > _RAW_UNDECIDED_MAX
+                ):
                     self._raw_name = None
                     break
-                # ``null`` is a keyword, and blank text may precede a quote.
-                if not "null".startswith(head.lower()):
+                if not undecided:
                     prefix = ", " if self.param_count else ""
                     out.append(f'{prefix}{json.dumps(name, ensure_ascii=False)}: "')
                     self.in_param_opened = True

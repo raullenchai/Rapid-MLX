@@ -205,3 +205,13 @@ def test_quoted_value_that_swallowed_markup_keeps_the_later_parameters(size):
     ((_, expected),) = non_stream(text, REQUEST)[0]
     ((_, arguments),) = stream(text, REQUEST, size)[0]
     assert json.loads(arguments) == json.loads(expected)
+
+
+@pytest.mark.parametrize("start", ["", "null"])
+def test_long_undecided_start_stops_being_examined(start):
+    """Blank padding must not be rescanned on every delta."""
+    text = wire(("content", start + " " * 300 + "tail"))
+    assert "".join(live_arguments(text)) == "{"
+    ((_, expected),) = non_stream(text, REQUEST)[0]
+    ((_, arguments),) = stream(text, REQUEST, 4)[0]
+    assert json.loads(arguments) == json.loads(expected)
