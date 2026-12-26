@@ -660,6 +660,31 @@ all 47. We have not checked other Macs or quantizations, and later releases may
 differ in other ways. Turning them off also makes generation slower: 65 instead
 of 81 tokens per second with 4,000 tokens of context on the same Mac.
 
+Version 1.2.4 also changed rounding for eligible Qwen 3.5, 3.6 and 4 35B-A3B
+builds whose experts use 5, 6 or 8 bits, including mixed-precision builds. The
+default `qwen4-35b` uses 4 bits for every expert, so that change does not affect
+it. If your application relies on tool calls with an affected build, compare
+your own prompts with the faster path turned off:
+
+```bash
+RAPID_MLX_QWEN35_AFFINE4=0 rapid-mlx serve unsloth/Qwen4-35B-A3B-MLX-4bit
+```
+
+We sent 600 public tool-calling prompts to 1.2.4 on an M3 Ultra at temperature
+0, three at a time, and scored the calls with our own script:
+
+| Build | Faster path | Calls that passed | Replies with stray tool tags |
+| --- | --- | --- | --- |
+| Qwen 3.6 35B 8-bit | on | 573 | 0 |
+| Qwen 3.6 35B 8-bit | off | 573 | 0 |
+| Qwen 4 35B mixed 4/5/8-bit, two runs | on | 546 and 548 | 3 and 4 |
+| Qwen 4 35B mixed 4/5/8-bit, two runs | off | 557 and 557 | 2 and 1 |
+
+The Qwen 4 build did slightly worse with the faster path in both runs. The
+sample is too small to say how large the difference is or whether it applies to
+other builds. Turning the path off makes generation slower: 103 instead of 122
+tokens per second for Qwen 3.6 35B 8-bit on an M3 Ultra.
+
 ### Completions
 
 On the standard text batching engine, `echo: true` with `logprobs: N`
