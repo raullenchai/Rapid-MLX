@@ -13,6 +13,9 @@ from unittest.mock import patch
 
 import pytest
 
+pytest.importorskip("mlx")
+pytestmark = pytest.mark.requires_mlx
+
 from rapid_mlx import scheduler as scheduler_module
 from rapid_mlx.scheduler import _PREFILL_SHAPE_SAMPLES_MAX
 from tests.test_metal_cap_enforcement import _make_request, _make_scheduler
