@@ -175,3 +175,33 @@ def test_header_and_first_value_in_one_delta_still_stream():
         for call in (update or {}).get("tool_calls", []):
             sent += call["function"].get("arguments") or ""
     assert sent == '{"content": "body text'
+
+
+def test_each_delta_only_handles_the_unsent_text(monkeypatch):
+    """Cost follows the output length, not its square."""
+    from rapid_mlx.tool_parsers import qwen3coder_tool_parser as module
+
+    handled = []
+    fragment = module.Qwen3CoderToolParser._raw_string_fragment
+
+    def spy(self, text, end):
+        handled.append(end - self._raw_start)
+        return fragment(self, text, end)
+
+    def no_full_trim(value):
+        raise AssertionError("the whole value was copied")
+
+    monkeypatch.setattr(module.Qwen3CoderToolParser, "_raw_string_fragment", spy)
+    monkeypatch.setattr(module, "trim_wrapping_newlines", no_full_trim)
+    live_arguments(wire(("content", "x" * 4096)), size=16)
+    assert max(handled) <= 32
+
+
+@pytest.mark.parametrize("size", [1, 10])
+def test_quoted_value_that_swallowed_markup_keeps_the_later_parameters(size):
+    text = wire(
+        ("path", '"open'), ("lines", '</param"'), ("content", "body"), ("path", "p")
+    )
+    ((_, expected),) = non_stream(text, REQUEST)[0]
+    ((_, arguments),) = stream(text, REQUEST, size)[0]
+    assert json.loads(arguments) == json.loads(expected)

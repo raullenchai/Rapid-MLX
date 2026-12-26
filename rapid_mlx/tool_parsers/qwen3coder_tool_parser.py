@@ -826,8 +826,8 @@ class Qwen3CoderToolParser(ToolParser):
         self.in_param_name: str | None = None
         self._legacy_raw_stream = False
         self._legacy_raw_param_count = 0
-        # Open parameter of a raw stream: its name, where its text starts, and
-        # how far the text was searched for markup. ``None`` once the stream is
+        # Open parameter of a raw stream: its name, where its unsent text starts,
+        # and how far the text was searched for markup. ``None`` once the stream is
         # frozen, i.e. only the end-of-stream parse may decide the rest.
         self._raw_name: str | None = None
         self._raw_start = 0
@@ -1025,17 +1025,21 @@ class Qwen3CoderToolParser(ToolParser):
             marker = _RAW_MARKUP_RE.search(text, self._raw_scan)
             end = marker.start() if marker else self._raw_safe_end(text)
             self._raw_scan = max(self._raw_scan, end)
-            value = trim_wrapping_newlines(text[self._raw_start : end])
-            if _is_string_param(name, config):
-                if not self.in_param_opened:
-                    head = value.strip()
-                    if head.startswith('"'):
-                        self._raw_name = None
-                        break
-                    # ``null`` is a keyword; blank text may precede a quote.
-                    undecided = "null".startswith(head.lower())
-                if self.in_param_opened or not undecided:
-                    out.append(self._raw_string_fragment(name, value))
+            if self.in_param_opened:
+                out.append(self._raw_string_fragment(text, end))
+            elif _is_string_param(name, config):
+                head = text[self._raw_start : end].strip()
+                if head.startswith('"'):
+                    self._raw_name = None
+                    break
+                # ``null`` is a keyword, and blank text may precede a quote.
+                if not "null".startswith(head.lower()):
+                    prefix = ", " if self.param_count else ""
+                    out.append(f'{prefix}{json.dumps(name, ensure_ascii=False)}: "')
+                    self.in_param_opened = True
+                    if text.startswith("\n", self._raw_start):
+                        self._raw_start += 1
+                    out.append(self._raw_string_fragment(text, end))
             if marker is None:
                 break
             sibling = _RAW_SIBLING_RE.match(text, marker.start())
@@ -1050,7 +1054,10 @@ class Qwen3CoderToolParser(ToolParser):
                 out.append('"')
             else:
                 converted = _convert_param_value(
-                    value, name, config, self.current_function_name or ""
+                    trim_wrapping_newlines(text[self._raw_start : end]),
+                    name,
+                    config,
+                    self.current_function_name or "",
                 )
                 prefix = ", " if self.param_count else ""
                 out.append(
@@ -1062,18 +1069,14 @@ class Qwen3CoderToolParser(ToolParser):
             self._open_raw_param(sibling.group(1).strip(), sibling.end())
         return "".join(out)
 
-    def _raw_string_fragment(self, name: str, value: str) -> str:
-        """JSON for the characters of ``value`` that were not sent yet."""
-        fresh = value[self.in_param_emitted_chars :]
-        if not fresh:
-            return ""
-        self.in_param_emitted_chars = len(value)
-        inner = json.dumps(fresh, ensure_ascii=False)[1:-1]
-        if self.in_param_opened:
-            return inner
-        self.in_param_opened = True
-        prefix = ", " if self.param_count else ""
-        return f'{prefix}{json.dumps(name, ensure_ascii=False)}: "{inner}'
+    def _raw_string_fragment(self, text: str, end: int) -> str:
+        """Escape the unsent text before ``end``, minus one wrapping newline."""
+        if text.endswith("\n", self._raw_start, end):
+            end -= 1
+        fresh = text[self._raw_start : end]
+        self._raw_start = end
+        self.in_param_emitted_chars += len(fresh)
+        return json.dumps(fresh, ensure_ascii=False)[1:-1]
 
     def _raw_safe_end(self, text: str) -> int:
         """End of ``text`` minus a tail that may be the start of markup."""
@@ -2646,9 +2649,13 @@ class Qwen3CoderToolParser(ToolParser):
                     # EOS parsing select the final structural closer.
                     self._legacy_raw_stream = True
                     self._legacy_raw_param_count = self.param_count
+                    # Continue live only if the final parse must agree with
+                    # what was sent: every earlier opener is one sent
+                    # parameter, and the last of them was closed.
                     before = tool_text[: param_start - len(self.parameter_prefix)]
-                    if not self.param_count or before.rstrip().endswith(
-                        self.parameter_end_token
+                    if before.count(self.parameter_prefix) == self.param_count and (
+                        not self.param_count
+                        or before.rstrip().endswith(self.parameter_end_token)
                     ):
                         self._raw_seen = set(self.accumulated_params)
                         self._open_raw_param(
