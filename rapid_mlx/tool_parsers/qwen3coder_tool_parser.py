@@ -63,6 +63,24 @@ UNAVAILABLE_TOOL_NOTICE = (
 )
 
 
+# Markup that can end or nest in an unescaped XML parameter value.
+_RAW_MARKUP = (
+    "</parameter>",
+    "<parameter=",
+    "</function>",
+    "<function=",
+    "</tool_call>",
+    "<tool_call>",
+)
+_RAW_MARKUP_MAX = max(map(len, _RAW_MARKUP))
+_RAW_MARKUP_RE = re.compile("|".join(map(re.escape, _RAW_MARKUP)))
+# A close tag followed directly by the next parameter, and any prefix of it.
+_RAW_SIBLING_RE = re.compile(r"</parameter>\s*<parameter=([^>]+)>")
+_RAW_SIBLING_PREFIX_RE = re.compile(
+    r"</parameter>\s*(?:<(?:p(?:a(?:r(?:a(?:m(?:e(?:t(?:e(?:r(?:=[^>]*)?)?)?)?)?)?)?)?)?)?)?"
+)
+
+
 class _Continue(NamedTuple):
     """Content settled so far plus the rest of the delta still to parse.
 
@@ -808,6 +826,13 @@ class Qwen3CoderToolParser(ToolParser):
         self.in_param_name: str | None = None
         self._legacy_raw_stream = False
         self._legacy_raw_param_count = 0
+        # Open parameter of a raw stream: its name, where its text starts, and
+        # how far the text was searched for markup. ``None`` once the stream is
+        # frozen, i.e. only the end-of-stream parse may decide the rest.
+        self._raw_name: str | None = None
+        self._raw_start = 0
+        self._raw_scan = 0
+        self._raw_seen: set[str] = set()
         self._ambiguous_parameter_rejected = False
         # Undeclared-tool blocks (#4038). ``_undeclared_offset`` is how much
         # of the stream earlier dropped blocks consumed; the state machine
@@ -968,6 +993,95 @@ class Qwen3CoderToolParser(ToolParser):
         inner = json.dumps(tail, ensure_ascii=False)[1:-1]
         return f'{inner}"'
 
+    def _open_raw_param(self, name: str, start: int) -> None:
+        """Track the raw parameter whose text starts at ``start``."""
+        duplicate = name in self._raw_seen
+        self._raw_seen.add(name)
+        # A repeated name is last-value-wins, so its bytes cannot be sent yet.
+        self._raw_name = None if duplicate else name
+        self._raw_start = self._raw_scan = start
+        self.in_param_opened = False
+        self.in_param_emitted_chars = 0
+
+    def _raw_stream_increment(self, text: str) -> str:
+        """JSON for the part of a raw call that no later text can change.
+
+        Raw XML has no escaping, so a close tag may be payload and the final
+        parse takes the last close before the next declared parameter. Two
+        things are still certain while streaming: text before the first markup
+        belongs to the open value, and a close tag followed directly by a
+        declared parameter ends it. Everything else waits for the end of the
+        stream (see ``finalize_legacy_raw_stream``).
+        """
+        request = self._streaming_request
+        tools = request.get("tools") if isinstance(request, dict) else None
+        config = _get_arguments_config(self.current_function_name or "", tools)
+        out: list[str] = []
+        while self._raw_name is not None:
+            name = self._raw_name
+            if name not in config:
+                self._raw_name = None
+                break
+            marker = _RAW_MARKUP_RE.search(text, self._raw_scan)
+            end = marker.start() if marker else self._raw_safe_end(text)
+            self._raw_scan = max(self._raw_scan, end)
+            value = trim_wrapping_newlines(text[self._raw_start : end])
+            if _is_string_param(name, config):
+                if not self.in_param_opened:
+                    head = value.strip()
+                    if head.startswith('"'):
+                        self._raw_name = None
+                        break
+                    # ``null`` is a keyword; blank text may precede a quote.
+                    undecided = "null".startswith(head.lower())
+                if self.in_param_opened or not undecided:
+                    out.append(self._raw_string_fragment(name, value))
+            if marker is None:
+                break
+            sibling = _RAW_SIBLING_RE.match(text, marker.start())
+            if sibling is None:
+                if not _RAW_SIBLING_PREFIX_RE.fullmatch(text, marker.start()):
+                    self._raw_name = None
+                break
+            if sibling.group(1).strip() not in config:
+                self._raw_name = None
+                break
+            if self.in_param_opened:
+                out.append('"')
+            else:
+                converted = _convert_param_value(
+                    value, name, config, self.current_function_name or ""
+                )
+                prefix = ", " if self.param_count else ""
+                out.append(
+                    f"{prefix}{json.dumps(name, ensure_ascii=False)}: "
+                    f"{json.dumps(converted, ensure_ascii=False)}"
+                )
+            self.param_count += 1
+            self._legacy_raw_param_count = self.param_count
+            self._open_raw_param(sibling.group(1).strip(), sibling.end())
+        return "".join(out)
+
+    def _raw_string_fragment(self, name: str, value: str) -> str:
+        """JSON for the characters of ``value`` that were not sent yet."""
+        fresh = value[self.in_param_emitted_chars :]
+        if not fresh:
+            return ""
+        self.in_param_emitted_chars = len(value)
+        inner = json.dumps(fresh, ensure_ascii=False)[1:-1]
+        if self.in_param_opened:
+            return inner
+        self.in_param_opened = True
+        prefix = ", " if self.param_count else ""
+        return f'{prefix}{json.dumps(name, ensure_ascii=False)}: "{inner}'
+
+    def _raw_safe_end(self, text: str) -> int:
+        """End of ``text`` minus a tail that may be the start of markup."""
+        tail = text.rfind("<", max(self._raw_scan, len(text) - _RAW_MARKUP_MAX))
+        if tail >= 0 and any(m.startswith(text[tail:]) for m in _RAW_MARKUP):
+            return tail
+        return len(text)
+
     def finalize_legacy_raw_stream(
         self, model_output: str, request: dict[str, Any] | None = None
     ) -> dict | None:
@@ -987,7 +1101,9 @@ class Qwen3CoderToolParser(ToolParser):
             return None
         current = result.tool_calls[self.current_tool_index]
         arguments = json.loads(current["arguments"], object_pairs_hook=_ObjectPairs)
-        if pending_quote and self.in_param:
+        # Part of a raw value may be on the wire already: send only the rest.
+        raw_open = self._legacy_raw_stream and self.in_param_opened
+        if raw_open or (pending_quote and self.in_param):
             if self.param_count >= len(arguments):
                 return None
             name, value = arguments[self.param_count]
@@ -2053,9 +2169,20 @@ class Qwen3CoderToolParser(ToolParser):
             # complete close sequence from structure at an ordinary chunk
             # boundary. Do not make an irreversible streaming decision;
             # StreamingPostProcessor.finalize() runs the last-closer-aware
-            # non-streaming parser over the complete output (#1515).
+            # non-streaming parser over the complete output (#1515). Only the
+            # part that parser cannot change is sent now.
             self.accumulated_text = current_text
-            return None
+            fragment = self._raw_stream_increment(current_text)
+            if not fragment:
+                return None
+            return {
+                "tool_calls": [
+                    {
+                        "index": self.current_tool_index,
+                        "function": {"arguments": fragment},
+                    }
+                ]
+            }
 
         delta_token_ids = delta_token_ids or []
         self.accumulated_text = current_text
@@ -2270,6 +2397,10 @@ class Qwen3CoderToolParser(ToolParser):
                             ):
                                 self._legacy_raw_stream = True
                                 self._legacy_raw_param_count = 0
+                                self._raw_seen = set()
+                                self._open_raw_param(
+                                    param_name, tool_start_idx + name_end + 1
+                                )
                     self._current_tool_id = _generate_tool_id()
                     self.header_sent = True
                     self.in_function = True
@@ -2515,6 +2646,15 @@ class Qwen3CoderToolParser(ToolParser):
                     # EOS parsing select the final structural closer.
                     self._legacy_raw_stream = True
                     self._legacy_raw_param_count = self.param_count
+                    before = tool_text[: param_start - len(self.parameter_prefix)]
+                    if not self.param_count or before.rstrip().endswith(
+                        self.parameter_end_token
+                    ):
+                        self._raw_seen = set(self.accumulated_params)
+                        self._open_raw_param(
+                            current_param_name,
+                            tool_start_idx + param_start + name_end + 1,
+                        )
                     if json_fragments:
                         return {
                             "tool_calls": [
