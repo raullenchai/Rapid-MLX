@@ -792,7 +792,20 @@ class SchedulerConfig:
     # Resolved by the loaded engine from its pinned persistence identity.
     prefix_cache_snapshot_dir: str | None = None
 
+    # Decode rounds to run after a prompt chunk before the next one, while a
+    # row is decoding. ``BatchGenerator.next()`` alternates one decode step
+    # with one chunk, so without this a decoding request gets a single token
+    # per chunk for as long as its neighbours prefill. ``0`` disables it.
+    # Appended for positional callers.
+    prefill_decode_interval: int = 8
+
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.prefill_decode_interval, bool)
+            or not isinstance(self.prefill_decode_interval, int)
+            or self.prefill_decode_interval < 0
+        ):
+            raise ValueError("prefill_decode_interval must be an integer >= 0")
         if (
             isinstance(self.prefill_gpu_hold_target_ms, bool)
             or not isinstance(self.prefill_gpu_hold_target_ms, (int, float))
@@ -5016,6 +5029,7 @@ class Scheduler:
         self._prefill_cost_samples: deque[float] = deque(maxlen=_PREFILL_COST_SAMPLES)
         self._decode_stall_chunk_size: int | None = None
         self._decode_stall_bounded_chunks = 0
+        self._decode_rounds_before_prefill = 0
         from .memory_budget import model_weights_bytes
 
         self._model_weights_bytes = model_weights_bytes(self.model)
@@ -7373,6 +7387,52 @@ class Scheduler:
             elapsed / tokens,
             int(getattr(self, "_prefill_hold_context", 0)),
         )
+
+    def _next_with_decode_interval(self) -> Any:
+        """Run one ``next()``, deferring its prompt chunk while decode is owed.
+
+        After a chunk runs beside a decoding row, the next
+        ``prefill_decode_interval`` calls only decode. mlx-lm returns after its
+        decode step when the completion batch is full, so a zero capacity for
+        the duration of the call leaves prompt work where it is.
+        """
+        bg: Any = self.batch_generator
+        interval = getattr(self.config, "prefill_decode_interval", 0) or 0
+        if interval <= 0:
+            return bg.next()
+        if self._defer_prefill_for_decode(bg):
+            capacity = bg.completion_batch_size
+            bg.completion_batch_size = 0
+            try:
+                return bg.next()
+            finally:
+                # The MTP admission lock may set its own capacity in the call.
+                if bg.completion_batch_size == 0:
+                    bg.completion_batch_size = capacity
+        before = self._prefill_cost_probe()
+        result = bg.next()
+        after = self._prefill_cost_probe()
+        if before is not None and after is not None and after[0] > before[0]:
+            self._decode_rounds_before_prefill = interval
+        return result
+
+    def _defer_prefill_for_decode(self, bg: Any) -> bool:
+        """Whether this call owes its time to the rows already decoding."""
+        remaining = getattr(self, "_decode_rounds_before_prefill", 0)
+        if remaining <= 0:
+            return False
+        processing = getattr(bg, "_currently_processing", ()) or ()
+        if (
+            not len(getattr(bg, "_generation_batch", ()) or ())
+            or getattr(bg, "_mtp_vendored_admission_owner", None) is not None
+            # A fully read prompt starts decoding in this call; holding it
+            # would only delay its first token.
+            or any(len(seq[0]) == 1 and len(seq[0][0]) == 1 for seq in processing)
+        ):
+            self._decode_rounds_before_prefill = 0
+            return False
+        self._decode_rounds_before_prefill = remaining - 1
+        return True
 
     def _arm_prefill_gpu_hold(self, exc: BaseException) -> None:
         """Turn the GPU-hold bound on once macOS has stopped a long GPU job."""
@@ -12586,7 +12646,7 @@ class Scheduler:
                         if st[3]:
                             st[1].append(_t0 - st[3])
                             st[3] = 0.0
-                        raw_next = self.batch_generator.next()
+                        raw_next = self._next_with_decode_interval()
                         st[0].append(time.perf_counter() - _t0)
                         st[2] += 1
                         if st[2] % 256 == 0:
@@ -12608,7 +12668,7 @@ class Scheduler:
                             )
                             st[0], st[1] = [], []
                     else:
-                        raw_next = self.batch_generator.next()
+                        raw_next = self._next_with_decode_interval()
                     self._finish_prefill_memory_sample(_prefill_memory_before, raw_next)
                     self._record_prefill_cost(_prefill_cost_before)
                     # Bound functional recurrent-state graphs without forcing
