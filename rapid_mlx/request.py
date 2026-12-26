@@ -306,6 +306,11 @@ class Request:
     _admission_deferrals: int = field(default=0, init=False, repr=False)
     # Set while a prefill memory-calibration sample covers this request.
     _prefill_memory_sampled: bool = field(default=False, init=False, repr=False)
+    # Largest (chunk, context, bytes) seen while this request prefilled alone;
+    # ``None`` once any of its steps was shared or could not be measured.
+    _prefill_memory_shape: tuple[int, int, int] | None = field(
+        default=(0, 0, 0), init=False, repr=False
+    )
 
     # Monotonic twins of ``arrival_time``/``first_token_time`` for the
     # per-request timing snapshot, so a wall-clock step during generation

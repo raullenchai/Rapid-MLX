@@ -400,6 +400,8 @@ _PREFILL_ATTENTION_SCORE_COPIES = 8
 # 6.22 GB vs 6.29 GB peak growth from admission (two rows: 12.35 vs 12.04 GB).
 # Step peak - active misses persistent non-KV growth (~0.2 GB at 49k).
 _PREFILL_WORKSPACE_MEASURED_HEADROOM = 1.25
+# Measured prefill shapes kept per model for pricing a prefill that runs alone.
+_PREFILL_SHAPE_SAMPLES_MAX = 32
 
 
 @dataclass
@@ -10682,8 +10684,54 @@ class Scheduler:
         self._prefill_attention_beta = beta
         return beta
 
+    def _record_prefill_shape(self, chunk: int, context: int, peak: int) -> None:
+        """Keep one completed solo prefill as evidence for later admissions.
+
+        Stored peaks never fall as the shape grows, so a lucky low reading of
+        a long prompt cannot undercut what a shorter one already needed.
+        """
+        kept: list[tuple[int, int, int]] = []
+        for c, n, p in getattr(self, "_prefill_shape_samples", ()):
+            if c <= chunk and n <= context:
+                peak = max(peak, p)
+        for c, n, p in getattr(self, "_prefill_shape_samples", ()):
+            if c >= chunk and n >= context:
+                p = max(p, peak)
+            if (c, n) != (chunk, context):
+                kept.append((c, n, p))
+        kept.append((chunk, context, peak))
+        kept.sort(key=lambda sample: sample[1])
+        self._prefill_shape_samples = kept[-_PREFILL_SHAPE_SAMPLES_MAX:]
+
+    def _measured_solo_workspace(
+        self, chunk: int, context: int, beta: int
+    ) -> int | None:
+        """Price a solo prefill from measured peaks, or ``None`` if unmeasured.
+
+        Only a sample with at least this chunk counts. Context beyond it is
+        charged at the attention upper bound, and nothing is priced below a
+        smaller shape that was measured.
+        """
+        samples = getattr(self, "_prefill_shape_samples", ())
+        covering = [
+            peak + beta * chunk * max(0, context - n)
+            for c, n, peak in samples
+            if c >= chunk
+        ]
+        if not covering:
+            return None
+        floor = max(
+            (p for c, n, p in samples if c <= chunk and n <= context), default=0
+        )
+        return int(max(min(covering), floor) * _PREFILL_WORKSPACE_MEASURED_HEADROOM)
+
     def _prefill_workspace_bytes(
-        self, request: Request, *, padded_units: int = 0, padded_chunk: int = 0
+        self,
+        request: Request,
+        *,
+        padded_units: int = 0,
+        padded_chunk: int = 0,
+        solo: bool = False,
     ) -> int:
         # The geometry-based cold prior is a floor, not a universal workspace
         # coefficient. Until measured, admit only one prefill row.
@@ -10709,16 +10757,17 @@ class Scheduler:
                 rate += beta * max(
                     0, context - getattr(self, "_prefill_workspace_max_context", 0)
                 )
-            return int(
-                max(
-                    prior * units,
-                    int(
-                        max(chunk, padded_chunk)
-                        * rate
-                        * _PREFILL_WORKSPACE_MEASURED_HEADROOM
-                    ),
-                )
+            measured = int(
+                max(chunk, padded_chunk) * rate * _PREFILL_WORKSPACE_MEASURED_HEADROOM
             )
+            if solo:
+                # ``rate`` divides a peak by its chunk, so the fixed part of a
+                # small chunk is multiplied up for a large one. A whole
+                # prefill that ran alone needs no such extrapolation.
+                known = self._measured_solo_workspace(chunk, _prompt_len(request), beta)
+                if known is not None:
+                    measured = min(measured, known)
+            return int(max(prior * units, measured))
         return int(
             max(
                 coefficient * units,
@@ -10764,7 +10813,10 @@ class Scheduler:
         padded_units = padded_chunk * max(_prompt_len(r) for r, _ in selected)
         need += sum(
             self._prefill_workspace_bytes(
-                r, padded_units=padded_units, padded_chunk=padded_chunk
+                r,
+                padded_units=padded_units,
+                padded_chunk=padded_chunk,
+                solo=len(selected) == 1,
             )
             for r, _ in selected
         )
@@ -10886,6 +10938,8 @@ class Scheduler:
         # Validate after the read so a reset racing with it also discards the
         # sample. No lock spans the forward pass or serializes schedulers.
         if not sample_window_intact(token):
+            for request, _, _ in rows:
+                request._prefill_memory_shape = None
             return
         self._prefill_workspace_high_water = max(
             getattr(self, "_prefill_workspace_high_water", 0.0), delta / max(1, units)
@@ -10902,6 +10956,13 @@ class Scheduler:
         for request, chunk, _ in rows:
             if chunk >= minimum:
                 request._prefill_memory_sampled = True
+        for request, chunk, context in rows:
+            shape = request._prefill_memory_shape
+            request._prefill_memory_shape = (
+                (max(shape[0], chunk), max(shape[1], context), max(shape[2], delta))
+                if shape is not None and len(rows) == 1
+                else None
+            )
 
     def _schedule_waiting(self) -> list[Request]:
         """
@@ -11413,6 +11474,7 @@ class Scheduler:
                 request.batch_uid = uid
                 request.status = RequestStatus.RUNNING
                 request._prefill_memory_sampled = False
+                request._prefill_memory_shape = (0, 0, 0)
                 request._prefill_started_at = time.time()
                 # #558 PR-3 / #558 budget: record this request's FULL processor
                 # list (grammar + penalties + budget) by uid as the authoritative
@@ -11522,6 +11584,8 @@ class Scheduler:
             if getattr(request, "_prefill_memory_sampled", False):
                 if response.finish_reason != "abort":
                     self._prefill_workspace_calibrated = True
+                    if request._prefill_memory_shape is not None:
+                        self._record_prefill_shape(*request._prefill_memory_shape)
                 request._prefill_memory_sampled = False
 
             # Append token to request
