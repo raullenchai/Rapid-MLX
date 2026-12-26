@@ -226,7 +226,7 @@ def test_json_surrogate_pair_split_between_chunks_streams_exactly():
     ],
 )
 def test_legacy_raw_closers_are_deferred_to_full_text_parser(value: str):
-    """#1515: raw XML is ambiguous online, so EOS parsing owns it."""
+    """#1515: text from the first closer on is ambiguous, so EOS parsing owns it."""
     parser = Qwen3CoderToolParser(tokenizer=None)
     request = _request_with_tool("write_file", {"content": {"type": "string"}})
     full_text = (
@@ -241,7 +241,8 @@ def test_legacy_raw_closers_are_deferred_to_full_text_parser(value: str):
 
     deltas = _feed(parser, chunks, request)
     fragments = _argument_fragments(deltas)
-    assert fragments == ["{"]
+    before_closer = value[: value.index("</")]
+    assert "".join(fragments) == '{"content": "' + before_closer
     assert "".join(delta.get("content", "") for delta in deltas) == ""
 
     final = parser.finalize_legacy_raw_stream(full_text, request=request)
