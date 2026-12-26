@@ -1483,6 +1483,14 @@ def _add_serve_parser(
         "(kokoro / whisper / parakeet / chatterbox / vibevoice / voxcpm) "
         "auto-mount the routes — this flag is only needed on text-mode boots.",
     )
+    # Opt-in for the read-only web dashboard at /admin.
+    serve_parser.add_argument(
+        "--admin",
+        action="store_true",
+        default=False,
+        help="Mount the read-only web management dashboard at ``/admin``. "
+        "Off by default; without this flag /admin answers 404.",
+    )
     # Prefill step size
     serve_parser.add_argument(
         "--prefill-step-size",
