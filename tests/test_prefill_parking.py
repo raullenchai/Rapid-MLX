@@ -230,3 +230,81 @@ def test_batch_level_parking_and_split(model):
     assert parked_rows(bg) == [(uid, STEP)]
     resume_prefill(bg, uid)
     assert parked_rows(bg) == [] and bg._prompt_batch.uids == [uid]
+
+
+def _tight(scheduler, room):
+    """Fake memory: ``room`` free units, one unit of workspace per token."""
+    evicted = []
+    scheduler._resolve_metal_cap_bytes = lambda: 10_000
+    scheduler._current_metal_active_bytes = lambda: 10_000 - room[0]
+    scheduler._next_chunk_workspace = lambda request, done, step: step
+    scheduler._prefill_unmaterialized_bytes = lambda request, done: 0
+    scheduler._resolve_kv_bytes_per_token = lambda: 0
+    scheduler._reclaim_prefix_cache_for_prefill = lambda request, cohort_need=None: (
+        evicted.append(cohort_need) or 0
+    )
+    return evicted
+
+
+def test_chunk_shrinks_before_a_kept_conversation_is_dropped(model):
+    scheduler = _scheduler(model)
+    scheduler.config.prefill_step_size = 2048
+    scheduler.config.adaptive_prefill = True
+    request = SimpleNamespace()
+    room = [4096]
+    evicted = _tight(scheduler, room)
+    assert scheduler._solo_prefill_step(request, 0, 0)[0] == 2048
+    room[0] = 1100
+    assert scheduler._solo_prefill_step(request, 0, 0) == (1024, 1024)
+    room[0] = 600
+    assert scheduler._solo_prefill_step(request, 0, 50) == (512, 562)
+    assert evicted == []
+    room[0] = 300
+    assert scheduler._solo_prefill_step(request, 0, 0)[0] == 256
+    assert evicted == [512]
+    # A fixed chunk is priced and read as configured.
+    scheduler.config.adaptive_prefill = False
+    assert scheduler._solo_prefill_step(request, 0, 0) == (2048, 2048)
+    assert evicted == [512, 2048]
+
+
+def test_read_waits_for_running_answers_when_no_chunk_fits(model):
+    scheduler = _scheduler(model, prefill_decode_interval=0)
+    _add(scheduler, "writer", _tokens(10), out=12)
+    scheduler.step()
+    reader = _add(scheduler, "reader", _tokens(STEP * 6, 1))
+    scheduler.step()
+    scheduler.step()
+    _tight(scheduler, [STEP - 1])
+    before = dict((r.request_id, n) for r, n in scheduler._prefill_memory_rows())
+    scheduler.step()
+    scheduler.step()
+    assert scheduler._prefill_held_for_memory
+    info = {r["request_id"]: r for r in scheduler.get_running_requests_info()}
+    assert info["reader"]["wait_reason"] == "memory"
+    assert (
+        dict((r.request_id, n) for r, n in scheduler._prefill_memory_rows()) == before
+    )
+    # The last writer gone, the read continues: nothing else will free memory.
+    assert _run(scheduler)[0][-1] == "reader"
+    assert reader.num_output_tokens == 6
+    assert not scheduler._prefill_held_for_memory
+
+
+def test_next_chunk_is_priced_at_its_own_context(model):
+    scheduler = _scheduler(model)
+    request = Request("r", _tokens(STEP * 10), SamplingParams(max_tokens=1))
+    request.prompt_token_ids = _tokens(STEP * 10)
+    price = scheduler._next_chunk_workspace
+    scheduler._prefill_workspace_prior = lambda: 1.0
+    assert price(request, 0, STEP) == STEP * STEP
+    assert price(request, STEP, STEP) == STEP * STEP * 2
+    scheduler._prefill_workspace_prior = lambda: 0.0
+    scheduler._prefill_workspace_per_chunk = 1000.0
+    scheduler._prefill_workspace_max_context = STEP * 10
+    cold = price(request, 0, STEP)
+    request._prefill_memory_shapes = [(STEP, STEP * 10, 8000)]
+    assert cold == 80_000 and price(request, 0, STEP) == 10_000
+    scheduler._prefill_attention_beta = None
+    scheduler._prefill_workspace_high_water = 20.0
+    assert price(request, 0, STEP) == 20 * STEP * STEP

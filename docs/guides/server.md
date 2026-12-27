@@ -1539,6 +1539,8 @@ On the text lane:
   continues where it stopped. Others can pass it by at most its own length.
 - Requests that start with the same text (sub-agents with one system prompt)
   read it once.
+- When memory is short, prompts are read in smaller chunks before a kept
+  conversation is dropped, so the next turn of each conversation stays fast.
 
 Send `X-Rapid-Priority: background` with batch work so that interactive requests
 are read first. `rapid-mlx top` and `/v1/status` show what each request is doing

@@ -417,6 +417,10 @@ _DECODE_STALL_BACKLOG_FACTOR = 2
 # Others may read this many times a prompt's own length before it; after that
 # it is not passed again, so what goes ahead at most doubles its read.
 _PREFILL_PASS_LIMIT = 1
+# Smallest chunk used to make a prompt fit beside the kept conversations.
+# M4 Pro 48 GB, 35B MoE, 24k prompt: 2048 rows read it in 41.1 s with 35.4 GB
+# at the peak, 1024 in 42.3 s with 34.1 GB, 512 in 44.7 s with 33.3 GB.
+_PREFILL_KEEP_CACHE_CHUNK = 512
 # Queued requests looked at when counting them.
 _LONG_PROMPT_QUEUE_SCAN = 32
 # Measured prefill shapes kept per model for pricing a prefill that runs alone.
@@ -6077,6 +6081,12 @@ class Scheduler:
         mac = self.memory_aware_cache
         if cap <= 0 or mac is None:
             return 0
+        if cohort_need is None and can_park_prefills(
+            getattr(self, "batch_generator", None)
+        ):
+            # Admission prices this prompt against the memory left then, and
+            # first tries a smaller chunk.
+            return 0
         if getattr(mac, "_disk_tier", None) is None and not mac._entries:  # noqa: SLF001
             return 0
         footprint = self._prefill_reclaim_footprint()
@@ -7334,6 +7344,7 @@ class Scheduler:
             return 0
         configured = max(1, int(getattr(self.config, "prefill_step_size", 2048)))
         if not getattr(self.config, "adaptive_prefill", True):
+            self._dispatch_prefill_step()
             dispatched = self._bound_prefill_chunk_for_decode(configured)
             bg.prefill_step_size = dispatched
             prompt_batch = getattr(bg, "_prompt_batch", None)
@@ -7357,14 +7368,16 @@ class Scheduler:
             self._adaptive_prefill_protected_chunks += 1
             if selected < configured:
                 self._adaptive_prefill_reduced_chunks += 1
+        room_step = self._dispatch_prefill_step()
+        step = min(selected, room_step) if room_step else selected
         # The memory policy above is sticky within one prefill; the decode
         # and GPU-hold bounds are not, so they are applied to the dispatched
         # size only and never recorded as the memory-selected chunk.
         self._prefill_hold_context = prompt_tokens
         dispatched = min(
-            self._bound_prefill_chunk_for_decode(selected),
+            self._bound_prefill_chunk_for_decode(step),
             self._bound_prefill_chunk_for_gpu_hold(
-                selected, prompt_tokens if prompt_tokens >= minimum_prompt else 0
+                step, prompt_tokens if prompt_tokens >= minimum_prompt else 0
             ),
         )
         bg.prefill_step_size = dispatched
@@ -7426,9 +7439,10 @@ class Scheduler:
         """
         bg: Any = self.batch_generator
         interval = getattr(self.config, "prefill_decode_interval", 0) or 0
-        if interval <= 0:
+        held = getattr(self, "_prefill_held_for_memory", False)
+        if interval <= 0 and not held:
             return bg.next()
-        if self._defer_prefill_for_decode(bg):
+        if held or self._defer_prefill_for_decode(bg):
             capacity = bg.completion_batch_size
             bg.completion_batch_size = 0
             try:
@@ -10921,7 +10935,11 @@ class Scheduler:
         self._prefill_shape_samples = kept[-_PREFILL_SHAPE_SAMPLES_MAX:]
 
     def _measured_solo_workspace(
-        self, chunk: int, context: int, beta: int
+        self,
+        chunk: int,
+        context: int,
+        beta: int,
+        own: Iterable[tuple[int, int, int]] = (),
     ) -> int | None:
         """Price a solo prefill from measured peaks, or ``None`` if unmeasured.
 
@@ -10930,7 +10948,7 @@ class Scheduler:
         sample is charged at the attention upper bound, and nothing is priced
         below a smaller shape that was measured.
         """
-        samples = getattr(self, "_prefill_shape_samples", ())
+        samples = [*getattr(self, "_prefill_shape_samples", ()), *own]
         if not samples:
             return None
         covering = min(
@@ -11062,8 +11080,8 @@ class Scheduler:
     ) -> bool:
         """Price ``request`` with the prompts it is read beside.
 
-        ``set_aside`` prompts are charged for the state they have yet to build
-        and, as one of them resumes beside this request, for one workspace.
+        ``set_aside`` prompts stay resident but do not run, so they are charged
+        for the state they have yet to build and not for workspace.
         """
         cap = self._resolve_metal_cap_bytes()
         if cap <= 0:
@@ -11074,6 +11092,36 @@ class Scheduler:
         ]
         selected = rows + [(request, 0)]
         need = sum(self._prefill_unmaterialized_bytes(r, n) for r, n in selected)
+        prefilling = {r.request_id for r, _ in rows}
+        need += sum(
+            self._prefill_unmaterialized_bytes(r, aside.get(r.request_id, 0))
+            for r in self.running.values()
+            if r.request_id not in prefilling
+        )
+        if len(selected) == 1 and can_park_prefills(
+            getattr(self, "batch_generator", None)
+        ):
+            # Only the next chunk is priced: its size is chosen again before
+            # every step, from what the steps so far have measured.
+            # Context makes a chunk dearer, so the last chunk must fit too, at
+            # the smallest size. A long read can itself be paused and leave
+            # another one running beside its state, so those are covered as
+            # well; a short one goes on to decode, and reads wait for that.
+            reads = [request]
+            if (
+                _prompt_len(request) - request.cached_tokens
+                >= self.config.prefill_step_size
+            ):
+                reads += [r for r, _ in set_aside]
+            last = need + max(self._last_chunk_workspace(r) for r in reads)
+            _, need = self._solo_prefill_step(request, 0, need)
+            if self.running and need < last:
+                need = last
+                if self._current_metal_active_bytes() + need > cap:
+                    self._reclaim_prefix_cache_for_prefill(request, cohort_need=need)
+            if self._current_metal_active_bytes() + need <= cap or not self.running:
+                return True
+            return self._defer_for_memory(request, rows, need, cap, "memory")
         padded_chunk = max(
             min(
                 self.config.prefill_step_size,
@@ -11090,13 +11138,6 @@ class Scheduler:
                 solo=len(selected) == 1,
             )
             for r, _ in selected
-        )
-        need += self._parked_workspace_bytes(aside)
-        prefilling = {r.request_id for r, _ in rows}
-        need += sum(
-            self._prefill_unmaterialized_bytes(r, aside.get(r.request_id, 0))
-            for r in self.running.values()
-            if r.request_id not in prefilling
         )
         # A measured cold forward does not bound merging new caches into a
         # partially processed prompt batch. Seal a cohort once it has stepped;
@@ -11130,7 +11171,119 @@ class Scheduler:
         # exactly as before this cohort budget existed.
         if fits or not self.running:
             return True
-        request._wait_reason = "reading" if sealed else "memory"
+        return self._defer_for_memory(
+            request, rows, need, cap, "reading" if sealed else "memory"
+        )
+
+    def _next_chunk_workspace(self, request: Request, processed: int, step: int) -> int:
+        """Transient bytes of reading ``request``'s next ``step`` tokens alone."""
+        done = request.cached_tokens + processed
+        chunk = max(1, min(step, _prompt_len(request) - done))
+        context = done + chunk
+        beta = self._resolve_prefill_attention_beta()
+        prior = self._prefill_workspace_prior() * chunk * context
+        rate = getattr(self, "_prefill_workspace_per_chunk", 0.0)
+        if beta is None:
+            high_water = getattr(self, "_prefill_workspace_high_water", 0.0)
+            return int(max(prior, high_water * chunk * context, rate * chunk))
+        if not rate:
+            return int(prior)
+        rate += beta * max(
+            0, context - getattr(self, "_prefill_workspace_max_context", 0)
+        )
+        measured = chunk * rate * _PREFILL_WORKSPACE_MEASURED_HEADROOM
+        known = self._measured_solo_workspace(
+            chunk, context, beta, request._prefill_memory_shapes
+        )
+        return int(max(prior, measured if known is None else min(measured, known)))
+
+    def _last_chunk_workspace(self, request: Request) -> int:
+        """Transient bytes of ``request``'s last chunk, read as small as allowed."""
+        step = self.config.prefill_step_size
+        if getattr(self.config, "adaptive_prefill", True):
+            step = min(step, max(1, self.config.adaptive_prefill_min_chunk_size))
+        unread = _prompt_len(request) - request.cached_tokens
+        return self._next_chunk_workspace(request, max(0, unread - step), step)
+
+    def _solo_prefill_step(
+        self, request: Request, processed: int, kv_need: int
+    ) -> tuple[int, int]:
+        """Chunk to read ``request`` with next, and the bytes to have free.
+
+        ``kv_need`` is the state that running prompts have yet to build. A
+        smaller chunk costs a few percent of reading speed, while dropping a
+        kept conversation costs reading all of it again, so the chunk shrinks
+        first and kept conversations go only when that is not enough.
+        """
+        cap = self._resolve_metal_cap_bytes()
+
+        def need(step: int) -> int:
+            return kv_need + self._next_chunk_workspace(request, processed, step)
+
+        def fits(step: int) -> bool:
+            return self._current_metal_active_bytes() + need(step) <= cap
+
+        step = self.config.prefill_step_size
+        adaptive = getattr(self.config, "adaptive_prefill", True)
+        smallest = min(step, _PREFILL_KEEP_CACHE_CHUNK) if adaptive else step
+        while step > smallest and not fits(step):
+            step = max(smallest, step // 2)
+        if not fits(step):
+            self._reclaim_prefix_cache_for_prefill(request, cohort_need=need(step))
+            if adaptive and not fits(step):
+                step = min(step, max(1, self.config.adaptive_prefill_min_chunk_size))
+        return step, need(step)
+
+    def _dispatch_prefill_step(self) -> int:
+        """Chunk for the prompt being read alone, sized to the memory left now.
+
+        Admission priced its first chunk; the context has grown since, and by
+        the time a paused prompt continues, the ones that went ahead have built
+        their state. 0 when not applicable.
+
+        When not even the smallest chunk fits, the prompt waits for the rows
+        that are decoding to finish and give their memory back.
+        """
+        self._prefill_held_for_memory = False
+        if self._resolve_metal_cap_bytes() <= 0 or not can_park_prefills(
+            getattr(self, "batch_generator", None)
+        ):
+            return 0
+        rows = self._prefill_memory_rows()
+        if len(rows) != 1:
+            return 0
+        request, done = rows[0]
+        decoding = len(getattr(self.batch_generator, "_generation_batch", ()) or ())
+        if decoding and getattr(self, "_decode_rounds_before_prefill", 0) > 0:
+            # No chunk runs in this step, so nothing has to make room for one.
+            return 0
+        processed = {r.request_id: n for r, n in self._parked_prefill_rows()}
+        processed[request.request_id] = done
+        kv_need = sum(
+            self._prefill_unmaterialized_bytes(r, processed.get(r.request_id, 0))
+            for r in self.running.values()
+        )
+        step, _ = self._solo_prefill_step(request, done, kv_need)
+        if decoding:
+            left = max(1, _prompt_len(request) - request.cached_tokens - done)
+            now = self._resolve_kv_bytes_per_token() * min(step, left)
+            now += self._next_chunk_workspace(request, done, step)
+            cap = self._resolve_metal_cap_bytes()
+            self._prefill_held_for_memory = (
+                self._current_metal_active_bytes() + now > cap
+            )
+        return step
+
+    def _defer_for_memory(
+        self,
+        request: Request,
+        rows: list[tuple[Request, int]],
+        need: int,
+        cap: int,
+        reason: str,
+    ) -> bool:
+        """Leave ``request`` queued, say why, and return False."""
+        request._wait_reason = reason
         self._prefill_cohort_deferrals = (
             getattr(self, "_prefill_cohort_deferrals", 0) + 1
         )
@@ -11147,26 +11300,6 @@ class Scheduler:
                 cap,
             )
         return False
-
-    def _parked_workspace_bytes(self, request_ids: Iterable[str]) -> int:
-        """The largest workspace one of these prompts needs to continue."""
-        largest = 0
-        for request in map(self.running.get, request_ids):
-            if request is not None:
-                chunk = min(
-                    self.config.prefill_step_size,
-                    max(1, _prompt_len(request) - request.cached_tokens),
-                )
-                largest = max(
-                    largest,
-                    self._prefill_workspace_bytes(
-                        request,
-                        padded_units=chunk * _prompt_len(request),
-                        padded_chunk=chunk,
-                        solo=True,
-                    ),
-                )
-        return largest
 
     def _prefill_memory_sample_minimum(self) -> int:
         return min(256, self.config.prefill_step_size)
@@ -13626,7 +13759,14 @@ class Scheduler:
                     "request_id": req.request_id,
                     "status": "running",
                     "phase": phase,
-                    "wait_reason": "reading" if phase == "paused" else None,
+                    "wait_reason": (
+                        "reading"
+                        if phase == "paused"
+                        else "memory"
+                        if phase == "prefill"
+                        and getattr(self, "_prefill_held_for_memory", False)
+                        else None
+                    ),
                     "prompt_progress": (
                         1.0
                         if n_out
