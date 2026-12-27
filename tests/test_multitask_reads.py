@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Which prompt is read next, checked on a fake generator with no tensors."""
+
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("mlx")
+
+from rapid_mlx import prefill_parking, top
+from rapid_mlx.request import Request, SamplingParams
+from tests.test_metal_cap_enforcement import _make_scheduler
+
+STEP = 100
+
+
+class Batch:
+    model = fallback_sampler = None
+    prefill_step_size = STEP
+
+    def __init__(self, uids=()):
+        self.uids = list(uids)
+
+    @classmethod
+    def empty(cls, model, sampler, *, prefill_step_size):
+        return cls()
+
+    def filter(self, keep):
+        self.uids = [self.uids[i] for i in keep]
+
+
+class Generator:
+    def __init__(self):
+        self._prompt_batch = Batch()
+        self._currently_processing = []
+        self._unprocessed_sequences = []
+        self._generation_batch = []
+        self.removed = []
+
+    def remove(self, uids):
+        self.removed += uids
+
+    def read(self, uid, tokens, done=0):
+        self._prompt_batch.uids.append(uid)
+        self._currently_processing.append([[[0] * tokens], done, tokens])
+
+
+@pytest.fixture
+def bg():
+    generator = Generator()
+    prefill_parking.install_prefill_parking(generator)
+    return generator
+
+
+@pytest.fixture
+def sched(bg):
+    s = _make_scheduler()
+    s.config.prefill_step_size = STEP
+    s.batch_generator = bg
+    s._resolve_metal_cap_bytes = lambda: 0
+    s._fetch_memory_aware_prefix = lambda request: None
+    s._prefill_tile_rows = lambda: 1
+    return s
+
+
+def req(s, name, tokens, uid=None, priority="interactive", prompt=None):
+    r = Request(
+        name,
+        prompt or [1] * tokens,
+        SamplingParams(max_tokens=4),
+        serve_priority=priority,
+    )
+    r.prompt_token_ids = list(r.prompt)
+    r.num_prompt_tokens = len(r.prompt)
+    r.batch_uid = uid
+    if uid is None:
+        s.waiting.append(r)
+    else:
+        s.running[name] = r
+        s.uid_to_request_id[uid] = name
+    return r
+
+
+def test_parking_keeps_rows_until_resumed_or_removed(bg):
+    bg.read(1, 500, 100)
+    bg.read(2, 400, 100)
+    prefill_parking.park_prefill(bg)
+    assert prefill_parking.parked_rows(bg) == [(1, 100), (2, 100)]
+    assert bg._prompt_batch.uids == [] and bg._currently_processing == []
+    bg.remove([1, 9])
+    assert prefill_parking.parked_rows(bg) == [(2, 100)] and bg.removed == [9]
+    bg.read(3, 50)
+    prefill_parking.park_prefill(bg)
+    bg.remove([3])
+    prefill_parking.resume_prefill(bg, 77)
+    assert bg._prompt_batch.uids == []
+    prefill_parking.resume_prefill(bg, 2)
+    assert bg._prompt_batch.uids == [2] and bg._parked_prefills == []
+    assert prefill_parking.can_park_prefills(bg)
+    assert not prefill_parking.can_park_prefills(object())
+
+
+def test_split_unread_segment(bg):
+    split = prefill_parking.split_unread_segment
+    bg.read(1, 500, 100)
+    assert split(bg, 1, 250)
+    assert [len(x) for x in bg._currently_processing[0][0]] == [150, 350]
+    assert split(bg, 1, 250)  # already ends there
+    assert split(bg, 1, 400)  # in a later segment
+    assert [len(x) for x in bg._currently_processing[0][0]] == [150, 150, 200]
+    assert not split(bg, 1, 100)  # already read
+    assert not split(bg, 1, 9999)  # past the end
+    assert not split(bg, 8, 10)  # unknown
+    bg._unprocessed_sequences.append((5, [[0] * 60]))
+    assert split(bg, 5, 20)
+
+
+def test_admission_pauses_orders_and_counts(sched, bg):
+    long = req(sched, "long", 1000, uid=1)
+    bg.read(1, 1000, 200)
+    early = req(sched, "early", 5000)
+    same = req(sched, "same", 900)
+    assert not sched._prefill_cohort_fits(same)
+    assert same._wait_reason == "reading"
+    short = req(sched, "short", 300)
+    assert sched._prefill_cohort_fits(short)
+    assert long._read_paused and long._read_passed_tokens == 300
+    assert early._read_passed_tokens == 300
+    # Two long prompts are not read together; short ones are.
+    sched.running["short"], short.batch_uid = short, 2
+    bg.read(2, 300)
+    assert not sched._prefill_cohort_fits(req(sched, "other", 250))
+    bg._prompt_batch, bg._currently_processing = Batch(), []
+    sched._resume_parked_prefill()
+    assert bg._prompt_batch.uids == [1] and not long._read_paused
+    # Passed twice its own length: not again.
+    long._read_passed_tokens = 1990
+    assert not sched._prefill_cohort_fits(req(sched, "late", 20))
+
+
+def test_memory_can_refuse_either_way(sched, bg):
+    sched._prefill_cohort_memory_fits = lambda request, set_aside=(): False
+    assert not sched._prefill_cohort_fits(req(sched, "alone", 300))
+    req(sched, "long", 1000, uid=1)
+    bg.read(1, 1000, 200)
+    assert not sched._prefill_cohort_fits(req(sched, "short", 20))
+    assert bg._prompt_batch.uids == [1]
+    sched.batch_generator = object()
+    assert not sched._prefill_cohort_fits(req(sched, "plain", 20))
+
+
+def test_read_order(sched):
+    long, short = req(sched, "a", 900), req(sched, "b", 20)
+    back = req(sched, "c", 200, priority="background")
+    assert sorted([back, long, short], key=sched._read_order) == [short, long, back]
+    assert not sched._may_read_before(back, [(long, 0)])
+    assert sched._may_read_before(
+        long, [(req(sched, "d", 5000, priority="background"), 0)]
+    )
+    long._read_passed_tokens = 1800
+    assert sched._read_order(long) == (False, 0)
+
+
+def test_shared_opening_is_read_once(sched, bg):
+    sched.config.shared_prefix_wait_tokens = 200
+    opening = [2] * 600
+    leader = req(sched, "leader", 0, uid=1, prompt=opening + [3] * 900)
+    bg.read(1, 1500, 100)
+    assert sched._share_prompt_state_at(leader, 600)
+    assert leader.shared_prefix_snapshot_at == 600
+    assert sched._share_prompt_state_at(leader, 700)
+    assert not sched._share_prompt_state_at(req(sched, "x", 10, uid=9), 5)
+    sched.batch_generator = None
+    assert not sched._share_prompt_state_at(leader, 600)
+    sched.batch_generator = bg
+
+    follower = req(sched, "follower", 700)
+    follower.prefix_wait_leader = "leader"
+    follower.prefix_wait_snapshot = True
+    sched.waiting = type(sched.waiting)([follower])
+    sched._prefill_leader_for = lambda request: None
+    assert sched._pop_waiting_for_admission() is None
+    leader.shared_prefix_snapshot_at = 0
+    assert sched._pop_waiting_for_admission() is follower
+    assert follower.prefix_wait_done
+    follower.prefix_wait_leader, follower.prefix_wait_done = None, False
+    leader.shared_prefix_snapshot_at = 600
+    sched.waiting = type(sched.waiting)([follower])
+    sched._prefill_leader_for = lambda request: leader
+    assert sched._pop_waiting_for_admission() is None
+    assert follower.prefix_wait_snapshot
+
+
+def _tight(s, room):
+    evicted = []
+    s._resolve_metal_cap_bytes = lambda: 10_000
+    s._current_metal_active_bytes = lambda: 10_000 - room[0]
+    s._next_chunk_workspace = lambda request, done, step: step
+    s._prefill_unmaterialized_bytes = lambda request, done: 0
+    s._resolve_kv_bytes_per_token = lambda: 0
+    s._reclaim_prefix_cache_for_prefill = lambda request, cohort_need=None: (
+        evicted.append(cohort_need) or 0
+    )
+    return evicted
+
+
+def test_top_shows_why_a_request_waits():
+    def line(**request):
+        snapshot = {
+            "status": {"status": "generating", "requests": [request]},
+            "metrics": {},
+            "residency": {},
+            "error": None,
+            "residency_error": None,
+            "metrics_error": None,
+        }
+        return top.render(snapshot, None, 8000)
+
+    assert "paused 40%" in line(phase="paused", prompt_progress=0.4)
+    assert "queued (waiting for memory)" in line(phase="queued", wait_reason="memory")
+    assert "unknown" in line(phase="new")
+
+
+def test_a_follower_waits_only_as_long_as_the_shared_part(sched, bg):
+    sched.config.shared_prefix_wait_tokens = 200
+    sched.memory_aware_cache = object()
+    leader = req(sched, "leader", 0, uid=1, prompt=[2] * 600 + [3] * 5000)
+    bg.read(1, 5600)
+    follower = req(sched, "follower", 0, prompt=[2] * 600 + [4] * 50)
+    assert sched._prefill_leader_for(follower) is leader
+    assert leader.shared_prefix_snapshot_at == 600
+    assert sched._prefill_leader_for(req(sched, "none", 0, prompt=[5] * 900)) is None
+    # Without a snapshot the whole read has to be worth the wait.
+    sched._share_prompt_state_at = lambda leader, shared: False
+    assert sched._prefill_leader_for(follower) is None
+    same = req(sched, "same", 0, prompt=[2] * 600 + [3] * 5000 + [4])
+    assert sched._prefill_leader_for(same) is leader
+
+
+def test_the_plain_lane_can_park(sched, monkeypatch):
+    from rapid_mlx import scheduler as module
+
+    made = Generator()
+    monkeypatch.setattr(module, "BatchGenerator", lambda **_: made)
+    sched.batch_generator = None
+    sched._create_batch_generator(SamplingParams(max_tokens=4))
+    assert prefill_parking.can_park_prefills(made)
+
+
+def test_no_reclaim_before_admission_prices_the_prompt(sched):
+    sched._resolve_metal_cap_bytes = lambda: 36_000
+    sched.memory_aware_cache = SimpleNamespace(_entries={"k": 1}, _disk_tier=None)
+    assert sched._reclaim_prefix_cache_for_prefill(None) == 0

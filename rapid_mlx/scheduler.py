@@ -19,6 +19,7 @@ import os
 import threading
 import time
 from collections import OrderedDict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from itertools import chain, islice
 from types import MemberDescriptorType
@@ -180,6 +181,14 @@ from .pflash import (
     PFlashConfig,
     compress_request_tokens,
     threshold_basis_fallback_reason,
+)
+from .prefill_parking import (
+    can_park_prefills,
+    install_prefill_parking,
+    park_prefill,
+    parked_rows,
+    resume_prefill,
+    split_unread_segment,
 )
 from .prefix_cache import (
     BlockAwarePrefixCache,
@@ -405,6 +414,9 @@ _PREFILL_WORKSPACE_MEASURED_HEADROOM = 1.25
 # M4 Pro 48 GB, 35B MoE, one writer and two 8k prompts: 500 ms chunks finished
 # all three in 55 s, 1,000 ms chunks in 50 s.
 _DECODE_STALL_BACKLOG_FACTOR = 2
+# Others may read this many times a prompt's own length before it; after that
+# it is not passed again, so what goes ahead at most doubles its read.
+_PREFILL_PASS_LIMIT = 1
 # Queued requests looked at when counting them.
 _LONG_PROMPT_QUEUE_SCAN = 32
 # Measured prefill shapes kept per model for pricing a prefill that runs alone.
@@ -5633,6 +5645,8 @@ class Scheduler:
 
             if install_batchgen_fastpath(bg):
                 logger.info("Batch generator unpadded admission fast path enabled")
+            if hasattr(bg, "_currently_processing"):
+                install_prefill_parking(bg)
 
         from .execution_reference import observe_plain_steps
 
@@ -6491,7 +6505,11 @@ class Scheduler:
                                 cast(Any, teardown)()
                             except Exception as exc:
                                 logger.debug("Error retiring generator hook: %s", exc)
-                    for name in ("_unprocessed_sequences", "_currently_processing"):
+                    for name in (
+                        "_unprocessed_sequences",
+                        "_currently_processing",
+                        "_parked_prefills",
+                    ):
                         owned_queue = _owned_attr(generator, name)
                         queue = owned_queue[1] if owned_queue is not None else None
                         if queue is not None:
@@ -7523,7 +7541,9 @@ class Scheduler:
         unread = sum(
             _prompt_len(request) - request.cached_tokens - done >= full_chunk
             for request, done in chain(
-                self._prefill_memory_rows(), ((r, 0) for r in queued)
+                self._prefill_memory_rows(),
+                self._parked_prefill_rows(),
+                ((r, 0) for r in queued),
             )
         )
         if unread != 1:
@@ -10404,9 +10424,101 @@ class Scheduler:
                 if leader.remaining_tokens is None
                 else len(leader.remaining_tokens)
             )
-            if gain >= min_tokens and gain > leader_work - own_work:
+            if gain < min_tokens:
+                continue
+            # Best case: the earlier request stores its state where the shared
+            # part ends, and this one resumes as soon as that point is read.
+            if (
+                leader.serve_priority != "background"
+                or request.serve_priority == "background"
+            ) and self._share_prompt_state_at(leader, gain + cached):
+                return leader
+            if gain > leader_work - own_work:
                 return leader
         return None
+
+    def _share_prompt_state_at(self, leader: Request, shared: int) -> bool:
+        """Have ``leader`` store its prompt state ``shared`` tokens in."""
+        bg = getattr(self, "batch_generator", None)
+        if bg is None or not hasattr(bg, "_currently_processing"):
+            return False
+        cached = int(leader.cached_tokens or 0)
+        local = min(shared, len(leader.prompt_token_ids or []) - 1) - cached
+        local -= local % self._prefill_tile_rows()
+        armed = int(leader.shared_prefix_snapshot_at or 0)
+        if armed and armed <= cached + local:
+            return armed >= self.config.shared_prefix_wait_tokens
+        if local <= 0 or not split_unread_segment(
+            bg, cast(int, leader.batch_uid), local
+        ):
+            return False
+        leader.shared_prefix_snapshot_at = cached + local
+        return True
+
+    def _parked_prefill_rows(self) -> list[tuple[Request, int]]:
+        """Prompts set aside partly read, with the tokens already read."""
+        parked = dict(parked_rows(getattr(self, "batch_generator", None)))
+        if not parked:
+            return []
+        return [
+            (req, parked[req.batch_uid])
+            for req in self.running.values()
+            if req.batch_uid in parked
+        ]
+
+    def _read_order(self, request: Request, processed: int = 0) -> tuple[bool, int]:
+        """Sort key for whose prompt is read next: lower goes first.
+
+        Interactive before background, then the least left to read, which
+        gives every session its first token as early as the total allows.
+        Prompts under one chunk tie, so a burst of them stays in arrival order,
+        and a prompt that has been passed often enough is not passed again.
+        """
+        background = self._waiting_priority(request, time.monotonic())
+        total = max(1, _prompt_len(request) - request.cached_tokens)
+        left = total - processed
+        if (
+            left < self.config.prefill_step_size
+            or request._read_passed_tokens >= _PREFILL_PASS_LIMIT * total
+        ):
+            return background, 0
+        return background, left
+
+    def _may_read_before(
+        self, request: Request, rows: list[tuple[Request, int]]
+    ) -> bool:
+        """Whether ``request`` goes ahead of the partly read ``rows``."""
+        own = max(1, _prompt_len(request) - request.cached_tokens)
+        background = request.serve_priority == "background"
+        for row, processed in rows:
+            total = max(1, _prompt_len(row) - row.cached_tokens)
+            if row._read_passed_tokens + own > _PREFILL_PASS_LIMIT * total:
+                return False
+            row_background = row.serve_priority == "background"
+            if background != row_background:
+                if background:
+                    return False
+            elif own >= total - processed:
+                return False
+        return True
+
+    def _record_prompt_progress(self, prompt_responses: Any) -> None:
+        """Keep each prompt's read position where the status route can see it."""
+        for resp in prompt_responses:
+            request = self.running.get(self.uid_to_request_id.get(resp.uid, ""))
+            progress = getattr(resp, "progress", None)
+            if request is not None and isinstance(progress, tuple) and progress:
+                request._prompt_tokens_read = int(progress[0])
+
+    def _resume_parked_prefill(self) -> None:
+        """Continue the first parked prompt once nothing else is being read."""
+        bg: Any = self.batch_generator
+        rows = self._parked_prefill_rows()
+        if rows and not self._prefill_memory_rows():
+            first = min(rows, key=lambda row: self._read_order(*row))
+            resume_prefill(bg, cast(int, first[0].batch_uid))
+            for row, _ in self._prefill_memory_rows():
+                row._read_paused = False
 
     def _pop_waiting_for_admission(self) -> Request | None:
         """Next waiting request in arrival order that is not held behind a
@@ -10418,24 +10530,38 @@ class Scheduler:
         """
         selected = None
         now = time.monotonic()
-        for request in self.waiting:
-            if selected is not None and self._waiting_priority(request, now):
+        waiting = list(self.waiting)
+        for request in waiting:
+            if request.prefix_wait_leader is None:
                 continue
-            if request.prefix_wait_leader is not None:
-                leader = self.running.get(request.prefix_wait_leader)
-                if leader is not None and leader.num_output_tokens == 0:
-                    continue
+            leader = self.running.get(request.prefix_wait_leader)
+            if (
+                leader is None
+                or leader.num_output_tokens > 0
+                or (
+                    request.prefix_wait_snapshot
+                    and leader.shared_prefix_snapshot_at == 0
+                )
+            ):
                 request.prefix_wait_leader = None
                 request.prefix_wait_done = True
                 self._fetch_memory_aware_prefix(request)
-            else:
-                leader = self._prefill_leader_for(request)
-                if leader is not None:
-                    request.prefix_wait_leader = leader.request_id
-                    self._shared_prefix_waits = (
-                        getattr(self, "_shared_prefix_waits", 0) + 1
-                    )
-                    continue
+        if can_park_prefills(getattr(self, "batch_generator", None)):
+            # Beyond the scan the queue keeps arrival order.
+            waiting[:_LONG_PROMPT_QUEUE_SCAN] = sorted(
+                waiting[:_LONG_PROMPT_QUEUE_SCAN], key=self._read_order
+            )
+        for request in waiting:
+            if selected is not None and self._waiting_priority(request, now):
+                continue
+            if request.prefix_wait_leader is not None:
+                continue
+            leader = self._prefill_leader_for(request)
+            if leader is not None:
+                request.prefix_wait_leader = leader.request_id
+                request.prefix_wait_snapshot = leader.shared_prefix_snapshot_at > 0
+                self._shared_prefix_waits = getattr(self, "_shared_prefix_waits", 0) + 1
+                continue
             selected = request
             if not self._waiting_priority(request, now):
                 break
@@ -10888,10 +11014,57 @@ class Scheduler:
         )
 
     def _prefill_cohort_fits(self, request: Request) -> bool:
+        """Whether ``request`` may start reading now, within the memory cap."""
+        bg = self.batch_generator
+        if not can_park_prefills(getattr(self, "batch_generator", None)):
+            return self._prefill_cohort_memory_fits(request)
+        rows = self._prefill_memory_rows()
+        parked = self._parked_prefill_rows()
+        own = max(1, _prompt_len(request) - request.cached_tokens)
+        step = self.config.prefill_step_size
+        if any(processed > 0 for _, processed in rows) or (parked and not rows):
+            ahead = rows + parked
+            if not self._may_read_before(request, ahead):
+                request._wait_reason = "reading"
+                return False
+            if not self._prefill_cohort_memory_fits(request, set_aside=ahead):
+                return False
+            if rows:
+                park_prefill(bg)
+                for row, _ in rows:
+                    row._read_paused = True
+        elif (
+            rows
+            and max(own, *(_prompt_len(r) - r.cached_tokens for r, _ in rows)) >= step
+        ):
+            # Two long prompts read together both finish last; one after the
+            # other, the first is done in half the time.
+            request._wait_reason = "reading"
+            return False
+        elif not self._prefill_cohort_memory_fits(request, set_aside=parked):
+            return False
+        for row, _ in parked + rows:
+            row._read_passed_tokens += own
+        for other in islice(self.waiting, _LONG_PROMPT_QUEUE_SCAN):
+            if other._arrival_monotonic < request._arrival_monotonic:
+                other._read_passed_tokens += own
+        return True
+
+    def _prefill_cohort_memory_fits(
+        self, request: Request, set_aside: Iterable[tuple[Request, int]] = ()
+    ) -> bool:
+        """Price ``request`` with the prompts it is read beside.
+
+        ``set_aside`` prompts stay resident but do not run, so they are charged
+        for the state they have yet to build and not for workspace.
+        """
         cap = self._resolve_metal_cap_bytes()
         if cap <= 0:
             return True
-        rows = self._prefill_memory_rows()
+        aside = {r.request_id: processed for r, processed in set_aside}
+        rows = [
+            row for row in self._prefill_memory_rows() if row[0].request_id not in aside
+        ]
         selected = rows + [(request, 0)]
         need = sum(self._prefill_unmaterialized_bytes(r, n) for r, n in selected)
         padded_chunk = max(
@@ -10913,7 +11086,7 @@ class Scheduler:
         )
         prefilling = {r.request_id for r, _ in rows}
         need += sum(
-            self._prefill_unmaterialized_bytes(r, 0)
+            self._prefill_unmaterialized_bytes(r, aside.get(r.request_id, 0))
             for r in self.running.values()
             if r.request_id not in prefilling
         )
@@ -10949,6 +11122,7 @@ class Scheduler:
         # exactly as before this cohort budget existed.
         if fits or not self.running:
             return True
+        request._wait_reason = "reading" if sealed else "memory"
         self._prefill_cohort_deferrals = (
             getattr(self, "_prefill_cohort_deferrals", 0) + 1
         )
@@ -12703,6 +12877,7 @@ class Scheduler:
             try:
                 # Schedule waiting requests
                 scheduled = self._schedule_waiting()
+                self._resume_parked_prefill()
                 self._step_request_id = None
                 self._admitting_request_id = None
                 output.scheduled_request_ids = [r.request_id for r in scheduled]
@@ -12811,6 +12986,7 @@ class Scheduler:
                         ):
                             self._shortest_tail_runtime_supported = True
                             self._record_prompt_promotions(prompt_responses)
+                        self._record_prompt_progress(prompt_responses)
                         self._record_hybrid_checkpoints(prompt_responses)
                         self._snapshot_promoted_prompts(prompt_responses)
                         # issue #427: per-message boundary snapshot for
@@ -13364,6 +13540,8 @@ class Scheduler:
         now = _time.time()
         result = []
 
+        reading = any(r.num_output_tokens == 0 for r in list(self.running.values()))
+
         # Waiting requests
         for req in self.waiting:
             result.append(
@@ -13371,6 +13549,15 @@ class Scheduler:
                     "request_id": req.request_id,
                     "status": "waiting",
                     "phase": "queued",
+                    # Why it has not started: "reading" (another prompt goes
+                    # first), "shared_prompt" (the same opening is being read
+                    # and will be reused), "memory", or null.
+                    "wait_reason": (
+                        "shared_prompt"
+                        if req.prefix_wait_leader
+                        else req._wait_reason or ("reading" if reading else None)
+                    ),
+                    "prompt_progress": 0.0,
                     "elapsed_s": round(now - req.arrival_time, 2),
                     "prompt_tokens": req.num_prompt_tokens,
                     "completion_tokens": 0,
@@ -13390,7 +13577,7 @@ class Scheduler:
 
             # Phase detection
             if n_out == 0:
-                phase = "prefill"
+                phase = "paused" if req._read_paused else "prefill"
             else:
                 phase = "generation"
 
@@ -13411,6 +13598,16 @@ class Scheduler:
                     "request_id": req.request_id,
                     "status": "running",
                     "phase": phase,
+                    "wait_reason": "reading" if phase == "paused" else None,
+                    "prompt_progress": (
+                        1.0
+                        if n_out
+                        else round(
+                            req._prompt_tokens_read
+                            / max(1, _prompt_len(req) - req.cached_tokens),
+                            3,
+                        )
+                    ),
                     "elapsed_s": round(elapsed, 2),
                     "prompt_tokens": req.num_prompt_tokens,
                     "completion_tokens": n_out,
