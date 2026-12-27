@@ -1502,12 +1502,14 @@ def test_a_restore_waits_for_memory_while_others_run():
     scheduler.waiting = [request]
     scheduler._pop_waiting_for_admission()
     assert calls == [5000, True, None] and request._restore_needs_bytes == 0
-    # Nothing running would ever free memory, so it does not wait.
+    # Nothing running would ever free memory, so it is read instead.
     active[0] = 9000
     scheduler.running = {}
+    request._restore_needs_bytes = 5000
     calls.clear()
-    scheduler._fetch_memory_aware_prefix(request)
-    assert calls == [5000, True, None]
+    scheduler.waiting = [request]
+    assert scheduler._pop_waiting_for_admission() is request
+    assert calls == [5000, False, None] and request._restore_needs_bytes == 0
 
 
 def test_an_entry_on_disk_is_loaded_only_when_allowed(disk_cache):
@@ -1529,11 +1531,12 @@ def test_space_held_by_a_running_server_counts(tmp_path):
     (other / "a.entry" / "x").write_bytes(b"0" * 5000)
     with (other / ".owner").open("a") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX)
-        tier.cap = tier._bytes + 4000
+        tier.cap = 5000 + 3999
         # What it wrote after this server started leaves no room, and our own
         # entries are not given up for nothing.
         assert not tier._make_room(4000)
         assert dict(tier._index) == kept and (other / "a.entry").exists()
+    tier.cap = tier._bytes + 3000
     assert tier._make_room(3000)
     assert dict(tier._index) == kept and not (other / "a.entry").exists()
     cache.close_disk_tier()
