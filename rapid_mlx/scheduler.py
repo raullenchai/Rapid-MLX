@@ -11024,7 +11024,10 @@ class Scheduler:
         step = self.config.prefill_step_size
         if any(processed > 0 for _, processed in rows) or (parked and not rows):
             ahead = rows + parked
-            if not self._may_read_before(request, ahead):
+            # Prompts read together are each under a chunk and done in a step
+            # or two: not worth passing, and only a lone one is priced again
+            # when it continues.
+            if len(rows) > 1 or not self._may_read_before(request, ahead):
                 request._wait_reason = "reading"
                 return False
             if not self._prefill_cohort_memory_fits(request, set_aside=ahead):

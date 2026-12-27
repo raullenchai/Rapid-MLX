@@ -156,6 +156,15 @@ def test_short_prompts_cannot_hold_a_paused_one_back(sched, bg):
     assert late._wait_reason == "reading"
 
 
+def test_prompts_read_together_are_not_paused(sched, bg):
+    for uid in (1, 2):
+        req(sched, f"r{uid}", 90, uid=uid)
+        bg.read(uid, 90, done=20)
+    late = req(sched, "late", 30)
+    assert not sched._prefill_cohort_fits(late)
+    assert late._wait_reason == "reading" and not bg._parked_prefills
+
+
 def test_memory_can_refuse_either_way(sched, bg):
     sched._prefill_cohort_memory_fits = lambda request, set_aside=(): False
     assert not sched._prefill_cohort_fits(req(sched, "alone", 300))
