@@ -170,12 +170,25 @@ def render(current: dict, previous: dict | None, port: int) -> str:
         for index, value in enumerate(requests, 1):
             request = _object(value)
             phase = request.get("phase")
-            phase = phase if phase in ("queued", "prefill", "generation") else "unknown"
+            if phase not in ("queued", "prefill", "paused", "generation"):
+                phase = "unknown"
+            read = _number(request.get("prompt_progress"))
+            if phase in ("prefill", "paused") and read is not None:
+                phase = f"{phase} {read:.0%}"
+            elif phase == "queued" and request.get("wait_reason") in _WAIT_REASONS:
+                phase = f"queued ({_WAIT_REASONS[request['wait_reason']]})"
             lines.append(
                 f"  {index}: {phase} | {_fmt(request.get('prompt_tokens'), count=True)} | {_fmt(request.get('tokens_per_second'))} | {_fmt(request.get('elapsed_s'))}"
             )
     lines.append("- = unavailable; rates need two samples. Ctrl-C to quit.")
     return "\n".join(lines)
+
+
+_WAIT_REASONS = {
+    "reading": "another prompt is read first",
+    "shared_prompt": "reusing a prompt being read",
+    "memory": "waiting for memory",
+}
 
 
 def top_command(args: Any) -> None:

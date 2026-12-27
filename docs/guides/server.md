@@ -1171,6 +1171,8 @@ Example response:
       "request_id": "req_abc123",
       "status": "running",
       "phase": "generation",
+      "wait_reason": null,
+      "prompt_progress": 1.0,
       "elapsed_s": 3.42,
       "prompt_tokens": 1850,
       "completion_tokens": 85,
@@ -1214,7 +1216,9 @@ Per-request fields in `requests`:
 |-------|-------------|
 | `request_id` | Unique request identifier |
 | `status` | `waiting` (queued) or `running` |
-| `phase` | Current phase: `queued`, `prefill`, or `generation` |
+| `phase` | Current phase: `queued`, `prefill`, `paused` (partly read, another prompt goes first), or `generation` |
+| `wait_reason` | Why it is not moving: `reading` (another prompt is read first), `shared_prompt` (its opening is being read for another request and will be reused), `memory` (waiting for memory), or `null` |
+| `prompt_progress` | Share of the prompt read so far (0.0 to 1.0) |
 | `elapsed_s` | Seconds since the request arrived |
 | `prompt_tokens` | Prompt tokens for this request |
 | `completion_tokens` | Tokens generated so far |
@@ -1525,6 +1529,21 @@ os.execvpe(
 Validation: `--listen-fd` accepts integers in `[3, 1023]`. Stdio fds
 (0/1/2), negatives, and out-of-range values are rejected with `rc=2`
 at the argparse layer.
+
+### Several conversations at once
+
+Several chats, agents or batch jobs can share one server without any setting.
+On the text lane:
+
+- A long prompt that is being read is paused when a shorter one arrives, and
+  continues where it stopped. Others can pass it by at most its own length.
+- Requests that start with the same text (sub-agents with one system prompt)
+  read it once.
+
+Send `X-Rapid-Priority: background` with batch work so that interactive requests
+are read first. `rapid-mlx top` and `/v1/status` show what each request is doing
+and why it waits. Models served through the vision lane, and speculative
+decoding, keep arrival order for prompt reading.
 
 ### Recommended Settings
 
