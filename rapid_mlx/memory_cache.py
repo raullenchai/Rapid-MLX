@@ -2426,7 +2426,9 @@ class MemoryAwarePrefixCache:
             return _dequantize_cache(cache)
         return cache
 
-    def fetch(self, tokens: list[int]) -> tuple[list[Any] | None, list[int]]:
+    def fetch(
+        self, tokens: list[int], *, restore: bool = True
+    ) -> tuple[list[Any] | None, list[int]]:
         """
         Find cached KV state for the given tokens.
 
@@ -2439,6 +2441,7 @@ class MemoryAwarePrefixCache:
 
         Args:
             tokens: Input token sequence.
+            restore: Whether an entry on disk may be loaded into memory.
 
         Returns:
             Tuple of (cache, remaining_tokens):
@@ -2454,7 +2457,7 @@ class MemoryAwarePrefixCache:
 
         with self._lock:
             tier = self._disk_tier
-            if tier is None or disk_caches.disabled():
+            if tier is None or not restore or disk_caches.disabled():
                 return self._fetch_locked(tokens, tokens_key)
             matched = self._probe_locked(tokens, tokens_key).matched_tokens
             if tier.match(tokens_key, matched, self._max_memory) is None:

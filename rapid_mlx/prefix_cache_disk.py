@@ -417,22 +417,29 @@ class PrefixCacheDiskTier:
                     logger.warning("[prefix_cache_disk] deletion failed: %s", exc)
 
     def _make_room(self, incoming, *, free_needed=0, keep=None):
+        # Another server may have written since: the space is shared.
+        self._others = self._other_models()
+        droppable = [path for path, _ in self._others]
         while True:
             free = _free_disk_bytes(str(self.directory)) if free_needed else None
             with self._lock:
                 if self._closed:
                     return False
-                used = self._bytes + sum(size for _, size in self._others)
-                if used + incoming <= self.cap and (
+                others = sum(size for _, size in self._others)
+                if self._bytes + others + incoming <= self.cap and (
                     free is None or free >= free_needed
                 ):
                     return True
                 if disk_caches.disabled():
                     return False
-                other = self._others.pop(0)[0] if self._others else None
-            if other is not None:
-                self._drop_other_model(other)
+            if droppable:
+                self._drop_other_model(droppable.pop(0))
+                self._others = self._other_models()
                 continue
+            if others + incoming > self.cap:
+                # Held by servers that are running; giving up our own entries
+                # would not make enough room.
+                return False
             with self._lock:
                 if self._closed or not self._index:
                     return False

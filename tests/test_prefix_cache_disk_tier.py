@@ -1412,8 +1412,8 @@ def test_models_share_the_capacity(tmp_path):
         drain(cache)
         assert len(cache._disk_tier._index) == 1
         assert newest.exists()
-        assert cache._disk_tier._make_room(cap // 4 * 3 + cap // 8)
-        assert not newest.exists()
+        assert cache._disk_tier._make_room(cap // 4 + cap // 8)
+        assert used.exists() and not newest.exists()
         cache.close_disk_tier()
 
 
@@ -1457,16 +1457,19 @@ def test_restore_bytes_counts_the_entries_it_continues(disk_cache, monkeypatch):
     assert cache.restore_bytes(tokens + [-1]) == 0
 
 
-@pytest.mark.parametrize("payload", [0, 5000])
-def test_room_is_made_before_a_restore(payload):
+def _restoring_scheduler(payload, active, running):
     from rapid_mlx.request import Request, SamplingParams
     from rapid_mlx.scheduler import Scheduler
 
     calls = []
     scheduler = Scheduler.__new__(Scheduler)
+    scheduler.running = running
+    scheduler.waiting = []
+    scheduler._resolve_metal_cap_bytes = lambda: 10_000
+    scheduler._current_metal_active_bytes = lambda: active[0]
     scheduler.memory_aware_cache = SimpleNamespace(
         restore_bytes=lambda prompt: payload,
-        fetch=lambda prompt: calls.append("fetch") or (None, prompt),
+        fetch=lambda prompt, restore=True: calls.append(restore) or (None, prompt),
         _last_match_type="miss",
         _entries={},
     )
@@ -1475,5 +1478,62 @@ def test_room_is_made_before_a_restore(payload):
     )
     request = Request("r", [1, 2, 3], SamplingParams())
     request.prompt_token_ids = [1, 2, 3]
+    return scheduler, request, calls
+
+
+@pytest.mark.parametrize("payload", [0, 5000])
+def test_room_is_made_before_a_restore(payload):
+    scheduler, request, calls = _restoring_scheduler(payload, [5000], {"other": 1})
     scheduler._fetch_memory_aware_prefix(request)
-    assert calls == ([payload] if payload else []) + ["fetch", None]
+    assert calls == ([payload] if payload else []) + [True, None]
+    assert request._restore_needs_bytes == 0
+
+
+def test_a_restore_waits_for_memory_while_others_run():
+    active = [5001]
+    scheduler, request, calls = _restoring_scheduler(5000, active, {"other": 1})
+    scheduler._fetch_memory_aware_prefix(request)
+    assert calls == [5000, False, None] and request._restore_needs_bytes == 5000
+    scheduler._prefill_leader_for = lambda request: None
+    calls.clear()
+    scheduler.waiting = [request]
+    assert scheduler._pop_waiting_for_admission() is request and calls == []
+    active[0] = 5000
+    scheduler.waiting = [request]
+    scheduler._pop_waiting_for_admission()
+    assert calls == [5000, True, None] and request._restore_needs_bytes == 0
+    # Nothing running would ever free memory, so it does not wait.
+    active[0] = 9000
+    scheduler.running = {}
+    calls.clear()
+    scheduler._fetch_memory_aware_prefix(request)
+    assert calls == [5000, True, None]
+
+
+def test_an_entry_on_disk_is_loaded_only_when_allowed(disk_cache):
+    cache = disk_cache()
+    tokens, _ = store_turns(cache, [3000])
+    cache._entries.clear()
+    assert cache.fetch(tokens + [-1], restore=False)[0] is None
+    assert cache._disk_tier.restores == 0
+
+
+def test_space_held_by_a_running_server_counts(tmp_path):
+    cache = make_cache(tmp_path / "model.tier-v2")
+    tier = cache._disk_tier
+    store_turns(cache, [3000])
+    kept = dict(tier._index)
+    assert kept
+    other = tier.directory.with_name("other.tier-v2")
+    (other / "a.entry").mkdir(parents=True)
+    (other / "a.entry" / "x").write_bytes(b"0" * 5000)
+    with (other / ".owner").open("a") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        tier.cap = tier._bytes + 4000
+        # What it wrote after this server started leaves no room, and our own
+        # entries are not given up for nothing.
+        assert not tier._make_room(4000)
+        assert dict(tier._index) == kept and (other / "a.entry").exists()
+    assert tier._make_room(3000)
+    assert dict(tier._index) == kept and not (other / "a.entry").exists()
+    cache.close_disk_tier()

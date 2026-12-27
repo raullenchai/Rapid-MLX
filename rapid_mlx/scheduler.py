@@ -9389,7 +9389,14 @@ class Scheduler:
                     self._reclaim_prefix_cache_for_prefill(
                         request, cohort_need=restoring
                     )
-                cache, remaining = store.fetch(prompt)
+                if self._restore_fits(restoring):
+                    request._restore_needs_bytes = 0
+                    cache, remaining = store.fetch(prompt)
+                else:
+                    # Looked up again once there is room, see
+                    # ``_pop_waiting_for_admission``.
+                    request._restore_needs_bytes = restoring
+                    cache, remaining = store.fetch(prompt, restore=False)
                 match_type = store._last_match_type
             _fetch_dt = _time.monotonic() - _fetch_t0
         else:
@@ -9416,6 +9423,18 @@ class Scheduler:
                 f"time={_fetch_dt:.3f}s entries={len(store._entries)}"
             )
         self._reclaim_prefix_cache_for_prefill(request)
+
+    def _restore_fits(self, size: int) -> bool:
+        """Whether ``size`` bytes can be loaded from disk now.
+
+        With nothing running nothing else will free memory, so it goes ahead.
+        """
+        cap = self._resolve_metal_cap_bytes() if size else 0
+        return (
+            cap <= 0
+            or not self.running
+            or self._current_metal_active_bytes() + size <= cap
+        )
 
     @staticmethod
     def _keeps_taken_prefix(request: Request, store: Any, prompt: list[int]) -> bool:
@@ -10583,6 +10602,10 @@ class Scheduler:
         waiting = list(self.waiting)
         for request in waiting:
             if request.prefix_wait_leader is None:
+                if request._restore_needs_bytes and self._restore_fits(
+                    request._restore_needs_bytes
+                ):
+                    self._fetch_memory_aware_prefix(request)
                 continue
             leader = self.running.get(request.prefix_wait_leader)
             if (
