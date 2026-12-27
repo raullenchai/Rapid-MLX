@@ -6231,9 +6231,9 @@
        "class": "argparse._StoreAction",
        "completer": null,
        "const": null,
-       "default": 0.0,
+       "default": null,
        "dest": "prefix_cache_disk_gb",
-       "help": "Disk tier capacity in GiB for evicted text prefix-cache entries (default: 0, disabled). Text lane only: add --no-mllm for a model with vision. Overruled by --disable-disk-caches.",
+       "help": "Disk space in GiB for conversations that no longer fit in memory, so that returning to one does not read it again. Counts what models that are not running left there (default: up to 20, at most half of the free space; 0 turns it off). Text lane only: add --no-mllm for a model with vision. Overruled by --disable-disk-caches.",
        "metavar": null,
        "nargs": null,
        "option_strings": [
