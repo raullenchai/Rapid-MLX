@@ -133,6 +133,28 @@ def install_unsupported_completions(app, *, dependencies=None):
     )
 
 
+async def _json_object_grammar_kwargs(engine, request) -> dict:
+    """Object-root constraint for ``response_format`` ``json_object`` (#6187).
+
+    One processor per generated prompt, since it tracks that reply's state.
+    Best effort: an empty dict means generate unconstrained, as before.
+    """
+    rf = request.response_format
+    rf_type = rf.get("type") if isinstance(rf, dict) else getattr(rf, "type", None)
+    if rf_type != "json_object" or request.echo or request.logprobs is not None:
+        return {}
+    from ..api.guided import build_json_object_logits_processor
+
+    try:
+        processor = await asyncio.to_thread(
+            build_json_object_logits_processor, getattr(engine, "tokenizer", None)
+        )
+    except Exception:
+        logger.warning("json_object constraint unavailable", exc_info=True)
+        return {}
+    return {} if processor is None else {"grammar_logits_processor": processor}
+
+
 def _completion_engine_stream(engine, scoring, **kwargs):
     if scoring is not None:
         kwargs["_prompt_logprobs"] = scoring
@@ -728,6 +750,7 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                         top_p=_resolve_top_p(request.top_p),
                         stop=request.stop_sequences(),
                         **extended_kwargs,
+                        **await _json_object_grammar_kwargs(engine, request),
                     ),
                     raw_request,
                     timeout=timeout,
@@ -958,6 +981,7 @@ async def stream_completion(
     # scheduler request id without changing every engine signature.
     if request_id_holder is not None:
         extended_kwargs["request_id_holder"] = request_id_holder
+    extended_kwargs.update(await _json_object_grammar_kwargs(engine, request))
 
     # F-152: ``echo`` on the streaming path emits the prompt as the
     # FIRST SSE chunk, then continues with generated tokens. Without

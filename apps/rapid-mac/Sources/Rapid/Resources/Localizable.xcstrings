@@ -32,6 +32,30 @@
         }
       }
     },
+    "Use this model in your coding agent" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Use this model in your coding agent" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在你的编程智能体里使用这个模型" } }
+      }
+    },
+    "Claude Code, OpenCode and other tools can run on it, on this Mac." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Claude Code, OpenCode and other tools can run on it, on this Mac." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Claude Code、OpenCode 等工具都可以在这台 Mac 上使用它。" } }
+      }
+    },
+    "Set up" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Set up" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置" } }
+      }
+    },
+    "Dismiss connection hint" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Dismiss connection hint" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭连接提示" } }
+      }
+    },
     "Powered by %@" : {
       "comment" : "Image model attribution beside the model picker.",
       "localizations" : {

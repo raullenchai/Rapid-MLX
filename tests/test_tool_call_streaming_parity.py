@@ -285,6 +285,14 @@ PARITY_FIXTURES: list = [
         "</｜DSML｜invoke>\n</｜DSML｜tool_calls>",
         [("read_file", {"path": "sample.txt"})],
     ),
+    (
+        "deepseek_v41",
+        "deepseek_v41_dsml",
+        '<｜DSML｜ calls>\n<｜DSML｜ invoke name="read_file">\n'
+        '<｜DSML｜ parameter name="path" string="true">sample.txt'
+        "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+        [("read_file", {"path": "sample.txt"})],
+    ),
     # DeepSeek V4 0731 — DSML invoke/parameter wire format.
     (
         "deepseek_v4_0731",

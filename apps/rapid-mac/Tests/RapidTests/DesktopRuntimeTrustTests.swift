@@ -270,6 +270,65 @@ struct DesktopRuntimeTrustTests {
         #expect(fixture.locate(requirement: requirement) == nil)
     }
 
+    @Test("Only the running ad hoc app's engine gets a local requirement")
+    func adHocRequirement() {
+        let resources = URL(fileURLWithPath: "/fixture/Rapid.app/Contents/Resources")
+        let binary = resources.appendingPathComponent("rapid-mlx/bin/rapid-mlx")
+        let other = URL(fileURLWithPath: "/other/Rapid.app/Contents/Resources/rapid-mlx/bin/rapid-mlx")
+        let hash = Data([0x00, 0x01, 0xab, 0xff])
+        #expect(DesktopRuntimeTrust.adHocRequirement(
+            flags: 0x10002, cdhash: hash, binary: binary, bundleResourceURL: resources
+        ) == "cdhash H\"0001abff\"")
+        #expect(DesktopRuntimeTrust.adHocRequirement(
+            flags: 0x10000, cdhash: hash, binary: binary, bundleResourceURL: resources
+        ) == nil)
+        #expect(DesktopRuntimeTrust.adHocRequirement(
+            flags: 0x0002, cdhash: hash, binary: other, bundleResourceURL: resources
+        ) == nil)
+    }
+
+    @Test("An ad hoc signature must have a nonempty cdhash", arguments: [nil, Data()] as [Data?])
+    func adHocRequirementNeedsHash(_ hash: Data?) {
+        let resources = URL(fileURLWithPath: "/fixture/Rapid.app/Contents/Resources")
+        #expect(DesktopRuntimeTrust.adHocRequirement(
+            flags: 0x0002, cdhash: hash,
+            binary: resources.appendingPathComponent("rapid-mlx/bin/rapid-mlx"), bundleResourceURL: resources
+        ) == nil)
+    }
+
+    @Test("A running ad hoc app accepts only its sealed engine")
+    func runningAdHocApp() async throws {
+        let fixture = try SignedRuntimeFixture()
+        defer { fixture.remove() }
+        try fixture.populateRuntime()
+        // Run the production verifier inside the bundle so SecCodeCopySelf sees the fixture.
+        let executable = fixture.app.appendingPathComponent("Contents/MacOS/Rapid")
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Rapid/Server/DesktopRuntimeTrust.swift")
+        let main = fixture.root.appendingPathComponent("main.swift")
+        try fixture.write("""
+            import Foundation
+            let resources = Bundle.main.resourceURL!
+            let engine = resources.appendingPathComponent("rapid-mlx/bin/rapid-mlx")
+            exit(DesktopRuntimeTrust.authenticate(engine) ? 0 : 1)
+            """, to: main)
+        let build = try await TestSubprocess.run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/xcrun"),
+            arguments: ["swiftc", "-module-cache-path", fixture.root.appendingPathComponent("ModuleCache").path,
+                        source.path, main.path, "-o", executable.path],
+            timeout: 90
+        )
+        try #require(build.terminationStatus == 0, "\(String(decoding: build.standardError, as: UTF8.self))")
+        _ = try await fixture.sign()
+        let intact = try await TestSubprocess.run(executableURL: executable)
+        #expect(intact.terminationStatus == 0)
+        try Data("#!/bin/sh\nexit 17\n".utf8).write(to: fixture.binary, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.binary.path)
+        let replaced = try await TestSubprocess.run(executableURL: executable)
+        #expect(replaced.terminationStatus == 1)
+    }
+
     @Test("A sealed symlink cannot authorize an external runtime dependency")
     func externalSymlink() async throws {
         let fixture = try SignedRuntimeFixture()

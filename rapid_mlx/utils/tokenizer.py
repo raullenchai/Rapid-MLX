@@ -2372,8 +2372,15 @@ def _try_inject_inkling2_harmonic(model, model_path, config):
             mode=mode_override,
             tau3=tau3_override,
         )
+        # The single-token fast-decode kernels are validated for the stock
+        # three-pass loop only. With this loop attached, every token that takes
+        # six passes comes out as non-finite logits, i.e. a run of "!" (#6188).
+        # The kernels read this switch on every call, so turning it off here
+        # routes this process through the reference decode path. It stays off
+        # for the life of the process, including for other Inkling-2 models.
+        os.environ["RAPID_MLX_INKLING2_FAST_DECODE"] = "0"
         logger.info(
-            "[inkling2] Auto-loaded bundled Orbit-2 harmonic sidecar (mode=%s, adaptive=%s, tau3=%s) from %s",
+            "[inkling2] Auto-loaded bundled Orbit-2 harmonic sidecar (mode=%s, adaptive=%s, tau3=%s) from %s; fast decode is off while it is loaded",
             loop.mode,
             loop.adaptive,
             loop.tau3,

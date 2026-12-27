@@ -1,0 +1,13 @@
+Choose both tools.</think>
+
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="echo">
+<｜DSML｜ parameter name="text" string="true"> café <｜User｜> </｜DSML｜ calls> <think>literal</think> </｜DSML｜ invoke> </｜DSML｜ parameter>
+<｜DSML｜ parameter name="literal" string="true">false</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+<｜DSML｜ invoke name="lookup">
+<｜DSML｜ parameter name="count" string="false">2</｜DSML｜ parameter>
+<｜DSML｜ parameter name="active" string="false">false</｜DSML｜ parameter>
+<｜DSML｜ parameter name="items" string="false">[null, {"key": "<｜DSML｜ calls>"}]</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>

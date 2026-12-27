@@ -48,6 +48,7 @@ def test_small_selected_experts_against_dense_oracle(seed, k, n, h, experts, top
             ("N", n),
             ("GS", 64),
             ("TOPK", topk),
+            ("BITS", 4),
         ],
         grid=(32, n, topk),
         threadgroup=(32, 2, 1),
@@ -71,6 +72,7 @@ def test_small_selected_experts_against_dense_oracle(seed, k, n, h, experts, top
             ("GS", 64),
             ("TOPK", topk),
             ("SHARED", 0),
+            ("BITS", 4),
         ],
         grid=(32, h, 1),
         threadgroup=(32, 2, 1),
@@ -162,7 +164,7 @@ def test_geometry_fails_closed(mutation, monkeypatch):
     if mutation == "topk":
         b.top_k = 4
     if mutation == "quant":
-        b.switch_mlp.down_proj.bits = 8
+        b.switch_mlp.down_proj.bits = 8  # declared width disagrees with the bank
     if mutation == "scales":
         b.switch_mlp.down_proj.scales.dtype = mx.float16
     if mutation == "sharded":
@@ -321,6 +323,7 @@ def test_short_width_experts_match_independent_singletons(width, gate_rows, down
                 ("N", n),
                 ("GS", 64),
                 ("TOPK", topk),
+                ("BITS", 4),
             ],
             grid=(32, n // gate_rows, topk * t),
             threadgroup=(32, 2, 1),
@@ -337,6 +340,7 @@ def test_short_width_experts_match_independent_singletons(width, gate_rows, down
                 ("GS", 64),
                 ("TOPK", topk),
                 ("SHARED", 1),
+                ("BITS", 4),
             ],
             grid=(32, h // down_rows, t),
             threadgroup=(32, 2, 1),
@@ -413,6 +417,7 @@ def test_down_rounds_projection_and_weight_before_route_sum(rows):
             ("GS", 64),
             ("TOPK", 2),
             ("SHARED", 0),
+            ("BITS", 4),
         ],
         grid=(32, 64 // rows, 1),
         threadgroup=(32, 2, 1),
@@ -591,6 +596,7 @@ def test_prefix_bindings_are_exact_and_retain_last_expert_after_unload(strided):
                 ("N", n),
                 ("GS", 64),
                 ("TOPK", topk),
+                ("BITS", 4),
             ],
             grid=(32, n, topk),
             threadgroup=(32, 2, 1),
@@ -614,6 +620,7 @@ def test_prefix_bindings_are_exact_and_retain_last_expert_after_unload(strided):
                 ("GS", 64),
                 ("TOPK", topk),
                 ("SHARED", 0),
+                ("BITS", 4),
             ],
             grid=(32, h, 1),
             threadgroup=(32, 2, 1),
@@ -796,3 +803,78 @@ def test_vlm_loader_enrolls_loaded_model(monkeypatch, tmp_path):
     mllm.MLXMultimodalLM("local/qwen-moe", spec_decode="none").load()
     assert calls == [model]
     assert residual_calls == [(model, {"spec_decode": "none"})]
+
+
+class QuantBank(SimpleNamespace):
+    """Real packed arrays plus the metadata enrollment reads."""
+
+    group_size, mode = 64, "affine"
+
+    def __contains__(self, key):
+        return False
+
+
+def quant_bank(shape, bits, key):
+    dense = mx.random.normal(shape, key=mx.random.key(key)).astype(mx.bfloat16) * 0.05
+    w, s, b = mx.quantize(dense, group_size=64, bits=bits)
+    return QuantBank(weight=w, scales=s, biases=b, bits=bits)
+
+
+@pytest.mark.parametrize(
+    "gu_bits,dp_bits", [(4, 4), (4, 5), (5, 5), (6, 6), (8, 8), (4, 8)]
+)
+@pytest.mark.parametrize("tokens", [1, 3])
+def test_wider_expert_banks_enroll_and_match_dense_oracle(
+    monkeypatch, gu_bits, dp_bits, tokens
+):
+    """Community builds use 5/6/8-bit and mixed experts, not only 4-bit."""
+    cls = block_type()
+    monkeypatch.setattr(fused, "_block_classes", lambda: (cls,))
+    block = cls()
+    gu = quant_bank((256, 1024, 2048), gu_bits, 1)
+    dp = quant_bank((256, 2048, 512), dp_bits, 2)
+    block.switch_mlp = SimpleNamespace(gate_up_proj=gu, down_proj=dp)
+    # A uniform 6-bit build also packs this gate at 6 bits.
+    block.shared_expert_gate = quant_bank((1, 2048), dp_bits, 3)
+    assert fused._compatible(block)
+    # The folded launches read 4-bit banks only and must never see these.
+    if (gu_bits, dp_bits) != (4, 4):
+        assert not fused._folded_compatible(block)
+        assert fused._max_width(block.switch_mlp) == 5
+    else:
+        assert fused._max_width(block.switch_mlp) == 9
+
+    key = mx.random.key(7)
+    x = mx.random.normal((1, tokens, 2048), key=key).astype(mx.bfloat16)
+    # First and last expert catch stride errors at both ends of the bank.
+    ids = mx.array([[0, 255, 3, 77, 128, 254, 1, 200]] * tokens, mx.uint32)[None]
+    scores = mx.full((1, tokens, 8), 0.125, mx.bfloat16)
+    glog = mx.zeros((1, tokens, 1), mx.bfloat16)
+    shared = mx.random.normal((1, tokens, 2048), key=key).astype(mx.bfloat16) * 0.1
+    block.gate = lambda value: value
+    block.shared_expert = lambda value: shared
+    monkeypatch.setattr(fused, "fused_route", lambda *a: (ids, scores, glog))
+    actual = fused.forward(block, x).astype(mx.float32)
+
+    def dense(bank):
+        s, b = bank.scales.astype(mx.float32), bank.biases.astype(mx.float32)
+        return mx.dequantize(bank.weight, s, b, group_size=64, bits=bank.bits)[ids[0]]
+
+    proj = dense(gu) @ x[0].astype(mx.float32)[:, None, :, None]
+    gate, up = mx.split(proj.squeeze(-1), 2, axis=-1)
+    act = (gate * mx.sigmoid(gate) * up)[..., None]
+    expected = (dense(dp) @ act).squeeze(-1).mean(axis=1)
+    expected = expected + 0.5 * shared[0].astype(mx.float32)
+    error = mx.sqrt(mx.mean((actual[0] - expected) ** 2) / mx.mean(expected**2)).item()
+    assert error < 0.02
+
+
+@pytest.mark.parametrize("bits", [2, 3])
+def test_narrow_expert_banks_keep_stock_path(monkeypatch, bits):
+    cls = block_type()
+    monkeypatch.setattr(fused, "_block_classes", lambda: (cls,))
+    block = cls()
+    bank = Bank((256, 2048, 512 * bits // 32))
+    bank.bits = bits
+    block.switch_mlp.down_proj = bank
+    assert not fused._compatible(block)

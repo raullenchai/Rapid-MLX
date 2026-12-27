@@ -1,6 +1,8 @@
 """CPU contracts for layer-major scheduling and raw-source teacher weights."""
 
+import hashlib
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -160,7 +162,7 @@ def test_source_stream_equals_native_with_all_cross_layer_states(
         mx.eval(expected[-1])
         snapshots.append(dict(native_hidden))
     monkeypatch.setattr(Block, "__call__", original)
-    weights = SourceWeights(tmp_path / "source")
+    weights = SourceWeights(tmp_path / "source", official_activation_rounding=False)
     loaded = []
 
     def loader(i):
@@ -394,7 +396,24 @@ def test_chunked_prefill_equals_single_pass(tmp_path, chunk):
         )
 
 
-def test_compact_reference_cli_and_online_candidate(tmp_path, monkeypatch):
+def test_rounded_sparse_attention_across_tiles():
+    from rapid_mlx.models.deepseek_v41_native.sparse_attention import (
+        sparse_attn_bf16_weights,
+    )
+
+    indices = mx.array([[[0, 1, *([-1] * 62), 2], [-1] * 65]])
+    q, kv = mx.ones((1, 2, 1, 1)), mx.array([[[1.0], [2.0], [3.0]]])
+    got = sparse_attn_bf16_weights(q, kv, mx.zeros(1), indices, 1.0, chunk=1)
+    scale = np.exp(-1)
+    rounded = mx.array(scale).astype(mx.bfloat16).item()
+    expected = ((rounded + 2) * scale + 3) / ((scale + 1) * scale + 1 + np.exp(-3))
+    np.testing.assert_allclose(np.asarray(got).ravel(), [expected, 0], rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "official, compact", [(False, True), (True, True), (True, False)]
+)
+def test_reference_and_candidate_cli(tmp_path, monkeypatch, official, compact):
     import importlib
     import sys
 
@@ -406,7 +425,8 @@ def test_compact_reference_cli_and_online_candidate(tmp_path, monkeypatch):
 
     source = tmp_path / "source"
     args, raw = write_source(source)
-    tok = Tokenizer(models.WordLevel({f"t{i}": i for i in range(32)}, unk_token="t0"))
+    vocab = {f"t{i}": i for i in range(31)} | {"<｜begin▁of▁sentence｜>": 31}
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="t0"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
     tok.save(str(source / "tokenizer.json"))
     np.save(tmp_path / "a.npy", np.arange(19, dtype=np.int32))
@@ -432,19 +452,85 @@ def test_compact_reference_cli_and_online_candidate(tmp_path, monkeypatch):
             str(ref),
             "--prefill-chunk",
             "3",
-            "--compact-k",
-            "32",
+            *(["--compact-k", "32"] if compact else []),
             "--model-revision",
             "test",
+            *(["--bos", "--official-activation-rounding"] if official else []),
         ],
     )
     teacher.main()
-    assert not (ref / "a-logits.npy").exists()
+    assert (ref / "a-logits.npy").exists() is not compact
     model = independent_model(args, raw)
     model.set_token_map(load_token_map(str(source), args, cache_dir=str(tmp_path)))
+    cand = tmp_path / "cand"
+    if official:
+        from rapid_mlx.models.deepseek_v41_native import artifacts_1214, serving
+
+        inventory = artifacts_1214.FLASH_1214
+        tokenizer = SimpleNamespace(
+            revision="test",
+            files=[
+                SimpleNamespace(sha256=evaluator.file_hash(source / "tokenizer.json"))
+            ],
+        )
+        monkeypatch.setattr(
+            artifacts_1214,
+            "FLASH_1214",
+            SimpleNamespace(target=inventory.target, tokenizer=tokenizer),
+        )
+        monkeypatch.setattr(
+            artifacts_1214,
+            "resolve_flash_1214_paths",
+            lambda *, max_download_bytes: max_download_bytes,
+        )
+        pinned = json.dumps(
+            json.loads((ref / "metadata.json").read_text())["source_checkpoint_sha256"],
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        with pytest.raises(ValueError, match="source weights"):
+            evaluator.flash_1214_checkpoint(
+                json.loads((ref / "metadata.json").read_text())
+            )
+        monkeypatch.setattr(
+            evaluator,
+            "FLASH_1214_SOURCE_SHA256",
+            hashlib.sha256(pinned.encode()).hexdigest(),
+        )
+        closed = []
+
+        def load_candidate(paths):
+            assert paths == 0
+            return (
+                model,
+                SimpleNamespace(backend_tokenizer=tok),
+                SimpleNamespace(prefill_chunk=3, close=lambda: closed.append(True)),
+            )
+
+        monkeypatch.setattr(serving, "load_flash_1214_runtime", load_candidate)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "evaluate",
+                "collect-flash-1214",
+                "--reference",
+                str(ref),
+                "--output",
+                str(cand),
+            ],
+        )
+        evaluator.main()
+        ids = np.array([31, *range(18)], dtype=np.int32)
+        np.testing.assert_array_equal(np.load(cand / "a-tokens.npy"), ids)
+        assert np.load(cand / "a-logits.npy").shape == (19, 32)
+        assert closed == [True]
+        result = evaluator.compare(ref, cand)
+        assert result["bos_token_id"] == 31 and result["official_activation_rounding"]
+        assert result["rulers"]["tiny"]["tokens"] == 19
+        return
     load_module = importlib.import_module("rapid_mlx.models.deepseek_v41_native.load")
     monkeypatch.setattr(load_module, "load", lambda *a, **kw: (model, args))
-    cand = tmp_path / "cand"
     monkeypatch.setattr(
         sys,
         "argv",

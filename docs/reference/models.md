@@ -26,6 +26,22 @@ streaming, named XML tools, and thinking on/off use the existing parsers.
 The [October 27 qualification record](../engineering/performance/2026-10-27-trending-models.md)
 records the serving evidence for that checkpoint.
 
+## Muse Glimmer 1.5
+
+Meta's Apache-2.0 Muse Glimmer 1.5 30B is available in the CLI and Desktop as
+`muse-glimmer-1.5-30b-4bit`. The pinned 4-bit checkpoint downloads about
+19.5 GB and requires at least 24 GB of unified memory. It supports text chat,
+separate reasoning output, and streaming and non-streaming function calls.
+
+```bash
+rapid-mlx serve muse-glimmer-1.5-30b-4bit
+```
+
+The alias defaults to `low` reasoning effort for quick replies. For harder problems send `reasoning_effort` (`medium`, `high` or `xhigh`) per request, or pass `--default-reasoning-effort` at startup.
+
+To opt in to DFlash, add `--speculative-config '{"method":"dflash"}'`.
+The pinned draft model adds about 5.5 GB to the download.
+
 ## Text and vision
 
 LFM3 1.7B handles text, and LFM3-VL 2B accepts images as well as text.
@@ -104,6 +120,31 @@ rapid-mlx serve deepseek-v41-flash-1017
 
 The default serves one request at a time. For concurrent requests, pass `--dsv41-lanes 2`, `4`, or `8` to `rapid-mlx serve`; this turns drafting off. `--dsv41-lanes 1` (the default) or `--no-dsv41-lanes` keeps serial drafting. The retired `RAPID_MLX_DSV41_LANES` environment variable now causes a startup error even when set to `1` or an empty value; unset it and use the CLI option. Non-default lane counts are only supported for native DeepSeek V4.1 models; `1` and `--no-dsv41-lanes` are harmless on other serving routes. See the [0.16.6 release notes](../release-notes/v0.16.6.md) for the pinned weights and runtime details.
 
+## DeepSeek V4.1 Flash 1214
+
+`deepseek-v41-flash-1214` serves experimental text-only OpenAI chat on Apple
+Silicon. It requires 192 GiB of unified memory and has an estimated resident
+footprint of 165 GiB. The default uses serial greedy decoding with DSpark at
+depth 2. The input limit is 65,536 tokens and the output limit is 4,096 tokens.
+Thinking defaults to on at the official template's high effort (75). Set
+`chat_template_kwargs.enable_thinking` to `false` for direct answers.
+The lane supports function tools in both streaming and non-streaming chat,
+including the OpenAI `tool_choice` modes and `parallel_tool_calls`.
+A follow-up request that extends the previous delivered one resumes from the
+longest shared prefix (in 32-token steps) instead of processing it again.
+A new prompt is read at about 60–70 tokens per second on a 256 GB Mac Studio,
+so a 65,536-token prompt takes about 17 minutes the first time. Follow-up turns
+in the same conversation start in 1–2 seconds.
+
+```bash
+rapid-mlx pull deepseek-v41-flash-1214
+rapid-mlx serve deepseek-v41-flash-1214
+```
+
+Both commands use the same pinned files: six UD-IQ2_XXS target shards, the
+DSpark draft GGUF, and the official tokenizer. A complete verified cache can
+serve offline. The 1214 server encodes prompts with the official 1214 text format.
+
 ## Optional checkpoint revision
 
 A bundled `aliases.json` profile may declare `"revision": "<40 lowercase hex characters>"`.
@@ -115,6 +156,11 @@ sharing a repository (case-insensitive) must agree, including pinned versus
 unpinned entries; target qualification pins must also agree on that profile.
 Pinned aliases keep their Hub identity instead of selecting an unversioned
 external model directory. An explicitly selected local path remains local.
+Flash 1214 can reuse a complete set of pinned files for either repository from
+the default external model folders or a root listed in `RAPID_MLX_EXTRA_MODEL_ROOTS`,
+using `<root>/<publisher>/<repo>/` with GGUF shards in their original subfolder or
+directly in the repository folder. Rapid-MLX checks the SHA-256 digests before use
+and downloads missing files only for repository groups that still need them.
 
 Catalog and parser ship together in each Python release. Replacing a bundled
 catalog with one from a newer release is unsupported: older parsers reject

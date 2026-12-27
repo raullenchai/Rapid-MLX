@@ -470,6 +470,10 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         # so the child's B2 download gate no-ops (parent already gated).
         # Pure UX flag — never read by the engine or scheduler.
         "RAPID_MLX_CHAT_SPAWN",
+        # Set by a command that showed the Flash 1214 download size and
+        # inherited by every server it starts (chat, run, bench), so none of
+        # them downloads more. Download gate only; never model routing.
+        "RAPID_MLX_FLASH_1214_ADMITTED_BYTES",
         # Child-only telemetry context; never consulted by model routing.
         "RAPID_MLX_AUTO_SELECTED",
         # ``rapid-mlx share`` control-plane endpoint override. Default points at
@@ -1687,6 +1691,7 @@ def test_alias_profile_str_fields_are_explicitly_listed():
             "subfolder",
             "tool_call_parser",  # parser key, see PARSER_REGISTRY
             "reasoning_parser",  # parser key, see PARSER_REGISTRY
+            "default_reasoning_effort",  # validated generation default for serve
             # Closed, validated key into the load-time template registry.
             # It selects prompt serialization, not an engine/runtime lane.
             "chat_template_id",

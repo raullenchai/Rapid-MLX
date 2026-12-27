@@ -957,6 +957,11 @@ CANONICAL_WIRES = {
         '<｜DSML｜parameter name="text" string="true">hello'
         "</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>"
     ),
+    "deepseek_v41": (
+        '<｜DSML｜ calls>\n<｜DSML｜ invoke name="lookup">\n'
+        '<｜DSML｜ parameter name="text" string="true">hello'
+        "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+    ),
     "functionary": "<function=lookup>" + _ARGS + "</function>",
     "gemma4": '<|tool_call>call:lookup{text:<|"|>hello<|"|>}<tool_call|>',
     "glm47": (

@@ -594,11 +594,16 @@ class QSAIndexCache(ArraysCache):
         ]
         if self._valid_until is not None:
             self._valid_until = [self._valid_until[index] for index in indices]
-        # ArraysCache.filter already selected the matching physical-padding
-        # rows. Preserve those values: they describe where each request's
-        # logical token zero sits in the still-padded KV tensors. Recomputing
-        # against the longest *surviving* request would incorrectly turn a
-        # retained shorter row's padding into zero.
+        # ArraysCache.filter selected the matching physical-padding rows. The
+        # paired batched KV cache then drops the left padding shared by every
+        # surviving row and shifts its tensors left by that amount. Follow the
+        # same shift here: these values locate each request's logical token
+        # zero inside the KV tensors, so a stale offset makes sparse attention
+        # gather the wrong tokens for the rows that stay.
+        if self.left_padding is not None and self.left_padding.size:
+            shared = int(self.left_padding.min().item())
+            if shared > 0:
+                self.left_padding = self.left_padding - shared
 
     def extend(self, other):
         rows = [self.extract(index) for index in range(len(self._offsets))]

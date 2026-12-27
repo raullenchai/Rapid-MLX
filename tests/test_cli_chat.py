@@ -1980,6 +1980,7 @@ def test_chat_command_forwards_cache_policies_and_log_target(monkeypatch, capsys
         ns.force_disk_check = True
         ns.disable_disk_caches = True
         ns.disable_model_downloads = True
+        ns.no_preflight = True
         ns.log_file = "/dev/null"
         cli.chat_command(ns)
 
@@ -1987,6 +1988,7 @@ def test_chat_command_forwards_cache_policies_and_log_target(monkeypatch, capsys
     assert spawn_kwargs["force_disk_check"] is True
     assert spawn_kwargs["disable_disk_caches"] is True
     assert spawn_kwargs["disable_model_downloads"] is True
+    assert spawn_kwargs["no_preflight"] is True
     assert spawn_kwargs["log_target"] == "/dev/null"
     assert "log: discarded (/dev/null)" in capsys.readouterr().out
 
@@ -2058,6 +2060,64 @@ def test_chat_model_switch_refuses_draft_before_download(monkeypatch, capsys):
 
     output = capsys.readouterr().out
     assert "draft checkpoint" in output
+    assert "previous server still running" in output
+    assert downloaded == ["mlx-community/Qwen3.5-4B-4bit"]
+    assert len(spawned) == 1
+
+
+def test_chat_model_switch_to_flash_1214_declined_keeps_server(monkeypatch, capsys):
+    """Declining the Flash 1214 download inside chat must not download
+    anything or replace the running server."""
+    spawned: list[object] = []
+    downloaded: list[str] = []
+
+    class _FakeProc:
+        _rapid_mlx_log = None
+        _rapid_mlx_log_path = None
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    def _fake_spawn(
+        model, log_path, served_name=None, *, register_in=None, log_handle=None
+    ):
+        proc = _FakeProc()
+        spawned.append(proc)
+        if register_in is not None:
+            register_in.append(proc)
+        if log_handle is not None:
+            log_handle.release()
+        return proc, f"http://127.0.0.1:{port}"
+
+    monkeypatch.setattr(cli, "_spawn_chat_server", _fake_spawn)
+    monkeypatch.setattr(
+        cli,
+        "_ensure_model_downloaded",
+        lambda model, *, auto_mtp=True: downloaded.append(model),
+    )
+    monkeypatch.setattr(cli, "_wait_for_chat_server", lambda *_a, **_kw: True)
+    monkeypatch.setattr(cli, "_admit_flash_1214_switch", lambda: False)
+
+    with _fake_server([_delta("ack")]) as (fake_port, _payloads):
+        port = fake_port
+        inputs = iter(["/model deepseek-v41-flash-1214", "exit"])
+        monkeypatch.setattr("builtins.input", lambda _p="": next(inputs))
+        ns = _ns_for_chat(fake_port, model="mlx-community/Qwen3.5-4B-4bit")
+        ns.base_url = None
+        ns.port = None
+        cli.chat_command(ns)
+
+    output = capsys.readouterr().out
+    assert "Model switch cancelled" in output
     assert "previous server still running" in output
     assert downloaded == ["mlx-community/Qwen3.5-4B-4bit"]
     assert len(spawned) == 1

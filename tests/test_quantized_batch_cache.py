@@ -30,6 +30,7 @@ pytestmark = pytest.mark.requires_mlx
 import mlx.core as mx
 from mlx_lm.models.cache import BatchKVCache
 
+import rapid_mlx.quantized_batch_cache as qbc
 from rapid_mlx.quantized_batch_cache import (
     QuantizedBatchKVCache,
     _dequantize,
@@ -173,6 +174,43 @@ def test_make_mask_matches_batchkvcache():
     mb = b.make_mask(1)
     assert mq.shape == mb.shape
     assert mx.array_equal(mq, mb)
+
+
+def test_make_mask_is_symbolic_only_for_an_unpadded_multi_row_block():
+    k, v = _kv(2, 20, 7)
+    plain = QuantizedBatchKVCache([0, 0], GS, BITS)
+    plain.update_and_fetch(k, v)
+    reference = BatchKVCache([0, 0])
+    reference.update_and_fetch(k, v)
+
+    assert plain.make_mask(6) == "causal"
+    assert plain.make_mask(6, window_size=None) == "causal"
+    # Decode, an explicit array request, a window and padding keep the array.
+    for kwargs in (
+        {"n": 1},
+        {"n": 6, "return_array": True},
+        {"n": 6, "window_size": 4},
+    ):
+        n = kwargs.pop("n")
+        assert mx.array_equal(
+            plain.make_mask(n, **kwargs), reference.make_mask(n, **kwargs)
+        )
+    padded = QuantizedBatchKVCache([0, 3], GS, BITS)
+    padded.update_and_fetch(k, v)
+    assert isinstance(padded.make_mask(6), mx.array)
+    pending = QuantizedBatchKVCache([0, 0], GS, BITS)
+    pending.prepare(right_padding=[0, 2])
+    assert isinstance(pending.make_mask(6), mx.array)
+
+
+def test_symbolic_mask_selects_the_rows_the_array_mask_does():
+    k, v = _kv(1, 20, 7)
+    cache = QuantizedBatchKVCache([0], GS, BITS)
+    cache.update_and_fetch(k, v)
+    array = cache.make_mask(6, return_array=True)
+    assert cache.make_mask(6) == "causal"
+    expected = mx.arange(20, 26)[:, None] >= mx.arange(26)[None]
+    assert mx.array_equal(mx.broadcast_to(array, (1, 1, 6, 26))[0, 0], expected)
 
 
 # --- prepare with left padding ----------------------------------------------
@@ -487,6 +525,130 @@ def test_quantizable_kvcache_empty_merge():
     merged = _QuantizableKVCache.merge([a, b])
     assert isinstance(merged, QuantizedBatchKVCache)
     assert merged.empty()
+
+
+# --- packed hand-over (#6162) -------------------------------------------------
+
+
+def _stored_layer(n, seed, bits=4):
+    """A prefix-cache layer as ``_quantize_cache`` stores it."""
+    from mlx_lm.models.cache import KVCache
+
+    plain = KVCache()
+    plain.keys, plain.values = _kv(1, n, seed)
+    plain.offset = n
+    return plain.to_quantized(group_size=GS, bits=bits)
+
+
+def test_packed_layer_becomes_the_live_cache_without_requantizing():
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
+
+    stored = _stored_layer(10, 1)
+    merged = _PackedKVCache.merge([_PackedKVCache.adopt(stored)])
+
+    assert isinstance(merged, QuantizedBatchKVCache)
+    assert merged.size() == 10 and merged.offset.tolist() == [10]
+    assert (merged.group_size, merged.bits) == (GS, 4)
+    for live, kept in zip(merged.keys + merged.values, [*stored.keys, *stored.values]):
+        assert mx.array_equal(live, kept)
+
+    # The adopted prefix stays intact while the live cache grows past it.
+    keys, _ = merged.update_and_fetch(*_kv(1, 3, 2))
+    assert merged.size() == 13
+    assert mx.array_equal(keys[0][..., :10, :], stored.keys[0])
+
+
+def test_packed_layer_trimmed_before_insertion_drops_the_tail():
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
+
+    stored = _stored_layer(10, 1)
+    packed = _PackedKVCache.adopt(stored)
+    assert packed.size() == 10
+    assert packed.is_trimmable() and packed.trim(1) == 1
+    assert packed.size() == 9
+
+    merged = _PackedKVCache.merge([packed])
+
+    assert merged.size() == 9 and merged._capacity() == 9
+    assert mx.array_equal(merged.keys[0], stored.keys[0][..., :9, :])
+
+
+def _restored_row(n, seed, bits=4):
+    """A normal prefix hit: full precision, quantized when the batch merges."""
+    row = _QuantizableKVCache(GS, bits)
+    row.keys, row.values = _kv(1, n, seed)
+    row.offset = n
+    return row
+
+
+@pytest.mark.parametrize("packed_first", [True, False])
+@pytest.mark.parametrize("other", ["packed", "restored", "fresh"])
+def test_packed_row_sharing_a_batch_keeps_its_prefix(packed_first, other):
+    # The merge is driven by whichever row comes first, so a packed row has to
+    # survive next to every kind of row in either position.
+    from mlx_lm.generate import _merge_caches
+
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
+
+    stored = _stored_layer(6, 1)
+    packed = _PackedKVCache.adopt(stored)
+    companion = {
+        "packed": lambda: _PackedKVCache.adopt(_stored_layer(4, 2)),
+        "restored": lambda: _restored_row(4, 2),
+        "fresh": lambda: _QuantizableKVCache(GS, 4),
+    }[other]()
+    rows = [packed, companion] if packed_first else [companion, packed]
+
+    (merged,) = _merge_caches([[row] for row in rows])
+
+    assert isinstance(merged, QuantizedBatchKVCache)
+    assert merged.size() == 6 and merged.bits == 4
+    row = 0 if packed_first else 1
+    assert merged.left_padding.tolist()[row] == 0
+    kept = _dequantize([m[row : row + 1] for m in merged.keys], GS, 4)
+    assert _max_abs(kept, _dequantize(list(stored.keys), GS, 4)) < 0.2
+
+
+def test_empty_packed_row_merges_to_an_empty_batch():
+    from rapid_mlx.quantized_batch_cache import _PackedKVCache
+
+    empty = _PackedKVCache.merge([_PackedKVCache(GS, 4)])
+
+    assert isinstance(empty, QuantizedBatchKVCache) and empty.empty()
+
+
+def test_packed_handover_compatible_requires_the_live_format_on_every_layer():
+    from mlx_lm.models.cache import ArraysCache, KVCache, QuantizedKVCache
+
+    from rapid_mlx.quantized_batch_cache import packed_handover_compatible
+
+    recurrent = ArraysCache(size=2)
+    plain = KVCache()
+    plain.keys, plain.values = _kv(1, 4, 3)
+
+    assert packed_handover_compatible([_stored_layer(4, 1), recurrent], GS, 4)
+    assert not packed_handover_compatible([_stored_layer(4, 1)], GS, 8)
+    assert not packed_handover_compatible([_stored_layer(4, 1)], 32, 4)
+    assert not packed_handover_compatible([_stored_layer(4, 1), plain], GS, 4)
+    assert not packed_handover_compatible([QuantizedKVCache(GS, 4)], GS, 4)
+    # Nothing packed at all: there is no quantized state to hand over.
+    assert not packed_handover_compatible([recurrent], GS, 4)
+
+
+def test_normalize_adopts_matching_packed_layers_and_expands_the_rest():
+    from rapid_mlx.quantized_batch_cache import (
+        _PackedKVCache,
+        normalize_caches_for_quantization,
+    )
+
+    matching, other = _stored_layer(4, 1), _stored_layer(4, 2, bits=8)
+    out = normalize_caches_for_quantization([matching, other], GS, 4)
+
+    assert type(out[0]) is _PackedKVCache and out[0].keys is matching.keys
+    assert type(out[1]) is _QuantizableKVCache
+    assert (out[1].q_group_size, out[1].q_bits) == (GS, 4)
+    assert out[1].offset == 4 and out[1].keys.shape == (1, H, 4, D)
+    assert _max_abs(out[1].keys, _dequantize(list(other.keys), GS, 8)) == 0.0
 
 
 # --- install wiring ----------------------------------------------------------
@@ -1155,3 +1317,451 @@ def test_install_wires_the_mask_patch(monkeypatch):
 
     assert install_quantized_batch_cache(_FakeBG()) is True
     assert getattr(mlx_base, "_rapid_batched_mask_safe_qsdpa", False) is True
+
+
+# ---------------------------------------------------------------------------
+# #6118: long query blocks are attended in row slices
+# ---------------------------------------------------------------------------
+
+
+def _sliced_attention_case(mask_kind, batch=1, n_q=8, n_kv=2, rows=40, ctx=120, dim=64):
+    import rapid_mlx.quantized_batch_cache as qbc
+
+    mx.random.seed(6118)
+    queries = mx.random.normal((batch, n_q, rows, dim)).astype(mx.bfloat16)
+    keys = mx.random.normal((batch, n_kv, ctx, dim)).astype(mx.bfloat16)
+    values = mx.random.normal((batch, n_kv, ctx, dim)).astype(mx.bfloat16)
+    q_keys = tuple(mx.quantize(keys, group_size=64, bits=8))
+    q_values = tuple(mx.quantize(values, group_size=64, bits=8))
+    causal = mx.arange(ctx - rows, ctx)[:, None] >= mx.arange(ctx)[None]
+    mask = {
+        "causal": "causal",
+        "bool": causal,
+        "additive": mx.where(causal, 0.0, -1e9).astype(mx.bfloat16),
+        "batched": mx.broadcast_to(causal[None, None], (batch, 1, rows, ctx)),
+        "one_row": causal[-1:],
+        "none": None,
+    }[mask_kind]
+    return qbc, queries, q_keys, q_values, mask, dim**-0.5
+
+
+@pytest.mark.parametrize(
+    "mask_kind", ["causal", "bool", "additive", "batched", "one_row", "none"]
+)
+def test_sliced_quantized_attention_matches_unsliced(monkeypatch, mask_kind):
+    """Slicing the query rows changes memory, not the attention result."""
+    import mlx_lm.models.base as mlx_base
+
+    B = 2 if mask_kind == "batched" else 1
+    qbc, queries, q_keys, q_values, mask, scale = _sliced_attention_case(mask_kind, B)
+    qbc._install_batched_mask_safe_quantized_sdpa()
+    attend = mlx_base.quantized_scaled_dot_product_attention
+
+    def run():
+        # The stock kernel scales ``queries`` in place; give each call its own.
+        return attend(
+            queries + 0, q_keys, q_values, scale=scale, mask=mask, group_size=64, bits=8
+        )
+
+    # Both runs stay on the stock path; the dense prefill path has its own tests.
+    monkeypatch.setattr(qbc, "_dense_prefill_fits", lambda *args: False)
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 2**62)
+    whole = run()
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)  # the 16-row floor
+    sliced = run()
+    mx.eval(whole, sliced)
+
+    assert sliced.shape == whole.shape
+    # Row slices take a different matmul width, so allow bf16 rounding only.
+    diff = mx.abs(whole.astype(mx.float32) - sliced.astype(mx.float32))
+    # A mask misaligned by one row differs by more than 0.1.
+    assert mx.max(diff).item() < 0.05
+
+
+@pytest.mark.parametrize("n_q,n_kv", [(8, 2), (4, 4)])
+def test_sliced_quantized_attention_with_left_padded_batch(monkeypatch, n_q, n_kv):
+    """Per-row padding masks keep their batch and query rows when sliced."""
+    import mlx_lm.models.base as mlx_base
+
+    import rapid_mlx.quantized_batch_cache as qbc
+
+    qbc._install_batched_mask_safe_quantized_sdpa()
+    mx.random.seed(6118)
+    rows, ctx, dim = 40, 40, 64
+    cache = QuantizedBatchKVCache([5, 0, 11], group_size=64, bits=8)
+    keys = mx.random.normal((3, n_kv, ctx, dim)).astype(mx.bfloat16)
+    values = mx.random.normal((3, n_kv, ctx, dim)).astype(mx.bfloat16)
+    mask = cache.make_mask(rows)
+    q_keys, q_values = cache.update_and_fetch(keys, values)
+    queries = mx.random.normal((3, n_q, rows, dim)).astype(mx.bfloat16)
+    assert mask.shape == (3, 1, rows, ctx)
+
+    def run():
+        return mlx_base.quantized_scaled_dot_product_attention(
+            queries + 0, q_keys, q_values, scale=dim**-0.5, mask=mask, group_size=64
+        )
+
+    # Both runs stay on the stock path; the dense prefill path has its own tests.
+    monkeypatch.setattr(qbc, "_dense_prefill_fits", lambda *args: False)
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 2**62)
+    whole = run()
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)
+    sliced = run()
+    mx.eval(whole, sliced)
+    # Compare only rows that attend to something: a fully padded query row is
+    # a uniform average over masked keys in both runs.
+    diff = mx.abs(whole.astype(mx.float32) - sliced.astype(mx.float32))
+    assert mx.max(diff).item() < 0.05
+
+
+def test_score_rows_per_block_shrinks_with_context_and_heads(monkeypatch):
+    import rapid_mlx.quantized_batch_cache as qbc
+
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 2**20)
+
+    def rows(batch, heads, context):
+        queries = mx.zeros((batch, heads, 4, 8))
+        return qbc._score_rows_per_block(queries, (mx.zeros((batch, 2, context, 8)),))
+
+    assert rows(1, 8, 1024) == 128
+    assert rows(1, 32, 1024) == 32
+    assert rows(2, 32, 1024) == 16
+    # Very long contexts stop at the floor rather than slicing row by row.
+    assert rows(1, 32, 1_000_000) == qbc._MIN_SCORE_ROWS
+
+
+def test_short_query_blocks_take_one_stock_call(monkeypatch):
+    """Decode steps and short chunks must not pay for slicing."""
+    import mlx_lm.models.base as mlx_base
+
+    qbc, queries, q_keys, q_values, mask, scale = _sliced_attention_case(
+        "causal", rows=8
+    )
+    monkeypatch.setattr(mlx_base, "_rapid_batched_mask_safe_qsdpa", False)
+    calls = []
+    stock = mlx_base.quantized_scaled_dot_product_attention
+
+    def counting(*args, **kwargs):
+        calls.append(args[0].shape[-2])
+        return stock(*args, **kwargs)
+
+    monkeypatch.setattr(mlx_base, "quantized_scaled_dot_product_attention", counting)
+    qbc._install_batched_mask_safe_quantized_sdpa()
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)
+    out = mlx_base.quantized_scaled_dot_product_attention(
+        queries, q_keys, q_values, scale=scale, mask=mask, group_size=64, bits=8
+    )
+    mx.eval(out)
+    assert calls == [8]
+
+
+# -- prefill blocks attend dequantized K/V (#6224) ----------------------------
+
+
+@pytest.fixture
+def attention_paths(monkeypatch):
+    """The patched attention plus a log of which implementation each call hit."""
+    import mlx_lm.models.base as mlx_base
+
+    calls = []
+    monkeypatch.setattr(
+        mlx_base, "_rapid_batched_mask_safe_qsdpa", False, raising=False
+    )
+    stock = mlx_base.quantized_scaled_dot_product_attention
+    dense = mx.fast.scaled_dot_product_attention
+
+    def counting_stock(queries, *args, **kwargs):
+        calls.append(("stock", queries.shape[-2]))
+        return stock(queries, *args, **kwargs)
+
+    def counting_dense(queries, *args, **kwargs):
+        calls.append(("dense", queries.shape[-2]))
+        # The dense budget holds only without a score tensor (see below).
+        assert kwargs.get("force_fused") is True
+        return dense(queries, *args, **kwargs)
+
+    monkeypatch.setattr(
+        mlx_base, "quantized_scaled_dot_product_attention", counting_stock
+    )
+    monkeypatch.setattr(mx.fast, "scaled_dot_product_attention", counting_dense)
+    qbc._install_batched_mask_safe_quantized_sdpa()
+    return mlx_base.quantized_scaled_dot_product_attention, calls
+
+
+def _prefill_case(mask_kind, n_q, n_kv, bits, group_size, rows=40, ctx=120, dim=64):
+    """float32 throughout, so the two paths differ by rounding far below bf16's."""
+    mx.random.seed(6224)
+    batch = 3 if mask_kind == "padded" else 1
+    cache = QuantizedBatchKVCache([5, 0, 11][:batch], group_size=group_size, bits=bits)
+    # History, then the block under test: the fetched K/V are prefix views.
+    for n in (ctx - rows, rows):
+        keys = mx.random.normal((batch, n_kv, n, dim))
+        values = mx.random.normal((batch, n_kv, n, dim))
+        q_keys, q_values = cache.update_and_fetch(keys, values)
+    causal = mx.arange(ctx - rows, ctx)[:, None] >= mx.arange(ctx)[None]
+    left = mx.arange(ctx)[None] >= mx.array([5, 0, 11])[:, None]
+    mask = {
+        "none": None,
+        "causal": "causal",
+        "bool": causal,
+        "additive": mx.where(causal, 0.0, -1e9),
+        "one_row": causal[-1:],
+        "padded": causal[None, None] & left[:, None, None],
+        "grouped": mx.broadcast_to(causal, (n_kv, n_q // n_kv, rows, ctx)),
+    }[mask_kind]
+    queries = mx.random.normal((batch, n_q, rows, dim))
+    return queries, q_keys, q_values, mask, dim**-0.5
+
+
+# Dense-path expectations only hold where the production gate opens it; the
+# supported floor (MLX 0.32.4) keeps the sliced path, which
+# ``test_older_runtimes_keep_the_sliced_path`` covers on every runtime.
+_needs_dense_runtime = pytest.mark.skipif(
+    not qbc._prefix_views_readable(),
+    reason="this MLX runtime does not pass the prefix-view probe",
+)
+
+
+@_needs_dense_runtime
+@pytest.mark.parametrize("n_q,n_kv", [(8, 2), (4, 4)])
+@pytest.mark.parametrize("bits,group_size", [(8, 64), (4, 32)])
+@pytest.mark.parametrize(
+    "mask_kind", ["none", "causal", "bool", "additive", "one_row", "padded"]
+)
+def test_dense_prefill_attention_matches_the_sliced_path(
+    monkeypatch, attention_paths, n_q, n_kv, bits, group_size, mask_kind
+):
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case(
+        mask_kind, n_q, n_kv, bits, group_size
+    )
+
+    def run():
+        return attend(
+            queries + 0,
+            q_keys,
+            q_values,
+            scale=scale,
+            mask=mask,
+            group_size=group_size,
+            bits=bits,
+        )
+
+    dense = run()
+    assert calls == [("dense", 40)]
+    # Over budget: the same block goes back to the stock path, in slices.
+    calls.clear()
+    monkeypatch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", 1)
+    sliced = run()
+    assert calls == [("stock", 16), ("stock", 16), ("stock", 8)]
+
+    diff = mx.abs(dense - sliced)
+    if mask_kind == "padded":
+        # A query row inside the left padding attends to nothing and is never
+        # read back; the two paths fill it differently, as the unquantized
+        # cache's attention does.
+        diff = diff * mask.any(axis=-1, keepdims=True)
+        assert not mx.isnan(dense).any().item()
+    # A mask misaligned by one row, or by a head, differs by more than 0.1.
+    assert mx.max(diff).item() < 1e-4
+
+
+def test_mask_laid_out_for_grouped_scores_stays_on_the_stock_path(attention_paths):
+    """``[n_kv_heads, n_repeats, L, S]`` only lines up with the stock scores."""
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case("grouped", 8, 2, 8, 64)
+    out = attend(queries, q_keys, q_values, scale=scale, mask=mask)
+    assert calls == [("stock", 40)]
+    assert out.shape == (1, 8, 40, 64)
+
+
+@pytest.mark.parametrize("rows", [1, 8])
+def test_decode_sized_blocks_never_take_the_dense_path(attention_paths, rows):
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case(
+        "causal", 8, 2, 8, 64, rows=rows
+    )
+    mx.eval(attend(queries, q_keys, q_values, scale=scale, mask=mask))
+    assert calls == [("stock", rows)]
+
+
+@pytest.mark.parametrize("error", [ValueError, TypeError])
+def test_block_without_a_fused_kernel_goes_back_to_the_sliced_path(
+    monkeypatch, attention_paths, error
+):
+    """No fused kernel means a score tensor the dense budget never counted."""
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case("causal", 8, 2, 8, 64)
+    monkeypatch.setattr(qbc, "_prefix_views_readable", lambda: True)
+
+    def no_fused_kernel(*_args, **kwargs):
+        calls.append(("refused", kwargs.get("force_fused")))
+        raise error("no fused kernel is available")
+
+    monkeypatch.setattr(mx.fast, "scaled_dot_product_attention", no_fused_kernel)
+    out = attend(queries, q_keys, q_values, scale=scale, mask=mask)
+    # Earlier installs in this process may still wrap the stock function, and
+    # each of those layers is refused in turn before the sliced path runs.
+    assert calls.count(("stock", 40)) == 1
+    assert set(calls) == {("refused", True), ("stock", 40)}
+    assert out.shape == (1, 8, 40, 64)
+
+
+@_needs_dense_runtime
+def test_mask_dtype_wider_than_the_queries_still_attends(attention_paths):
+    """bf16 Q/K/V with a float32 additive mask worked before the dense path."""
+    attend, calls = attention_paths
+    mx.random.seed(6224)
+    rows, ctx, dim = 40, 120, 64
+    queries = mx.random.normal((1, 8, rows, dim)).astype(mx.bfloat16)
+    packed = [
+        tuple(
+            mx.quantize(
+                mx.random.normal((1, 2, ctx, dim)).astype(mx.bfloat16),
+                group_size=64,
+                bits=8,
+            )
+        )
+        for _ in range(2)
+    ]
+    causal = mx.arange(ctx - rows, ctx)[:, None] >= mx.arange(ctx)[None]
+    mask = mx.where(causal, 0.0, -1e9)
+    assert mask.dtype == mx.float32
+    out = attend(queries, *packed, scale=dim**-0.5, mask=mask)
+    mx.eval(out)
+    # Dense attention refuses the wider mask; the stock path promotes it.
+    # (Earlier installs may wrap the stock function and be refused after it.)
+    assert calls[0] == ("dense", rows)
+    assert calls.count(("stock", rows)) == 1
+    with pytest.raises(ValueError, match="Mask type"):
+        mx.fast.scaled_dot_product_attention(
+            queries,
+            *(mx.dequantize(*t, group_size=64, bits=8) for t in packed),
+            scale=dim**-0.5,
+            mask=mask,
+            force_fused=True,
+        )
+    assert not mx.isnan(out.astype(mx.float32)).any().item()
+
+
+@_needs_dense_runtime
+def test_dense_prefill_budget_counts_both_dequantized_histories():
+    queries = mx.zeros((2, 8, 9, 64))
+    q_keys = tuple(mx.quantize(mx.zeros((2, 2, 100, 64)), group_size=32, bits=4))
+    q_values = tuple(mx.quantize(mx.zeros((2, 2, 100, 128)), group_size=32, bits=4))
+    dense_elements = 2 * 2 * 100 * (64 + 128)
+
+    def fits(budget, block=queries):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(qbc, "_SCORE_ELEMENTS_PER_BLOCK", budget)
+            return qbc._dense_prefill_fits(block, q_keys, q_values, 32)
+
+    assert fits(dense_elements) is True
+    assert fits(dense_elements - 1) is False
+    assert fits(2**62, queries[..., :8, :]) is False
+
+
+def test_older_runtimes_keep_the_sliced_path(monkeypatch, attention_paths):
+    attend, calls = attention_paths
+    queries, q_keys, q_values, mask, scale = _prefill_case("causal", 8, 2, 8, 64)
+    monkeypatch.setattr(qbc, "_prefix_views_readable", lambda: False)
+    assert qbc._dense_prefill_fits(queries, q_keys, q_values, 64) is False
+    attend(queries, q_keys, q_values, scale=scale, mask=mask)
+    assert calls and all(kind != "dense" for kind, _ in calls)
+
+
+# -- prefix views handed to attention (#6118) ---------------------------------
+
+
+@pytest.fixture
+def prefix_view_gate():
+    """Reset the cached runtime probe around a test that changes its inputs."""
+    qbc._prefix_views_readable.cache_clear()
+    yield qbc._prefix_views_readable
+    qbc._prefix_views_readable.cache_clear()
+
+
+def test_runtime_reads_packed_prefix_views(prefix_view_gate):
+    # The supported MLX floor for this path; a False here means every decode
+    # step is copying each layer's packed history again.
+    if qbc._mlx_release() < qbc._PREFIX_VIEW_MIN_MLX:  # pragma: no cover
+        pytest.skip("runtime below the verified MLX release")
+    assert prefix_view_gate() is True
+
+
+@pytest.mark.parametrize("release", [(0, 32, 4), ()])
+def test_older_or_unknown_runtime_keeps_the_contiguous_copy(
+    monkeypatch, prefix_view_gate, release
+):
+    monkeypatch.setattr(qbc, "_mlx_release", lambda: release)
+    assert prefix_view_gate() is False
+
+    copied = []
+    original = QuantizedBatchKVCache._slice_seq
+
+    def spy(self, triple, upto):
+        copied.append(upto)
+        return original(self, triple, upto)
+
+    monkeypatch.setattr(QuantizedBatchKVCache, "_slice_seq", spy)
+    cache = QuantizedBatchKVCache([0], group_size=GS, bits=BITS)
+    k, v = _kv(1, 5, 0)
+    cache.update_and_fetch(k, v)
+    assert copied == [5, 5]
+
+
+def test_unparseable_mlx_version_is_unknown(monkeypatch):
+    monkeypatch.setattr(qbc.mx, "__version__", "0.32.dev", raising=False)
+    assert qbc._mlx_release() == ()
+
+
+def test_probe_mismatch_keeps_the_contiguous_copy(monkeypatch, prefix_view_gate):
+    monkeypatch.setattr(qbc.mx, "array_equal", lambda a, b: mx.array(False))
+    assert prefix_view_gate() is False
+
+
+def test_probe_failure_keeps_the_contiguous_copy(monkeypatch, prefix_view_gate):
+    def boom(*args, **kwargs):
+        raise RuntimeError("no quantized matmul")
+
+    monkeypatch.setattr(qbc.mx, "quantized_matmul", boom)
+    assert prefix_view_gate() is False
+
+
+@pytest.mark.parametrize("bits,group_size", [(8, 64), (4, 32)])
+@pytest.mark.parametrize("batch,heads,dim", [(1, 2, 128), (1, 8, 64), (2, 4, 256)])
+def test_attention_over_prefix_views_matches_contiguous_copies(
+    prefix_view_gate, bits, group_size, batch, heads, dim
+):
+    """Decode-shaped appends: reserved capacity sits between the heads."""
+    from mlx_lm.models.base import scaled_dot_product_attention
+
+    if not prefix_view_gate():  # pragma: no cover
+        pytest.skip("runtime below the verified MLX release")
+    mx.random.seed(11)
+    cache = QuantizedBatchKVCache([0] * batch, group_size=group_size, bits=bits)
+    # Prefill, decode steps, a prefill chunk that grows the storage, a decode step.
+    shapes = [300, 1, 1, 300, 1]
+    capacities = set()
+    for n in shapes:
+        k = mx.random.normal((batch, heads, n, dim)).astype(mx.bfloat16)
+        v = mx.random.normal((batch, heads, n, dim)).astype(mx.bfloat16)
+        q_keys, q_values = cache.update_and_fetch(k, v)
+        assert cache._idx < cache._capacity()  # the prefix is a strided view
+        capacities.add(cache._capacity())
+        # One query row for a decode step, a block of rows for a prefill chunk.
+        rows = 1 if n == 1 else 64
+        queries = mx.random.normal((batch, heads * 2, rows, dim)).astype(mx.bfloat16)
+        copies = [tuple(mx.contiguous(m) for m in t) for t in (q_keys, q_values)]
+        for a, b in zip(q_keys + q_values, copies[0] + copies[1]):
+            assert a.shape == b.shape and bool(mx.array_equal(a, b).item())
+        # The stock quantized attention scales its queries in place, so each
+        # call gets its own array.
+        got = scaled_dot_product_attention(
+            queries + 0, q_keys, q_values, cache, scale=dim**-0.5, mask=None
+        )
+        want = scaled_dot_product_attention(
+            queries + 0, copies[0], copies[1], cache, scale=dim**-0.5, mask=None
+        )
+        assert _max_abs(got, want) == 0.0
+    assert len(capacities) == 2

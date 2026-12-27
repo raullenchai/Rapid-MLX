@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import secrets
@@ -174,7 +175,7 @@ def connection_status(port: int, key: str, model: str) -> str:
         return "key-mismatch" if exc.code in {401, 403} else "server-error"
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         return "stopped" if is_connection_refused(exc) else "server-error"
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, http.client.HTTPException):
         return "server-error"
     models = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(models, list):

@@ -997,6 +997,10 @@ start_persona() {
             /usr/bin/defaults write "$BUNDLE_ID" \
             com.rapidmlx.rapid.telemetry.enabled -bool false
     fi
+    # The coding-agent hint appears when an agent is installed on the host, so
+    # snapshots would differ between machines. ChatNextStepHintTests covers it.
+    env HOME="$PERSONA/home" CFFIXED_USER_HOME="$PERSONA/home" \
+        /usr/bin/defaults write "$BUNDLE_ID" chatConnectionNextStepConsumed -bool true
     local config="$PERSONA/home/.rapid-golden-fake.json"
     jq -n \
         --arg event_log "$OUT/fake-events.jsonl" \

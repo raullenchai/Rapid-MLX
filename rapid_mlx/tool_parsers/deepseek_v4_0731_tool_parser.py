@@ -52,7 +52,7 @@ class DeepSeekV40731ToolParser(ToolParser):
     EXPECTED_WIRE_FORMATS = ("deepseek_v4_dsml",)
     SUPPORTS_NATIVE_TOOL_FORMAT = True
     START = "<｜DSML｜tool_calls>"
-    START_R = "<｜DSML｜r:tool_calls>"
+    START_R: str | None = "<｜DSML｜r:tool_calls>"
     END = "</｜DSML｜tool_calls>"
     INVOKE = re.compile(
         r'<｜DSML｜(?:r:)?invoke\s+name="(?P<name>[^"]+)">'
@@ -68,7 +68,9 @@ class DeepSeekV40731ToolParser(ToolParser):
 
     @classmethod
     def _first_start(cls, text: str) -> tuple[int, str] | None:
-        matches = ((text.find(tag), tag) for tag in (cls.START, cls.START_R))
+        matches = (
+            (text.find(tag), tag) for tag in (cls.START, cls.START_R) if tag is not None
+        )
         present = [(index, tag) for index, tag in matches if index >= 0]
         return min(present, default=None, key=lambda match: match[0])
 
@@ -96,6 +98,8 @@ class DeepSeekV40731ToolParser(ToolParser):
         if start is not None:
             return text[: start[0]]
         for tag in (cls.START, cls.START_R):
+            if tag is None:
+                continue
             max_prefix = min(len(text), len(tag) - 1)
             for size in range(max_prefix, 0, -1):
                 if tag.startswith(text[-size:]):

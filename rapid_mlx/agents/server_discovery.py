@@ -138,7 +138,7 @@ def startup_loading(base_url: str) -> bool:
             return isinstance(payload, dict) and payload.get("ready") is False
     except urllib.error.HTTPError as exc:
         return exc.code == 503
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 
@@ -318,7 +318,7 @@ def _default_endpoint_ready() -> tuple[bool, bool]:
         # Only an owning serve process makes an unhealthy listener a loading
         # server. A foreign process must not hide a server on another port.
         return False, True
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False, False
 
 
@@ -339,7 +339,7 @@ def requires_missing_key(port: int) -> bool:
             exc.close()
             if exc.code in (401, 403):
                 return True
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
     return False
 
@@ -398,7 +398,7 @@ def _probe_chat_eligibility(
     try:
         with urllib.request.urlopen(request, timeout=0.25) as response:
             payload = json.loads(response.read())
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return None, False
     models = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(models, list):
@@ -582,8 +582,9 @@ def server_for_url(base_url: str) -> Server | None:
 
 class Progress:
     def __init__(self) -> None:
-        self.phase = None
+        self.phase: object = None
         self.last = float("-inf")
+        self.reported = False
 
     def show(self, base_url: str, now: float) -> None:
         root = base_url.rstrip("/").removesuffix("/v1")
@@ -595,13 +596,20 @@ class Progress:
                 response = exc
             with response:
                 payload = json.loads(response.read())
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
         if not isinstance(payload, dict):
             payload = {}
-        phase = payload.get("phase", "downloading or preparing")
+        phase = payload.get("phase")
+        if phase is None:
+            # A missed poll (the server is busy loading) must not walk the
+            # reported stage back to the generic one.
+            phase = self.phase if self.reported else "downloading or preparing"
+        else:
+            self.reported = True
         if phase == self.phase and now - self.last < 10:
             return
+        first = self.phase is None
         self.phase, self.last = phase, now
         detail = phase
         progress = payload.get("progress", {})
@@ -613,8 +621,12 @@ class Progress:
                 and total > 0
             ):
                 detail = f"{phase} {min(100, int(100 * done / total))}%"
-        print(
-            f"  Waiting for the Rapid-MLX server at {root} to finish "
-            f"downloading/loading the model ({detail})…",
-            flush=True,
-        )
+        if first:
+            print(
+                f"  Waiting for the Rapid-MLX server at {root} to finish "
+                f"downloading/loading the model ({detail})…",
+                flush=True,
+            )
+        else:
+            # Later updates stay short so they fit an 80-column terminal.
+            print(f"  … still waiting ({detail})", flush=True)

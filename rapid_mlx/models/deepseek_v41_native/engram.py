@@ -252,7 +252,7 @@ class QuantizedEngramEmbedding(nn.Module):
 class Engram(nn.Module):
     """Gated write of the n-gram lookup into the hc-expanded residual stream."""
 
-    def __init__(self, args: ModelArgs, layer_hash_index: int):
+    def __init__(self, args: ModelArgs, layer_hash_index: int, *, embed=None):
         super().__init__()
         self.layer_hash_index = layer_hash_index
         self.dim = args.dim
@@ -261,9 +261,11 @@ class Engram(nn.Module):
         self.clamp_value = 1e-6
 
         n_hash_cols = (args.engram_max_ngram_size - 1) * args.engram_n_heads
-        self.embed = EngramEmbedding(
-            args.engram_num_embeddings[layer_hash_index], args.engram_head_dim
-        )
+        if embed is None:
+            embed = EngramEmbedding(
+                args.engram_num_embeddings[layer_hash_index], args.engram_head_dim
+            )
+        self.embed = embed
         self.wkv = nn.Linear(
             n_hash_cols * args.engram_head_dim,
             args.dim * (args.hc_mult + 1),

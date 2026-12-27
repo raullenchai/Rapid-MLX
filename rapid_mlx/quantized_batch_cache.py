@@ -16,9 +16,10 @@ triples**, and the cache exposes ``bits`` / ``group_size`` — so
 ``mlx_lm.models.base.scaled_dot_product_attention`` dispatches to the fused
 ``quantized_scaled_dot_product_attention`` and attention reads the packed KV
 through ``mx.quantized_matmul`` with no per-step full-precision materialization
-(#1751). MLX 0.32.1 requires prefix views to be made contiguous before its
-quantized kernels consume them; that copies only the compressed representation,
-not a bf16 history. The original dequant-on-read design rebuilt the
+(#1751). MLX 0.32.1 required prefix views to be made contiguous before its
+quantized kernels consumed them, which copied the layer's whole packed history
+on every decode step; runtimes that read such views correctly are handed the
+view itself (see ``_prefix_views_readable``). The original dequant-on-read design rebuilt the
 layer's full bf16 history every decode step — an O(context) tax measured at
 -27% (int4) / -36% (int8) decode throughput at 16k on qwen3.5-4b
 (#1853/#1857); the fused read costs ~-8% vs bf16 while keeping the 4x/2x
@@ -59,6 +60,7 @@ harmless). Callers that want the live cache left as bf16 simply do not opt in.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 import mlx.core as mx
@@ -74,6 +76,7 @@ _mlx_compat.install()
 
 from mlx_lm.models.cache import (  # noqa: E402
     KVCache,
+    QuantizedKVCache,
     _BaseCache,
     create_causal_mask,
     dynamic_roll,
@@ -143,6 +146,73 @@ def _dequantize(triple: list[mx.array], group_size: int, bits: int) -> mx.array:
     return mx.dequantize(
         triple[0], triple[1], triple[2], group_size=group_size, bits=bits
     )
+
+
+# First MLX release verified to read a strided prefix view of packed KV
+# correctly, on a real model at a 33k-token context as well as by the probe.
+_PREFIX_VIEW_MIN_MLX = (0, 32, 5)
+
+
+def _mlx_release() -> tuple[int, ...]:
+    parts = str(getattr(mx, "__version__", "")).split(".")[:3]
+    try:
+        return tuple(int(part) for part in parts)
+    except ValueError:
+        return ()
+
+
+@lru_cache(maxsize=1)
+def _prefix_views_readable() -> bool:
+    """True when quantized kernels honor the strides of a storage prefix view.
+
+    ``QuantizedBatchKVCache`` reserves capacity along the sequence axis, so the
+    live prefix ``storage[..., :offset, :]`` is strided across heads. MLX 0.32.1
+    read through that view into the reserved rows (see ``_dequantize``), and the
+    workaround copied every layer's packed history once per decode step: a cost
+    that grows with the context, measured at 52.3 against 58.8 tok/s at 33k
+    tokens on a 28-layer model. Hand out the view only on a release at or above
+    the verified one, and only after this runtime reproduces the contiguous
+    result exactly; anything else keeps the copy.
+    """
+    if _mlx_release() < _PREFIX_VIEW_MIN_MLX:
+        return False
+    try:
+        heads, capacity, used, dim = 2, 96, 37, 128
+        key = mx.random.key(6118)
+        full = mx.random.normal((1, heads, capacity, dim), key=key)
+        queries = mx.random.normal((1, heads, 3, dim), key=key)
+        weights = mx.random.normal((1, heads, 3, used), key=key)
+        for bits, group_size in ((8, 64), (4, 32)):
+            w, scales, biases = mx.quantize(full, group_size=group_size, bits=bits)
+            vw, vs, vb = (m[..., :used, :] for m in (w, scales, biases))
+            cw, cs, cb = (mx.contiguous(m) for m in (vw, vs, vb))
+            pairs = (
+                (
+                    mx.dequantize(vw, vs, vb, group_size=group_size, bits=bits),
+                    mx.dequantize(cw, cs, cb, group_size=group_size, bits=bits),
+                ),
+                (
+                    mx.quantized_matmul(
+                        queries, vw, vs, vb, True, group_size=group_size, bits=bits
+                    ),
+                    mx.quantized_matmul(
+                        queries, cw, cs, cb, True, group_size=group_size, bits=bits
+                    ),
+                ),
+                (
+                    mx.quantized_matmul(
+                        weights, vw, vs, vb, False, group_size=group_size, bits=bits
+                    ),
+                    mx.quantized_matmul(
+                        weights, cw, cs, cb, False, group_size=group_size, bits=bits
+                    ),
+                ),
+            )
+            if not all(bool(mx.array_equal(a, b).item()) for a, b in pairs):
+                return False
+    except Exception:
+        return False
+    return True
 
 
 # mx.quantize (affine) only accepts these group sizes, and the quantized
@@ -232,9 +302,16 @@ class QuantizedBatchKVCache(_BaseCache):
 
     def _slice_seq(self, triple: list[mx.array], upto: int) -> list[mx.array]:
         # MLX 0.32.1 quantized attention has the same strided-prefix bug as
-        # mx.dequantize (see _dequantize above).  Attention consumes this helper's
-        # result directly, so make the returned quantized triples contiguous.
+        # mx.dequantize (see _dequantize above), so this helper returns
+        # contiguous triples. Attention reads them on runtimes that fail
+        # ``_prefix_views_readable``; state export and growth always do.
         return [mx.contiguous(m[..., :upto, :]) for m in triple]
+
+    def _attention_prefix(self, triple: list[mx.array]) -> list[mx.array]:
+        """The live prefix for attention: a view where the runtime reads one."""
+        if _prefix_views_readable():
+            return [m[..., : self._idx, :] for m in triple]
+        return self._slice_seq(triple, self._idx)
 
     def _resolve_group_size(self, k_head_dim: int, v_head_dim: int) -> int:
         """Coerce the group size to one that divides both head dims.
@@ -320,8 +397,8 @@ class QuantizedBatchKVCache(_BaseCache):
         # throughput at 16k context (#1853/#1857); the fused read costs
         # ~-8% vs bf16 while keeping the 4x/2x resident-KV saving.
         return (
-            tuple(self._slice_seq(self.keys, self._idx)),
-            tuple(self._slice_seq(self.values, self._idx)),
+            tuple(self._attention_prefix(self.keys)),
+            tuple(self._attention_prefix(self.values)),
         )
 
     def prepare(self, *, left_padding=None, lengths=None, right_padding=None):
@@ -392,6 +469,18 @@ class QuantizedBatchKVCache(_BaseCache):
         return n
 
     def make_mask(self, n: int, return_array: bool = False, **kwargs):
+        # An unpadded block needs no mask array: every attention path builds or
+        # fuses the causal pattern itself, as it does for the unquantized
+        # single-sequence cache. A materialized mask of rows x context slows
+        # long prefill attention by 40-50% (#6224). Decode keeps its array.
+        if (
+            n > 1
+            and not return_array
+            and not any(value is not None for value in kwargs.values())
+            and self._right_padding is None
+            and self.left_padding.max().item() == 0
+        ):
+            return "causal"
         return create_causal_mask(
             n, offset=self._idx, left_padding=self.left_padding, **kwargs
         )
@@ -517,6 +606,10 @@ class QuantizedBatchKVCache(_BaseCache):
         over-estimated compatibility degrades to bf16 instead of aborting the
         request on the first write.
         """
+        # A packed row (a prefix handed over still quantized) sharing a batch
+        # with other rows has to be padded to their length, which is done in
+        # full precision like every other row.
+        caches = [c.to_plain() if isinstance(c, _PackedKVCache) else c for c in caches]
         lengths = [c.size() for c in caches]
         max_length = max(lengths)
 
@@ -603,6 +696,61 @@ class _QuantizableKVCache(KVCache):
         )
 
 
+# Elements one score tensor may hold before a query block is attended in
+# slices: 2**28 is 512 MB in bf16. Measured on a 32-query-head model at a
+# 33k-token context: unsliced, the default prefill chunk peaked at 28.4 GB;
+# 2**28 peaks at 12.9 GB with no prefill slowdown, 2**26 at 11.4 GB but 7%
+# slower.
+_SCORE_ELEMENTS_PER_BLOCK = 2**28
+# Never slice finer than this; below it the per-slice overhead dominates.
+_MIN_SCORE_ROWS = 16
+
+
+def _score_rows_per_block(queries: mx.array, q_keys) -> int:
+    """Query rows whose attention scores fit the per-block element budget."""
+    batch, heads = queries.shape[0], queries.shape[1]
+    context = q_keys[0].shape[-2]
+    per_row = max(1, batch * heads * context)
+    return int(max(_MIN_SCORE_ROWS, _SCORE_ELEMENTS_PER_BLOCK // per_row))
+
+
+# The fused affine8 kernel attends at most this many query rows; blocks up to
+# it are decode steps and keep reading the packed history.
+_DECODE_MAX_QUERY_ROWS = 8
+
+
+def _dense_prefill_fits(queries: mx.array, q_keys, q_values, group_size: int) -> bool:
+    """True for a prefill block whose dequantized K and V fit the block budget.
+
+    Dense attention keeps no score tensor, so its transient is the two
+    dequantized histories: ``scales.size * group_size`` elements each. Holding
+    them to the element budget one sliced score tensor already gets means this
+    path never needs more working memory than the sliced one may take (#6224).
+
+    That property is only established on runtimes that pass the prefix-view
+    probe (MLX 0.32.5 and later); older ones keep the sliced path.
+    """
+    if queries.shape[-2] <= _DECODE_MAX_QUERY_ROWS or not _prefix_views_readable():
+        return False
+    dense = sum(triple[1].size * group_size for triple in (q_keys, q_values))
+    return bool(dense <= _SCORE_ELEMENTS_PER_BLOCK)
+
+
+def _dense_history(triple, group_size: int, bits: int) -> mx.array:
+    """Dequantize packed K or V for one dense attention call."""
+    packed, scales, biases = triple
+    return mx.dequantize(packed, scales, biases, group_size=group_size, bits=bits)
+
+
+def _mask_rows(mask, start: int, stop: int, n_queries: int):
+    """The query rows ``start:stop`` of a mask laid out ``[..., L, S]``."""
+    if not isinstance(mask, mx.array) or mask.ndim < 2:
+        return mask
+    if mask.shape[-2] != n_queries:
+        return mask  # broadcasts over the query axis
+    return mask[..., start:stop, :]
+
+
 def _install_batched_mask_safe_quantized_sdpa() -> None:
     """Make mlx-lm's fused quantized SDPA safe for batched rank-4 masks.
 
@@ -650,13 +798,15 @@ def _install_batched_mask_safe_quantized_sdpa() -> None:
         # (n_repeats == 1) scores stay rank 4 and a ``[B, 1, L, S]`` mask
         # already broadcasts correctly — inserting an axis there would
         # CREATE the misalignment this wrapper prevents.
-        if (
+        dense_mask = mask
+        batch_mask = (
             n_q_heads // n_kv_heads > 1
             and isinstance(mask, mx.array)
             and mask.ndim == 4
             and mask.shape[0] == queries.shape[0]
             and mask.shape[1] == 1
-        ):
+        )
+        if batch_mask:
             mask = mask[:, None]
         from .kernels.affine8_attention import try_affine8_attention
 
@@ -671,15 +821,81 @@ def _install_batched_mask_safe_quantized_sdpa() -> None:
         )
         if fused is not None:
             return fused
-        return _orig(
-            queries,
-            q_keys,
-            q_values,
-            scale=scale,
-            mask=mask,
-            group_size=group_size,
-            bits=bits,
-        )
+        # A prefill block misses the fused kernel, and the stock path below
+        # runs two quantized matmuls over the whole history, a cost that grows
+        # with context. Dense attention on K/V dequantized for this call alone
+        # takes what unquantized attention takes: 66k-token prefill on a
+        # 28-layer model, 154 s against 176 s (#6224). ``dense_mask`` is the caller's mask: it lines up with
+        # ``[B, heads, L, S]`` scores unless it was laid out for the stock
+        # path's grouped-query axes, which only the stock path can read.
+        if (
+            batch_mask
+            or n_q_heads == n_kv_heads
+            or not isinstance(mask, mx.array)
+            or mask.ndim <= 2
+        ) and _dense_prefill_fits(queries, q_keys, q_values, group_size):
+            # ``force_fused``: the budget above assumes no score tensor. Left
+            # to its own heuristics MLX picks an unfused path for some shapes
+            # (head dim 256 on 0.32.5), which materializes rows x context
+            # scores, 8 GiB for a 2048-row block over 65k tokens. When no
+            # fused kernel takes this call, or the mask dtype is one only the
+            # stock path promotes, the error is raised here, before any
+            # work, and the block goes to the sliced path below.
+            try:
+                out = mx.fast.scaled_dot_product_attention(
+                    queries,
+                    _dense_history(q_keys, group_size, bits),
+                    _dense_history(q_values, group_size, bits),
+                    scale=scale,
+                    mask=dense_mask,
+                    force_fused=True,
+                )
+            except (TypeError, ValueError):
+                out = None
+            if out is not None:
+                # Left lazy, every layer's dense K/V would stay alive until
+                # the chunk is evaluated. Legal here for the reason given
+                # below.
+                mx.eval(out)
+                return out
+        rows = _score_rows_per_block(queries, q_keys)
+        if queries.shape[-2] <= rows:
+            return _orig(
+                queries,
+                q_keys,
+                q_values,
+                scale=scale,
+                mask=mask,
+                group_size=group_size,
+                bits=bits,
+            )
+        # The stock path materializes scores of heads x queries x context, plus
+        # a masked and a softmaxed copy. Rows are independent, so a long query
+        # block is attended a slice at a time to keep that bounded (#6118).
+        n_queries, context = queries.shape[-2], q_keys[0].shape[-2]
+        if isinstance(mask, str):
+            mask = (
+                mx.arange(context - n_queries, context)[:, None]
+                >= mx.arange(context)[None]
+            )
+        slices = []
+        for start in range(0, n_queries, rows):
+            part = _orig(
+                queries[..., start : start + rows, :],
+                q_keys,
+                q_values,
+                scale=scale,
+                mask=_mask_rows(mask, start, start + rows, n_queries),
+                group_size=group_size,
+                bits=bits,
+            )
+            # Left lazy, every slice's scores stay alive until the whole
+            # graph is evaluated and the budget bounds nothing.
+            # An eval is illegal under ``mx.compile``; the only compiled
+            # forward is the width-1 decode, which rejects quantized caches.
+            mx.eval(part)
+            slices.append(part)
+        return mx.concatenate(slices, axis=-2)
 
     _mlx_base.quantized_scaled_dot_product_attention = _batched_mask_safe
     _mlx_base._rapid_batched_mask_safe_qsdpa = True
@@ -911,6 +1127,77 @@ def resolve_kv_quantization(
     return gs, False
 
 
+class _PackedKVCache(QuantizedKVCache):
+    """Single-sequence cache that already holds live-format packed KV.
+
+    A stored prefix entry and the live batch cache both keep ``mx.quantize``
+    triples. When their group size and bit width agree, a prefix that is
+    handed over to one request can become that request's live cache as it is:
+    nothing is expanded to full precision and nothing is quantized again.
+    """
+
+    @classmethod
+    def adopt(cls, layer: QuantizedKVCache) -> _PackedKVCache:
+        packed = cls(group_size=layer.group_size, bits=layer.bits)
+        packed.keys, packed.values, packed.offset = (
+            layer.keys,
+            layer.values,
+            layer.offset,
+        )
+        return packed
+
+    def size(self) -> int:
+        return int(self.offset)
+
+    def to_plain(self) -> KVCache:
+        """Full-precision copy, for the merges that cannot reuse the triples."""
+        plain = KVCache()
+        if self.keys is not None:
+            keys, values = self.state
+            plain.keys = _dequantize(list(keys), self.group_size, self.bits)
+            plain.values = _dequantize(list(values), self.group_size, self.bits)
+            plain.offset = self.offset
+        return plain
+
+    @classmethod
+    def merge(cls, caches):
+        first = caches[0]
+        if len(caches) != 1 or first.keys is None:
+            return QuantizedBatchKVCache.merge(
+                caches, group_size=first.group_size, bits=first.bits
+            )
+        keys, values = first.state
+        batch = QuantizedBatchKVCache([0], first.group_size, first.bits)
+        # Contiguous triples only: see ``_dequantize`` for the strided-view
+        # defect. ``mx.contiguous`` does not copy an already contiguous array;
+        # a prefix trimmed below its stored length is copied once, packed.
+        batch.keys = [mx.contiguous(x) for x in keys]
+        batch.values = [mx.contiguous(x) for x in values]
+        batch.offset += first.offset
+        batch._idx = first.offset
+        return batch
+
+
+def packed_handover_compatible(caches: list, group_size: int, bits: int) -> bool:
+    """True when ``caches`` can become a live quantized cache without a copy.
+
+    Every attention layer must already be packed with the live group size and
+    bit width. A full-precision attention layer would be quantized through a
+    full-precision merge, so an entry holding one is not compatible. Layers of
+    any other type are passed to the live cache unchanged either way.
+    """
+    plain_kv_types, _ = supported_kv_cache_types()
+    found = False
+    for c in caches:
+        if isinstance(c, QuantizedKVCache):
+            if c.keys is None or (c.group_size, c.bits) != (group_size, bits):
+                return False
+            found = True
+        elif type(c) in plain_kv_types:
+            return False
+    return found
+
+
 def normalize_caches_for_quantization(caches: list, group_size: int, bits: int) -> list:
     """Convert plain ``KVCache`` layers into :class:`_QuantizableKVCache`.
 
@@ -924,11 +1211,21 @@ def normalize_caches_for_quantization(caches: list, group_size: int, bits: int) 
     :func:`install_quantized_batch_cache` exactly so the MISS and HIT paths agree:
     ``RotatingKVCache`` / hybrid / ``CacheList`` layers pass through untouched
     (see that function for why ``CacheList`` models stay bf16).
+
+    A packed layer (a prefix entry handed over still quantized) is adopted as
+    it is when it matches the live format, and expanded like a restored
+    ``KVCache`` when it does not.
     """
     plain_kv_types, _ = supported_kv_cache_types()
 
     out = []
     for c in caches:
+        if type(c) is QuantizedKVCache and c.keys is not None:
+            packed = _PackedKVCache.adopt(c)
+            if (c.group_size, c.bits) == (group_size, bits):
+                out.append(packed)
+                continue
+            c = packed.to_plain()
         if type(c) in plain_kv_types:
             q = _QuantizableKVCache(group_size, bits)
             q.keys, q.values, q.offset = c.keys, c.values, c.offset

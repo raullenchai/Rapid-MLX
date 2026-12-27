@@ -68,7 +68,17 @@ private func streamCappedData(
     for request: URLRequest,
     byteCap: Int
 ) async throws -> (Data, URLResponse) {
-    let (stream, response) = try await ToolNetworkSession.current.bytes(for: request)
+    // Keep provider credentials on the original request.
+    let (stream, response) = try await ToolNetworkSession.current.bytes(
+        for: request, delegate: NoRedirectDelegate()
+    )
+    if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
+        throw NSError(
+            domain: "RapidWebSearch",
+            code: http.statusCode,
+            userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode) redirect refused"]
+        )
+    }
     var data = Data()
     data.reserveCapacity(min(byteCap, 64 * 1024))
     for try await byte in stream {

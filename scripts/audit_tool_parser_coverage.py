@@ -103,6 +103,11 @@ MATRIX_EXEMPT: dict[str, str] = {
         "DSML parser tests, streaming parity, and a local 2-bit run on "
         "256 GB Apple Silicon cover it meanwhile."
     ),
+    "deepseek_v41": (
+        "TODO: add DeepSeek-V4.1-Flash-1214 when CI has a 192 GB+ Ultra slot; "
+        "the smallest usable checkpoint resides at ~165 GB. A real-output "
+        "fixture, DSML parser tests, and streaming parity cover it meanwhile."
+    ),
     "functionary": "TODO: add Functionary-medium model to golden_models",
     "xlam": "TODO: add xLAM model to golden_models",
     "seed_oss": "TODO: add Seed-OSS model to golden_models",

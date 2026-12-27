@@ -152,6 +152,9 @@ def model_type_token(source: object | None) -> str:
 _ABORT_CODE_CLASSES = {
     "insufficient_memory": "insufficient_memory",
     "engine_aborted": "engine_aborted",
+    # A GPU-hold stop is a kind of engine abort; counting it under the
+    # existing class keeps the upload schema unchanged.
+    "gpu_interrupted": "engine_aborted",
     "model_replacement": "model_replaced",
 }
 

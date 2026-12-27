@@ -15,9 +15,10 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from huggingface_hub import constants
+from packaging.version import Version
 from safetensors.numpy import save_file
 
-from rapid_mlx import cli, model_aliases
+from rapid_mlx import _mlx_compat, cli, model_aliases
 from rapid_mlx import finetune as ft
 from rapid_mlx.lora_adapter import validate_adapter
 from rapid_mlx.telemetry.registry import validate
@@ -492,7 +493,8 @@ def test_qwen35_checkpoint_without_weight_index(tmp_path, tensor, error):
 
 
 @pytest.mark.parametrize(
-    "backend", ["stock", "missing_kernel", "missing_helper", "new_signature", "native"]
+    "backend",
+    ["stock", "old_mlx", "missing_kernel", "missing_helper", "new_signature", "native"],
 )
 def test_finetune_runner_dispatch(monkeypatch, capsys, backend):
     def fake_module(name, **attrs):
@@ -514,6 +516,8 @@ def test_finetune_runner_dispatch(monkeypatch, capsys, backend):
     if backend != "missing_kernel":
         fast.gated_delta_update = native
     fake_module("mlx", core=fake_module("mlx.core", fast=fast, sigmoid=sigmoid))
+    version = Version("0.32.4" if backend == "old_mlx" else "0.32.5")
+    monkeypatch.setattr(_mlx_compat, "mlx_version", lambda: version)
     model_update = fake_module("mlx_lm.models.gated_delta", gated_delta_update=original)
     if backend != "missing_helper":
         model_update.compute_g = compute_g
@@ -531,6 +535,7 @@ def test_finetune_runner_dispatch(monkeypatch, capsys, backend):
         assert model_update.gated_delta_update is qwen.gated_delta_update
         if backend != "native":
             assert qwen.gated_delta_update is original
+            native.assert_not_called()
             return
 
         args = ("q", "k", "v", "a", "b", "A_log", "dt_bias")
@@ -550,7 +555,7 @@ def test_finetune_runner_dispatch(monkeypatch, capsys, backend):
     assert events == (["norm fix", "LoRA"] if qwen_flag else ["LoRA"])
     warning = "Qwen3.5 training will be slow and memory-hungry"
     assert (warning in capsys.readouterr().err) == (
-        backend in {"missing_kernel", "missing_helper", "new_signature"}
+        backend in {"old_mlx", "missing_kernel", "missing_helper", "new_signature"}
     )
 
 

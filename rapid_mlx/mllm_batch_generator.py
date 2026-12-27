@@ -4535,7 +4535,25 @@ class MLLMBatchGenerator:
         memory_guard = (
             getattr(self, "_prefill_memory_guard", None) if is_text_only else None
         )
-        boundary = request.prefix_boundary - request.cached_tokens
+        snapshot_at = request.prefix_boundary
+        if (
+            snapshot_at <= 0
+            and is_text_only
+            and cache is not None
+            and prompt_length > 1
+            and getattr(self, "_prefix_cache", None) is not None
+            and getattr(self, "_prefix_cache_mode", None) == "exact"
+            and request.cache_persist
+            and len(request.full_prompt_token_ids)
+            == request.cached_tokens + prompt_length
+            and _cache_has_non_trimmable(cache)
+        ):
+            # No message boundary (raw prompts). A non-trimmable cache cannot
+            # trim an exact full-prompt hit by one token, so capture the
+            # prompt at N-1 -- the text scheduler's rule: an identical repeat
+            # or a prompt extending this one resumes as an exact-prefix hit.
+            snapshot_at = request.cached_tokens + prompt_length - 1
+        boundary = snapshot_at - request.cached_tokens
         if (
             is_text_only
             and cache is not None
@@ -4629,7 +4647,7 @@ class MLLMBatchGenerator:
                     self._store_exact_text_prefix(
                         request,
                         cache,
-                        prefix_len=request.prefix_boundary,
+                        prefix_len=snapshot_at,
                     )
                 if pos == shared:
                     self._store_exact_text_prefix(

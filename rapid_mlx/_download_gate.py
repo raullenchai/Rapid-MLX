@@ -642,6 +642,10 @@ def estimate_download_size_bytes(repo_id: str) -> int | None:
     print "size unknown, proceeding without confirmation" and start a ~438
     GiB pull instead of prompting (issue #2350).
     """
+    from .models.deepseek_v41_native.artifacts_1214 import FLASH_1214, is_flash_1214
+
+    if is_flash_1214(repo_id):
+        return FLASH_1214.total_bytes
     live = estimate_repo_size_bytes(repo_id)
     if live is not None:
         return live

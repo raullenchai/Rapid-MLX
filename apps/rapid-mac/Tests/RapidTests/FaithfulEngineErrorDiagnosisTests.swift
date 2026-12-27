@@ -31,6 +31,8 @@ struct FaithfulEngineErrorDiagnosisTests {
         // retryable failure kind — NOT the memory card (retrying an OOM would
         // just fail again identically).
         #expect(FailureDiagnoser.kind(forEngineCode: "engine_aborted") == .requestFailed)
+        // A GPU-hold stop: the engine adapts after the first one, so retry.
+        #expect(FailureDiagnoser.kind(forEngineCode: "gpu_interrupted") == .requestFailed)
     }
 
     @Test("The remaining major engine codes map to their curated kind")

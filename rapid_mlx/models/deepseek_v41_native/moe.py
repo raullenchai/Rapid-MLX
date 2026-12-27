@@ -107,17 +107,19 @@ class SharedExpert(nn.Module):
 
 
 class MoE(nn.Module):
-    def __init__(self, args: ModelArgs):
+    def __init__(self, args: ModelArgs, *, experts=None):
         super().__init__()
         self.dim = args.dim
         self.gate = Gate(args)
-        self.experts = SwitchGLU(
-            args.dim,
-            args.moe_inter_dim,
-            args.n_routed_experts,
-            activation=ClampedSwiGLU(args.swiglu_limit),
-            bias=False,
-        )
+        if experts is None:
+            experts = SwitchGLU(
+                args.dim,
+                args.moe_inter_dim,
+                args.n_routed_experts,
+                activation=ClampedSwiGLU(args.swiglu_limit),
+                bias=False,
+            )
+        self.experts = experts
         self.shared_experts = SharedExpert(
             args.dim, args.moe_inter_dim, args.swiglu_limit
         )

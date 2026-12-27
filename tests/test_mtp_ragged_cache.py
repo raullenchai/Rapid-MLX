@@ -410,9 +410,17 @@ def test_qsa_rewinds_logical_rows_only_within_retained_raw_group():
 
     _install(FakeOps(), arrays=Arrays, qwen=None, qsa=QSA)
     cache = QSA()
+    cache.left_padding = Vector([0, 1])
     assert cache.trim_ragged([1, 3], verify_size=4) == [1, 3]
     assert cache._offsets == [8, 5]
     assert cache._compressed_counts == [2, 1]
+    # The paired KV cache rolls row 1 right by the two tokens it dropped
+    # beyond the shared one; the index cache's padding has to follow.
+    assert cache.left_padding.tolist() == [0, 3]
+
+    cache._offsets = [9, 9]
+    assert cache.trim_ragged([1, 1], verify_size=4) == [1, 1]
+    assert cache.left_padding.tolist() == [0, 3]
 
     cache._offsets = [9, 8]
     with pytest.raises(RaggedCacheUnsupportedError, match="raw-ring history"):

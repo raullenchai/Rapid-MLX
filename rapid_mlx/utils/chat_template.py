@@ -1508,7 +1508,7 @@ def _is_thinking_disabled_guard(expr, nodes) -> bool:
 
 
 def _body_unconditionally_rejects_or_defaults(
-    body, tested: str, levels: tuple[str, ...], nodes
+    body, tested: str, levels: tuple[str, ...], nodes, *, allow_default: bool = True
 ) -> bool:
     for stmt in body:
         if isinstance(stmt, nodes.Output) and any(
@@ -1516,7 +1516,8 @@ def _body_unconditionally_rejects_or_defaults(
         ):
             return True
         if (
-            isinstance(stmt, nodes.Assign)
+            allow_default
+            and isinstance(stmt, nodes.Assign)
             and isinstance(stmt.target, nodes.Name)
             and stmt.target.name == tested
             and isinstance(stmt.node, nodes.Const)
@@ -1745,6 +1746,29 @@ def _bound_names(stmt, nodes) -> set[str]:
     return names
 
 
+def _negated_dictionary_membership(test, nodes):
+    """Match ``not (x in levels)`` with an optional ``x is string`` conjunct."""
+    if not isinstance(test, nodes.Not):
+        return None
+    compare = test.node
+    type_check = None
+    if isinstance(compare, nodes.And):
+        type_check, compare = compare.left, compare.right
+    if not (
+        isinstance(compare, nodes.Compare)
+        and isinstance(compare.expr, nodes.Name)
+        and len(compare.ops) == 1
+        and compare.ops[0].op == "in"
+    ):
+        return None
+    tested = compare.expr.name
+    if type_check is not None and not _is_named_test(
+        type_check, tested, "string", nodes
+    ):
+        return None
+    return compare, tested
+
+
 def _dict_reasoning_effort_levels(stmts, derived, dictionaries, nodes):
     """Find string-key dictionary validation, including called effort macros.
 
@@ -1793,6 +1817,9 @@ def _dict_reasoning_effort_levels(stmts, derived, dictionaries, nodes):
                     dictionaries[name] = levels
         elif isinstance(stmt, nodes.If):
             found = _guaranteed_membership(stmt.test, nodes)
+            allow_default = found is not None
+            if found is None:
+                found = _negated_dictionary_membership(stmt.test, nodes)
             if found is not None:
                 compare, tested = found
                 container = compare.ops[0].expr
@@ -1803,7 +1830,7 @@ def _dict_reasoning_effort_levels(stmts, derived, dictionaries, nodes):
                     tested in derived
                     and levels
                     and _body_unconditionally_rejects_or_defaults(
-                        stmt.body, tested, levels, nodes
+                        stmt.body, tested, levels, nodes, allow_default=allow_default
                     )
                 ):
                     return levels

@@ -90,8 +90,14 @@ def _size_one(repo_id: str) -> tuple[str, int | None]:
         estimate_repo_size_bytes,
         image_runtime_assets_for,
     )
+    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214,
+        is_flash_1214,
+    )
     from rapid_mlx.video.minimax_h3 import video_payloads
 
+    if is_flash_1214(repo_id):
+        return repo_id, FLASH_1214.total_bytes
     data_files = IMAGE_MODEL_DATA_FILES.get(repo_id)
     payloads = video_payloads(repo_id)
     if data_files is not None or payloads is not None:

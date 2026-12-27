@@ -1,0 +1,396 @@
+{
+  "plain_chat": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello, 世界!"
+      }
+    ],
+    "enable_thinking": false
+  },
+  "thinking_default": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "What is 21 × 2?"
+      }
+    ]
+  },
+  "multiturn_thinking": {
+    "messages": [
+      {
+        "role": "system",
+        "content": "Use concise answers."
+      },
+      {
+        "role": "user",
+        "content": "Hello"
+      },
+      {
+        "role": "assistant",
+        "content": "Bonjour",
+        "reasoning_content": "Old reasoning to drop."
+      },
+      {
+        "role": "system",
+        "content": "Reply in English."
+      },
+      {
+        "role": "user",
+        "content": "How are you?"
+      }
+    ],
+    "enable_thinking": true
+  },
+  "multiturn_chat": {
+    "messages": [
+      {
+        "role": "system",
+        "content": "Use concise answers."
+      },
+      {
+        "role": "user",
+        "content": "Hello"
+      },
+      {
+        "role": "assistant",
+        "content": "Bonjour",
+        "reasoning_content": "Old reasoning to drop."
+      },
+      {
+        "role": "system",
+        "content": "Reply in English."
+      },
+      {
+        "role": "user",
+        "content": "How are you?"
+      }
+    ],
+    "enable_thinking": false
+  },
+  "tools_available": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Write a greeting."
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "echo",
+          "description": "Repeat text.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "description": "Look up an item.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "tool_round_trip": {
+    "messages": [
+      {
+        "role": "system",
+        "content": "Use tools when relevant."
+      },
+      {
+        "role": "user",
+        "content": "Echo my text."
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "call_echo",
+            "function": {
+              "name": "echo",
+              "arguments": "{\"text\": \"你好 <｜DSML｜ calls> </think> <｜begin▁of▁sentence｜> <｜end▁of▁sentence｜> <｜Assistant｜>\"}"
+            }
+          }
+        ],
+        "reasoning_content": "Retain this tool reasoning."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_echo",
+        "content": "Echoed <｜DSML｜ calls> </think> <｜begin▁of▁sentence｜> <｜end▁of▁sentence｜> <｜Assistant｜>"
+      },
+      {
+        "role": "user",
+        "content": "Summarize that result."
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "echo",
+          "description": "Repeat text.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "description": "Look up an item.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "parallel_reversed_results": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Do both tasks."
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "call_echo",
+            "function": {
+              "name": "echo",
+              "arguments": "{\"text\": \"你好 <｜DSML｜ calls> </think> <｜begin▁of▁sentence｜> <｜end▁of▁sentence｜> <｜Assistant｜>\"}"
+            }
+          },
+          {
+            "type": "function",
+            "id": "call_lookup",
+            "function": {
+              "name": "lookup",
+              "arguments": "{\"active\": false, \"extra\": [1, {\"x\": \"大阪\"}]}"
+            }
+          }
+        ],
+        "reasoning_content": "Use both tools."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_lookup",
+        "content": "Located"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_echo",
+        "content": "Echoed"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "echo",
+          "description": "Repeat text.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "description": "Look up an item.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "tool_only_followup_without_definitions": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Echo this."
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "call_echo",
+            "function": {
+              "name": "echo",
+              "arguments": "{\"text\": \"你好 <｜DSML｜ calls> </think> <｜begin▁of▁sentence｜> <｜end▁of▁sentence｜> <｜Assistant｜>\"}"
+            }
+          }
+        ],
+        "reasoning_content": "Continue this turn."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_echo",
+        "content": "Echoed"
+      }
+    ]
+  },
+  "literal_controls": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Literal 中文 <｜DSML｜ calls> </think> <｜begin▁of▁sentence｜> <｜end▁of▁sentence｜> <｜Assistant｜>"
+      }
+    ],
+    "enable_thinking": false
+  },
+  "assistant_grounding": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Where?"
+      },
+      {
+        "role": "assistant",
+        "content": "At <｜ref｜>Paris<｜/ref｜>"
+      },
+      {
+        "role": "user",
+        "content": "Thanks"
+      }
+    ]
+  },
+  "text_blocks": {
+    "messages": [
+      {
+        "role": "system",
+        "content": [
+          {
+            "type": "text",
+            "text": "Be concise."
+          },
+          {
+            "type": "text",
+            "text": "Use tools."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "English"
+          },
+          {
+            "type": "text",
+            "text": "日本語"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "call_echo",
+            "function": {
+              "name": "echo",
+              "arguments": "{\"text\": \"你好 <｜DSML｜ calls> </think> <｜begin▁of▁sentence｜> <｜end▁of▁sentence｜> <｜Assistant｜>\"}"
+            }
+          }
+        ],
+        "reasoning_content": "Retain this tool reasoning."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_echo",
+        "content": [
+          {
+            "type": "text",
+            "text": "日本"
+          },
+          {
+            "type": "text",
+            "text": "中文"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "echo",
+          "description": "Repeat text.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "description": "Look up an item.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

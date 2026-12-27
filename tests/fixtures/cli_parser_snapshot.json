@@ -791,6 +791,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "no_preflight",
+       "help": "Skip the catalog memory admission check that runs before the model download prompt.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--no-preflight"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "disk_stream",
        "help": "Stream MoE routed-expert weights from disk instead of holding them resident (opt-in). See `rapid-mlx serve --help`.",
        "metavar": null,
@@ -1444,6 +1459,7 @@
        "dests": [
         "help",
         "force_disk_check",
+        "no_preflight",
         "disk_stream",
         "disk_stream_cache_gb",
         "num_prompts",
@@ -2482,6 +2498,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "no_preflight",
+       "help": "Skip the catalog memory admission check that runs before the model download prompt.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--no-preflight"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "harness",
        "help": "Use the experimental persistent built-in chat harness",
        "metavar": null,
@@ -2758,7 +2789,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [
@@ -2817,6 +2848,7 @@
        "dests": [
         "help",
         "force_disk_check",
+        "no_preflight",
         "harness",
         "approvals",
         "action_tools",
@@ -5233,6 +5265,21 @@
        "completer": null,
        "const": true,
        "default": false,
+       "dest": "no_preflight",
+       "help": "Skip the catalog memory admission check that runs before the model download prompt.",
+       "metavar": null,
+       "nargs": 0,
+       "option_strings": [
+        "--no-preflight"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "class": "argparse._StoreTrueAction",
+       "completer": null,
+       "const": true,
+       "default": false,
        "dest": "harness",
        "help": "Use the experimental persistent built-in chat harness",
        "metavar": null,
@@ -5509,7 +5556,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [
@@ -5568,6 +5615,7 @@
        "dests": [
         "help",
         "force_disk_check",
+        "no_preflight",
         "harness",
         "approvals",
         "action_tools",
@@ -6140,7 +6188,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [
@@ -6178,6 +6226,21 @@
        ],
        "required": false,
        "type": "builtins.int"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": 0.0,
+       "dest": "prefix_cache_disk_gb",
+       "help": "Disk tier capacity in GiB for evicted text prefix-cache entries (default: 0, disabled). Text lane only: add --no-mllm for a model with vision. Overruled by --disable-disk-caches.",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--prefix-cache-disk-gb"
+       ],
+       "required": false,
+       "type": "builtins.float"
       },
       {
        "class": "argparse._StoreAction",
@@ -7386,6 +7449,7 @@
         "deepseek_r1",
         "deepseek_r1_distill",
         "deepseek_v4",
+        "deepseek_v41",
         "vibethinker",
         "glm4",
         "glm5",
@@ -7402,7 +7466,7 @@
        "const": null,
        "default": null,
        "dest": "reasoning_parser",
-       "help": "Enable reasoning content extraction with specified parser. Extracts <think>...</think> tags into reasoning_content field. Options: inkling, gemma4, raon_1, qwen3, hy_v3, hy_v4, hy3, k2_horizon, deepseek_r1, deepseek_r1_distill, deepseek_v4, vibethinker, glm4, glm5, gpt_oss, harmony, minimax, muse, ui_tars, cohere_command4, north.",
+       "help": "Enable reasoning content extraction with specified parser. Extracts <think>...</think> tags into reasoning_content field. Options: inkling, gemma4, raon_1, qwen3, hy_v3, hy_v4, hy3, k2_horizon, deepseek_r1, deepseek_r1_distill, deepseek_v4, deepseek_v41, vibethinker, glm4, glm5, gpt_oss, harmony, minimax, muse, ui_tars, cohere_command4, north.",
        "metavar": null,
        "nargs": null,
        "option_strings": [
@@ -7425,7 +7489,7 @@
        "const": null,
        "default": null,
        "dest": "default_reasoning_effort",
-       "help": "OpenAI reasoning_effort applied to requests that send no reasoning knob (reasoning_effort / reasoning_max_tokens / enable_thinking / chat_template_kwargs.reasoning_effort). Translated exactly like a client value: a template that publishes its own effort levels (GLM-5.3, Qwen3.8) gets the nearest native level in the prompt, any other template gets the matching thinking-token cap. Use it for models whose template default is the most expensive level (GLM-5.3 renders 'Reasoning Effort: Max' unless told otherwise). Options: none, minimal, low, medium, high, xhigh.",
+       "help": "OpenAI reasoning_effort applied to requests that send no reasoning knob (reasoning_effort / reasoning_max_tokens / enable_thinking / chat_template_kwargs.reasoning_effort). Translated exactly like a client value: a template that publishes its own effort levels (GLM-5.3, Qwen3.8) gets the nearest native level in the prompt, any other template gets the matching thinking-token cap. Use it for models whose template default is the most expensive level (GLM-5.3 renders 'Reasoning Effort: Max' unless told otherwise). Some catalog aliases set their own default. Options: none, minimal, low, medium, high, xhigh.",
        "metavar": "EFFORT",
        "nargs": null,
        "option_strings": [
@@ -8233,6 +8297,7 @@
         "disable_disk_caches",
         "disable_model_downloads",
         "prefix_cache_size",
+        "prefix_cache_disk_gb",
         "cache_memory_mb",
         "cache_memory_percent",
         "idle_cache_clear_seconds",
@@ -9986,7 +10051,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [
@@ -10360,7 +10425,7 @@
        "const": true,
        "default": false,
        "dest": "disable_disk_caches",
-       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
+       "help": "Write no optional caches to disk: no prefix-cache snapshot at shutdown or idle unload (and none loaded at startup), no KV checkpoints, no text or vision prefix-cache disk tier. Takes precedence over periodic KV checkpoints and APC_DISK_ENABLED. Also set by RAPID_MLX_DISABLE_DISK_CACHES=1.",
        "metavar": null,
        "nargs": 0,
        "option_strings": [

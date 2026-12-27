@@ -86,3 +86,46 @@ def test_resolve_cli_version_reports_installed_distribution() -> None:
     import importlib.metadata
 
     assert cli_parser._resolve_cli_version() == importlib.metadata.version("rapid-mlx")
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected", "absent"),
+    [
+        (
+            ["serve", "--model", "qwen3.5-4b-4bit"],
+            [
+                "The model is the first argument, not an option: rapid-mlx serve <model>",
+                "See the options for this command: rapid-mlx serve --help",
+            ],
+            ["Did you mean"],
+        ),
+        (
+            ["serve", "qwen3.5-4b-4bit", "--prt", "8000"],
+            ["Did you mean --port?", "rapid-mlx serve --help"],
+            ["first argument"],
+        ),
+        (
+            ["serve", "qwen3.5-4b-4bit", "--bogus"],
+            ["unrecognized arguments: --bogus", "rapid-mlx serve --help"],
+            ["Did you mean", "first argument"],
+        ),
+    ],
+)
+def test_unrecognized_option_names_a_next_step(
+    argv: list[str], expected: list[str], absent: list[str], capsys
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli_parser.build_parser().parse_args(argv)
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    for text in expected:
+        assert text in err
+    for text in absent:
+        assert text not in err
+
+
+def test_other_usage_errors_are_unchanged(capsys) -> None:
+    with pytest.raises(SystemExit):
+        cli_parser.build_parser().parse_args(["serve", "x", "--port", "abc"])
+    err = capsys.readouterr().err
+    assert "--help" not in err.split("error:")[1]

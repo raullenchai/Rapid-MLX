@@ -9,10 +9,8 @@ import Darwin
 /// The allocator is intentionally side-effecting (it shells out to
 /// ``lsof`` via ``PortSweep`` and binds real sockets), so these tests
 /// run against real ephemeral sockets on the test host rather than
-/// against a mock. To keep the test isolated from whatever the test
-/// host is actually doing, each case picks its own port window in
-/// the ephemeral high range (60000+) so a developer running rapid-mlx
-/// in another terminal can't false-fail us.
+/// against a mock. The kernel assigns the test ports to avoid conflicts
+/// with services already running on the host.
 @Suite("PortAllocator — v0.5.6 fallback contract", .serialized)
 final class PortAllocatorTests {
 
@@ -27,34 +25,37 @@ final class PortAllocatorTests {
         return defaults
     }
 
-    /// Pin a port by holding a real LISTEN socket on it. Returned
-    /// closure releases. Tests use this to make a candidate port
-    /// "look busy" to the allocator.
-    private func pin(port: Int, host: String = "127.0.0.1") -> (() -> Void)? {
-        let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-        guard sock >= 0 else { return nil }
-        var yes: Int32 = 1
-        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes,
-                   socklen_t(MemoryLayout<Int32>.size))
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = UInt16(port).bigEndian
-        addr.sin_addr.s_addr = inet_addr(host)
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        let bindOk = withUnsafePointer(to: &addr) { ptr -> Int32 in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(sock, sockPtr,
-                            socklen_t(MemoryLayout<sockaddr_in>.size))
+    private func pin(host: String = "127.0.0.1", reuseAddress: Bool = true) throws -> (port: Int, release: () -> Void) {
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        hints.ai_socktype = SOCK_STREAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        try #require(getaddrinfo(host, "0", &hints, &result) == 0)
+        let info = try #require(result)
+        defer { freeaddrinfo(info) }
+        let address = info.pointee
+        let sock = socket(address.ai_family, SOCK_STREAM, IPPROTO_TCP)
+        try #require(sock >= 0)
+        do {
+            var reuse: Int32 = reuseAddress ? 1 : 0
+            let optionSize = socklen_t(MemoryLayout<Int32>.size)
+            try #require(setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, optionSize) == 0)
+            if address.ai_family == AF_INET6 {
+                var only: Int32 = 0
+                try #require(setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, &only, optionSize) == 0)
             }
+            try #require(Darwin.bind(sock, address.ai_addr, address.ai_addrlen) == 0)
+            try #require(Darwin.listen(sock, 1) == 0)
+            var length = address.ai_addrlen
+            try #require(getsockname(sock, address.ai_addr, &length) == 0)
+            let port = address.ai_family == AF_INET6
+                ? address.ai_addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_port }
+                : address.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_port }
+            return (Int(UInt16(bigEndian: port)), { close(sock) })
+        } catch {
+            close(sock)
+            throw error
         }
-        guard bindOk == 0 else { close(sock); return nil }
-        // ``listen`` makes the port appear as LISTEN to lsof — a
-        // bare bind would still occupy the port at the bind-probe
-        // layer, but lsof skips non-LISTEN sockets and we want the
-        // sweep's lsof query to surface this pid (or skip it, since
-        // it's not rapid-owned). LISTEN is the realistic shape.
-        _ = Darwin.listen(sock, 1)
-        return { close(sock) }
     }
 
     @Test("Empty candidate list returns nil")
@@ -62,63 +63,45 @@ final class PortAllocatorTests {
         #expect(PortAllocator.allocate(candidates: [], host: "127.0.0.1") == nil)
     }
 
-    @Test("First free port wins")
-    func firstFreeWins() throws {
-        // 60000 should be available on any sane CI host — pick a
-        // fresh window so a prior failed test's leaked socket
-        // doesn't poison us.
-        let result = PortAllocator.allocate(
-            candidates: [60_001, 60_002, 60_003],
-            host: "127.0.0.1"
-        )
-        #expect(result == 60_001)
+    @Test("A free port is bindable and selected")
+    func freePortIsSelected() throws {
+        let (port, release) = try pin()
+        release()
+        #expect(PortAllocator.canBind(port: port, host: "127.0.0.1"))
+        #expect(PortAllocator.allocate(candidates: [port], host: "127.0.0.1") == port)
     }
 
-    @Test("Foreign-held port is skipped, next port wins")
-    func foreignHeldSkips() throws {
-        // Pin :60010 with our own LISTEN socket. Since it's not a
-        // rapid-mlx process, ``PortSweep`` won't kill it, and the
-        // allocator's bind-probe will fail → walks to :60011.
-        guard let release = pin(port: 60_010) else {
-            Issue.record("Could not pin :60010 to set up the test")
-            return
-        }
-        defer { release() }
+    @Test("Foreign-held port is skipped, next port wins", arguments: ["127.0.0.1", "0.0.0.0"])
+    func foreignHeldSkips(listenerHost: String) throws {
+        let (heldPort, releaseHeld) = try pin(host: listenerHost)
+        defer { releaseHeld() }
+        let (freePort, releaseFree) = try pin()
+        releaseFree()
         let result = PortAllocator.allocate(
-            candidates: [60_010, 60_011, 60_012],
+            candidates: [heldPort, freePort],
             host: "127.0.0.1"
         )
-        #expect(result == 60_011)
+        #expect(result == freePort)
     }
 
     @Test("All candidates busy returns nil")
     func allBusyReturnsNil() throws {
-        guard let r1 = pin(port: 60_020),
-              let r2 = pin(port: 60_021)
-        else {
-            Issue.record("Could not pin :60020/60021 to set up the test")
-            return
-        }
-        defer { r1(); r2() }
+        let (first, releaseFirst) = try pin()
+        defer { releaseFirst() }
+        let (second, releaseSecond) = try pin()
+        defer { releaseSecond() }
         let result = PortAllocator.allocate(
-            candidates: [60_020, 60_021],
+            candidates: [first, second],
             host: "127.0.0.1"
         )
         #expect(result == nil)
     }
 
-    @Test("canBind probes one port and reports honestly")
-    func canBindHonest() throws {
-        // Free port — canBind should report true.
-        #expect(PortAllocator.canBind(port: 60_030, host: "127.0.0.1"))
-
-        // Pinned port — canBind should report false.
-        guard let release = pin(port: 60_031) else {
-            Issue.record("Could not pin :60031 to set up the test")
-            return
-        }
+    @Test("IPv4 and dual-stack listeners block loopback", arguments: ["127.0.0.1", "0.0.0.0", "::"], [false, true])
+    func canBindRejectsListener(listenerHost: String, reuseAddress: Bool) throws {
+        let (port, release) = try pin(host: listenerHost, reuseAddress: reuseAddress)
         defer { release() }
-        #expect(!PortAllocator.canBind(port: 60_031, host: "127.0.0.1"))
+        #expect(!PortAllocator.canBind(port: port, host: "127.0.0.1"))
     }
 
     @Test("Default candidate window is 7659..7668 plus 8000..8009 legacy fallback")

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Setup discovery and startup lifetime contracts, with a fake clock."""
 
+import http.client
 import json
 import urllib.error
 from io import BytesIO
@@ -388,6 +389,32 @@ def test_progress_reports_phase_and_measured_bytes(monkeypatch, capsys):
     payload["phase"] = "initializing"
     progress.show("http://localhost:8462/v1", 2)
     assert "initializing" in capsys.readouterr().out
+
+
+def test_progress_later_lines_are_short_and_a_missed_poll_keeps_the_stage(
+    monkeypatch, capsys
+):
+    state = {"payload": {"phase": "loading_weights"}}
+
+    def response(*_a, **_k):
+        if state["payload"] is None:
+            raise urllib.error.URLError(TimeoutError())
+        return BytesIO(json.dumps(state["payload"]).encode())
+
+    monkeypatch.setattr(discovery.urllib.request, "urlopen", response)
+    progress = discovery.Progress()
+    url = "http://localhost:8462/v1"
+    progress.show(url, 0)
+    state["payload"] = {"phase": "warming_up"}
+    progress.show(url, 1)
+    state["payload"] = None
+    progress.show(url, 2)
+    progress.show(url, 12)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("  Waiting for the Rapid-MLX server at")
+    assert "(loading_weights)" in lines[0]
+    assert lines[1:] == ["  … still waiting (warming_up)"] * 2
+    assert all(len(line) <= 80 for line in lines[1:])
 
 
 def test_scan_prefers_socket_and_ignores_caffeinate(
@@ -2093,3 +2120,48 @@ def test_resolve_endpoint_attaches_pid_when_default_health_not_ready(monkeypatch
     endpoint = discovery.resolve_endpoint(agent="opencode")
     assert endpoint.base_url == "http://localhost:8000/v1"
     assert endpoint.server == loading_server
+
+
+class _TruncatedBody:
+    """A response the server closed before sending its announced body."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    status = 200
+
+    def read(self, _size=-1):
+        raise http.client.IncompleteRead(b"", 94)
+
+
+def _bad_status_line(*_a, **_k):
+    raise http.client.BadStatusLine("")
+
+
+@pytest.mark.parametrize(
+    "urlopen", [lambda *_a, **_k: _TruncatedBody(), _bad_status_line]
+)
+def test_broken_http_reply_during_startup_is_a_failed_poll(
+    monkeypatch, capsys, urlopen
+):
+    """#6251: a poll that lands while the server swaps listeners must not crash."""
+    from rapid_mlx.agents import isolated
+
+    monkeypatch.delenv("RAPID_MLX_API_KEY", raising=False)
+    monkeypatch.setattr(discovery.urllib.request, "urlopen", urlopen)
+    url = "http://localhost:8462/v1"
+    discovery.Progress().show(url, 0)
+    assert "downloading or preparing" in capsys.readouterr().out
+    assert discovery.startup_loading(url) is False
+    assert discovery.requires_missing_key(8462) is False
+    assert discovery._probe_chat_eligibility(8462) == (None, False)
+    monkeypatch.setattr(discovery, "_default_endpoint_ready", _REAL_DEFAULT_READY)
+    # A listener that answered 200 and then cut the body is answering but not
+    # ready; one that sent no status line is treated like a failed connection.
+    expected = (False, True) if urlopen is not _bad_status_line else (False, False)
+    assert discovery._default_endpoint_ready() == expected
+    # The launch loop keeps waiting on "server-error".
+    assert isolated.connection_status(8462, "key", "model") == "server-error"

@@ -42,6 +42,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,6 +63,7 @@ from rapid_mlx.api.models import (
 )
 from rapid_mlx.config import get_config
 from rapid_mlx.engine import GenerationOutput
+from rapid_mlx.reasoning import get_parser
 from rapid_mlx.routes.metrics import model_performance_router
 from rapid_mlx.runtime.model_performance import get_model_performance_ledger
 from rapid_mlx.service.helpers import (
@@ -86,8 +88,9 @@ class PreparedPrompt:
     DFlash's established text-only behavior.
     """
 
-    prompt: str
+    prompt: str | list[int]
     generation_kwargs: dict[str, Any] = field(default_factory=dict)
+    prompt_thinking_active: bool | None = None
 
 
 # Global serial lock — DFlash is single-stream by design (mlx-vlm doesn't
@@ -205,6 +208,7 @@ def _resolve_serial_thinking(
     no_thinking: bool,
     requested: bool | None,
     reasoning_max_tokens: int | None,
+    default_enable_thinking: bool = False,
 ) -> bool:
     """Resolve serial-server thinking with explicit user choices first."""
     if no_thinking:
@@ -213,7 +217,7 @@ def _resolve_serial_thinking(
         return requested
     # A concrete reasoning cap is itself an opt-in to bounded reasoning,
     # matching the standard chat route's explicit-intent contract.
-    return reasoning_max_tokens is not None
+    return reasoning_max_tokens is not None or default_enable_thinking
 
 
 class _DFlashClientGoneError(Exception):
@@ -335,9 +339,12 @@ class _DFlashAdmissionMiddleware:
     _GUARDED_METHOD = "POST"
     _GUARDED_PATH = "/v1/chat/completions"
 
-    def __init__(self, app: Any, admission: _DFlashAdmission) -> None:
+    def __init__(
+        self, app: Any, admission: _DFlashAdmission, confirm_generation: bool = False
+    ) -> None:
         self.app = app
         self._admission = admission
+        self._confirm_generation = confirm_generation
 
     async def __call__(self, scope, receive, send):
         if (
@@ -421,8 +428,23 @@ class _DFlashAdmissionMiddleware:
         # bare-ASGI callers/tests that omit it.
         state = scope.setdefault("state", {})
         state["dflash_reservation"] = reservation
+        success_status = body_sent = False
+
+        async def send_and_track(message: dict[str, Any]) -> None:
+            nonlocal success_status, body_sent
+            await send(message)
+            if message["type"] == "http.response.start":
+                success_status = 200 <= message["status"] < 300
+            elif message["type"] == "http.response.body":
+                body_sent = not message.get("more_body", False)
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(
+                scope, receive, send_and_track if self._confirm_generation else send
+            )
+            ready = state.get("dflash_generation_ready")
+            if success_status and body_sent and ready is not None:
+                ready.set()
         finally:
             # Safety net only. Once the endpoint claims the slot it owns
             # the release (possibly deferred until a timed-out worker
@@ -718,12 +740,15 @@ def _build_app(
     tool_call_parser: str | None = None,
     reasoning_parser_name: str | None = None,
     default_reasoning_effort: str | None = None,
+    default_enable_thinking: bool = False,
+    full_tool_choice: bool = False,
     render_prompt_fn: Any | None = None,
     stream_generate_fn: Any | None = None,
     generate_fn: Any | None = None,
     generation_kwargs_fn: Any | None = None,
     generation_kwargs_with_request: bool = False,
     generate_fn_accepts_cancel_event: bool = False,
+    confirm_generation: bool = False,
     validate_request_fn: Any | None = None,
     backend_name: str = "DFlash",
     speculative_info: SpeculativeDecodingInfo | None = None,
@@ -883,7 +908,11 @@ def _build_app(
     # Add order to realize that nesting: body-depth (innermost), then
     # admission, then body-size (outermost) last.
     install_request_body_depth_middleware(app)
-    app.add_middleware(_DFlashAdmissionMiddleware, admission=admission)
+    app.add_middleware(
+        _DFlashAdmissionMiddleware,
+        admission=admission,
+        confirm_generation=confirm_generation,
+    )
     install_request_body_limit_middleware(app)
     from ...middleware.activity import ActivityMiddleware, ActivityTracker
 
@@ -1120,7 +1149,11 @@ def _build_app(
                     "Remove --no-tool-call-parser or configure one explicitly."
                 ),
             )
-        if request.tools and request.tool_choice not in (None, "auto"):
+        if (
+            request.tools
+            and not full_tool_choice
+            and request.tool_choice not in (None, "auto")
+        ):
             raise HTTPException(
                 status_code=400,
                 detail=(f"{backend_name} currently supports tool_choice='auto' only."),
@@ -1251,6 +1284,7 @@ def _build_app(
                 no_thinking=no_thinking,
                 requested=_extract_thinking_from_request(request),
                 reasoning_max_tokens=request.reasoning_max_tokens,
+                default_enable_thinking=default_enable_thinking,
             )
             if effective_thinking and not cfg.reasoning_parser_name:
                 raise HTTPException(
@@ -1340,8 +1374,10 @@ def _build_app(
                         ),
                     ) from exc
 
+            prompt_thinking_active = None
             if isinstance(rendered_prompt, PreparedPrompt):
                 prompt = rendered_prompt.prompt
+                prompt_thinking_active = rendered_prompt.prompt_thinking_active
                 prepared_generation_kwargs = dict(rendered_prompt.generation_kwargs)
             elif isinstance(rendered_prompt, str):
                 prompt = rendered_prompt
@@ -1449,6 +1485,13 @@ def _build_app(
                 reservation.release()
             raise
 
+        generation_succeeded = threading.Event() if confirm_generation else None
+        if generation_succeeded is not None:
+            gen_kwargs["generation_succeeded"] = generation_succeeded
+
+        def _response_ready() -> None:
+            http_request.state.dflash_generation_ready = generation_succeeded
+
         if request.stream:
             return StreamingResponse(
                 _stream_with_admission(
@@ -1463,12 +1506,20 @@ def _build_app(
                         timeout_label=request_timeout_for_diagnostics,
                         deadline=request_deadline,
                         admission_reservation=reservation,
-                        enable_thinking=effective_thinking,
+                        enable_thinking=(
+                            effective_thinking
+                            if prompt_thinking_active is None
+                            else prompt_thinking_active
+                        ),
+                        full_tool_choice=full_tool_choice,
                         stream_generate_fn=stream_generate_fn,
                         backend_name=backend_name,
                         strict_openai_streaming=strict_openai_streaming,
                         execution_policy=execution_policy,
                         on_success=_emit_completed,
+                        on_response_ready=_response_ready
+                        if confirm_generation
+                        else None,
                     ),
                     reservation,
                 ),
@@ -1496,12 +1547,19 @@ def _build_app(
                 deadline=request_deadline,
                 admission_reservation=reservation,
                 enable_thinking=effective_thinking,
+                prompt_thinking_active=prompt_thinking_active,
+                full_tool_choice=full_tool_choice,
                 generate_fn=generate_fn,
                 generate_fn_accepts_cancel_event=generate_fn_accepts_cancel_event,
                 backend_name=backend_name,
                 execution_policy=execution_policy,
             )
             _emit_completed()
+            if (
+                generation_succeeded is not None
+                and not await http_request.is_disconnected()
+            ):
+                _response_ready()
             return response
         finally:
             reservation.release()
@@ -1652,9 +1710,16 @@ async def _stream_with_admission(
             reservation.release()
 
 
+_FORCED_TOOL_CHOICE_ERROR = "Forced tool choice produced no valid tool call."
+
+
+def _requires_tool_call(request: ChatCompletionRequest) -> bool:
+    return request.tool_choice == "required" or isinstance(request.tool_choice, dict)
+
+
 async def _stream_completion(
     *,
-    prompt: str,
+    prompt: str | list[int],
     request: ChatCompletionRequest,
     served_model_name: str,
     gen_kwargs: dict[str, Any],
@@ -1665,11 +1730,13 @@ async def _stream_completion(
     deadline: float | None = None,
     admission_reservation: _DFlashAdmissionReservation | None = None,
     enable_thinking: bool = False,
+    full_tool_choice: bool = False,
     stream_generate_fn: Any | None = None,
     backend_name: str = "DFlash",
     strict_openai_streaming: bool = False,
     execution_policy: BackendExecutionPolicy | None = None,
     on_success: Callable[[], None] | None = None,
+    on_response_ready: Callable[[], None] | None = None,
 ) -> AsyncIterator[bytes]:
     """Stream OpenAI-format chunks. Generation happens under the serial
     lock; chunks are forwarded as ``data: ...\\n\\n`` SSE events.
@@ -1700,9 +1767,18 @@ async def _stream_completion(
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
     created = int(time.time())
     postprocessor: StreamingPostProcessor | None = None
-    if request.tools or enable_thinking:
+    cfg = get_config()
+    parser_cls = None
+    if cfg.reasoning_parser_name:
+        with suppress(KeyError):
+            parser_cls = get_parser(cfg.reasoning_parser_name)
+    if (
+        request.tools
+        or enable_thinking
+        or getattr(parser_cls, "sanitize_when_thinking_disabled", False) is True
+    ):
         postprocessor = StreamingPostProcessor(
-            get_config(),
+            cfg,
             tools_requested=bool(request.tools),
             enable_thinking=enable_thinking,
             request=request.model_dump(),
@@ -1804,6 +1880,8 @@ async def _stream_completion(
         last_token_id: int | None = None
         generation_error: BaseException | None = None
         postprocess_spilled = False
+        streamed_tool_indices: dict[int, int] = {}
+        emitted_tool_calls = False
 
         async def _emit(item: bytes, *, terminal: bool = False) -> None:
             """Put one SSE frame on the bounded queue.
@@ -1855,16 +1933,38 @@ async def _stream_completion(
             event: Any, *, terminal: bool = False
         ) -> None:
             """Translate one shared postprocessor event to OpenAI SSE."""
-            nonlocal finish_reason, postprocess_spilled
+            nonlocal finish_reason, postprocess_spilled, emitted_tool_calls
 
             if event.finish_reason is not None:
                 finish_reason = event.finish_reason
-            if not (event.content or event.reasoning or event.tool_calls):
+            tool_calls = event.tool_calls
+            content = event.content
+            if full_tool_choice and _requires_tool_call(request):
+                # A forced choice answers with calls only. Holding text back
+                # also keeps a reply that never produces a call from looking
+                # partly successful before its error frame.
+                content = None
+            if not (content or event.reasoning or tool_calls):
                 return
+            if full_tool_choice and tool_calls:
+                # Filtering a disallowed invoke can leave a gap in the parser's
+                # indices. Clients assemble deltas using response-local indices.
+                tool_calls = [
+                    {
+                        **call,
+                        "index": streamed_tool_indices.setdefault(
+                            call["index"], len(streamed_tool_indices)
+                        ),
+                    }
+                    if call.get("index") is not None
+                    else call
+                    for call in tool_calls
+                ]
+            emitted_tool_calls = emitted_tool_calls or bool(tool_calls)
             delta = ChatCompletionChunkDelta(
-                content=event.content or None,
+                content=content or None,
                 reasoning_content=event.reasoning or None,
-                tool_calls=event.tool_calls or None,
+                tool_calls=tool_calls or None,
             ).model_dump(exclude_none=True)
             if not delta:
                 return
@@ -2165,7 +2265,25 @@ async def _stream_completion(
         # generation failure is an independent canonical error envelope, never
         # a successful-looking finish chunk annotated with a backend-specific
         # error.  Keep the legacy DFlash terminal shape as the default.
-        if strict_openai_streaming and error_message is not None:
+        if (
+            full_tool_choice
+            and error_message is None
+            and _requires_tool_call(request)
+            and not emitted_tool_calls
+        ):
+            error_message = _FORCED_TOOL_CHOICE_ERROR
+            error_frame = {
+                "error": {
+                    "message": error_message,
+                    "type": "server_error",
+                    "code": "tool_choice_violation",
+                }
+            }
+            terminal_frames = [
+                f"data: {json.dumps(error_frame)}\n\n".encode(),
+                b"data: [DONE]\n\n",
+            ]
+        elif strict_openai_streaming and error_message is not None:
             if generation_error is not None:
                 from ...request import inference_aborted_error_payload
 
@@ -2249,7 +2367,7 @@ async def _stream_completion(
                 spilled = True
                 pending_terminal.append(frame)
 
-    async def _drive_producer() -> None:
+    async def _drive_producer() -> bool:
         """Run ``_produce`` and record its request outcome.
 
         codex round-3 #1: this NO LONGER relies on pushing a queue sentinel
@@ -2302,6 +2420,7 @@ async def _stream_completion(
                 queue.put_nowait(None)
             except asyncio.QueueFull:
                 pass
+        return outcome == "succeeded" and error_message is None and not client_gone
 
     # F2: start generation in its own task BEFORE the first client read.
     # ``ensure_future`` schedules the producer eagerly so its deadline
@@ -2345,7 +2464,9 @@ async def _stream_completion(
         # Surface a producer crash (not one of the sentinel-wrapped
         # generation errors, which are already emitted as error SSE) so it
         # is logged rather than silently swallowed.
-        await producer
+        succeeded = await producer
+        if succeeded and on_response_ready is not None:
+            on_response_ready()
     finally:
         # Client disconnect / ``aclose`` cancels this generator. Cancel the
         # producer so its ``async with lease`` unwinds and releases (or
@@ -2363,7 +2484,7 @@ async def _stream_completion(
 
 async def _non_stream_completion(
     *,
-    prompt: str,
+    prompt: str | list[int],
     request: ChatCompletionRequest,
     served_model_name: str,
     gen_kwargs: dict[str, Any],
@@ -2374,6 +2495,8 @@ async def _non_stream_completion(
     deadline: float | None = None,
     admission_reservation: _DFlashAdmissionReservation | None = None,
     enable_thinking: bool = False,
+    full_tool_choice: bool = False,
+    prompt_thinking_active: bool | None = None,
     generate_fn: Any | None = None,
     generate_fn_accepts_cancel_event: bool = False,
     backend_name: str = "DFlash",
@@ -2575,8 +2698,6 @@ async def _non_stream_completion(
     reasoning_content: str | None = None
     cfg = get_config()
     if cfg.reasoning_parser_name:
-        from ...reasoning import get_parser
-
         parser_cls = get_parser(cfg.reasoning_parser_name)
         reasoning_parser = parser_cls()
         from ...service.helpers import _should_start_in_thinking
@@ -2589,34 +2710,50 @@ async def _non_stream_completion(
         # With thinking off this lane's reply is the answer, as the streaming
         # path already treats it; a template that always opens a think block
         # must not turn that answer into reasoning.
-        prompt_thinking_active = bool(enable_thinking) and _should_start_in_thinking(
-            chat_template,
-            enable_thinking,
-            unconditional=bool(
-                getattr(reasoning_parser, "implicit_reasoning_until_close", False)
-            ),
-            tools_requested=bool(request.tools),
-        )
-        extraction_kwargs: dict[str, Any] = {"enable_thinking": prompt_thinking_active}
+        starts_thinking = prompt_thinking_active
+        if starts_thinking is None:
+            starts_thinking = bool(enable_thinking) and _should_start_in_thinking(
+                chat_template,
+                enable_thinking,
+                unconditional=bool(
+                    getattr(reasoning_parser, "implicit_reasoning_until_close", False)
+                ),
+                tools_requested=bool(request.tools),
+            )
+        extraction_kwargs: dict[str, Any] = {"enable_thinking": starts_thinking}
         if (
             "prompt_thinking_active"
             in inspect.signature(reasoning_parser.extract_reasoning).parameters
         ):
-            extraction_kwargs["prompt_thinking_active"] = prompt_thinking_active
+            extraction_kwargs["prompt_thinking_active"] = starts_thinking
         reasoning_content, parsed_content = reasoning_parser.extract_reasoning(
             result.text, **extraction_kwargs
         )
-        if parsed_content is not None:
+        if (
+            parsed_content is not None
+            or reasoning_content is not None
+            or getattr(reasoning_parser, "raw_parse_content_authoritative", False)
+        ):
             content = parsed_content
-        elif reasoning_content is not None:
-            content = None
 
     tool_calls = None
     if request.tools:
         content, tool_calls = _parse_tool_calls_with_parser(
             content or "", request, finish_reason=finish_reason
         )
+        if full_tool_choice:
+            choice = request.tool_choice
+            if isinstance(choice, dict) and tool_calls:
+                tool_calls = [
+                    call
+                    for call in tool_calls
+                    if call.function.name == choice["function"]["name"]
+                ][:1]
+            if not tool_calls and _requires_tool_call(request):
+                raise HTTPException(status_code=422, detail=_FORCED_TOOL_CHOICE_ERROR)
         if tool_calls:
+            if full_tool_choice and request.parallel_tool_calls is False:
+                tool_calls = tool_calls[:1]
             _validate_tool_call_params(tool_calls, request.tools)
             finish_reason = "tool_calls"
 

@@ -55,7 +55,9 @@ class SharedState:
 
 
 class Block(nn.Module):
-    def __init__(self, layer_id: int, args: ModelArgs):
+    def __init__(
+        self, layer_id: int, args: ModelArgs, *, experts=None, engram_embed=None
+    ):
         super().__init__()
         self.layer_id = layer_id
         self.norm_eps = args.norm_eps
@@ -71,7 +73,8 @@ class Block(nn.Module):
                 experts_per_layer=(),
             )
             if args.experts_per_layer
-            else args
+            else args,
+            experts=experts,
         )
         object.__setattr__(self.ffn, "layer_id", layer_id)
         self.attn_norm = RMSNorm(args.dim, args.norm_eps)
@@ -88,7 +91,9 @@ class Block(nn.Module):
 
         self.engram: Engram | None
         if layer_id in args.engram_layer_ids:
-            self.engram = Engram(args, args.engram_layer_ids.index(layer_id))
+            self.engram = Engram(
+                args, args.engram_layer_ids.index(layer_id), embed=engram_embed
+            )
         else:
             self.engram = None
 
@@ -130,12 +135,27 @@ class Block(nn.Module):
 class Model(nn.Module):
     """embed -> expand to hc copies -> blocks -> collapse (last ffn_pre) -> logits."""
 
-    def __init__(self, args: ModelArgs, token_map=None):
+    def __init__(
+        self,
+        args: ModelArgs,
+        token_map=None,
+        *,
+        routed_experts=None,
+        engram_embeddings=None,
+    ):
         super().__init__()
         self.args = args
         self.hc_mult = args.hc_mult
         self.embed = nn.Embedding(args.vocab_size, args.dim)
-        self.layers = [Block(i, args) for i in range(args.n_layers)]
+        self.layers = [
+            Block(
+                i,
+                args,
+                experts=(routed_experts or {}).get(i),
+                engram_embed=(engram_embeddings or {}).get(i),
+            )
+            for i in range(args.n_layers)
+        ]
         self.norm = RMSNorm(args.dim, args.norm_eps)
         self.head = nn.Linear(args.dim, args.vocab_size, bias=False)
         # A 40-layer V4.1 decode graph can exceed Metal's command-buffer

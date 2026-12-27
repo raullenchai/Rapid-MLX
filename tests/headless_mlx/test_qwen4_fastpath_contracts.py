@@ -297,7 +297,7 @@ def test_injection_enrolls_after_weight_validation(monkeypatch, qwen4, valid, tr
         train=lambda mode: calls.append(("training", mode)),
     )
     calls = []
-    monkeypatch.setattr(inject, "_build_mtp", lambda _: head)
+    monkeypatch.setattr(inject, "_build_mtp", lambda _inner, _sidecar=None: head)
     monkeypatch.setattr(inject, "_mtp_weight_files", lambda _: ["weights"])
     tensor = SimpleNamespace(shape=(1,))
     # Patch through the module dict: undoing ``setattr`` on the shared inert

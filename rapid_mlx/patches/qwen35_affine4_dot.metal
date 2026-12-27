@@ -9,6 +9,37 @@ inline float rapid_affine4_dot16(uint2 w, thread const float* x) {
   return a + b;
 }
 
+// Sixteen packed BITS-wide codes against sixteen inputs. MLX packs codes as one
+// little-endian bit stream, so sixteen codes always fill 2 * BITS whole bytes.
+template<int BITS>
+inline float rapid_affine_dot16(const device uchar* wp, thread const float* x) {
+  static_assert(BITS == 4 || BITS == 5 || BITS == 6 || BITS == 8, "unsupported bits");
+  if constexpr (BITS == 4) {
+    return rapid_affine4_dot16(*(const device uint2*)wp, x);
+  } else {
+    uint4 g;  // four codes in each lane
+    if constexpr (BITS == 5) {
+      const device ushort* w = (const device ushort*)wp;
+      const uint a = w[0], b = w[1], c = w[2], d = w[3], e = w[4];
+      g = uint4(a | (b & 0xfu) << 16, b >> 4 | (c & 0xffu) << 12,
+                c >> 8 | (d & 0xfffu) << 8, d >> 12 | e << 4);
+    } else if constexpr (BITS == 6) {
+      const device uint* w = (const device uint*)wp;
+      const uint a = w[0], b = w[1], c = w[2];
+      g = uint4(a, a >> 24 | b << 8, b >> 16 | c << 16, c >> 8);
+    } else {
+      g = *(const device uint4*)wp;
+    }
+    constexpr uint M = (1u << BITS) - 1u;
+    float a = 0.0f, b = 0.0f;
+    for (int j = 0; j < 4; ++j) {
+      a += x[j] * float((g.x >> (BITS * j)) & M) + x[4 + j] * float((g.y >> (BITS * j)) & M);
+      b += x[8 + j] * float((g.z >> (BITS * j)) & M) + x[12 + j] * float((g.w >> (BITS * j)) & M);
+    }
+    return a + b;
+  }
+}
+
 inline float rapid_affine4_qmv_dot16(const device ushort* wp, thread const float* xt) {
   const ushort4 w = *(const device ushort4*)wp;
   float qacc = 0.0f;

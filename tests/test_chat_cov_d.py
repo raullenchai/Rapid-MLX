@@ -277,6 +277,7 @@ async def test_tool_adapters(monkeypatch):
         web=None,
         sources={},
         read_budget_bytes=3000,
+        result_byte_limit=16000,
         read_lock=asyncio.Lock(),
         workspace="/tmp",
         attachment_ids={"a"},

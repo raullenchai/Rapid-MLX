@@ -64,3 +64,38 @@ def sparse_attn(
         outs.append(o.astype(q.dtype))
 
     return mx.concatenate(outs, axis=1) if len(outs) > 1 else outs[0]
+
+
+def sparse_attn_bf16_weights(
+    q: mx.array,
+    kv: mx.array,
+    attn_sink: mx.array,
+    topk_idxs: mx.array,
+    softmax_scale: float,
+    chunk: int = 256,
+) -> mx.array:
+    """Online softmax with the BF16 exponent cast in the official kernel."""
+    sink = attn_sink.astype(mx.float32).reshape(1, 1, -1, 1)
+    outs = []
+    for start in range(0, q.shape[1], chunk):
+        qc = q[:, start : start + chunk].astype(mx.float32)
+        idxs = topk_idxs[:, start : start + chunk]
+        # The finite max floor keeps the rescale at 1 for fully masked rows.
+        running_max = mx.full((*qc.shape[:-1], 1), NEG_INF, dtype=mx.float32)
+        denom = mx.zeros_like(running_max)
+        numer = mx.zeros_like(qc)
+        for k in range(0, idxs.shape[-1], 64):
+            idx = idxs[..., k : k + 64]
+            values = _gather_kv(kv, idx).astype(mx.float32)
+            scores = mx.einsum("bchd,bckd->bchk", qc, values) * softmax_scale
+            scores = mx.where(idx[:, :, None, :] >= 0, scores, -float("inf"))
+            next_max = mx.maximum(running_max, mx.max(scores, axis=-1, keepdims=True))
+            rescale = mx.exp(running_max - next_max)
+            exps = mx.exp(scores - next_max)
+            denom = denom * rescale + mx.sum(exps, axis=-1, keepdims=True)
+            rounded = exps.astype(mx.bfloat16).astype(mx.float32)
+            numer = numer * rescale + mx.einsum("bchk,bckd->bchd", rounded, values)
+            running_max = next_max
+        denom = denom + mx.exp(sink - running_max)
+        outs.append((numer / denom).astype(q.dtype))
+    return mx.concatenate(outs, axis=1) if len(outs) > 1 else outs[0]

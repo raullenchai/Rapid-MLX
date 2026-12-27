@@ -19,6 +19,82 @@ can actually understand.
 
 
 
+
+
+
+
+
+
+## [1.2.4] — 2026-12-23
+
+The bundled engine is 1.2.4. Higher-precision Qwen 35B models answer faster, and web search is safer with your own provider key.
+
+### Changed
+
+- **Qwen 3.5, 3.6 and 4 35B** in 5-bit, 6-bit, 8-bit and mixed-precision builds reply 14–18% faster. 4-bit builds are unchanged.
+
+### Fixed
+
+- **Web search** no longer follows redirects, so your search provider key stays with the provider you selected.
+- **Tool calls** keep all-digit order numbers and similar text exactly as written.
+- The app detects when another program already uses its port on all network interfaces.
+- Apps built from source and signed on your own Mac can start their bundled engine.
+
+
+## [1.2.3] — 2026-12-20
+
+The bundled engine is 1.2.3. It fixes Flash 1214 being closed by macOS while loading.
+
+### Fixed
+
+- **Flash 1214** no longer fills memory with file cache while it loads. Switching to it from another model is safe, and it loads about 40% faster.
+
+
+## [1.2.2] — 2026-12-19
+
+The bundled engine is 1.2.2. It adds Muse Glimmer 1.5 30B, Meta's new open coding and reasoning model, and lets Flash 1214 take prompts up to 65,536 tokens with less memory.
+
+### Added
+
+- **Muse Glimmer 1.5 30B** in the model list (needs 24 GB of unified memory, 19.5 GB download). Chat, reasoning and tool calls work; it thinks at a low level by default so ordinary questions answer in seconds.
+
+### Changed
+
+- **Flash 1214** accepts prompts up to 65,536 tokens (was 8,192) and keeps at most 2 GiB of spare GPU memory.
+
+### Fixed
+
+- Long prompts resume correctly after macOS pauses the GPU, and Qwen4 handles several chats at once without mixing up their state.
+- Qwen4 answers on long prompts are accurate again: the app's MLX version computed one prefill step wrongly, so Qwen4 now uses the standard prefill.
+
+
+## [1.2.1] — 2026-12-17
+
+The bundled engine is 1.2.1, a security release: a single agent request with a specially shaped, very long goal could keep the engine busy for tens of seconds to minutes and block every other request. Those checks now finish in well under a second.
+
+### Security
+
+- **Bundled engine 1.2.1**: fixes a denial of service in the agent runtime ([GHSA-cx55-5wpv-8g78](https://github.com/raullenchai/Rapid-MLX/security/advisories/GHSA-cx55-5wpv-8g78)). It also lets Flash 1214 reuse pinned model files from an existing external model folder instead of downloading them again. No changes to the app itself in this release.
+
+
+## [1.2.0] — 2026-12-17
+
+The bundled engine is 1.2.0. It adds native support for DeepSeek V4.1 Flash 1214, served directly from its published GGUF files by `rapid-mlx serve deepseek-v41-flash-1214` on Macs with at least 192 GB of memory, with tool calling, thinking and fast follow-up turns. It also makes quantized KV caches use less memory and stay fast on long conversations, and `qwen4-35b` generates faster by default.
+
+### Changed
+
+- **Bundled engine 1.2.0**: no changes to the app itself in this release; every improvement comes from the engine.
+
+
+## [1.1.9] — 2026-12-14
+
+The bundled engine is 1.1.9. It fixes three problems with `adaptive-harmonic-inkling-2-mini-4bit` (the minimum memory is now 32 GB, switching its looping mode no longer breaks every request, and long answers in the default mode no longer turn into a run of `!` characters), makes `response_format: json_object` always return a JSON object, and corrects the chat-ready status of models that keep part of their weights on SSD.
+
+### Fixed
+
+- **Chat-ready status in the model picker**: a model that keeps part of its weights on SSD is no longer shown as lacking memory on a Mac where the engine can serve it.
+
+
 ## [1.1.8] — 2026-12-11
 
 The bundled engine is 1.1.8. It adds `adaptive-harmonic-inkling-2-mini-4bit` with turnkey Orbit-2 harmonic test-time latent looping (`48 -> 84` effective layers across `T in {3, 6}`, `1x` KV/short-conv cache, and Period-3 phase-latched adaptive routing via `RAPID_MLX_INKLING2_HARMONIC_MODE`), fixes `rapid-mlx chat --think`, puts `rapid-mlx chat --base-url …` first in the ready banner, inherits catalog parsers for local model folders, and improves refusal messages and telemetry coverage.
@@ -4829,7 +4905,13 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.4...HEAD
+[1.2.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...rapid-mac-v1.2.4
+[1.2.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.2...rapid-mac-v1.2.3
+[1.2.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.1...rapid-mac-v1.2.2
+[1.2.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.0...rapid-mac-v1.2.1
+[1.2.0]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.9...rapid-mac-v1.2.0
+[1.1.9]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.8...rapid-mac-v1.1.9
 [1.1.8]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.7...rapid-mac-v1.1.8
 [1.1.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.6...rapid-mac-v1.1.7
 [1.1.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.1.5...rapid-mac-v1.1.6

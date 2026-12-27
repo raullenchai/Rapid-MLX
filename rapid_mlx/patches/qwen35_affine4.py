@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Fused affine-4 selected experts and parallel routing for short Qwen decode blocks.
+"""Fused affine selected experts and parallel routing for short Qwen decode blocks.
+
+Experts may be 4, 5, 6 or 8 bits; the "affine4" names predate the wider layouts.
 
 Adapted from MIT-licensed code, Copyright (c) 2026 David Dalcu.
 See QWEN35_AFFINE4_LICENSE for the complete copyright and permission notice.
@@ -31,6 +33,10 @@ _ROUTER256 = None
 _GATE_ROWS = 1
 _DOWN_ROWS = 1
 _LOCK = threading.RLock()
+_EXPERT_BITS = (4, 5, 6, 8)
+# Longest block served by the fused path. Above five tokens, wider experts gain
+# little and mixed 4/5-bit builds lose to stock, so only 4-bit goes to nine.
+_MAX_WIDTH, _WIDE_MAX_WIDTH = 9, 5
 
 
 def _singleton_bank_views_enabled():
@@ -574,6 +580,19 @@ def _shared_mlp_classes():
     )
 
 
+def _four_bit_experts(switch_mlp):
+    return switch_mlp.gate_up_proj.bits == 4 and switch_mlp.down_proj.bits == 4
+
+
+def _max_width(switch_mlp):
+    return _MAX_WIDTH if _four_bit_experts(switch_mlp) else _WIDE_MAX_WIDTH
+
+
+def _folded_compatible(block):
+    """The folded launches read 4-bit experts and a 4-bit shared expert only."""
+    return _four_bit_experts(block.switch_mlp) and _shared_expert_compatible(block)
+
+
 def _shared_expert_compatible(block):
     shared = getattr(block, "shared_expert", None)
     if (
@@ -647,6 +666,7 @@ def forward(block, x):
             ("N", 512),
             ("GS", 64),
             ("TOPK", 8),
+            ("BITS", gu.bits),
         ],
         grid=(32, 512 // gate_rows, 8 * tokens),
         threadgroup=(32, 2, 1),
@@ -672,6 +692,7 @@ def forward(block, x):
             ("GS", 64),
             ("TOPK", 8),
             ("SHARED", 1),
+            ("BITS", dp.bits),
         ],
         grid=(32, 2048 // down_rows, tokens),
         threadgroup=(32, 2, 1),
@@ -718,13 +739,17 @@ def _compatible(block):
     sm = getattr(block, "switch_mlp", None)
     gu = getattr(sm, "gate_up_proj", None)
     dp = getattr(sm, "down_proj", None)
+    # Community builds mix widths: gate/up and down may each use their own.
+    gu_bits, dp_bits = getattr(gu, "bits", 0), getattr(dp, "bits", 0)
+    if gu_bits not in _EXPERT_BITS or dp_bits not in _EXPERT_BITS:
+        return False
     shared = getattr(block, "shared_expert_gate", None)
     shared_bits = getattr(shared, "bits", 0)
-    if shared_bits not in (4, 8):
+    if shared_bits not in _EXPERT_BITS:
         return False
     for mod, shape, bits in (
-        (gu, (256, 1024, 256), 4),
-        (dp, (256, 2048, 64), 4),
+        (gu, (256, 1024, 2048 * gu_bits // 32), gu_bits),
+        (dp, (256, 2048, 512 * dp_bits // 32), dp_bits),
         (shared, (1, 2048 * shared_bits // 32), shared_bits),
     ):
         if (
@@ -769,7 +794,7 @@ def _patch_class(cls):
             and not getattr(self, "training", False)
             and x.ndim == 3
             and x.shape[0] == 1
-            and 1 <= x.shape[1] <= 9
+            and 1 <= x.shape[1] <= getattr(self, "_rapid_affine4_max_width", _MAX_WIDTH)
             and x.shape[2] == 2048
             and x.dtype == mx.bfloat16
         ):
@@ -868,10 +893,13 @@ def install_qwen35_affine4(model):
                 object.__setattr__(
                     block,
                     "_rapid_affine4_shared_folded",
-                    _shared_expert_compatible(block)
+                    _folded_compatible(block)
                     and _probe_folded_bit_identical(block, x, actual_8),
                 )
                 _patch_class(cls)
+                object.__setattr__(
+                    block, "_rapid_affine4_max_width", _max_width(block.switch_mlp)
+                )
                 object.__setattr__(block, "_rapid_affine4", True)
                 enrolled += 1
             except Exception:

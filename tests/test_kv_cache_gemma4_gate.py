@@ -569,7 +569,7 @@ def test_batch_generator_legacy_constructor_fallback(monkeypatch):
     scheduler.model = object()
     scheduler.tokenizer = object()
     scheduler._get_stop_tokens = lambda: set()
-    scheduler.memory_aware_cache = None
+    scheduler.memory_aware_cache = SimpleNamespace(live_quantization=None)
     scheduler.model_config = None
     scheduler.config = SimpleNamespace(
         prefill_batch_size=1,
@@ -591,6 +591,8 @@ def test_batch_generator_legacy_constructor_fallback(monkeypatch):
     assert "stream" in calls[0]
     assert "stream" not in calls[1]
     assert scheduler._live_kv_quant == (32, 4)
+    # The prefix cache learns the live packed format (#6162 hand-over).
+    assert scheduler.memory_aware_cache.live_quantization == (32, 4)
 
 
 @pytest.mark.requires_mlx

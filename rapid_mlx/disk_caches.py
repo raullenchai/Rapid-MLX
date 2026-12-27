@@ -59,11 +59,15 @@ def disabled() -> bool:
     return source() is not None
 
 
-def overruled_settings(*, kv_disk_checkpoint_interval: int = 0) -> list[str]:
+def overruled_settings(
+    *, kv_disk_checkpoint_interval: int = 0, prefix_cache_disk_gb: float = 0
+) -> list[str]:
     """Explicit settings that would write to disk but are overruled."""
     settings: list[str] = []
     if kv_disk_checkpoint_interval and kv_disk_checkpoint_interval > 0:
         settings.append(f"--kv-disk-checkpoint-interval {kv_disk_checkpoint_interval}")
+    if prefix_cache_disk_gb > 0:
+        settings.append(f"--prefix-cache-disk-gb {prefix_cache_disk_gb:g}")
     apc = os.environ.get("APC_DISK_ENABLED")
     # Same parsing as the vendored APC (case-insensitive, no stripping).
     if apc is not None and apc.lower() in ("1", "true", "yes"):

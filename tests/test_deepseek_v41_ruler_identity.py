@@ -149,6 +149,35 @@ def test_public_comparison_requires_verified_matching_records(bundle, tmp_path, 
         evaluator.compare(r, c)
 
 
+@pytest.mark.parametrize("bad", [None, "bos_id", "alignment"])
+def test_public_bos_comparison_checks_transformed_authoritative_ids(
+    bundle, tmp_path, bad
+):
+    reference, candidate = tmp_path / "reference", tmp_path / "candidate"
+    for root in (reference, candidate):
+        metadata = public_cache(root, bundle)
+        bos_token_id = 199998 if bad == "bos_id" else 199999
+        metadata["bos_token_id"] = bos_token_id
+        for name, entry in metadata["slices"].items():
+            path = root / f"{name}-tokens.npy"
+            raw = np.load(path, allow_pickle=False)
+            prefix = raw[1:] if bad == "alignment" else raw[:-1]
+            np.save(path, np.concatenate((np.array([bos_token_id], np.int32), prefix)))
+            entry["tokens_sha256"] = ruler.file_hash(path)
+        (root / "metadata.json").write_text(json.dumps(metadata))
+    if bad == "bos_id":
+        with pytest.raises(ValueError, match="differs from the public ruler tokenizer"):
+            evaluator.compare(reference, candidate)
+    elif bad == "alignment":
+        with pytest.raises(ValueError, match="differ from authoritative public ruler"):
+            evaluator.compare(reference, candidate)
+    else:
+        report = evaluator.compare(reference, candidate)
+        assert report["bos_token_id"] == 199999
+        assert report["rulers"]["long17k"]["tokens"] == 34000
+        assert report["kl_nats"] == 0
+
+
 @pytest.mark.parametrize("bad", ["hash", "nonzero", "calibration"])
 def test_public_ruler_requires_bound_zero_overlap_audit(bundle, bad):
     manifest = bundle / "long17k.json"

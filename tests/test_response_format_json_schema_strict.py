@@ -3939,3 +3939,138 @@ def test_mllm_strict_stream_keeps_json_and_reasoning_separate(
         )
     assert text == _VALID_PAYLOAD
     assert reasoning == (reason if thinking is not False else "")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+def test_text_engine_json_uses_scheduler_grammar(monkeypatch, strict, stream):
+    """The model-owning decode loop recomputes the whole prompt per request."""
+    from rapid_mlx.api import guided
+
+    processor = object()
+    monkeypatch.setattr(
+        guided, "build_json_schema_logits_processor", lambda *_a, **_k: processor
+    )
+    engine = _Engine(supports_guided=True)
+
+    response = _make_client(engine).post(
+        "/v1/chat/completions", json=_payload(strict=strict, stream=stream)
+    )
+
+    assert response.status_code == 200, response.text
+    assert engine.guided_calls == []
+    (call,) = engine.stream_calls if stream else engine.chat_calls
+    assert call["kwargs"]["grammar_logits_processor"] is processor
+
+
+@pytest.mark.parametrize(
+    "parser",
+    [
+        "glm5",
+        "k2_horizon",
+        "cohere_command4",
+        "deepseek_r1_distill",
+        "muse",
+        "harmony",
+        "qwen3",
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+def test_json_is_content_for_parsers_that_start_in_thinking(
+    monkeypatch, parser, strict, stream
+):
+    from rapid_mlx.api import guided
+    from rapid_mlx.config import get_config
+    from rapid_mlx.reasoning import get_parser
+
+    monkeypatch.setattr(
+        guided, "build_json_schema_logits_processor", lambda *_a, **_k: object()
+    )
+    engine = _Engine(supports_guided=True)
+    client = _make_client(engine)
+    monkeypatch.setattr(get_config(), "reasoning_parser", get_parser(parser)())
+    monkeypatch.setattr(get_config(), "reasoning_parser_name", parser)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json=_payload(strict=strict, stream=stream) | {"enable_thinking": False},
+    )
+
+    assert response.status_code == 200, response.text
+    if stream:
+        choices = [
+            choice
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+            for choice in json.loads(line[6:])["choices"]
+        ]
+        text = "".join(c["delta"].get("content") or "" for c in choices)
+        assert choices[-1]["finish_reason"] == "stop"
+    else:
+        text = response.json()["choices"][0]["message"]["content"]
+    assert json.loads(text) == json.loads(_VALID_PAYLOAD)
+    assert engine.guided_calls == []
+
+
+@pytest.mark.parametrize("parser", [None, "qwen3", "cohere_command4", "glm5"])
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("value", [42, True, None, "hello", [1]])
+def test_streamed_json_may_have_any_root_type(monkeypatch, parser, strict, value):
+    from rapid_mlx.api import guided
+    from rapid_mlx.config import get_config
+    from rapid_mlx.reasoning import get_parser
+
+    monkeypatch.setattr(
+        guided, "build_json_schema_logits_processor", lambda *_a, **_k: object()
+    )
+    payload = _payload(strict=strict, stream=True) | {"enable_thinking": False}
+    payload["response_format"]["json_schema"]["schema"] = {"const": value}
+    client = _make_client(_Engine(supports_guided=True, chat_text=json.dumps(value)))
+    if parser:
+        monkeypatch.setattr(get_config(), "reasoning_parser", get_parser(parser)())
+        monkeypatch.setattr(get_config(), "reasoning_parser_name", parser)
+
+    response = client.post("/v1/chat/completions", json=payload)
+
+    choices = [
+        choice
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+        for choice in json.loads(line[6:])["choices"]
+    ]
+    text = "".join(c["delta"].get("content") or "" for c in choices)
+    assert json.loads(text) == value
+    assert choices[-1]["finish_reason"] == "stop"
+
+
+def test_text_engine_json_falls_back_when_grammar_cannot_be_built(monkeypatch):
+    from rapid_mlx.api import guided
+
+    monkeypatch.setattr(
+        guided, "build_json_schema_logits_processor", lambda *_a, **_k: None
+    )
+    engine = _Engine(supports_guided=True)
+
+    response = _make_client(engine).post(
+        "/v1/chat/completions", json=_payload(strict=True)
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(engine.guided_calls) == 1
+    assert engine.chat_calls == []
+
+
+def test_logprobs_of_tokens_a_grammar_rules_out_are_numbers():
+    mx = pytest.importorskip("mlx.core")
+    from rapid_mlx.service.helpers import _extract_token_logprob
+
+    class Tokenizer:
+        def decode(self, ids):
+            return str(ids[0])
+
+    result = _extract_token_logprob(mx.array([0.0, -mx.inf]), 0, Tokenizer(), 2)
+
+    assert [
+        top["logprob"] for top in json.loads(result.model_dump_json())["top_logprobs"]
+    ] == [0.0, -9999.0]

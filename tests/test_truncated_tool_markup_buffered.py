@@ -694,6 +694,10 @@ def test_streaming_unchanged_against_base():
                                 # are pinned by test_qwen3coder_fenced_declared_4714.
                                 "code_ranges",
                                 "_markdown_code_ranges",
+                                # Long-prose Markdown boundary tests pin where
+                                # streaming resumes after a quoted example.
+                                "_closed_markdown_end",
+                                "_resume_after_markdown",
                                 "flush_held_content",
                                 "_streaming_step_once",
                                 # #4788 treats CR and CRLF as line boundaries.
@@ -711,6 +715,11 @@ def test_streaming_unchanged_against_base():
                                 # syntax are pinned by
                                 # test_inline_delimiter_in_genuine_call_arguments_are_opaque.
                                 "_inside_parameter_value",
+                                # Open arguments are protected from rescanning
+                                # by test_open_string_argument_is_not_rescanned_as_markdown.
+                                "_find_parameter_close",
+                                "_decoded_json_string_prefix",
+                                "_emit_decoded_string_increment",
                                 # #5636 rejects ambiguous undeclared-parameter
                                 # splicing; test_qwen3coder_undeclared_parameter
                                 # pins its streaming and final output.
@@ -721,6 +730,16 @@ def test_streaming_unchanged_against_base():
                                 # test_undeclared_tool_passthrough.py pins
                                 # streaming names, arguments, and stop reasons.
                                 "extract_tool_calls_streaming",
+                                # Only passes the names of string parameters on
+                                # to _parse_function_body; see below.
+                                "_try_consume_at",
+                                # Raw string values stream up to the first
+                                # markup; test_qwen3coder_raw_value_streaming
+                                # pins the fragments and the final arguments.
+                                "_open_raw_param",
+                                "_raw_stream_increment",
+                                "_raw_string_fragment",
+                                "_raw_safe_end",
                             }
                         )
                     ]
@@ -768,25 +787,40 @@ def test_streaming_unchanged_against_base():
                         # #5692 accepts integral floats for integer params;
                         # test_qwen3coder_integer_decimal_5692 pins its output.
                         "_convert_param_value",
+                        # Untyped XML values keep the text of a parameter that
+                        # was declared as a string;
+                        # test_string_parameter_keeps_the_text_the_model_wrote
+                        # pins whole and streamed output.
+                        "_parse_function_body",
+                        # The stray-inline-backtick regression pins fence openers.
+                        "_markdown_fence_opener",
                     }
                 )
-                # #5692's exact decimal parsing adds this import and constant.
-                and not (isinstance(node, ast.ImportFrom) and node.module == "decimal")
+                # #5692's exact decimal parsing adds this import and constant;
+                # raw value streaming adds the ``_RAW_*`` markup constants.
+                and not (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module in {"decimal", "abstract_tool_parser"}
+                )
                 and not (
                     isinstance(node, ast.Assign)
                     and any(
                         isinstance(target, ast.Name)
-                        and target.id
-                        in {
-                            "_MAX_INTEGER_EXPONENT",
-                            # Quote guards share CR/LF and paragraph boundaries.
-                            "_MARKDOWN_LINE_END_RE",
-                            "_MARKDOWN_PARAGRAPH_END_RE",
-                            # Split-opener guards are pinned at every offset by
-                            # test_qwen3coder_fenced_declared_4714.
-                            "_STREAM_TOOL_MARKERS",
-                            "_STREAM_TOOL_CANDIDATE_RE",
-                        }
+                        and (
+                            target.id
+                            in {
+                                "_MAX_INTEGER_EXPONENT",
+                                # Quote guards share CR/LF and paragraph boundaries.
+                                "_MARKDOWN_LINE_END_RE",
+                                "_MARKDOWN_PARAGRAPH_END_RE",
+                                "_MARKDOWN_QUOTE_RE",
+                                # Split-opener guards are pinned at every offset by
+                                # test_qwen3coder_fenced_declared_4714.
+                                "_STREAM_TOOL_MARKERS",
+                                "_STREAM_TOOL_CANDIDATE_RE",
+                            }
+                            or target.id.startswith("_RAW_")
+                        )
                         for target in node.targets
                     )
                 )

@@ -38,6 +38,7 @@ WIRE_OPENERS = {
     "deepseek_native": ("<｜tool▁calls▁begin｜>", "<｜tool▁call▁begin｜>"),
     "deepseek_v31_native": ("<｜tool▁calls▁begin｜>", "<｜tool▁call▁begin｜>"),
     "deepseek_v4_dsml": ("<｜DSML｜tool_calls>", "<｜DSML｜r:tool_calls>"),
+    "deepseek_v41_dsml": ("<｜DSML｜ calls>",),
     "qwen3_coder_xml_named": ("<tool_call>", "<function="),
     "ui_tars_action": ("Action:",),
     "hy3_native": ("<tool_call:", "<tool_call>"),

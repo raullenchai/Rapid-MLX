@@ -231,11 +231,13 @@ def _log_disk_cache_policy(args, logger) -> None:
         return
     logger.info(
         "Disk caches disabled by %s: no prefix-cache snapshot, KV checkpoints "
-        "or vision prefix-cache disk tier is written",
+        "or text or vision prefix-cache disk tier is written",
         source,
     )
     for setting in disk_caches.overruled_settings(
-        kv_disk_checkpoint_interval=getattr(args, "kv_disk_checkpoint_interval", 0) or 0
+        kv_disk_checkpoint_interval=getattr(args, "kv_disk_checkpoint_interval", 0)
+        or 0,
+        prefix_cache_disk_gb=getattr(args, "prefix_cache_disk_gb", 0),
     ):
         logger.warning("%s ignored: disk caches disabled by %s", setting, source)
 
@@ -354,20 +356,37 @@ def _is_ipv6_host(host: str) -> bool:
 def _port_collision_host(host: str, port: int) -> str | None:
     """Return the first bind address that collides, or ``None`` if free.
 
-    Wildcard hosts use the same loopback-shadow check as the serve preflight.
+    Wildcard IPv4 binds also check loopback. Specific IPv4 binds check for
+    wildcard listeners when an exclusive bind fails with EADDRINUSE.
     The sockets are probes only: each is closed before this function returns.
     """
     import errno
     import socket
 
-    if host in _wildcard_host_aliases():
+    wildcard = host in _wildcard_host_aliases()
+    if wildcard:
         hosts_to_probe: tuple[str, ...] = (host, "127.0.0.1")
+    elif sys.platform == "darwin" and not _is_ipv6_host(host):
+        # Only Darwin lets a reused specific-address bind succeed under a
+        # live wildcard listener. Elsewhere the wildcard probe would collide
+        # with unrelated listeners on other addresses.
+        hosts_to_probe = (host, "0.0.0.0")
     else:
         hosts_to_probe = (host,)
 
     for probe_host in hosts_to_probe:
         family = socket.AF_INET6 if _is_ipv6_host(probe_host) else socket.AF_INET
         with socket.socket(family, socket.SOCK_STREAM) as probe:
+            if not wildcard and family == socket.AF_INET and probe_host == host:
+                try:
+                    probe.bind((probe_host, port))
+                except OSError as exc:
+                    if exc.errno != errno.EADDRINUSE:
+                        raise
+                else:
+                    return None
+                # Allow TIME_WAIT, but check both addresses because reused
+                # specific binds can succeed under a live wildcard listener.
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind((probe_host, port))
@@ -462,8 +481,7 @@ def _port_preflight_or_die(
     entrypoints to actually close the bypass).
 
     ``::1`` is intentionally NOT probed when the user binds an IPv4
-    wildcard: macOS treats v4 and v6 loopback as distinct stacks, and
-    uvicorn's IPv4 bind never collides with an IPv6 listener. When the
+    wildcard because an IPv6-only listener does not overlap IPv4. When the
     user EXPLICITLY binds an IPv6 host, we switch the probe family to
     ``AF_INET6`` so the bind doesn't spuriously fail (codex round-1
     MED #6 on PR #855 — pre-fix ``--host ::1`` raised ``OSError`` from
@@ -2864,6 +2882,88 @@ def _refuse_model_download(model_name: str) -> None:
     raise exc
 
 
+def _flash_1214_missing_bytes() -> int:
+    from . import model_downloads
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_ALIAS,
+        flash_1214_cache_status,
+    )
+
+    missing = flash_1214_cache_status().missing_bytes
+    if missing and _offline_hub_mode_active():
+        _refuse_offline_uncached(FLASH_1214_ALIAS)
+    if missing and model_downloads.disabled():
+        _refuse_model_download(FLASH_1214_ALIAS)
+    return missing
+
+
+# The Flash 1214 download this process may make without asking again: the
+# amount shown at the most recent download gate, then zero once the files are
+# in place. None means nothing was admitted here (an internal start that never
+# went through a gate).
+_flash_1214_admitted_bytes: int | None = None
+_FLASH_1214_ADMITTED_ENV = "RAPID_MLX_FLASH_1214_ADMITTED_BYTES"
+
+
+def _admit_flash_1214_download(missing: int) -> None:
+    global _flash_1214_admitted_bytes
+    _flash_1214_admitted_bytes = missing
+    # Every server this process starts (chat, run, bench) inherits the
+    # environment and reads the amount back in main(), so none of them can
+    # download more than was shown here.
+    os.environ[_FLASH_1214_ADMITTED_ENV] = str(missing)
+
+
+def _admit_flash_1214_switch() -> bool:
+    """Download gate for an in-chat switch to Flash 1214.
+
+    The repository gate never sees this alias, so show what is missing and
+    ask, like the command-line gate, and admit that amount for the download
+    that follows. False means the user declined or the download is refused.
+    """
+    from ._download_gate import confirm_or_abort
+    from .models.deepseek_v41_native.artifacts_1214 import FLASH_1214_ALIAS
+
+    try:
+        missing = _flash_1214_missing_bytes()
+        if missing:
+            confirm_or_abort(FLASH_1214_ALIAS, missing, threshold_bytes=1)
+    except SystemExit:
+        return False
+    _admit_flash_1214_download(missing)
+    return True
+
+
+def _prefetch_flash_1214(*, force_disk_check: bool, report_cached: bool = False):
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_ALIAS,
+        resolve_flash_1214_paths,
+    )
+    from .telemetry.server_start import failure_stage
+
+    with failure_stage("download"):
+        missing = _flash_1214_missing_bytes()
+        admitted = _flash_1214_admitted_bytes
+        if admitted is not None and missing > admitted:
+            # Files that were present when the download was shown (or already
+            # fetched) are gone, for example an external model folder that was
+            # disconnected. Never fetch the difference without asking.
+            print(
+                f"Error: {FLASH_1214_ALIAS} now needs a "
+                f"{_format_bytes(missing)} download, more than the "
+                f"{_format_bytes(admitted)} shown before. Check that "
+                "your model folder is still connected, then run the command again.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        _check_download_disk_space(missing, force=force_disk_check)
+        paths = resolve_flash_1214_paths(max_download_bytes=missing)
+    _admit_flash_1214_download(0)
+    if report_cached and not missing:
+        print("  Flash 1214 is already available. Nothing to download.")
+    return paths
+
+
 def _claim_hub_guidance_render() -> bool:
     """Claim the process-wide right to print Hub network guidance."""
     global _hub_guidance_rendered
@@ -3199,6 +3299,11 @@ def _ensure_target_model_downloaded(
         profile = None
     if profile is not None and getattr(profile, "enforce_min_memory", False):
         _check_alias_min_memory(model_name)
+    from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
+    if is_flash_1214(model_name):
+        _prefetch_flash_1214(force_disk_check=force_disk_check)
+        return
     # Registered image checkpoints are immutable execution contracts. Resolve
     # the contract before probing cachedness: ``_cache_runnability`` treats a
     # pinned image repo specially and must not let a complete moving ``main``
@@ -7684,8 +7789,10 @@ def serve_command(args):
         require_pins,
         resolve_product_paths,
     )
+    from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
 
     _v41_artifact = product_artifact(args.model)
+    _v41_flash_1214 = is_flash_1214(args.model)
     # The qualification override only applies to the co-located product lane;
     # it must never affect any other model, including the original V4.1 lane.
     _v41_local = (
@@ -7693,7 +7800,7 @@ def serve_command(args):
         if _v41_artifact is not None and _v41_artifact.draft_subfolder
         else None
     )
-    _owns_v41_product_download = is_product_target(args.model)
+    _owns_v41_product_download = _v41_flash_1214 or is_product_target(args.model)
     if _v41_artifact is not None and _v41_local is None:
         require_pins(_v41_artifact)
     if _owns_v41_product_download:
@@ -8045,7 +8152,7 @@ def serve_command(args):
         # download path (``_ensure_model_downloaded`` on ``args.model``)
         # relies on.
         _probe_model = _resolve_model(args.model)
-        _stub_notice = weightless_stub_notice(_probe_model)
+        _stub_notice = None if _v41_flash_1214 else weightless_stub_notice(_probe_model)
         if _stub_notice:
             # stderr + flush: in the exact non-TTY / RAPID_MLX_AUTO_PULL=1
             # case this notice targets, block-buffered stdout may never
@@ -8082,7 +8189,13 @@ def serve_command(args):
     # ImageEngine. The
     # generic prefetch resolves repository HEAD and downloads every file,
     # including unreviewed scripts and samples, before that guarded path runs.
-    if _owns_v41_product_download and _v41_artifact != REAP:
+    _flash_1214_paths = None
+    if _v41_flash_1214:
+        _configure_bootstrap_logging(args.log_level)
+        _flash_1214_paths = _prefetch_flash_1214(
+            force_disk_check=getattr(args, "force_disk_check", False)
+        )
+    elif _owns_v41_product_download and _v41_artifact != REAP:
         from rapid_mlx.telemetry.server_start import failure_stage
 
         assert _v41_artifact is not None
@@ -8229,7 +8342,8 @@ def serve_command(args):
     # optional kernel installation at INFO. Apply the parsed level first so a
     # WARNING/ERROR serve does not leak those lines before configure_logging()
     # gets a chance to run.
-    _configure_bootstrap_logging(args.log_level)
+    if not _v41_flash_1214:
+        _configure_bootstrap_logging(args.log_level)
 
     # Import unified server
     from . import server
@@ -8239,6 +8353,21 @@ def serve_command(args):
 
     logger = logging.getLogger(__name__)
     uvicorn_log_level = server.configure_logging(args.log_level)
+    # Hub repo IDs can also set _original_alias when their spelling is normalized.
+    original_alias = getattr(args, "_original_alias", None)
+    if (
+        original_alias
+        and "/" not in original_alias
+        and getattr(args, "default_reasoning_effort", None) is None
+        and _serve_profile is not None
+        and _serve_profile.default_reasoning_effort is not None
+    ):
+        args.default_reasoning_effort = _serve_profile.default_reasoning_effort
+        logger.info(
+            "Default reasoning effort: %s (from model catalog; "
+            "override with --default-reasoning-effort)",
+            args.default_reasoning_effort,
+        )
     _log_disk_cache_policy(args, logger)
 
     # Validate tool calling arguments
@@ -8298,6 +8427,11 @@ def serve_command(args):
         _serve_usage_exit(1)
     import math
 
+    disk_gb = getattr(args, "prefix_cache_disk_gb", 0)
+    if not math.isfinite(disk_gb) or disk_gb < 0:
+        print("Error: --prefix-cache-disk-gb must be finite and >= 0")
+        _serve_usage_exit(1)
+
     idle_cache_clear_seconds = getattr(args, "idle_cache_clear_seconds", None)
     if idle_cache_clear_seconds is not None:
         if not math.isfinite(idle_cache_clear_seconds) or idle_cache_clear_seconds < 0:
@@ -8355,7 +8489,7 @@ def serve_command(args):
     # the effective lane, NOT the raw multimodal classification: a hybrid VLM
     # that auto-downgrades to the text-only lane is PFlash-capable there,
     # exactly as an explicit ``--text-only`` run would be (#352 dogfood P1-②).
-    if serve_runtime_lane(args) in {"engine", "ddtree"}:
+    if not _v41_flash_1214 and serve_runtime_lane(args) in {"engine", "ddtree"}:
         pflash_config, _serve_is_mllm = resolve_serve_pflash_config(
             args, resolve_auto_config=resolve_auto_config
         )
@@ -8843,6 +8977,16 @@ def serve_command(args):
             max_concurrent_requests=args.max_concurrent_requests,
             cors_policy=server.get_resolved_cors_policy(),
             reasoning_parser_name=args.reasoning_parser,
+            **(
+                {
+                    "flash_1214_paths": _flash_1214_paths,
+                    "tool_call_parser": (
+                        args.tool_call_parser if args.enable_auto_tool_choice else None
+                    ),
+                }
+                if _v41_flash_1214
+                else {}
+            ),
         )
         return
 
@@ -9096,6 +9240,7 @@ def serve_command(args):
         prefix_cache_size=args.prefix_cache_size,
         # R15-P1 (task #303): radix-tree prefix-cache index.
         prefix_cache_index=getattr(args, "prefix_cache_index", "radix"),
+        prefix_cache_disk_gb=getattr(args, "prefix_cache_disk_gb", 0),
         # Memory-aware cache options
         use_memory_aware_cache=not args.no_memory_aware_cache,
         cache_memory_mb=args.cache_memory_mb,
@@ -10186,6 +10331,17 @@ def bench_command(args):
     # required ``buckets`` field carries comparable numbers (the
     # lightweight tier-speed probe is NEVER submitted — its results
     # aren't apples-to-apples with the community DB).
+    if getattr(args, "tier", None) and not getattr(args, "base_url", None):
+        from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
+        if is_flash_1214(args.model):
+            # Tier runs start a server per stage and restart it after a
+            # failure. Fetch here, once, so the admitted download is spent in
+            # this process and every server it starts is admitted nothing.
+            _prefetch_flash_1214(
+                force_disk_check=getattr(args, "force_disk_check", False)
+            )
+
     if getattr(args, "tier", None) and getattr(args, "submit", False):
         sys.exit(_run_tier_submit_flow(args))
 
@@ -11393,11 +11549,12 @@ def recipe_command(args) -> None:
         else this_mac_url(round(ram_gb))
     )
     print(f"\nMeasured speeds on Macs like this one: {link}")
-    from rapid_mlx.first_run import start_here_hint
+    from rapid_mlx.first_run import offer_first_chat, start_here_hint
 
     if hint := start_here_hint():
         print()
         print(hint)
+        offer_first_chat()
 
 
 def _recipe_free_disk_gb() -> float | None:
@@ -11709,6 +11866,18 @@ def _available_models_json_payload() -> dict:
                 p, "mtp_continuous_batching_tier", "unknown"
             ),
             "mtp_default_enabled": bool(getattr(p, "mtp_default_enabled", True)),
+            # Advertise the standard DFlash2 preset to Desktop.
+            **(
+                {
+                    "supports_dflash": True,
+                    "dflash_draft_model": p.dflash_draft_model,
+                    "dflash_algorithm": p.dflash_algorithm,
+                }
+                if p.supports_dflash
+                and p.dflash_algorithm == "dflash2"
+                and p.dflash_backend is None
+                else {}
+            ),
             "tensorfold_mtp": bool(getattr(p, "tensorfold_mtp", False)),
             "tensorfold_kernel": bool(getattr(p, "tensorfold_kernel", False)),
             "tensorfold_target_revision": getattr(
@@ -11887,6 +12056,9 @@ def models_command(args):
             short = None  # any policy problem falls back to the full table
         if short is not None:
             print("\n".join(short))
+            from rapid_mlx.first_run import offer_first_chat
+
+            offer_first_chat()
             return
 
     if getattr(args, "cached", False):
@@ -13393,7 +13565,15 @@ def pull_command(args):
         require_pins,
         resolve_product_paths,
     )
+    from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
 
+    if is_flash_1214(primary_repo):
+        _prefetch_flash_1214(
+            force_disk_check=getattr(args, "force_disk_check", False),
+            report_cached=True,
+        )
+        _print_pull_next_step(primary_args, primary_repo, profile)
+        return
     artifact = product_artifact(primary_repo)
     if artifact is not None and artifact.draft_subfolder:
         require_pins(artifact)  # Pull never accepts a local qualification override.
@@ -14077,6 +14257,7 @@ def _spawn_chat_server(
     disable_disk_caches: bool = False,
     disable_model_downloads: bool = False,
     force_disk_check: bool = False,
+    no_preflight: bool = False,
     log_target: str | None = None,
 ) -> tuple[object, str]:
     """Spawn a `serve` subprocess on an ephemeral port for chat REPL use.
@@ -14144,6 +14325,12 @@ def _spawn_chat_server(
         cmd.append("--disable-model-downloads")
     if force_disk_check:
         cmd.append("--force-disk-check")
+    if no_preflight:
+        # ``chat --no-preflight`` must reach the spawned server too: the
+        # child re-runs the catalog admission gate for ``serve``, and
+        # without the flag it would refuse an enforced-floor alias the
+        # parent already let through.
+        cmd.append("--no-preflight")
     if context_length is not None:
         cmd.extend(["--context-length", str(context_length)])
     log = open(log_path, "w") if log_target is None else None  # noqa: SIM115 — kept open for proc lifetime
@@ -15008,6 +15195,8 @@ def chat_command(args):
         server_spawn_kwargs["disable_disk_caches"] = True
     if getattr(args, "disable_model_downloads", False):
         server_spawn_kwargs["disable_model_downloads"] = True
+    if getattr(args, "no_preflight", False):
+        server_spawn_kwargs["no_preflight"] = True
     if server_log_target is not None:
         server_spawn_kwargs["log_target"] = server_log_target
     # Tracks every spawned server (initial + every /model candidate) so
@@ -15600,7 +15789,16 @@ def chat_command(args):
         #     swap when the user opted into AUTO_PULL or is on non-TTY
         #     stdin. ``confirm_or_abort`` self-skips again internally
         #     but skipping ``estimate_repo_size_bytes`` saves the wait.
-        if "/" in resolved and not os.path.exists(resolved):
+        from .models.deepseek_v41_native.artifacts_1214 import is_flash_1214
+
+        if is_flash_1214(resolved):
+            if not _admit_flash_1214_switch():
+                print(
+                    f"  {YELLOW}Model switch cancelled{RESET} "
+                    f"{DIM}(previous server still running).{RESET}\n"
+                )
+                return
+        elif "/" in resolved and not os.path.exists(resolved):
             _auto_yes = env_truthy("RAPID_MLX_AUTO_PULL")
             _interactive = sys.stdin.isatty()
             if not _auto_yes and _interactive:
@@ -16013,8 +16211,13 @@ def info_command(args):
         name = resolved
 
     from rapid_mlx.models.deepseek_v41_native.artifacts import is_product_target
+    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import (
+        flash_1214_cache_status,
+        is_flash_1214,
+    )
 
-    is_v41_product = is_product_target(name)
+    flash_1214 = is_flash_1214(name)
+    is_v41_product = is_product_target(name) or flash_1214
     cfg = None if is_v41_product else detect_model_config(name)
     print()
     if is_v41_product:
@@ -16032,11 +16235,15 @@ def info_command(args):
     from rapid_mlx._download_gate import _format_size, estimate_repo_size_bytes
     from rapid_mlx.model_sizes import is_listed, size_bytes
 
-    dl_size = size_bytes(name)
-    if dl_size is None and not is_listed(name):
-        dl_size = estimate_repo_size_bytes(name)
+    if flash_1214:
+        dl_size = flash_1214_cache_status().missing_bytes
+    else:
+        dl_size = size_bytes(name)
+        if dl_size is None and not is_listed(name):
+            dl_size = estimate_repo_size_bytes(name)
     if dl_size is not None:
-        print(f"  Download size: ~{_format_size(dl_size)}")
+        estimate = "" if flash_1214 else "~"
+        print(f"  Download size: {estimate}{_format_size(dl_size)}")
         print()
 
     # DFlash eligibility — render the report so users can see which
@@ -16051,10 +16258,11 @@ def info_command(args):
         print("  No pattern matched — runtime probe will run when the model loads.")
         print()
     if not getattr(args, "json", False):
-        from rapid_mlx.first_run import start_here_hint
+        from rapid_mlx.first_run import offer_first_chat, start_here_hint
 
         if hint := start_here_hint():
             print(hint)
+            offer_first_chat()
         else:
             _print_next_step(original_alias)
 
@@ -16096,6 +16304,19 @@ def _print_next_step(alias: str | None = None) -> None:
 
 def _format_v41_product_info(model_name: str) -> str:
     """Render the truthful contract for the dedicated V4.1 product lane."""
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_MIN_MEMORY_GB,
+        is_flash_1214,
+    )
+    from .models.deepseek_v41_native.http_1214 import MAX_INPUT_TOKENS
+
+    flash_1214 = is_flash_1214(model_name)
+    input_limit = MAX_INPUT_TOKENS if flash_1214 else 8192
+    floor = FLASH_1214_MIN_MEMORY_GB if flash_1214 else 224
+    hardware = "Apple Silicon" if flash_1214 else "256 GB Apple Silicon"
+    tools = (
+        "tool calling supported; MCP not qualified" if flash_1214 else "not qualified"
+    )
     inner = 60
 
     def _row(text: str) -> str:
@@ -16106,13 +16327,13 @@ def _format_v41_product_info(model_name: str) -> str:
             "┌" + "─" * (inner + 2) + "┐",
             _row(f"Model: {model_name}"),
             _row("─" * inner),
-            _row("Status       : ⚠ experimental; 256 GB Apple Silicon"),
+            _row(f"Status       : ⚠ experimental; {hardware}"),
             _row("Architecture : DeepSeek V4.1 MoE; native MLX runtime"),
             _row("Decode       : target-authoritative DSpark K4; greedy"),
             _row("Serving      : single-worker serial OpenAI chat"),
-            _row("Limits       : 8,192 input / 4,096 output tokens"),
-            _row("Memory gate  : hard refusal below 224 GiB unified memory"),
-            _row("Tools / MCP  : not qualified"),
+            _row(f"Limits       : {input_limit:,} input / 4,096 output tokens"),
+            _row(f"Memory gate  : hard refusal below {floor} GiB unified memory"),
+            _row(f"Tools / MCP  : {tools}"),
             "└" + "─" * (inner + 2) + "┘",
         ]
     )
@@ -18437,6 +18658,13 @@ def main(*, _supervise=False):
                 exit_exc._rapid_mlx_serve_failure_reported = True  # type: ignore[attr-defined]
                 raise exit_exc from exc
 
+    from .models.deepseek_v41_native.artifacts_1214 import (
+        FLASH_1214_ALIAS,
+        is_flash_1214,
+    )
+
+    _v41_flash_1214 = is_flash_1214(getattr(args, "model", None))
+
     # Bring-your-own-model preflight: an uncataloged repo or local path that
     # provably cannot run here (GGUF/.bin-only, unsupported architecture, too
     # big for this Mac) stops BEFORE the size gate and any download. Silent for
@@ -18467,6 +18695,7 @@ def main(*, _supervise=False):
     # user hook, a doctor self-probe, or some future hub helper) does
     # NOT inherit the bypass. Codex round-2 BLOCKING #2.
     _chat_spawn_child = os.environ.pop("RAPID_MLX_CHAT_SPAWN", "") == "1"
+    _parent_admitted_flash_1214 = os.environ.pop(_FLASH_1214_ADMITTED_ENV, "")
 
     _GATED_COMMANDS = {"chat", "run", "serve", "pull", "bench"}
     # Attached client (chat/bench pointed at an existing server via
@@ -18478,7 +18707,40 @@ def main(*, _supervise=False):
     _attached_remote = getattr(args, "command", None) in {"chat", "run", "bench"} and (
         getattr(args, "base_url", None) or getattr(args, "port", None) is not None
     )
+    # Catalog memory admission BEFORE the download consent gate (#6222):
+    # chat/run/bench can trigger a first-time download of a large catalog
+    # model, so a Mac that cannot load the alias must be refused before the
+    # user is asked to consent to the transfer — not after. Attached-client
+    # invocations (--base-url/--port) name a remote model and are exempt,
+    # mirroring the consent gate below; a chat invocation with no explicit
+    # model picks a locally-fitting one and is handled inside
+    # ``_check_catalog_memory_fit``.
     if (
+        getattr(args, "command", None) in ("chat", "run", "bench")
+        and not _attached_remote
+        and not _chat_spawn_child
+    ):
+        from rapid_mlx.byom.preflight import _check_catalog_memory_fit
+
+        _check_catalog_memory_fit(args)
+    if args.command in _GATED_COMMANDS and _v41_flash_1214 and not _attached_remote:
+        from ._download_gate import confirm_or_abort
+
+        missing = _flash_1214_missing_bytes()
+        if missing and not _chat_spawn_child:
+            confirm_or_abort(
+                FLASH_1214_ALIAS,
+                missing,
+                threshold_bytes=1,
+                suggest_pull=args.command != "pull",
+            )
+        if _parent_admitted_flash_1214.isdigit():
+            # Started by a command that already showed the download: its
+            # amount stands, whatever this process measures now.
+            _admit_flash_1214_download(int(_parent_admitted_flash_1214))
+        elif not _chat_spawn_child:
+            _admit_flash_1214_download(missing)
+    elif (
         getattr(args, "command", None) in _GATED_COMMANDS
         and hasattr(args, "model")
         and args.model

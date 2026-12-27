@@ -19,8 +19,11 @@ def request_lanes(value: int = 1) -> int:
 
 def serve_lanes(value: int, model_name: str | None) -> int:
     from .artifacts import is_product_target
+    from .artifacts_1214 import is_flash_1214
 
     lanes = request_lanes(value)
+    if lanes != 1 and is_flash_1214(model_name):
+        raise ValueError("DeepSeek V4.1 Flash 1214 requires --dsv41-lanes 1")
     if lanes != 1 and not is_product_target(model_name or ""):
         raise ValueError("--dsv41-lanes requires a native DeepSeek V4.1 model")
     return lanes

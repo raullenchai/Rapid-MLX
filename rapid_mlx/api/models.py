@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..model_profile import VALID_REASONING_EFFORTS
 from .image_loras import ImageLoras
 from .sampler_compat import apply_sampler_compat, parse_sequence_breakers
 
@@ -545,14 +546,7 @@ def _validate_seed(v) -> int | None:
 # level it advertises. Anthropic Claude's ``thinking.type`` enum is
 # intentionally NOT included — that's a different surface (the
 # Anthropic adapter handles its own translation).
-_VALID_REASONING_EFFORTS: tuple[str, ...] = (
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-)
+_VALID_REASONING_EFFORTS = VALID_REASONING_EFFORTS
 
 #: Route-layer translation of the graded OpenAI ``reasoning_effort`` values
 #: into a concrete ``reasoning_max_tokens`` cap, applied by
@@ -941,6 +935,19 @@ class Message(BaseModel):
     tool_calls: list[dict] | None = None
     # For tool response messages (role="tool")
     tool_call_id: str | None = None
+    # The 1214 adapter reads this explicitly for official reasoning-history parity.
+    reasoning_content: str | None = Field(default=None, exclude=True)
+
+    @field_validator("reasoning_content", mode="before")
+    @classmethod
+    def _ignore_non_string_reasoning(cls, value: object) -> str | None:
+        """Keep ignoring non-string reasoning in history, as before the field existed.
+
+        Clients replay assistant turns with ``reasoning_content`` in shapes
+        this server never emitted (content-part lists, objects). Those were
+        dropped as an unknown field; rejecting them now would break every model.
+        """
+        return value if isinstance(value, str) else None
 
     @model_validator(mode="after")
     def _validate_content_not_null(self) -> "Message":

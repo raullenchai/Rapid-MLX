@@ -36,7 +36,9 @@ from rapid_mlx.model_aliases import (
     VALID_PFLASH_TIERS,
     VALID_SUFFIX_TIERS,
     list_profiles,
+    resolve_hub_model,
     resolve_profile,
+    resolve_revision,
 )
 from rapid_mlx.model_auto_config import detect_model_config
 from rapid_mlx.reasoning import list_parsers as list_reasoning_parsers
@@ -68,6 +70,7 @@ ALLOWED_PROFILE_KEYS: frozenset[str] = frozenset(
         "supports_image_input",
         "tool_call_parser",
         "reasoning_parser",
+        "default_reasoning_effort",
         "chat_template_id",
         "is_hybrid",
         # r6-A R6-C1: explicit-pin flag that suppresses the runtime
@@ -153,6 +156,20 @@ def test_resident_memory_alias_contract():
     for invalid in (0, -1, True, "204"):
         with pytest.raises(ValueError, match="resident_memory_gb"):
             _coerce("example", {"hf_path": "org/model", "resident_memory_gb": invalid})
+
+
+def test_default_reasoning_effort_alias_contract():
+    from rapid_mlx.api.models import _VALID_REASONING_EFFORTS
+    from rapid_mlx.model_aliases import _coerce
+
+    entry = {"hf_path": "org/model"}
+    assert _coerce("example", entry).default_reasoning_effort is None
+    for effort in _VALID_REASONING_EFFORTS:
+        profile = _coerce("example", dict(entry, default_reasoning_effort=effort))
+        assert profile.default_reasoning_effort == effort
+    for invalid in ("max", "", True, 512, [], None):
+        with pytest.raises(ValueError, match="default_reasoning_effort"):
+            _coerce("example", dict(entry, default_reasoning_effort=invalid))
 
 
 def test_qwen38_flash_next_alias_is_experimental_and_memory_gated() -> None:
@@ -882,8 +899,7 @@ def test_dflash_eligible_aliases_have_qualified_drafter_family() -> None:
     """Every eligible alias must use a known-compatible drafter identity.
 
     Most published drafters follow the family-plus-``DFlash`` naming
-    convention. Muse-Glimmer publishes its assistant under an exact repo name,
-    so admit that single identity without broadly trusting its organization.
+    convention. Muse Glimmer assistants use exact target and drafter pairs.
     """
     valid_drafter_prefixes = (
         "z-lab/Qwen3-",
@@ -897,7 +913,11 @@ def test_dflash_eligible_aliases_have_qualified_drafter_family() -> None:
         (
             "mlx-community/Muse-Glimmer-30B-8bit",
             "meta-models/Muse-Glimmer-30B-assistant",
-        )
+        ),
+        (
+            "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit",
+            "meta-models/Muse-Glimmer-1.5-30B-assistant",
+        ),
     }
     for alias, profile in _execution_profiles().items():
         if not profile.supports_dflash:
@@ -2350,6 +2370,29 @@ def test_image_input_capability_is_strict_and_explicit() -> None:
                 "is_text_only": True,
             },
         )
+
+
+def test_muse_glimmer_1_5_alias_pins_text_serving_contract() -> None:
+    alias = "muse-glimmer-1.5-30b-4bit"
+    repo = "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit"
+    revision = "1ede117ae1ba2dc0b9fa8bc840bf5bd809d6b607"
+    assert resolve_hub_model(alias) == repo
+    assert resolve_revision(alias) == resolve_revision(repo) == revision
+
+    profile = resolve_profile(alias)
+    assert profile is not None
+    assert profile.tool_call_parser == profile.reasoning_parser == "muse"
+    assert profile.default_reasoning_effort == "low"
+    assert profile.modality == "text"
+    assert profile.is_text_only is True
+    assert profile.supports_image_input is False
+    assert profile.min_memory_gb == 24
+    assert profile.supports_spec_decode is False
+    assert profile.supports_dflash is True
+    assert profile.dflash_draft_model == "meta-models/Muse-Glimmer-1.5-30B-assistant"
+    assert profile.dflash_target_revision == revision
+    assert profile.dflash_draft_revision == "f8417c127ef82fd30337acd210ea2a89c9f9f65c"
+    assert profile.dflash_algorithm == "dflash2"
 
 
 def test_bonsai_27b_ternary_routes_through_text_loader() -> None:

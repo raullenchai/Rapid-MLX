@@ -1,9 +1,9 @@
 import Foundation
 import Security
 
-/// The release signing identity is the trust anchor; candidate files never are.
-/// Checking the outer resource seal covers the launcher, Python modules and
-/// native dependencies together, rather than just checking the interpreter.
+/// Trust the pinned release identity or the running ad hoc app's own signature.
+/// The outer resource seal covers the launcher, Python modules and native
+/// dependencies together.
 enum DesktopRuntimeTrust {
     /// A successful seal check is session authority for this app-relative
     /// binary path. Failures are never cached. The lock also joins concurrent
@@ -88,6 +88,10 @@ enum DesktopRuntimeTrust {
     }
 
     static func authenticateUncached(_ binary: URL) -> Bool {
+        if let requirement = runningAdHocRequirement(for: binary),
+           authenticate(binary, requirement: requirement) {
+            return true
+        }
         // Public release identity, pinned in source rather than read from the
         // candidate bundle or its writable metadata. Rotation needs review.
         let releaseIdentity = """
@@ -101,8 +105,40 @@ enum DesktopRuntimeTrust {
         return authenticate(binary, requirement: requirement)
     }
 
-    /// Tests supply the designated requirement of a genuinely signed fixture.
-    /// Production always uses the pinned release identity above.
+    private static func runningAdHocRequirement(for binary: URL) -> SecRequirement? {
+        var runningCode: SecCode?
+        var staticCode: SecStaticCode?
+        var signingInfo: CFDictionary?
+        guard SecCodeCopySelf([], &runningCode) == errSecSuccess, let runningCode,
+              SecCodeCopyStaticCode(runningCode, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopySigningInformation(staticCode, [], &signingInfo) == errSecSuccess,
+              let info = signingInfo as? [String: Any],
+              let description = adHocRequirement(
+                flags: info[kSecCodeInfoFlags as String] as? UInt32,
+                cdhash: info[kSecCodeInfoUnique as String] as? Data,
+                binary: binary,
+                bundleResourceURL: Bundle.main.resourceURL
+              ) else { return nil }
+        var requirement: SecRequirement?
+        // Signing information can include on-disk data. Bind the hash to the
+        // running process before using it to verify the on-disk bundle.
+        guard SecRequirementCreateWithString(description as CFString, [], &requirement) == errSecSuccess,
+              let requirement,
+              SecCodeCheckValidity(runningCode, [], requirement) == errSecSuccess else { return nil }
+        return requirement
+    }
+
+    static func adHocRequirement(flags: UInt32?, cdhash: Data?, binary: URL, bundleResourceURL: URL?) -> String? {
+        guard let flags, SecCodeSignatureFlags(rawValue: flags).contains(.adhoc),
+              let cdhash, !cdhash.isEmpty,
+              let bundleResourceURL, bundleResourceURL.isFileURL, binary.isFileURL,
+              binary.standardizedFileURL.path == bundleResourceURL
+                .appendingPathComponent("rapid-mlx/bin/rapid-mlx").standardizedFileURL.path else { return nil }
+        let hex = cdhash.map { String(format: "%02x", $0) }.joined()
+        return "cdhash H\"\(hex)\""
+    }
+
+    /// Check the outer resource seal against the selected signing requirement.
     static func authenticate(_ binary: URL, requirement: SecRequirement) -> Bool {
         let resources = binary.deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()

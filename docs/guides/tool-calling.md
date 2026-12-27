@@ -70,6 +70,7 @@ Use `--tool-call-parser` to select a parser for your model family:
 | `deepseek_v31` | | DeepSeek V3.1 | Unicode-delimiter token envelope, inline JSON (thinking channel) |
 | `deepseek_v4_0731` | | DeepSeek-V4-Flash-0731 | DSML |
 | `deepseek_v4_flash` | | DeepSeek-V4-Flash (2/4/8-bit) | DSML |
+| `deepseek_v41` | | DeepSeek-V4.1-Flash-1214 | DSML (V4.1 `calls` envelope) |
 | `functionary` | `meetkai` | MeetKai Functionary | Multiple function blocks |
 | `gemma4` | `gemma_4` | Gemma 4 | `<\|tool_call>call:name{...}<tool_call\|>` |
 | `glm47` | `glm4` | GLM-4.7, GLM-4.7-Flash | `<tool_call>` with `<arg_key>`/`<arg_value>` XML |

@@ -45,7 +45,7 @@ from .execution_metrics import final_generation_metrics
 from .history import _project_messages
 from .model_client import ModelClients, inference_url
 from .presentation import ToolPresentation
-from .tools import TurnDeps, available_tools, toolset
+from .tools import TurnDeps, available_tools, toolset, turn_result_byte_limit
 from .tools.action_tools import ActionTools
 from .tools.web import WebTools
 
@@ -656,8 +656,10 @@ class Runtime:
                         else:
                             continue
                         break
-            # Output byte quotas are independent of token context accounting.
-            deps.read_budget_bytes = 16000
+            # Output byte quotas follow the window size but are accounted
+            # separately from token context.
+            deps.result_byte_limit = turn_result_byte_limit(deps.context_budget)
+            deps.read_budget_bytes = deps.result_byte_limit
             deps.prepare_context = manager.prepare
             deps.token_counter = manager.counter
             self._presentations[tid] = ToolPresentation(deps.workspace)
@@ -1112,7 +1114,7 @@ class Runtime:
                         pending_text = ""
                         if attempt == 0 and (
                             deps.result_budget_exhausted
-                            or deps.result_bytes >= 16000
+                            or deps.result_bytes >= deps.result_byte_limit
                             or (deps.web is not None and deps.web_calls >= 4)
                             or (round_no and deps.read_budget_bytes <= 768)
                         ):

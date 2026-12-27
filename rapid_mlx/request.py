@@ -277,6 +277,11 @@ class Request:
     # prompt state this one is held for, and whether it already waited once.
     prefix_wait_leader: str | None = None
     prefix_wait_done: bool = False
+    # Admission decided this request takes its cached prefix entry over
+    # instead of copying it; cleared when the hand-over is attempted.
+    take_prefix_entry: bool = False
+    # Tokens of prefix state this request holds from such a hand-over.
+    taken_prefix_tokens: int = 0
 
     # Multimodal content (images, video) - raw inputs
     images: list[Any] | None = None
@@ -301,6 +306,11 @@ class Request:
     _admission_deferrals: int = field(default=0, init=False, repr=False)
     # Set while a prefill memory-calibration sample covers this request.
     _prefill_memory_sampled: bool = field(default=False, init=False, repr=False)
+    # Measured (chunk, context, bytes) prompt steps this request ran alone.
+    # Steps covered by a later one are folded into it.
+    _prefill_memory_shapes: list[tuple[int, int, int]] = field(
+        default_factory=list, init=False, repr=False
+    )
 
     # Monotonic twins of ``arrival_time``/``first_token_time`` for the
     # per-request timing snapshot, so a wall-clock step during generation
@@ -396,13 +406,25 @@ class InferenceAbortedError(RuntimeError):
 # error category reflect faithfully to the client.
 ENGINE_ABORT_CODE_INSUFFICIENT_MEMORY = "insufficient_memory"
 ENGINE_ABORT_CODE_ENGINE_ABORTED = "engine_aborted"
+# macOS stopped the request's GPU work because it held the GPU too long while
+# a display needed it (#6248). Retrying is expected to work: the scheduler
+# prefills long prompts in smaller steps once it has seen this.
+ENGINE_ABORT_CODE_GPU_INTERRUPTED = "gpu_interrupted"
 
 # The full set of engine-abort codes, so callers can test membership without
 # re-listing the literals (the MLLM stream dispatch and the route mapper both
 # key on this).
 ENGINE_ABORT_CODES = frozenset(
-    {ENGINE_ABORT_CODE_INSUFFICIENT_MEMORY, ENGINE_ABORT_CODE_ENGINE_ABORTED}
+    {
+        ENGINE_ABORT_CODE_INSUFFICIENT_MEMORY,
+        ENGINE_ABORT_CODE_ENGINE_ABORTED,
+        ENGINE_ABORT_CODE_GPU_INTERRUPTED,
+    }
 )
+
+# Lower-cased marker of the Metal command-buffer status for that stop
+# (``kIOGPUCommandBufferCallbackErrorImpactingInteractivity``).
+GPU_HOLD_ABORT_SIGNAL = "impactinginteractivity"
 
 # Lower-cased substrings that identify a unified-memory / Metal allocation
 # failure. Matched against ``type(exc).__name__: str(exc)`` INSIDE the engine
@@ -456,6 +478,8 @@ def classify_engine_abort(exc: object) -> str:
     text = f"{type(exc).__name__}: {exc}".lower()
     if any(signal in text for signal in _MEMORY_ABORT_SIGNALS):
         return ENGINE_ABORT_CODE_INSUFFICIENT_MEMORY
+    if GPU_HOLD_ABORT_SIGNAL in text:
+        return ENGINE_ABORT_CODE_GPU_INTERRUPTED
     return ENGINE_ABORT_CODE_ENGINE_ABORTED
 
 
@@ -632,6 +656,12 @@ def inference_aborted_error_payload(exc: BaseException) -> dict:
         message = (
             "The model ran out of memory processing this request. Shorten the prompt, "
             "send fewer or smaller images, free up memory, or choose a smaller model."
+        )
+    elif code == ENGINE_ABORT_CODE_GPU_INTERRUPTED:
+        message = (
+            "macOS stopped this request because it kept the GPU busy too long "
+            "while the display needed it. Long prompts are now processed in "
+            "smaller steps, so please try again."
         )
     else:
         message = (

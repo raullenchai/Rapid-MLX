@@ -86,7 +86,10 @@ def _register_builtin_parsers():
         DeepSeekR1ReasoningParser,
         VibeThinkerReasoningParser,
     )
-    from .deepseek_v4_parser import DeepSeekV4ReasoningParser
+    from .deepseek_v4_parser import (
+        DeepSeekV4ReasoningParser,
+        DeepSeekV41ReasoningParser,
+    )
     from .gemma4_parser import Gemma4ReasoningParser
     from .glm4_parser import Glm4ReasoningParser
     from .glm5_parser import Glm5ReasoningParser
@@ -117,6 +120,7 @@ def _register_builtin_parsers():
     register_parser("deepseek_r1", DeepSeekR1ReasoningParser)
     register_parser("deepseek_r1_distill", DeepSeekR1DistillReasoningParser)
     register_parser("deepseek_v4", DeepSeekV4ReasoningParser)
+    register_parser("deepseek_v41", DeepSeekV41ReasoningParser)
     # ``vibethinker`` — DeepSeek-R1 variant with a 1024-char no-tag
     # threshold (vs. 64) to accommodate VibeThinker's preamble-before-
     # ``<think>`` shape. See ``VibeThinkerReasoningParser`` docstring

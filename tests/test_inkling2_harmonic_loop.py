@@ -23,6 +23,13 @@ from rapid_mlx.models.inkling2.model import Model
 from tests.test_inkling2_model import CONFIG
 
 
+@pytest.fixture(autouse=True)
+def _restore_fast_decode_env(monkeypatch):
+    """Attaching the loop turns the fast-decode kernels off for the process;
+    keep that from leaking into other tests."""
+    monkeypatch.setenv("RAPID_MLX_INKLING2_FAST_DECODE", "1")
+
+
 def _tiny_model(
     sliding_window: int = 8,
     vocab_size: int = 128,
@@ -1239,3 +1246,28 @@ def test_tokenizer_inkling2_harmonic_injection_guards(tmp_path, monkeypatch):
     )
     loaded_m, _ = tok_mod.load_model_with_fallback(str(tmp_path))
     assert getattr(loaded_m.model.language_model, "harmonic_loop", None) is not None
+
+
+def test_attaching_the_loop_turns_fast_decode_off(tmp_path, monkeypatch):
+    """#6188: the fast-decode kernels are only valid for the stock three-pass
+    loop. With the harmonic loop attached every six-pass token came out as
+    non-finite logits (a run of "!"), so attaching it must switch them off;
+    a stock load must leave them on."""
+    from rapid_mlx.models.inkling2 import layers
+    from rapid_mlx.utils.tokenizer import _try_inject_inkling2_harmonic
+
+    meta, w = _make_adapter(zero_init=False, adaptive=True, tau3=1.52)
+    meta["mode"] = "phase_latch"
+    _write_adapter(tmp_path, meta, w)
+
+    monkeypatch.setenv("RAPID_MLX_INKLING2_HARMONIC_MODE", "stock_t3")
+    _try_inject_inkling2_harmonic(
+        _tiny_model(), tmp_path, {"model_type": "inkling2_loop"}
+    )
+    assert layers._fast_decode_enabled() is True
+
+    monkeypatch.delenv("RAPID_MLX_INKLING2_HARMONIC_MODE")
+    _try_inject_inkling2_harmonic(
+        _tiny_model(), tmp_path, {"model_type": "inkling2_loop"}
+    )
+    assert layers._fast_decode_enabled() is False

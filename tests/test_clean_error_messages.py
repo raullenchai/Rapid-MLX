@@ -593,6 +593,39 @@ class TestInferenceAbortedHttpException:
         # The sanitised engine text must not survive into the client message.
         assert "interrupted by a transient engine error" not in err["message"]
 
+    def test_gpu_hold_stop_gets_its_own_retryable_code(self):
+        """#6253: macOS stopping GPU work that held the device too long is
+        reported as ``gpu_interrupted`` with a message that says why and that
+        a retry should work, not as the generic transient error."""
+        from rapid_mlx.request import (
+            ENGINE_ABORT_CODE_GPU_INTERRUPTED,
+            ENGINE_ABORT_CODES,
+            InferenceAbortedError,
+            classify_engine_abort,
+        )
+        from rapid_mlx.routes.chat import _inference_aborted_http_exception
+
+        raw = RuntimeError(
+            "[METAL] Command buffer execution failed: Impacting Interactivity "
+            "(0000000e:kIOGPUCommandBufferCallbackErrorImpactingInteractivity)."
+        )
+        assert classify_engine_abort(raw) == ENGINE_ABORT_CODE_GPU_INTERRUPTED
+        assert ENGINE_ABORT_CODE_GPU_INTERRUPTED in ENGINE_ABORT_CODES
+        # Classified from the text, and from a pre-classified kind.
+        for exc in (
+            InferenceAbortedError(str(raw)),
+            InferenceAbortedError("", error_kind="gpu_interrupted"),
+        ):
+            http = _inference_aborted_http_exception(exc)
+            err = http.detail["error"]
+            assert http.status_code == 503
+            assert err["code"] == "gpu_interrupted"
+            assert "gpu" in err["message"].lower()
+            assert "try again" in err["message"].lower()
+            assert "kIOGPU" not in err["message"]
+            # Unlike out-of-memory, a retry is expected to succeed.
+            assert http.headers is None
+
     def test_preclassified_engine_aborted_maps_to_transient_message(self):
         from rapid_mlx.request import InferenceAbortedError
         from rapid_mlx.routes.chat import _inference_aborted_http_exception

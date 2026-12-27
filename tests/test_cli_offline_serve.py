@@ -302,6 +302,71 @@ def test_gate_refuses_offline_uncached_before_notices(monkeypatch, capsys):
     assert "Proceeding" not in out.out
 
 
+@pytest.mark.catalog_memory_preflight  # opt in: this test drives the real gate
+@pytest.mark.parametrize("command", ["pull", "chat", "run", "bench"])
+def test_memory_admission_refuses_before_consent_prompt(command, monkeypatch, capsys):
+    """#6222: every entry point that may trigger a download runs catalog
+    memory admission BEFORE the B2 consent gate. With memory simulated just
+    below the alias's published floor, ``main()`` must exit(1) at the
+    admission gate — the "About to download" consent prompt, the size
+    estimate, and command dispatch are never reached."""
+    import rapid_mlx._download_gate as gate
+    from rapid_mlx.byom import preflight
+    from rapid_mlx.model_aliases import resolve_profile
+
+    # Simulate a host without an MLX-reported working-set recommendation so
+    # the budget is the plain 2/3-of-RAM rule.
+    monkeypatch.setattr(preflight, "_mlx_recommended_working_set_bytes", lambda: None)
+
+    alias = "adaptive-harmonic-inkling-2-mini-4bit"
+    gib = 1 << 30
+    profile = resolve_profile(alias)
+    assert profile is not None and profile.min_memory_gb is not None
+    # Simulated RAM just below the published floor (first-download entry
+    # points refuse below the floor; the budget rule alone never gates them).
+    ram_below = int(profile.min_memory_gb) - 1
+    assert ram_below >= 1
+    monkeypatch.setattr(preflight, "physical_ram_bytes", lambda: ram_below * gib)
+
+    # Uncached, interactive: the consent gate would fire if admission let it.
+    monkeypatch.setattr(gate, "is_repo_cached", lambda _repo: False)
+    monkeypatch.setattr(cli, "_cache_entry_is_runnable", lambda _repo: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.delenv("RAPID_MLX_AUTO_PULL", raising=False)
+    monkeypatch.delenv("RAPID_MLX_CHAT_SPAWN", raising=False)
+
+    def fail_confirm(*a, **k):
+        raise AssertionError("consent prompt reached despite admission refusal")
+
+    monkeypatch.setattr(gate, "confirm_or_abort", fail_confirm)
+    monkeypatch.setattr(
+        gate,
+        "estimate_download_size_bytes",
+        lambda *_a, **_k: pytest.fail("size estimate reached despite refusal"),
+    )
+
+    with (
+        patch.object(sys, "argv", ["rapid-mlx", command, alias]),
+        patch.object(
+            cli, "pull_command", side_effect=AssertionError("pull dispatched")
+        ),
+        patch.object(
+            cli, "chat_command", side_effect=AssertionError("chat dispatched")
+        ),
+        patch.object(
+            cli, "bench_command", side_effect=AssertionError("bench dispatched")
+        ),
+        pytest.raises(SystemExit) as exc,
+    ):
+        cli.main()
+    assert exc.value.code == 1
+
+    out = capsys.readouterr()
+    assert "Nothing was downloaded" in out.err
+    assert "About to download" not in out.out
+    assert "Proceeding" not in out.out
+
+
 def test_serve_audio_alias_refuses_offline_uncached(monkeypatch, capsys):
     """``serve whisper`` (a short audio alias with no '/') never reaches
     main()'s B2 gate, and ``_serve_audio_mode`` loads weights lazily — so the

@@ -9,7 +9,11 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from rapid_mlx.chat_runtime.runtime import Runtime, TurnRequest
 from rapid_mlx.chat_runtime.store import Store
-from rapid_mlx.chat_runtime.tools import TurnDeps, bounded_result
+from rapid_mlx.chat_runtime.tools import (
+    TurnDeps,
+    bounded_result,
+    turn_result_byte_limit,
+)
 
 
 async def test_parallel_results_share_exact_utf8_allowance_and_preserve_events():
@@ -62,6 +66,8 @@ async def test_runtime_output_cap_keeps_full_event_and_synthesizes(tmp_path, too
     store = await Store.open(tmp_path / "profile")
     conversation = await store.create_conversation(workspace=str(workspace))
     requests = []
+    # 32768-token window, 1024 reserved for the reply, 128 held back.
+    limit = turn_result_byte_limit(32768 - 1024 - 128)
 
     async def stream(messages, info):
         requests.append(info)
@@ -74,7 +80,7 @@ async def test_runtime_output_cap_keeps_full_event_and_synthesizes(tmp_path, too
                         if tool == "terminal"
                         else '{"path":"large.txt"}'
                     ),
-                    tool_call_id=f"large-{index}",
+                    tool_call_id=f"large-{len(requests)}-{index}",
                 )
                 for index in range(3)
             }
@@ -86,7 +92,7 @@ async def test_runtime_output_cap_keeps_full_event_and_synthesizes(tmp_path, too
                 if part.part_kind == "tool-return"
             ]
             assert results
-            assert sum(len(r.encode()) for r in results) <= 16000
+            assert sum(len(r.encode()) for r in results) <= limit
             assert "No tools remain" in info.instructions
             yield "The result was large; here is the available evidence."
 
@@ -108,10 +114,12 @@ async def test_runtime_output_cap_keeps_full_event_and_synthesizes(tmp_path, too
         await runtime.submit(request)
         events = [e async for e in runtime.events(request.turn_id) if e]
         assert events[-1]["event"]["outcome"] == "completed", events[-1]
-        assert len(requests) == 2
+        # Tool rounds continue until the allowance is spent, then one synthesis.
+        assert len(requests) >= 2 and not requests[-1].function_tools
+        assert all(info.function_tools for info in requests[:-1])
         results = [e["event"] for e in events if e["event"]["type"] == "tool.result"]
         if tool == "terminal":
-            assert sum(len(result["result"].encode()) for result in results) > 16000
+            assert sum(len(result["result"].encode()) for result in results) > limit
         else:
             assert any("1|" in result["result"] for result in results)
         assert await store.replay_events(request.turn_id) == events
@@ -123,3 +131,42 @@ async def test_runtime_output_cap_keeps_full_event_and_synthesizes(tmp_path, too
     finally:
         await runtime.close()
         await store.close()
+
+
+@pytest.mark.parametrize(
+    ("context_budget", "expected"),
+    [
+        (512, 16000),  # small windows keep the allowance they always had
+        (8192, 16000),
+        (31616, 47424),  # default 32,768-token window with a 1,024-token reply
+        (98176, 147264),  # 131,072-token window
+    ],
+)
+def test_turn_allowance_follows_the_context_window(context_budget, expected):
+    assert turn_result_byte_limit(context_budget) == expected
+
+
+async def test_routine_coding_turn_fits_the_default_window():
+    # Reported turn: four file reads and five small patches, 13,270 bytes of
+    # output in nine calls. With the fixed allowance the per-call overhead
+    # alone ended it at about half of a 32,768-token window.
+    limit = turn_result_byte_limit(31616)
+    deps = TurnDeps(
+        None, "c", frozenset(), None, read_budget_bytes=limit, result_byte_limit=limit
+    )
+    sizes = [3200] * 4 + [94] * 5
+    assert sum(sizes) == 13270
+
+    for size in sizes:
+
+        async def call(ctx, size=size):
+            return "x" * size
+
+        result = await bounded_result(call, debit_context=True)(
+            SimpleNamespace(deps=deps)
+        )
+        assert len(result) == size
+    assert not deps.result_budget_exhausted
+    assert deps.result_bytes == 13270 < deps.result_byte_limit
+    # The turn loop stops asking for tools once 768 bytes or fewer remain.
+    assert deps.read_budget_bytes == limit - 13270 - 9 * 256 > 768

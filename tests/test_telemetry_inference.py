@@ -4065,6 +4065,14 @@ def _classify_cases():
             "insufficient_memory",
         ),
         (InferenceAbortedError("Metal command buffer failed"), "engine_aborted"),
+        # The GPU-hold stop has its own client code but counts as an engine
+        # abort, so the upload schema is unchanged.
+        (
+            InferenceAbortedError(
+                "kIOGPUCommandBufferCallbackErrorImpactingInteractivity"
+            ),
+            "engine_aborted",
+        ),
         (InferenceAbortedError("cancelled", error_kind="lifecycle"), "model_replaced"),
         (InferenceAbortedError("template gone", error_kind="bogus"), "engine_aborted"),
         (TemplateError("bad jinja"), "template_error"),

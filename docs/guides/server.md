@@ -88,7 +88,7 @@ flag visible in `rapid-mlx serve --help`, grouped by category — lives in the
 | `--completion-batch-size` | Completion batch size | 32 |
 | `--prefill-step-size` | Chunk size for prompt prefill processing | 2048 |
 | `--shared-prefix-wait-tokens` | A request sharing at least this many uncached prompt tokens with a request that is still prefilling waits for that prompt state instead of recomputing it; `0` disables | 1024 |
-| `--decode-stall-target-ms` | Target wait between a decoding request's tokens while another prompt prefills; `0` disables | 500 |
+| `--decode-stall-target-ms` | Target wait between a decoding request's tokens while another prompt prefills; doubled while two or more long prompts are waiting to be read; `0` disables | 500 |
 | `--gpu-memory-utilization` | Fraction of device memory for the Metal allocation limit (0.0-1.0); advanced override of the automatic per-model budget | auto |
 | `--context-length` | Operator-selected per-request window in tokens (prompt plus output), up to the model's declared limit; requests still need to fit available memory | auto |
 
@@ -626,6 +626,65 @@ For Responses, send `seed` in the JSON body; with the OpenAI Python SDK, use
 `client.responses.create(model="default", input="Name a color.",
 extra_body={"seed": 0})`.
 
+#### Keeping answers stable across upgrades
+
+A new release can change some answers at temperature 0. Performance work often
+changes the order in which numbers are rounded, and when two tokens are almost
+equally likely, a tiny difference can pick the other one. The rest of the answer
+can then differ. This does not by itself mean the new answers are worse. A
+different Mac, quantization or MLX version can have the same effect.
+
+If your application depends on specific answers:
+
+- Pin the version you tested, for example `rapid-mlx==1.2.2`, along with its
+  dependencies and the model revision.
+- Run your own test set before you upgrade, and compare results rather than
+  exact text.
+- When you compare versions, start both servers with `--disable-prefix-cache`.
+  Reusing a cached prompt prefix splits the prompt at a different point, which
+  also changes rounding, and saved prefixes carry over between restarts. Turn
+  the cache back on afterwards: without it, repeated prompts take longer.
+
+For Qwen 4 models, two optimizations first released in 1.1.6 changed rounding.
+You can turn them off when starting the server:
+
+```bash
+RAPID_MLX_QWEN4_FUSED_QSA_DECODE=0 \
+RAPID_MLX_QWEN4_NATIVE_GDN_PREFILL=0 \
+rapid-mlx serve qwen4-35b-a3b-4bit
+```
+
+On an M3 Ultra with this 4-bit model, 21 of 47 short test replies differed in
+wording between 1.1.5 and 1.2.2. With both settings off, 1.2.2 matched 1.1.5 on
+all 47. We have not checked other Macs or quantizations, and later releases may
+differ in other ways. Turning them off also makes generation slower: 65 instead
+of 81 tokens per second with 4,000 tokens of context on the same Mac.
+
+Version 1.2.4 also changed rounding for eligible Qwen 3.5, 3.6 and 4 35B-A3B
+builds whose experts use 5, 6 or 8 bits, including mixed-precision builds. The
+default `qwen4-35b` uses 4 bits for every expert, so that change does not affect
+it. If your application relies on tool calls with an affected build, compare
+your own prompts with the faster path turned off:
+
+```bash
+RAPID_MLX_QWEN35_AFFINE4=0 rapid-mlx serve unsloth/Qwen4-35B-A3B-MLX-4bit
+```
+
+We sent 600 public tool-calling prompts to 1.2.4 on an M3 Ultra at temperature
+0, three at a time, and scored the calls with our own script:
+
+| Build | Faster path | Calls that passed | Replies with stray tool tags |
+| --- | --- | --- | --- |
+| Qwen 3.6 35B 8-bit | on | 573 | 0 |
+| Qwen 3.6 35B 8-bit | off | 573 | 0 |
+| Qwen 4 35B mixed 4/5/8-bit, two runs | on | 546 and 548 | 3 and 4 |
+| Qwen 4 35B mixed 4/5/8-bit, two runs | off | 557 and 557 | 2 and 1 |
+
+The Qwen 4 build did slightly worse with the faster path in both runs. The
+sample is too small to say how large the difference is or whether it applies to
+other builds. Turning the path off makes generation slower: 103 instead of 122
+tokens per second for Qwen 3.6 35B 8-bit on an M3 Ultra.
+
 ### Completions
 
 On the standard text batching engine, `echo: true` with `logprobs: N`
@@ -974,7 +1033,7 @@ curl http://localhost:8000/v1/messages/count_tokens \
 | `max_tokens` | int | yes | - | Maximum number of tokens to generate |
 | `system` | string or list | no | null | System prompt (string or list of `{"type": "text", "text": "..."}` blocks) |
 | `stream` | bool | no | false | Enable SSE streaming |
-| `temperature` | float | no | *(resolved — see below)* | Sampling temperature (0.0 = deterministic, 1.0 = creative). Must be in `[0, 1]` — out-of-range values are rejected with HTTP 422 |
+| `temperature` | float | no | *(resolved — see below)* | Sampling temperature (0.0 = always pick the most likely token, 1.0 = creative). Must be in `[0, 1]` — out-of-range values are rejected with HTTP 422 |
 | `top_p` | float | no | *(resolved — see below)* | Nucleus sampling threshold. Must be in `(0, 1]` — out-of-range values are rejected with HTTP 422 |
 | `top_k` | int | no | null | Top-k sampling |
 | `stop_sequences` | list | no | null | Sequences that stop generation |

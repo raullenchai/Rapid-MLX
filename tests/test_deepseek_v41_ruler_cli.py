@@ -64,6 +64,9 @@ def build_inputs(tmp_path, monkeypatch, failure=None):
         def get_vocab_size(self, **kw):
             return 200000
 
+        def token_to_id(self, token):
+            return 199999 if token == "<｜begin▁of▁sentence｜>" else None
+
     monkeypatch.setattr(tokenizers.Tokenizer, "from_file", lambda _: Tokenizer())
     pq = SimpleNamespace(
         read_table=lambda _: {"text": SimpleNamespace(to_pylist=lambda: ["wiki"])}

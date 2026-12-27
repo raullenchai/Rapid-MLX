@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def build_snapshot(runs: list[dict], refreshed_at: str) -> dict:
+    from rapid_mlx.models.deepseek_v41_native.artifacts_1214 import FLASH_1214_ALIAS
+
     aliases = json.loads((ROOT / "rapid_mlx/aliases.json").read_text())
     groups: dict[tuple, dict] = defaultdict(dict)
     for run in runs:
@@ -83,7 +85,8 @@ def build_snapshot(runs: list[dict], refreshed_at: str) -> dict:
         # backend-owned presets need their own compatible execution cohort.
         default_method = "none"
         if (
-            profile.get("tensorfold_mtp")
+            alias == FLASH_1214_ALIAS
+            or profile.get("tensorfold_mtp")
             or profile.get("tensorfold_kernel")
             or profile.get("dflash_backend") == "tensorfold"
         ):
