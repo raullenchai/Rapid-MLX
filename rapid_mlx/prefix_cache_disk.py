@@ -700,12 +700,17 @@ class PrefixCacheDiskTier:
             earlier = _load_prompt_cache_compat(path)
             for slot in layers:
                 parts[slot].append(_at(earlier, slot).state)
+            del earlier
         for slot in layers:
             layer = _at(cache, slot)
-            layer.state = tuple(
+            joined = tuple(
                 mx.concatenate(arrays[::-1], axis=2)
-                for arrays in zip(*parts[slot], strict=True)
+                for arrays in zip(*parts.pop(slot), strict=True)
             )
+            layer.state = joined
+            # One layer at a time, so the pieces of the others are not in
+            # memory beside the result.
+            mx.eval(joined)
             if layer.offset != length:
                 raise ValueError("spilled entries do not join up")
         return cache

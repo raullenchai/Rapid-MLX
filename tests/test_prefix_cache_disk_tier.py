@@ -1540,3 +1540,18 @@ def test_space_held_by_a_running_server_counts(tmp_path):
     assert tier._make_room(3000)
     assert dict(tier._index) == kept and not (other / "a.entry").exists()
     cache.close_disk_tier()
+
+
+def test_joining_holds_the_pieces_of_one_layer_at_a_time(disk_cache, monkeypatch):
+    cache = disk_cache()
+    tokens, _ = store_turns(cache, [3000, 6000])
+    tier = cache._disk_tier
+    key, record = max(tier._index.items(), key=lambda item: len(item[0]))
+    assert record.base is not None
+    evaluated = []
+    real = mx.eval
+    monkeypatch.setattr(mx, "eval", lambda *a: evaluated.append(a) or real(*a))
+    restored, _ = tier.load(key, record)
+    pairs = [a[0] for a in evaluated if len(a) == 1 and isinstance(a[0], tuple)]
+    assert restored and len(pairs) == 2  # the recurrent layer has no pieces
+    assert all(keys.shape[2] == len(key) for keys, _ in pairs)

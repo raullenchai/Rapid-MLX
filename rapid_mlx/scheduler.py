@@ -9201,7 +9201,11 @@ class Scheduler:
                     and self.memory_aware_cache is not None
                 ):
                     _fetch_t0 = time.monotonic()
-                    _cache, _remaining = self.memory_aware_cache.fetch(original_tokens)
+                    # What the probe saw is in memory; loading a longer entry
+                    # from disk here would skip the memory check.
+                    _cache, _remaining = self.memory_aware_cache.fetch(
+                        original_tokens, restore=False
+                    )
                     _fetch_dt = time.monotonic() - _fetch_t0
                     _match_type = self.memory_aware_cache._last_match_type
                     _pflash_prefetched = (
