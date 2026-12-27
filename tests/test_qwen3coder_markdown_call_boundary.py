@@ -183,6 +183,38 @@ def test_interrupted_wrapper_prose_before_inline_example_is_preserved():
     assert stream_chunks(text, REQUEST, chunks) == ([], text)
 
 
+def test_escaped_backtick_does_not_start_an_inline_example():
+    prefix = r"Use \` for a backtick. "
+    chunks = [prefix, _call("Paris")]
+    text = "".join(chunks)
+    assert stream_chunks(text, REQUEST, chunks) == non_stream(text, REQUEST)
+    assert non_stream(text, REQUEST) == ([("get_weather", '{"city": "Paris"}')], prefix)
+
+
+def test_closed_example_does_not_resume_over_rejected_preceding_markup():
+    bare = "<function=get_weather></function>"
+    example = "`" + _call("Example") + "`"
+    prefix = bare + " is wire syntax. " + example + " is an example. "
+    text = prefix + _call("Paris")
+    actual = stream_chunks(text, REQUEST, [prefix, _call("Paris")])
+    assert actual == non_stream(text, REQUEST)
+    assert actual == ([("get_weather", '{"city": "Paris"}')], prefix)
+
+
+def test_incomplete_json_argument_does_not_advance_past_invalid_bytes():
+    decode = Qwen3CoderToolParser._decoded_json_string_prefix
+    assert decode("raw", with_end=True) == ("", 1)
+    assert decode('"ok\x00', with_end=True, start=3) == ("", 3)
+
+
+def test_tool_like_text_is_owned_by_the_open_parameter():
+    text = '<tool_call><function=format_text><parameter=content>"show '
+    position = len(text)
+    text += "<function=get_weather>"
+    parser = Qwen3CoderToolParser(None)
+    assert parser._inside_parameter_value(text, position)
+
+
 def test_held_example_after_wrapper_only_chunk_does_not_repeat_intro():
     intro = "Intro\n"
     paris = _call("Paris")

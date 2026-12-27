@@ -168,7 +168,10 @@ def test_held_markdown_keeps_arguments_off_an_open_rejected_header():
 
     calls, content = stream_chunks("".join(chunks), request, chunks)
 
-    assert calls == [("terminal", "{")]
+    # The raw-string streamer has already sent part of this argument when
+    # the undeclared parameter arrives. It must never close this rejected
+    # call or attach the sibling's arguments to it.
+    assert calls == [("terminal", '{"command": "printf OK')]
     with pytest.raises(json.JSONDecodeError):
         json.loads(calls[0][1])
     assert content == example
