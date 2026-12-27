@@ -176,22 +176,6 @@ def test_memory_can_refuse_either_way(sched, bg):
     assert not sched._prefill_cohort_fits(req(sched, "plain", 20))
 
 
-def test_a_paused_prompt_keeps_room_to_continue(sched, bg):
-    req(sched, "paused", STEP * 5, uid=1)
-    bg.read(1, STEP * 5, done=STEP)
-    sched._prefill_unmaterialized_bytes = lambda request, done: 0
-    sched._prefill_workspace_bytes = lambda request, **kw: kw["padded_units"]
-    sched._reclaim_prefix_cache_for_prefill = lambda request, cohort_need=None: 0
-    sched._current_metal_active_bytes = lambda: 0
-    short = req(sched, "short", 50)
-    both = STEP * STEP * 5 + 50 * 50
-    sched._resolve_metal_cap_bytes = lambda: both - 1
-    assert not sched._prefill_cohort_fits(short)
-    assert short._wait_reason == "memory"
-    sched._resolve_metal_cap_bytes = lambda: both
-    assert sched._prefill_cohort_fits(short)
-
-
 def test_read_order(sched):
     long, short = req(sched, "a", 900), req(sched, "b", 20)
     back = req(sched, "c", 200, priority="background")
@@ -245,6 +229,94 @@ def _tight(s, room):
         evicted.append(cohort_need) or 0
     )
     return evicted
+
+
+def test_chunk_shrinks_before_a_kept_conversation_is_dropped(sched, bg):
+    sched.config.prefill_step_size = 2048
+    room = [4096]
+    evicted = _tight(sched, room)
+    r = req(sched, "r", 5000)
+    assert sched._prefill_cohort_fits(r)
+    assert sched._solo_prefill_step(r, 0, 0)[0] == 2048
+    room[0] = 600
+    assert sched._solo_prefill_step(r, 0, 50) == (512, 562)
+    assert evicted == []
+    room[0] = 300
+    assert sched._solo_prefill_step(r, 0, 0)[0] == 256
+    assert evicted == [512]
+    # A fixed chunk is priced and read as configured.
+    sched.config.adaptive_prefill = False
+    assert sched._solo_prefill_step(r, 0, 0) == (2048, 2048)
+    room[0] = 100
+    req(sched, "writer", 10, uid=1)
+    assert not sched._prefill_cohort_fits(r)
+    assert r._wait_reason == "memory"
+
+
+def test_admission_leaves_room_for_the_last_chunk(sched, bg):
+    room = [0]
+    evicted = _tight(sched, room)
+    sched._next_chunk_workspace = lambda r, done, step: done + step
+    parked = req(sched, "long", 5000, uid=1)
+    bg.read(1, 5000, 100)
+    r = req(sched, "r", 1000)
+    # The paused prompt's last chunk is the largest one still to run.
+    room[0] = 4999
+    assert not sched._prefill_cohort_memory_fits(r, [(parked, 100)])
+    assert evicted == [5000]
+    room[0] = 5000
+    assert sched._prefill_cohort_memory_fits(r, [(parked, 100)])
+    # A short question never leaves another read running beside a paused one.
+    room[0] = 100
+    assert sched._prefill_cohort_memory_fits(req(sched, "short", 50), [(parked, 100)])
+
+
+def test_dispatch_sizes_the_next_chunk_and_holds_what_cannot_fit(sched, bg):
+    assert sched._dispatch_prefill_step() == 0  # no cap
+    room = [5000]
+    _tight(sched, room)
+    assert sched._dispatch_prefill_step() == 0  # nothing to read
+    reader = req(sched, "reader", 1000, uid=1)
+    bg.read(1, 1000, 100)
+    assert sched._dispatch_prefill_step() == STEP
+    bg._generation_batch = [object()]
+    sched._decode_rounds_before_prefill = 2
+    assert sched._dispatch_prefill_step() == 0
+    sched._decode_rounds_before_prefill = 0
+    room[0] = 50
+    sched._dispatch_prefill_step()
+    assert sched._prefill_held_for_memory
+    info = {r["request_id"]: r for r in sched.get_running_requests_info()}
+    assert info["reader"]["wait_reason"] == "memory"
+    bg._generation_batch = []
+    sched._dispatch_prefill_step()
+    assert not sched._prefill_held_for_memory
+
+    sched._apply_adaptive_prefill_size()
+    sched.config.adaptive_prefill = False
+    sched._apply_adaptive_prefill_size()
+    sched._record_prompt_progress(
+        [SimpleNamespace(uid=1, progress=(250, 1000)), SimpleNamespace(uid=8)]
+    )
+    assert reader._prompt_tokens_read == 250
+
+
+def test_next_chunk_is_priced_at_its_own_context(sched):
+    r = req(sched, "r", 1000)
+    price = sched._next_chunk_workspace
+    sched._prefill_attention_beta = 0
+    sched._prefill_workspace_prior = lambda: 1.0
+    assert price(r, 0, STEP) == 100 * 100
+    assert price(r, 100, STEP) == 100 * 200
+    sched._prefill_workspace_prior = lambda: 0.0
+    sched._prefill_workspace_per_chunk = 1000.0
+    sched._prefill_workspace_max_context = 1000
+    assert price(r, 0, STEP) == 125_000
+    r._prefill_memory_shapes = [(100, 1000, 8000)]
+    assert price(r, 0, STEP) == 10_000
+    sched._prefill_attention_beta = None
+    sched._prefill_workspace_high_water = 20.0
+    assert price(r, 0, STEP) == 200_000
 
 
 def test_top_shows_why_a_request_waits():

@@ -160,7 +160,6 @@ def prefill_scheduler(monkeypatch):
         "_apply_adaptive_prefill_size",
         "_prefill_cohort_fits",
         "_prefill_cohort_memory_fits",
-        "_parked_workspace_bytes",
         "_mllm_prefill_chunk",
         "_enforce_metal_cap_at_admission",
         "fail_step",
