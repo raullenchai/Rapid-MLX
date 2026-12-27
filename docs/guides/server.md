@@ -1541,6 +1541,14 @@ On the text lane:
   read it once.
 - When memory is short, prompts are read in smaller chunks before a kept
   conversation is dropped, so the next turn of each conversation stays fast.
+- A conversation that no longer fits in memory is kept on disk and loaded from
+  there when it continues, also after a restart. The files are in
+  `~/.cache/rapid-mlx/prefix_cache/` and hold data derived from your prompts.
+  They take up to 20 GiB and at most half of the free space; the files of models
+  that are not running are removed first. Set another size with
+  `--prefix-cache-disk-gb N` (`0` turns it off), or turn off every disk cache
+  with `--disable-disk-caches`. A request with `"cache_persist": false` is never
+  written.
 
 Send `X-Rapid-Priority: background` with batch work so that interactive requests
 are read first. `rapid-mlx top` and `/v1/status` show what each request is doing

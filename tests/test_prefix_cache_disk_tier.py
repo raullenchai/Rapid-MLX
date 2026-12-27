@@ -1378,6 +1378,14 @@ def write_tier(path, size, mtime):
     return entry
 
 
+def test_serve_keeps_conversations_on_disk_by_default():
+    from rapid_mlx.cli import build_parser
+
+    args = build_parser().parse_args(["serve", "example"])
+    assert args.prefix_cache_disk_gb is None
+    assert disk_caches.overruled_settings(prefix_cache_disk_gb=None) == []
+
+
 @pytest.mark.parametrize(
     ("free", "expected"),
     [(None, 20 << 30), (100 << 30, 20 << 30), (10 << 30, (10 << 30) + 1000 >> 1)],
