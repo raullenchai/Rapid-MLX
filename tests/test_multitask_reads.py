@@ -294,3 +294,16 @@ def test_no_reclaim_before_admission_prices_the_prompt(sched):
     sched._resolve_metal_cap_bytes = lambda: 36_000
     sched.memory_aware_cache = SimpleNamespace(_entries={"k": 1}, _disk_tier=None)
     assert sched._reclaim_prefix_cache_for_prefill(None) == 0
+
+
+def test_status_tells_reading_paused_and_waiting_apart(sched, bg):
+    paused = req(sched, "paused", 40 * STEP, uid=1)
+    req(sched, "reading", STEP, uid=2)
+    req(sched, "waiting", STEP)
+    paused._read_paused = True
+
+    info = {r["request_id"]: r for r in sched.get_running_requests_info()}
+
+    assert info["paused"]["phase"] == "paused"
+    assert info["reading"]["phase"] == "prefill"
+    assert info["waiting"]["wait_reason"] == "reading"
