@@ -648,3 +648,27 @@ class TestSlidingWindowNeedsBoundedReuse:
             tmp_path, {"model_type": "llama", "layer_types": ["full_attention"]}
         )
         assert _needs_bounded_trim_free_reuse(path) is False
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"layer_types": ["conv", "full_attention"]}, True),
+        ({"layer_types": ["mamba", "attention"]}, True),
+        ({"text_config": {"layer_types": ["linear_attention"]}}, True),
+        ({"text_config": {"hidden_size": 1}, "layer_types": ["conv"]}, True),
+        ({"layer_types": ["conv"], "text_config": {"layer_types": ["full"]}}, False),
+        ({"layer_types": ["full_attention", None]}, False),
+        ({"layer_types": []}, False),
+        ({}, False),
+        (None, False),
+    ],
+)
+def test_checkpoint_with_unrewindable_layers_keeps_conversations(
+    monkeypatch, config, expected
+):
+    """An alias without ``is_hybrid`` must not read every turn from the start."""
+    from rapid_mlx import cli
+
+    monkeypatch.setattr(cli, "_resolve_checkpoint_config", lambda *_: config)
+    assert cli._needs_bounded_trim_free_reuse("/models/unlisted") is expected
