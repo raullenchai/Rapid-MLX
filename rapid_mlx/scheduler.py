@@ -11041,6 +11041,10 @@ class Scheduler:
             # other, the first is done in half the time.
             request._wait_reason = "reading"
             return False
+        elif parked and not self._may_read_before(request, parked):
+            # Short prompts that keep arriving must not hold a paused one back.
+            request._wait_reason = "reading"
+            return False
         elif not self._prefill_cohort_memory_fits(request, set_aside=parked):
             return False
         for row, _ in parked + rows:
@@ -11055,8 +11059,8 @@ class Scheduler:
     ) -> bool:
         """Price ``request`` with the prompts it is read beside.
 
-        ``set_aside`` prompts stay resident but do not run, so they are charged
-        for the state they have yet to build and not for workspace.
+        ``set_aside`` prompts are charged for the state they have yet to build
+        and, as one of them resumes beside this request, for one workspace.
         """
         cap = self._resolve_metal_cap_bytes()
         if cap <= 0:
@@ -11084,6 +11088,7 @@ class Scheduler:
             )
             for r, _ in selected
         )
+        need += self._parked_workspace_bytes(aside)
         prefilling = {r.request_id for r, _ in rows}
         need += sum(
             self._prefill_unmaterialized_bytes(r, aside.get(r.request_id, 0))
@@ -11139,6 +11144,26 @@ class Scheduler:
                 cap,
             )
         return False
+
+    def _parked_workspace_bytes(self, request_ids: Iterable[str]) -> int:
+        """The largest workspace one of these prompts needs to continue."""
+        largest = 0
+        for request in map(self.running.get, request_ids):
+            if request is not None:
+                chunk = min(
+                    self.config.prefill_step_size,
+                    max(1, _prompt_len(request) - request.cached_tokens),
+                )
+                largest = max(
+                    largest,
+                    self._prefill_workspace_bytes(
+                        request,
+                        padded_units=chunk * _prompt_len(request),
+                        padded_chunk=chunk,
+                        solo=True,
+                    ),
+                )
+        return largest
 
     def _prefill_memory_sample_minimum(self) -> int:
         return min(256, self.config.prefill_step_size)

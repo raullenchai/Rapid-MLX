@@ -138,6 +138,24 @@ def test_admission_pauses_orders_and_counts(sched, bg):
     assert not sched._prefill_cohort_fits(req(sched, "late", 20))
 
 
+def test_short_prompts_cannot_hold_a_paused_one_back(sched, bg):
+    paused = req(sched, "paused", STEP * 5, uid=1)
+    bg.read(1, STEP * 5, done=STEP)
+    first = req(sched, "first", 50)
+    assert sched._prefill_cohort_fits(first)
+    sched.waiting.remove(first)
+    first.batch_uid = 2
+    sched.running["first"] = first
+    sched.uid_to_request_id[2] = "first"
+    bg.read(2, 50)
+    # A queue of short ones never empties, but the passing budget does.
+    assert sched._prefill_cohort_fits(req(sched, "second", 50))
+    paused._read_passed_tokens = STEP * 5
+    late = req(sched, "late", 50)
+    assert not sched._prefill_cohort_fits(late)
+    assert late._wait_reason == "reading"
+
+
 def test_memory_can_refuse_either_way(sched, bg):
     sched._prefill_cohort_memory_fits = lambda request, set_aside=(): False
     assert not sched._prefill_cohort_fits(req(sched, "alone", 300))
@@ -147,6 +165,22 @@ def test_memory_can_refuse_either_way(sched, bg):
     assert bg._prompt_batch.uids == [1]
     sched.batch_generator = object()
     assert not sched._prefill_cohort_fits(req(sched, "plain", 20))
+
+
+def test_a_paused_prompt_keeps_room_to_continue(sched, bg):
+    req(sched, "paused", STEP * 5, uid=1)
+    bg.read(1, STEP * 5, done=STEP)
+    sched._prefill_unmaterialized_bytes = lambda request, done: 0
+    sched._prefill_workspace_bytes = lambda request, **kw: kw["padded_units"]
+    sched._reclaim_prefix_cache_for_prefill = lambda request, cohort_need=None: 0
+    sched._current_metal_active_bytes = lambda: 0
+    short = req(sched, "short", 50)
+    both = STEP * STEP * 5 + 50 * 50
+    sched._resolve_metal_cap_bytes = lambda: both - 1
+    assert not sched._prefill_cohort_fits(short)
+    assert short._wait_reason == "memory"
+    sched._resolve_metal_cap_bytes = lambda: both
+    assert sched._prefill_cohort_fits(short)
 
 
 def test_read_order(sched):
