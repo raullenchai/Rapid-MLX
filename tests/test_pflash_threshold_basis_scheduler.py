@@ -199,7 +199,7 @@ def _fake_cache(
     fake._last_match_type = "miss"
     fake.probe.return_value = PrefixProbe(matched, match_type if matched else "miss")
 
-    def _fetch(prompt):
+    def _fetch(prompt, restore=True):
         actual = matched if fetch_matched is None else fetch_matched
         if actual:
             fake._last_match_type = match_type

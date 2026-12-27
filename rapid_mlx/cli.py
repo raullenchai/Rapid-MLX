@@ -8454,8 +8454,8 @@ def serve_command(args):
         _serve_usage_exit(1)
     import math
 
-    disk_gb = getattr(args, "prefix_cache_disk_gb", 0)
-    if not math.isfinite(disk_gb) or disk_gb < 0:
+    disk_gb = getattr(args, "prefix_cache_disk_gb", None)
+    if disk_gb is not None and not 0 <= disk_gb < math.inf:
         print("Error: --prefix-cache-disk-gb must be finite and >= 0")
         _serve_usage_exit(1)
 

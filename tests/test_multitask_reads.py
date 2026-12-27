@@ -379,3 +379,23 @@ def test_status_tells_reading_paused_and_waiting_apart(sched, bg):
     assert info["paused"]["phase"] == "paused"
     assert info["reading"]["phase"] == "prefill"
     assert info["waiting"]["wait_reason"] == "reading"
+
+
+def test_memory_is_checked_once_after_a_conversation_is_kept(sched, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        sched, "evict_prefix_cache_under_pressure", lambda: calls.append(1)
+    )
+    sched._relieve_pressure_after_store()
+    assert not calls
+    sched._cleanup_finished({"gone"})
+    sched._relieve_pressure_after_store()
+    sched._relieve_pressure_after_store()
+    assert calls == [1]
+
+    def fail():
+        raise RuntimeError("no memory info")
+
+    monkeypatch.setattr(sched, "evict_prefix_cache_under_pressure", fail)
+    sched._cleanup_finished({"gone"})
+    sched._relieve_pressure_after_store()

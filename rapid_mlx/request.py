@@ -321,6 +321,8 @@ class Request:
     _arrival_monotonic: float = field(
         default_factory=time.monotonic, init=False, repr=False
     )
+    # Memory that loading this prompt's state from disk waits for.
+    _restore_needs_bytes: int = field(default=0, init=False, repr=False)
     # Prompt tokens read for requests that went ahead of this one.
     _read_passed_tokens: int = field(default=0, init=False, repr=False)
     # Shown by the status route: tokens read, set aside, and why it waits.
