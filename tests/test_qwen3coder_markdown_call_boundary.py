@@ -83,6 +83,106 @@ def test_first_opener_own_chunk_then_open_example_then_real_call():
     )
 
 
+def test_stray_inline_backtick_does_not_consume_fence_opener():
+    chunks = [
+        "Here is a stray ` backtick:\n",
+        "```\n",
+        "text with ` backtick\n",
+        _call("Example") + "\n",
+        "```\n",
+        _call("Paris"),
+    ]
+    text = "".join(chunks)
+    _assert_stream_matches(text, ["Paris"], chunks)
+    assert stream_chunks(text, REQUEST, chunks) == non_stream(text, REQUEST)
+
+
+@pytest.mark.parametrize("splits", [(1, 2), (1,), (), (0, 1, 2)])
+def test_closed_inline_example_does_not_hold_later_content_or_calls(splits):
+    parts = ["Example: `" + _call("Example"), "`\n", "x" * 70_000, _call("Paris")]
+    ends = [0, *(split + 1 for split in splits), len(parts)]
+    chunks = ["".join(parts[start:end]) for start, end in zip(ends, ends[1:])]
+    text = "".join(parts)
+    _assert_stream_matches(text, ["Paris"], chunks)
+    assert stream_chunks(text, REQUEST, chunks) == non_stream(text, REQUEST)
+
+
+@pytest.mark.parametrize("coalesce", ["none", "first", "all"])
+def test_calls_on_both_sides_of_example_with_long_prose(coalesce):
+    first = _call("London")
+    prose = "\nExample: `" + _call("Example") + "`\n" + "x" * 70_000
+    last = _call("Paris")
+    text = first + prose + last
+    chunks = {
+        "none": [first, prose, last],
+        "first": [first + prose, last],
+        "all": [text],
+    }[coalesce]
+    _assert_stream_matches(text, ["London", "Paris"], chunks)
+
+
+def _string_argument_chunks(size: int) -> list[str]:
+    return [
+        '<tool_call><function=format_text><parameter=content>\n"const s = `hi`;\\n',
+        *["function f() { return { a: 1, b: 2 }; }\\n"] * size,
+        '"\n</parameter></function></tool_call>',
+    ]
+
+
+TEXT_REQUEST = {
+    "tool_choice": "auto",
+    "tools": [
+        {
+            "type": "function",
+            "function": {
+                "name": "format_text",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"content": {"type": "string"}},
+                },
+            },
+        }
+    ],
+}
+
+
+def test_open_string_argument_is_not_rescanned_as_markdown(monkeypatch):
+    markdown_scanned = 0
+    json_scanned = 0
+    markdown_ranges = Qwen3CoderToolParser._markdown_code_ranges
+    decode_json = Qwen3CoderToolParser._decoded_json_string_prefix
+
+    def track_markdown(self, text: str, *, pending: bool = False):
+        nonlocal markdown_scanned
+        markdown_scanned += len(text)
+        return markdown_ranges(self, text, pending=pending)
+
+    def track_json(text: str, *, with_end: bool = False, start: int = 1):
+        nonlocal json_scanned
+        json_scanned += len(text) - start
+        return decode_json(text, with_end=with_end, start=start)
+
+    monkeypatch.setattr(Qwen3CoderToolParser, "_markdown_code_ranges", track_markdown)
+    monkeypatch.setattr(
+        Qwen3CoderToolParser, "_decoded_json_string_prefix", staticmethod(track_json)
+    )
+    chunks = _string_argument_chunks(100)
+    text = "".join(chunks)
+    expected = non_stream(text, TEXT_REQUEST)
+    markdown_scanned = json_scanned = 0
+    assert stream_chunks(text, TEXT_REQUEST, chunks) == expected
+    # Allow the fixed number of scans used to admit and finish the call,
+    # regardless of how many deltas arrive while the string value is open.
+    assert markdown_scanned < 10 * len(text)
+    assert json_scanned < 2 * len(text)
+
+
+def test_interrupted_wrapper_prose_before_inline_example_is_preserved():
+    chunks = ["Intro <tool_call> text `", "<function=get_weather></function>`"]
+    text = "".join(chunks)
+    assert stream_chunks(text, REQUEST, chunks) == ([], text)
+
+
 def test_held_example_after_wrapper_only_chunk_does_not_repeat_intro():
     intro = "Intro\n"
     paris = _call("Paris")
