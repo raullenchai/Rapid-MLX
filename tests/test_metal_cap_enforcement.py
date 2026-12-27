@@ -1776,7 +1776,7 @@ def test_prefill_cohort_reclaims_prefixes_before_deferring_without_pressure_disc
     sched.memory_aware_cache = SimpleNamespace(_entries={1: object()})
     sched._prefill_reclaim_footprint = lambda: None  # dense also reclaims for cohorts
 
-    def evict():
+    def evict(**_):
         active[0] -= 300
         return True
 
@@ -2709,7 +2709,7 @@ def test_idle_floor_is_observed_only_after_pressure_reclamation(cache_kind):
     if cache_kind == "prefix":
         sched.memory_aware_cache = SimpleNamespace(_entries=entries)
 
-        def evict():
+        def evict(**_):
             entries.clear()
             return True
 

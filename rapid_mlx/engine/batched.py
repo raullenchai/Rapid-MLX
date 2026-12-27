@@ -1989,7 +1989,8 @@ class BatchedEngine(BaseEngine):
         config = getattr(self, "_scheduler_config", None)
         if (
             config is None
-            or getattr(config, "prefix_cache_disk_gb", 0) <= 0
+            # Not asked for (``None`` is the default), or turned off.
+            or not getattr(config, "prefix_cache_disk_gb", None)
             or disk_caches.disabled()
         ):
             return
@@ -2734,7 +2735,7 @@ class BatchedEngine(BaseEngine):
         # Create engine config
         scheduler_config = self._scheduler_config or SchedulerConfig()
         self._rapid_mlx_prefix_cache_snapshot_dir = None
-        if identity and scheduler_config.prefix_cache_disk_gb:
+        if identity and scheduler_config.prefix_cache_disk_gb != 0:
             from .. import disk_caches
 
             if not disk_caches.disabled():

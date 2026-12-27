@@ -674,6 +674,10 @@ PREFIX_CACHE_MIN_FREE_DISK_BYTES_ENV = "RAPID_MLX_PREFIX_CACHE_MIN_FREE_DISK_BYT
 _DEFAULT_PERSIST_MIN_FREE_DISK_BYTES = 5 * 1024 * _BYTES_PER_MB
 
 
+# Directory of a model's evicted entries: its snapshot directory plus this.
+TIER_SUFFIX = ".tier-v2"
+
+
 def _resolve_persist_min_free_disk_bytes() -> int:
     """Free-disk reserve a persist must leave; ``0`` disables the check."""
     raw = os.environ.get(PREFIX_CACHE_MIN_FREE_DISK_BYTES_ENV)
@@ -734,8 +738,10 @@ def _write_persisted_entry(entry_path, tokens_path, cache, tokens, save_uuid) ->
     return _save_checkpoints_sidecar(_checkpoints_sidecar_path(entry_path), cache)
 
 
-def _load_persisted_entry(entry_path, num_tokens, checkpoints) -> list[Any]:
-    cache = _load_prompt_cache_compat(entry_path)
+def _load_persisted_entry(
+    entry_path, num_tokens, checkpoints, join=lambda cache: cache
+) -> list[Any]:
+    cache: list[Any] = join(_load_prompt_cache_compat(entry_path))
     offset = getattr(cache[0], "offset", None) if cache else None
     if offset is not None and offset != num_tokens:
         raise ValueError(f"cache offset ({offset}) != tokens length ({num_tokens})")
@@ -1326,10 +1332,11 @@ class MemoryCacheConfig:
     # :func:`session_floor_bytes`. Explicit ``max_memory_mb`` and the operator
     # env override are never raised by it. ``0`` = no floor.
     min_memory_bytes: int = 0
-    disk_gb: float = 0.0
+    # Disk space for evicted entries; ``None`` picks it from the free space.
+    disk_gb: float | None = 0.0
 
     def __post_init__(self) -> None:
-        if not math.isfinite(self.disk_gb) or self.disk_gb < 0:
+        if self.disk_gb is not None and not 0 <= self.disk_gb < math.inf:
             raise ValueError(
                 "prefix-cache disk capacity must be finite and nonnegative"
             )
@@ -2392,7 +2399,11 @@ class MemoryAwarePrefixCache:
         self._lock = threading.Lock()
         self._restore_lock = threading.Lock()
         self._disk_tier = None
-        if self._config.disk_gb and disk_dir is not None and not disk_caches.disabled():
+        if (
+            self._config.disk_gb != 0
+            and disk_dir is not None
+            and not disk_caches.disabled()
+        ):
             from .prefix_cache_disk import PrefixCacheDiskTier
 
             try:
@@ -2459,7 +2470,8 @@ class MemoryAwarePrefixCache:
                     # top of a cache that is already at its budget.
                     while (
                         self._entries
-                        and self._current_memory + candidate[1].size > self._max_memory
+                        and self._current_memory + candidate[1].payload
+                        > self._max_memory
                     ):
                         self._evict_lru(spill=True)
             if candidate is not None:
@@ -2472,6 +2484,17 @@ class MemoryAwarePrefixCache:
                     return cache, remaining
         with self._lock:
             return self._fetch_locked(tokens, tokens_key)
+
+    def restore_bytes(self, tokens: list[int]) -> int:
+        """What :meth:`fetch` would allocate to load ``tokens`` from disk."""
+        tokens_key = tuple(tokens)
+        with self._lock:
+            tier = self._disk_tier
+            if not tokens or tier is None or disk_caches.disabled():
+                return 0
+            matched = self._probe_locked(tokens, tokens_key).matched_tokens
+            found = tier.match(tokens_key, matched, self._max_memory)
+        return found[1].payload if found else 0
 
     def _restore_from_disk(self, tier, tokens_key, key, record) -> None:
         if (restored := tier.load(key, record)) is None:

@@ -170,6 +170,7 @@ from .hybrid_state_checkpoints import (  # noqa: E402
 )
 from .lattice.scheduling import skip_prefix_boundary
 from .memory_cache import (  # noqa: E402
+    TIER_SUFFIX,
     MemoryAwarePrefixCache,
     MemoryCacheConfig,
     _cache_has_non_trimmable,
@@ -421,6 +422,8 @@ _PREFILL_PASS_LIMIT = 1
 # M4 Pro 48 GB, 35B MoE, 24k prompt: 2048 rows read it in 41.1 s with 35.4 GB
 # at the peak, 1024 in 42.3 s with 34.1 GB, 512 in 44.7 s with 33.3 GB.
 _PREFILL_KEEP_CACHE_CHUNK = 512
+# Longest the engine waits for an evicted conversation to be written to disk.
+_SPILL_FLUSH_SECONDS = 2.0
 # Queued requests looked at when counting them.
 _LONG_PROMPT_QUEUE_SCAN = 32
 # Measured prefill shapes kept per model for pricing a prefill that runs alone.
@@ -814,7 +817,8 @@ class SchedulerConfig:
     # Appended for positional callers.
     prefill_gpu_hold_target_ms: float = 1000.0
 
-    prefix_cache_disk_gb: float = 0.0
+    # ``None`` picks the size from the free disk space (the ``serve`` default).
+    prefix_cache_disk_gb: float | None = 0.0
     # Resolved by the loaded engine from its pinned persistence identity.
     prefix_cache_snapshot_dir: str | None = None
 
@@ -4892,7 +4896,7 @@ class Scheduler:
                     config=cache_config,
                     radix_index=radix_idx,
                     # Legacy .tier directories could mix numerical laws.
-                    disk_dir=snapshot_dir + ".tier-v2" if snapshot_dir else None,
+                    disk_dir=snapshot_dir + TIER_SUFFIX if snapshot_dir else None,
                 )
                 logger.info(
                     f"Memory-aware cache enabled: "
@@ -6111,8 +6115,9 @@ class Scheduler:
         evicted = 0
         active = self._current_metal_active_bytes()
         while active + need >= threshold and evicted < 64:
-            if not self._evict_one_prefix_cache_entry():
+            if not self._evict_one_prefix_cache_entry(spill=True):
                 break
+            self._flush_prefix_cache_spills()
             evicted += 1
             self.num_prefix_cache_pressure_evictions += 1
             # Removing the CacheEntry only drops its Python references. MLX
@@ -8740,9 +8745,11 @@ class Scheduler:
             # At or over the cap itself every entry may go; the admission
             # gate also reclaims the cache before admitting new work.
             if not self._evict_one_prefix_cache_entry(
-                keep_mru=not at_metal_cap, spill=ledger_trim
+                keep_mru=not at_metal_cap, spill=ledger_trim or not at_metal_cap
             ):
                 break
+            if triggered_metal:
+                self._flush_prefix_cache_spills()
             # The entry has been removed from the cache trie — count
             # this as a successful eviction REGARDLESS of whether the
             # allocator-cache-flush step below succeeds. Codex round 4
@@ -8795,6 +8802,30 @@ class Scheduler:
                 cache_self_threshold / 1e9 if cache_self_threshold > 0 else 0.0,
             )
         return evicted
+
+    def _relieve_pressure_after_store(self) -> None:
+        """Check the memory in the step after a conversation was kept.
+
+        Keeping one can add a gigabyte at once, and the engine's own check
+        runs only every 16 steps.
+        """
+        if not getattr(self, "_stored_since_pressure_check", False):
+            return
+        self._stored_since_pressure_check = False
+        try:
+            self.evict_prefix_cache_under_pressure()
+        except Exception as exc:
+            logger.warning("Prefix-cache pressure check failed: %s", exc)
+
+    def _flush_prefix_cache_spills(self) -> None:
+        """Wait for evicted entries to reach the disk and give memory back.
+
+        Writing a conversation takes a fraction of a second; reading it again
+        takes many. Past the time limit the queued ones are dropped.
+        """
+        tier = getattr(self.memory_aware_cache, "_disk_tier", None)
+        if tier is not None and not tier.flush(_SPILL_FLUSH_SECONDS):
+            tier.drop_queued()
 
     def _evict_one_prefix_cache_entry(
         self, keep_mru: bool = False, *, keep_recent: int = 0, spill: bool = False
@@ -9353,6 +9384,11 @@ class Scheduler:
                 return
             else:
                 request.taken_prefix_tokens = 0
+                if restoring := store.restore_bytes(prompt):
+                    # The arrays read from disk come on top of what is held.
+                    self._reclaim_prefix_cache_for_prefill(
+                        request, cohort_need=restoring
+                    )
                 cache, remaining = store.fetch(prompt)
                 match_type = store._last_match_type
             _fetch_dt = _time.monotonic() - _fetch_t0
@@ -12655,6 +12691,8 @@ class Scheduler:
 
     def _cleanup_finished(self, finished_ids: set[str]) -> None:
         """Clean up finished requests and store caches for reuse."""
+        if finished_ids:
+            self._stored_since_pressure_check = True
         for request_id in finished_ids:
             request = self.running.get(request_id)
 
@@ -13036,6 +13074,7 @@ class Scheduler:
 
         for attempt in range(max_retries + 1):
             try:
+                self._relieve_pressure_after_store()
                 # Schedule waiting requests
                 scheduled = self._schedule_waiting()
                 self._resume_parked_prefill()

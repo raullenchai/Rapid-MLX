@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import fcntl
 import json
 import logging
+import os
 import shutil
 import tempfile
 import threading
@@ -16,16 +19,25 @@ from uuid import uuid4
 
 from . import disk_caches
 from .cache.protocol import validate_committed_index_data
+from .hybrid_state_checkpoints import (
+    StateCheckpoints,
+    attach_checkpoints,
+    collect_checkpoints,
+)
 from .memory_cache import (
     _PERSIST_ENTRY_OVERHEAD_BYTES,
     _TOKENS_FORMAT_VERSION_IN_INDEX,
+    TIER_SUFFIX,
     MemoryCacheConfig,
+    _attach_checkpoints_sidecar,
     _cache_classes_compatible,
     _CacheEntry,
+    _checkpoints_sidecar_path,
     _flatten_state,
     _free_disk_bytes,
     _get_available_memory,
     _load_persisted_entry,
+    _load_prompt_cache_compat,
     _persist_entry_disk_bytes,
     _persistable_cache,
     _read_tokens_bin,
@@ -39,6 +51,8 @@ logger = logging.getLogger(__name__)
 _MIN_TOKENS = 2048
 # Left free for generation while a spill expands a quantized entry.
 _EXPANSION_RESERVE_BYTES = 1 << 30
+# mlx-vlm's default for its disk tier.
+_DEFAULT_CAP_BYTES = 20 << 30
 _ENTRY_FILE = "entry_0.safetensors"
 _TOKENS_FILE = "entry_0_tokens.bin"
 _INDEX_FILE = "index.json"
@@ -49,6 +63,86 @@ class _Spill(NamedTuple):
     size: int
     non_trimmable: bool
     failed_rewinds: frozenset[int] = frozenset()
+    # Bytes a restore allocates: this entry and every entry it continues.
+    payload: int = 0
+    # Tokens of the entry whose key/value arrays this one continues.
+    base: tuple[int, ...] | None = None
+    # Checkpoints that can be read from this entry and those it continues.
+    positions: frozenset[int] = frozenset()
+
+
+def _kv_layers(cache, length):
+    """Where the plain layers that hold one position per token are.
+
+    ``(i, None)`` is ``cache[i]``, and ``(i, j)`` a member of a ``CacheList``.
+    """
+    from mlx_lm.models.cache import CacheList, KVCache
+
+    slots = []
+    for i, layer in enumerate(cache):
+        if isinstance(layer, CacheList):
+            slots += [((i, j), part) for j, part in enumerate(layer.caches)]
+        else:
+            slots.append(((i, None), layer))
+    return [
+        slot
+        for slot, layer in slots
+        if type(layer) is KVCache and layer.offset == length
+    ]
+
+
+def _at(cache, slot):
+    i, j = slot
+    return cache[i] if j is None else cache[i].caches[j]
+
+
+def _after(cache, layers, start, positions):
+    """``cache`` without what an entry of its first ``start`` tokens holds.
+
+    That is those positions of ``layers``, and the checkpoints at ``positions``.
+    """
+    from mlx_lm.models.cache import KVCache
+
+    out = [copy.copy(layer) for layer in cache]
+    for i, j in layers:
+        tail = KVCache()
+        tail.state = tuple(a[..., start:, :] for a in _at(cache, (i, j)).state)
+        if j is None:
+            out[i] = tail
+        else:
+            parts = list(out[i].caches)
+            parts[j] = tail
+            out[i].caches = tuple(parts)
+    holders = collect_checkpoints(cache)
+    _attach(out, holders, _positions(holders) - positions, None)
+    return out
+
+
+def _positions(holders):
+    return frozenset(p for holder in holders if holder for p in holder.positions)
+
+
+def _attach(cache, holders, positions, anchor):
+    """Give ``cache`` the checkpoints of ``holders`` at ``positions``."""
+    kept = [
+        holder
+        and StateCheckpoints(
+            [(p, holder.arrays_at(p)) for p in holder.positions if p in positions],
+            anchor_position=anchor,
+        )
+        for holder in holders
+    ]
+    attach_checkpoints(cache, kept)
+
+
+def _tree_bytes(directory) -> int:
+    """Size of the files below ``directory``; one that vanishes counts as 0."""
+    total = 0
+    for root, _, names in os.walk(directory):
+        for name in names:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(root, name)).st_size
+    return total
 
 
 def _expansion_headroom() -> int:
@@ -67,9 +161,8 @@ class PrefixCacheDiskTier:
     def __init__(self, directory, config: MemoryCacheConfig):
         self.directory = Path(directory)
         self.config = config
-        numerator, denominator = config.disk_gb.as_integer_ratio()
-        self.cap = (numerator << 30) // denominator
         self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
         self._index: dict[tuple[int, ...], _Spill] = {}
         self._pending: dict[tuple[int, ...], _CacheEntry] = {}
         self._bytes = 0
@@ -84,10 +177,46 @@ class PrefixCacheDiskTier:
         self._owner = (self.directory / ".owner").open("a")
         try:
             fcntl.flock(self._owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # What models that are not running left on disk counts, and goes
+            # before anything the model in use has written.
+            self._others = self._other_models()
+            self.cap = self._capacity(config.disk_gb)
             self._scan()
         except BaseException:
             self._owner.close()
             raise
+
+    def _capacity(self, disk_gb):
+        if disk_gb is not None:
+            numerator, denominator = disk_gb.as_integer_ratio()
+            return (numerator << 30) // denominator
+        free = _free_disk_bytes(str(self.directory))
+        if free is None:
+            return _DEFAULT_CAP_BYTES
+        # Half of what the cache could use, as oMLX's "auto" (Apache-2.0).
+        used = _tree_bytes(self.directory) + sum(n for _, n in self._others)
+        return min(_DEFAULT_CAP_BYTES, (free + used) // 2)
+
+    def _other_models(self):
+        """``(directory, bytes)`` of the other models, oldest writes first."""
+        if not self.directory.name.endswith(TIER_SUFFIX):
+            return []
+        found = [
+            path
+            for path in self.directory.parent.glob(f"*{TIER_SUFFIX}")
+            if path != self.directory and path.is_dir() and not path.is_symlink()
+        ]
+        found.sort(key=lambda path: path.stat().st_mtime_ns)
+        return [(path, _tree_bytes(path)) for path in found]
+
+    def _drop_other_model(self, path):
+        """Delete what another model wrote, unless a server is using it."""
+        try:
+            with (path / ".owner").open("a") as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.delete([*path.glob("*.entry"), *path.glob(".spill-*")])
+        except OSError as exc:
+            logger.debug("[prefix_cache_disk] kept %s: %s", path, exc)
 
     def close(self) -> None:
         """Cancel unpublished spills and release ownership without waiting on I/O."""
@@ -140,12 +269,30 @@ class PrefixCacheDiskTier:
                 key, row = result
                 size = sum(file.stat().st_size for file in path.iterdir())
                 self.delete(self.forget(key))
-                self._index[key] = _Spill(path, size, row.get("non_trimmable", False))
+                base = row.get("base_tokens", 0)
+                self._index[key] = _Spill(
+                    path,
+                    size,
+                    row.get("non_trimmable", False),
+                    base=key[:base] if base else None,
+                    positions=frozenset(row.get("checkpoint_positions", ())),
+                )
                 self._bytes += size
             except Exception as exc:
                 self.restore_failures += 1
                 logger.debug("[prefix_cache_disk] startup rejected %s: %s", path, exc)
                 self.delete([path])
+        for key in sorted(self._index, key=len):
+            record = self._index.get(key)
+            if record is None:
+                continue
+            payload = record.size
+            if record.base is not None:
+                if record.base not in self._index:
+                    self.delete(self.forget(key))
+                    continue
+                payload += self._index[record.base].payload
+            self._index[key] = record._replace(payload=payload)
         self._make_room(0)
 
     def match(self, tokens, matched, max_memory):
@@ -160,9 +307,9 @@ class PrefixCacheDiskTier:
                 limit = min(len(key), len(tokens))
                 if (
                     limit < max(minimum, best_length)
-                    # Spills hold full-precision tensors, so the file size is
-                    # what a restore allocates before the entry is admitted.
-                    or record.size > max_memory
+                    # Spills hold full-precision tensors, so the size of the
+                    # files is what a restore allocates before admission.
+                    or record.payload > max_memory
                     or key[0] != tokens[0]
                     or key[matched] != tokens[matched]
                 ):
@@ -217,11 +364,21 @@ class PrefixCacheDiskTier:
                 self._queue = deque(
                     entry for entry in self._queue if entry.tokens != key
                 )
-            record = self._index.pop(key, None)
-            if record is None:
-                return []
-            self._bytes -= record.size
-            return [record.path]
+            return self._detach(key)
+
+    def _detach(self, key):
+        """Take ``key`` and every entry that continues it out of the index.
+
+        Caller must hold ``self._lock``. Returns the paths to delete.
+        """
+        record = self._index.pop(key, None)
+        if record is None:
+            return []
+        self._bytes -= record.size
+        paths = [record.path]
+        for child in [k for k, r in self._index.items() if r.base == key]:
+            paths += self._detach(child)
+        return paths
 
     def drop_queued(self) -> None:
         """Release queued arrays immediately, allowing the active write to finish."""
@@ -230,6 +387,18 @@ class PrefixCacheDiskTier:
             for entry in self._queue:
                 del self._pending[entry.tokens]
             self._queue.clear()
+
+    def flush(self, timeout: float) -> bool:
+        """Finish queued writes, so the arrays they hold are released.
+
+        Ported from mlx-vlm's ``DiskBlockStore.flush`` (MIT), which does this
+        before admitting a prompt. Bounded, since a stalled disk must not stop
+        generation. Returns whether the queue is empty.
+        """
+        with self._idle:
+            return self._idle.wait_for(
+                lambda: self._closed or not (self._queue or self._writing), timeout
+            )
 
     @staticmethod
     def delete(paths):
@@ -247,19 +416,32 @@ class PrefixCacheDiskTier:
                 except OSError as exc:
                     logger.warning("[prefix_cache_disk] deletion failed: %s", exc)
 
-    def _make_room(self, incoming, *, free_needed=0):
+    def _make_room(self, incoming, *, free_needed=0, keep=None):
         while True:
             free = _free_disk_bytes(str(self.directory)) if free_needed else None
             with self._lock:
                 if self._closed:
                     return False
-                if self._bytes + incoming <= self.cap and (
+                used = self._bytes + sum(size for _, size in self._others)
+                if used + incoming <= self.cap and (
                     free is None or free >= free_needed
                 ):
                     return True
-                if not self._index or disk_caches.disabled():
+                if disk_caches.disabled():
                     return False
-                key = next(iter(self._index))
+                other = self._others.pop(0)[0] if self._others else None
+            if other is not None:
+                self._drop_other_model(other)
+                continue
+            with self._lock:
+                if self._closed or not self._index:
+                    return False
+                # A restore starts at the first entry of a chain, so a chain is
+                # evicted from its end (oMLX's ``lru_leaf``, Apache-2.0).
+                continued = {r.base for r in self._index.values()} | {keep}
+                key = next((k for k in self._index if k not in continued), None)
+                if key is None:
+                    return False
                 record = self._index[key]
                 # Retire the entry before releasing the lock. Only the private
                 # discard path may be touched by the worker after close().
@@ -338,7 +520,8 @@ class PrefixCacheDiskTier:
                 entry = self._queue.popleft()
                 self._writing = True
             try:
-                spilled = self._write(entry)
+                with self._machine_lock():
+                    spilled = self._write(entry)
             except Exception as exc:
                 spilled = False
                 logger.debug("[prefix_cache_disk] spill failed: %s", exc)
@@ -349,6 +532,14 @@ class PrefixCacheDiskTier:
                     del self._pending[entry.tokens]
                 self._writing = False
                 del entry
+                self._idle.notify_all()
+
+    @contextlib.contextmanager
+    def _machine_lock(self):
+        """Let one server at a time check the free space and write."""
+        with (self.directory.parent / ".tier.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def _write(self, entry):
         key = entry.tokens
@@ -364,20 +555,35 @@ class PrefixCacheDiskTier:
         ):
             return False
         cache = _persistable_cache(entry.cache)
+        # Quantized layers are written at full precision, and all of it is
+        # computed even when only the end is kept. The arrays are still lazy
+        # here, so refusing costs nothing; losing a spill only costs a later
+        # prefill, while running out of memory costs the server.
+        if cache is not entry.cache:
+            expanded = _persist_entry_disk_bytes(cache, len(key))
+            if expanded - _PERSIST_ENTRY_OVERHEAD_BYTES > _expansion_headroom():
+                logger.debug(
+                    "[prefix_cache_disk] spill skipped: expanding needs %d bytes",
+                    expanded,
+                )
+                return False
+        base, layers = self._base_for(key, cache)
+        holders = collect_checkpoints(cache)
+        positions = _positions(holders)
+        earlier: frozenset[int] = frozenset()
+        if base:
+            with self._lock:
+                record = self._index.get(base)
+            if record is None:
+                return False
+            earlier = record.positions & positions
+            cache = _after(cache, layers, len(base), earlier)
         estimate = _persist_entry_disk_bytes(cache, len(key))
         payload = estimate - _PERSIST_ENTRY_OVERHEAD_BYTES
-        # Quantized layers are written at full precision. The arrays are still
-        # lazy here, so refusing costs nothing; losing a spill only costs a
-        # later prefill, while running out of memory costs the server.
-        if cache is not entry.cache and payload > _expansion_headroom():
-            logger.debug(
-                "[prefix_cache_disk] spill skipped: expanding needs %d bytes", payload
-            )
-            return False
         if (
             payload > self.cap
             or not self._make_room(
-                payload, free_needed=minimum + estimate if minimum else 0
+                payload, free_needed=minimum + estimate if minimum else 0, keep=base
             )
             or disk_caches.disabled()
         ):
@@ -404,6 +610,14 @@ class PrefixCacheDiskTier:
                 checkpoints=checkpoints,
                 non_trimmable=entry.non_trimmable,
             )
+            if not checkpoints:
+                positions = earlier
+            row["checkpoint_positions"] = sorted(positions)
+            if base:
+                row["base_tokens"] = len(base)
+                row["checkpoint_anchor"] = next(
+                    (h.anchor_position for h in holders if h), None
+                )
             index = dict(
                 version=_TOKENS_FORMAT_VERSION_IN_INDEX,
                 save_uuid=uuid,
@@ -418,17 +632,99 @@ class PrefixCacheDiskTier:
             ) != (key, row):
                 return False
             size = sum(file.stat().st_size for file in path.iterdir())
-            if size > self.cap or not self._make_room(size, free_needed=minimum):
+            if size > self.cap or not self._make_room(
+                size, free_needed=minimum, keep=base
+            ):
                 return False
             destination = self.directory / f"{uuid}.entry"
             with self._lock:
                 if self._pending.get(key) is not entry or not self._eligible(entry):
                     return False
+                if base and base not in self._index:
+                    return False
                 path.rename(destination)
-                self._index[key] = _Spill(destination, size, entry.non_trimmable)
+                self._index[key] = _Spill(
+                    destination,
+                    size,
+                    entry.non_trimmable,
+                    payload=size + (self._index[base].payload if base else 0),
+                    base=base,
+                    positions=positions,
+                )
                 self._bytes += size
                 self.spills += 1
             return True
+
+    def _base_for(self, key, cache):
+        """Longest entry on disk that ``key`` continues, and the layers shared.
+
+        Only what comes after it is written, as mlx-vlm's ``store_kv_blocks``
+        (MIT) writes only blocks that are not on disk yet: each turn of a
+        conversation repeats all the earlier ones.
+        """
+        layers = _kv_layers(cache, len(key))
+        if not layers:
+            return None, []
+        with self._lock:
+            bases = [k for k in self._index if len(k) < len(key) and key[: len(k)] == k]
+        return max(bases, key=len, default=None), layers
+
+    def _chain(self, key, record):
+        """``(length, record)`` from the first entry of the chain to ``key``."""
+        chain = [(len(key), record)]
+        with self._lock:
+            while record.base is not None:
+                key, record = record.base, self._index[record.base]
+                chain.append((len(key), record))
+        return chain[::-1]
+
+    def _join(self, chain, cache):
+        """Put the key/value arrays of the earlier entries before ``cache``'s."""
+        import mlx.core as mx
+
+        start = chain[-2][0] if len(chain) > 1 else 0
+        length = chain[-1][0]
+        layers = _kv_layers(cache, length - start) if start else []
+        parts = {slot: [_at(cache, slot).state] for slot in layers}
+        for n in range(len(chain) - 2, -1, -1):
+            path = str(chain[n][1].path / _ENTRY_FILE)
+            if not _safetensors_is_complete(path):
+                raise ValueError("incomplete base of a spilled entry")
+            earlier = _load_prompt_cache_compat(path)
+            for slot in layers:
+                parts[slot].append(_at(earlier, slot).state)
+        for slot in layers:
+            layer = _at(cache, slot)
+            layer.state = tuple(
+                mx.concatenate(arrays[::-1], axis=2)
+                for arrays in zip(*parts[slot], strict=True)
+            )
+            if layer.offset != length:
+                raise ValueError("spilled entries do not join up")
+        return cache
+
+    @staticmethod
+    def _join_checkpoints(chain, cache, row):
+        """Give ``cache`` its checkpoints, wherever in the chain they are."""
+        found: list[dict] = [{} for _ in cache]
+        for length, record in chain:
+            path = _checkpoints_sidecar_path(str(record.path / _ENTRY_FILE))
+            if not os.path.exists(path):
+                continue
+            scratch = [copy.copy(layer) for layer in cache]
+            _attach_checkpoints_sidecar(path, scratch, length)
+            for items, holder in zip(found, collect_checkpoints(scratch), strict=True):
+                if holder:
+                    items.update((p, holder.arrays_at(p)) for p in holder.positions)
+        holders = [
+            StateCheckpoints(items.items()) if items else None for items in found
+        ]
+        _attach(
+            cache,
+            holders,
+            frozenset(row["checkpoint_positions"]),
+            row["checkpoint_anchor"],
+        )
 
     def load(self, key, record):
         if disk_caches.disabled():
@@ -449,7 +745,15 @@ class PrefixCacheDiskTier:
                 or not _cache_classes_compatible(actual, self.config)[0]
             ):
                 raise ValueError("incompatible spill cache classes")
-            cache = _load_persisted_entry(path, len(key), row.get("checkpoints"))
+            chain = self._chain(key, record)
+            cache = _load_persisted_entry(
+                path,
+                len(key),
+                row.get("checkpoints") and record.base is None,
+                join=lambda cache: self._join(chain, cache),
+            )
+            if record.base is not None:
+                self._join_checkpoints(chain, cache, row)
             if not cache:
                 raise ValueError("empty spill cache")
             return cache, row.get("message_boundary", False)
@@ -461,11 +765,10 @@ class PrefixCacheDiskTier:
         with self._lock:
             if self._index.get(key) is not record:
                 return
-            del self._index[key]
-            self._bytes -= record.size
+            paths = self._detach(key)
             self.restore_failures += 1
         logger.debug("[prefix_cache_disk] restore rejected %s: %s", record.path, exc)
-        self.delete([record.path])
+        self.delete(paths)
 
     def record_restore(self):
         with self._lock:

@@ -407,7 +407,10 @@ def _wait_scheduler(*running, waiting=(), wait_tokens=1024):
         return None, list(tokens)
 
     scheduler.memory_aware_cache = SimpleNamespace(
-        fetch=fetch, _last_match_type="miss", _entries={}
+        fetch=fetch,
+        restore_bytes=lambda tokens: 0,
+        _last_match_type="miss",
+        _entries={},
     )
     return scheduler
 
