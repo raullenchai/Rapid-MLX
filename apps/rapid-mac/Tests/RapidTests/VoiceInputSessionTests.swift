@@ -20,6 +20,7 @@ struct VoiceInputSessionTests {
         var micOpen = false
         var transcriber = FakeTranscriber()
         private var onSamples: (@Sendable (Data) -> Void)?
+        private var onLevel: (@Sendable (Float) -> Void)?
         private var onEvent: (@Sendable (VoiceTranscriptEvent) -> Void)?
         private let allowed: Bool
         private let silence: Duration
@@ -37,7 +38,11 @@ struct VoiceInputSessionTests {
                 isAvailable: true,
                 microphone: .init(
                     requestAccess: { allowed },
-                    start: { [weak self] onSamples, _ in self?.onSamples = onSamples; self?.micOpen = true },
+                    start: { [weak self] onSamples, onLevel in
+                        self?.onSamples = onSamples
+                        self?.onLevel = onLevel
+                        self?.micOpen = true
+                    },
                     stop: { [weak self] in self?.micOpen = false }
                 ),
                 silenceLimit: silence,
@@ -53,9 +58,12 @@ struct VoiceInputSessionTests {
         func listen() async throws {
             session.start(read: { [weak self] in self?.draft }, write: { [weak self] in self?.draft = $0 })
             try await until { self.onSamples != nil && self.micOpen }
-            onSamples?(Data())
+            sound()
             try await until { self.session.phase == .listening }
         }
+
+        func sound() { onSamples?(Data()) }
+        func loud() { onLevel?(0.3) }
 
         func hear(_ event: VoiceTranscriptEvent) async throws {
             onEvent?(event)
@@ -178,6 +186,55 @@ struct VoiceInputSessionTests {
         f.session.cancel()
         try await Task.sleep(for: .milliseconds(50))
         #expect(!f.micOpen && f.session.phase == .idle && f.session.notice == nil)
+    }
+
+    @Test("Send before the microphone opens sends at once")
+    func sendBeforeOpen() {
+        let f = Fixture()
+        f.session.start(read: { "typed" }, write: { _ in })
+        var sent = false
+        f.session.finish { sent = true }
+        #expect(sent && !f.session.isActive)
+    }
+
+    @Test("In the chat: press the microphone, watch the words arrive, press Done")
+    func journey() async throws {
+        let f = Fixture()
+        let alias = "qwen3.5-4b-4bit"
+        let model = ChatViewModel(persistsConversations: false)
+        model.composerDraft = "Note:"
+        let server = ServerManager(testingState: .starting(alias: alias))
+        let size = CGSize(width: 900, height: 560)
+        let stage = GoldenStage(
+            ChatView(
+                viewModel: model, server: server, alias: .constant(alias),
+                readiness: .ready(alias: alias), voice: f.session
+            )
+            .environment(server).environment(DownloadManager()).environment(QuickstartCoordinator())
+            .frame(width: size.width, height: size.height),
+            size: size
+        )
+        try await stage.waitForIdentifier("ChatView.VoiceInput")
+        #expect(stage.label(of: "ChatView.VoiceInput") == "Voice input")
+        try stage.press("ChatView.VoiceInput")
+        try await f.until { f.micOpen }
+        f.sound()
+        try await f.until { f.session.phase == .listening }
+        try await f.hear(.text("buy milk"))
+        #expect(model.composerDraft == "Note: buy milk")
+        #expect(f.session.isActive, "the words it wrote itself must not count as typing")
+        try await stage.wait(for: "the button to offer Done") { stage.label(of: "ChatView.VoiceInput") == "Finish voice input" }
+
+        try stage.press("ChatView.VoiceInput")
+        try await f.hear(.finished("Buy milk."))
+        #expect(model.composerDraft == "Note: Buy milk." && !f.micOpen)
+
+        // Typing during the next recording ends it and wins.
+        try stage.press("ChatView.VoiceInput")
+        try await f.until { f.micOpen }
+        model.composerDraft = "typed"
+        try await f.until { !f.session.isActive }
+        #expect(model.composerDraft == "typed" && !f.micOpen)
     }
 
     @Test("Spacing between typed and spoken text", arguments: [

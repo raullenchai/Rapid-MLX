@@ -117,7 +117,10 @@ final class VoiceInputSession {
         case .idle, .finishing:
             return
         case .starting where transcriber == nil:
+            // Nothing was recorded yet, so there is nothing to wait for.
+            let next = afterFinish
             end(nil)
+            next?()
         case .starting, .listening:
             phase = .finishing
             microphone.stop()
