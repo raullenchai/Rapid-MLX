@@ -31,6 +31,20 @@ credits"** link opens.
   Its license and provenance notice ship inside the Python sidecar package.
   https://github.com/amirhossein-razlighi/mlx_diffuser
 
+* **TinyASR** — dkaraush (Telegram) — **GPL-3.0-or-later** (code and models)
+  Voice input. `VoiceInputHelper/` is a separate program, itself
+  GPL-3.0-or-later, that contains TinyASR's source under
+  `VoiceInputHelper/vendor/tinyasr` (commit
+  `39021c5372df3d311c9968583c60331e03ab097b`, unmodified). It ships as
+  `Contents/Helpers/rapid-voice-input` with its models in
+  `Contents/Resources/voice-input/`; the app runs it as a child process and
+  exchanges audio and text with it over pipes. Its complete source and build
+  script are in this repository at the tag of each release, and the license
+  text ships as `Contents/Resources/Licenses/VoiceInputHelper-LICENSE.txt`.
+  Rapid's own code stays Apache-2.0. `RAPID_VOICE_INPUT=0 scripts/build.sh`
+  builds the app without this component.
+  https://github.com/dkaraush/tinyasr
+
 **Scope.** Components this project declares directly: the Swift packages
 in `Package.swift` (plus the transitive ones actually linked into the
 binary), the engine requirements in the monorepo's root `pyproject.toml`,

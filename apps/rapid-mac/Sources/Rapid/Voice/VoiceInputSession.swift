@@ -1,0 +1,245 @@
+import Foundation
+import Observation
+
+/// Speaking into the chat box: one button, no setup, words appear as they are said.
+///
+/// What was heard is always kept. Stopping, pressing Esc, typing, switching
+/// chats and errors all leave the text in the draft it was spoken into.
+@MainActor
+@Observable
+final class VoiceInputSession {
+    enum Phase: Equatable { case idle, starting, listening, finishing }
+    enum Notice: Equatable { case microphoneDenied, nothingHeard, failed }
+
+    /// The microphone, as this session uses it.
+    struct Microphone {
+        var requestAccess: @MainActor () async -> Bool
+        /// Starts capture; samples and levels arrive on the audio thread.
+        var start: @MainActor (
+            _ onSamples: @escaping @Sendable (Data) -> Void,
+            _ onLevel: @escaping @Sendable (Float) -> Void
+        ) throws -> Void
+        var stop: @MainActor () -> Void
+    }
+
+    typealias MakeTranscriber = @MainActor (
+        @escaping @Sendable (VoiceTranscriptEvent) -> Void
+    ) throws -> any VoiceTranscriber
+
+    private(set) var phase: Phase = .idle
+    private(set) var notice: Notice?
+    /// 0…1, for the meter.
+    private(set) var level: Float = 0
+
+    var isActive: Bool { phase != .idle }
+    let isAvailable: Bool
+
+    private let microphone: Microphone
+    private let makeTranscriber: MakeTranscriber
+    private let silenceLimit: Duration
+    private let finishLimit: Duration
+
+    private var transcriber: (any VoiceTranscriber)?
+    private var recording = 0
+    private var write: ((String) -> Void)?
+    private var base = ""
+    private var written = ""
+    private var heard = ""
+    private var afterFinish: (() -> Void)?
+    private var deadline: Task<Void, Never>?
+
+    init(
+        isAvailable: Bool,
+        microphone: Microphone,
+        silenceLimit: Duration = .seconds(20),
+        finishLimit: Duration = .seconds(10),
+        makeTranscriber: @escaping MakeTranscriber
+    ) {
+        self.isAvailable = isAvailable
+        self.microphone = microphone
+        self.silenceLimit = silenceLimit
+        self.finishLimit = finishLimit
+        self.makeTranscriber = makeTranscriber
+    }
+
+    /// - Parameters:
+    ///   - draft: what the chat box holds now; the spoken words go after it.
+    ///   - write: replaces the chat box's text.
+    func start(draft: String, write: @escaping (String) -> Void) {
+        guard isAvailable, phase == .idle else { return }
+        recording += 1
+        let id = recording
+        notice = nil
+        phase = .starting
+        base = draft
+        written = draft
+        heard = ""
+        level = 0
+        self.write = write
+        Task {
+            guard await microphone.requestAccess() else {
+                if id == recording { end(.microphoneDenied) }
+                return
+            }
+            // Cancelled, or already finished, while the system was asking.
+            guard id == recording, phase == .starting else { return }
+            open(id)
+        }
+    }
+
+    private func open(_ id: Int) {
+        do {
+            let transcriber = try makeTranscriber { [weak self] event in
+                Task { @MainActor in self?.receive(event, id) }
+            }
+            self.transcriber = transcriber
+            try microphone.start(
+                { [weak self] samples in
+                    transcriber.append(samples)
+                    Task { @MainActor in self?.samplesArrived(id) }
+                },
+                { [weak self] level in Task { @MainActor in self?.show(level, id) } }
+            )
+            expire(after: silenceLimit) { $0.finish() }
+        } catch {
+            end(.failed)
+        }
+    }
+
+    /// Stops listening and keeps what was said; `then` runs once the last
+    /// words are in, and not at all if they could not be recognized.
+    func finish(then: (() -> Void)? = nil) {
+        if let then { afterFinish = then }
+        switch phase {
+        case .idle, .finishing:
+            return
+        case .starting where transcriber == nil:
+            end(nil)
+        case .starting, .listening:
+            phase = .finishing
+            microphone.stop()
+            transcriber?.finish()
+            expire(after: finishLimit) { $0.end(.failed) }
+        }
+    }
+
+    /// Stops at once, without waiting for the last words.
+    func cancel() {
+        guard isActive else { return }
+        end(nil)
+    }
+
+    /// The chat box changed. If the user typed, their text wins.
+    func draftChanged(to text: String) {
+        if isActive, text != written { cancel() }
+        if !isActive, text != written { notice = nil }
+    }
+
+    func dismissNotice() { notice = nil }
+
+    // MARK: - Events
+
+    private func samplesArrived(_ id: Int) {
+        if id == recording, phase == .starting { phase = .listening }
+    }
+
+    private func show(_ level: Float, _ id: Int) {
+        guard id == recording, phase == .listening else { return }
+        // Fall slowly, so the meter follows the voice instead of flickering.
+        self.level = max(min(level, 1), self.level * 0.8)
+    }
+
+    private func receive(_ event: VoiceTranscriptEvent, _ id: Int) {
+        guard id == recording, isActive else { return }
+        switch event {
+        case .text(let text):
+            guard text != heard else { return }
+            put(text)
+            if phase != .finishing { expire(after: silenceLimit) { $0.finish() } }
+        case .finished(let text):
+            put(text)
+            let next = afterFinish
+            end(text.isEmpty && next == nil ? .nothingHeard : nil)
+            next?()
+        case .failed:
+            end(.failed)
+        }
+    }
+
+    private func put(_ text: String) {
+        heard = text
+        written = Self.join(base, text)
+        write?(written)
+    }
+
+    private func end(_ notice: Notice?) {
+        recording += 1
+        deadline?.cancel()
+        deadline = nil
+        if transcriber != nil { microphone.stop() }
+        transcriber?.cancel()
+        transcriber = nil
+        write = nil
+        afterFinish = nil
+        level = 0
+        phase = .idle
+        self.notice = notice
+    }
+
+    private func expire(after limit: Duration, _ action: @escaping @MainActor (VoiceInputSession) -> Void) {
+        deadline?.cancel()
+        deadline = Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled, let self else { return }
+            action(self)
+        }
+    }
+
+    /// Spoken words after typed ones: a space between them, except where
+    /// Chinese is on either side or the draft already ends in one.
+    static func join(_ draft: String, _ spoken: String) -> String {
+        guard let last = draft.unicodeScalars.last, let first = spoken.unicodeScalars.first else {
+            return draft + spoken
+        }
+        let tight = CharacterSet.whitespacesAndNewlines.contains(last) || isCJK(last) || isCJK(first)
+        return draft + (tight ? "" : " ") + spoken
+    }
+
+    private static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
+        (0x3000...0x30FF).contains(scalar.value) || (0x3400...0x9FFF).contains(scalar.value)
+            || (0xFF00...0xFFEF).contains(scalar.value)
+    }
+}
+
+extension VoiceInputSession {
+    /// The bundled engine and the Mac's microphone.
+    static func live(installation: VoiceEngineInstallation? = .bundled) -> VoiceInputSession {
+        // SwiftUI builds this value more often than it keeps it, so the audio
+        // engine waits for the first recording.
+        var recorder: DictationRecorder?
+        return VoiceInputSession(
+            isAvailable: installation != nil,
+            microphone: Microphone(
+                requestAccess: { await DictationRecorder.requestMicrophoneAccess() },
+                start: { onSamples, onLevel in
+                    let microphone = recorder ?? DictationRecorder()
+                    recorder = microphone
+                    // The microphone light goes out the moment recording ends.
+                    microphone.keepWarmInterval = 0
+                    microphone.onSamples = onSamples
+                    microphone.onLevel = onLevel
+                    try microphone.startCapture()
+                },
+                stop: { recorder?.cancelCapture() }
+            )
+        ) { onEvent in
+            guard let installation else { throw CocoaError(.fileNoSuchFile) }
+            return try VoiceHelperTranscriber(
+                installation: installation,
+                languageHint: VoiceEngineInstallation.languageHint(),
+                terms: VoiceEngineInstallation.commonTerms,
+                onEvent: onEvent
+            )
+        }
+    }
+}

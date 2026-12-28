@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! One voice-input recording, as a separate process.
+//!
+//! stdin: mono 16 kHz little-endian f32 samples; end of file finishes the recording.
+//! stdout: one JSON object per line.
+//!   {"type":"text","committed":"...","tentative":"..."}  the whole transcript so far
+//!   {"type":"done","text":"..."}                         the final transcript, then exit 0
+//!   {"type":"error","message":"..."}                     then exit 1
+//!
+//! usage: rapid-voice-input <models-dir> <zh-Hans|zh-Hant|en> [word...]
+//! The language is only the first guess: the spoken one is detected from the audio.
+//! The words are names and terms to prefer when the audio is close to them.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+use tinyasr::{DEFAULT_CONTEXT_SCORE, Event, Files, Models, Options, Session, Word, lid};
+
+const RATE: usize = tinyasr::SAMPLE_RATE as usize;
+/// Seconds of speech at which the language is checked, and how sure an early answer must be to switch.
+const CHECKS: [(f32, f32); 3] = [(1.0, 0.9), (2.0, 0.8), (5.0, 0.7)];
+
+fn json(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn say(line: String) {
+    let mut out = std::io::stdout().lock();
+    // A closed pipe means the app abandoned the recording: nothing is left to do.
+    if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+
+fn fail(message: &str) -> ! {
+    say(format!("{{\"type\":\"error\",\"message\":{}}}", json(message)));
+    std::process::exit(1)
+}
+
+fn append(text: &mut String, words: &[Word]) {
+    for w in words {
+        if !w.join && !text.is_empty() && !text.ends_with(char::is_whitespace) && !w.text.starts_with('\n') {
+            text.push(' ');
+        }
+        text.push_str(&w.text);
+    }
+}
+
+#[derive(Default)]
+struct Transcript {
+    committed: Vec<Word>,
+    partial: Vec<Word>,
+}
+
+impl Transcript {
+    fn apply(&mut self, events: Vec<Event>) -> bool {
+        let mut changed = false;
+        for e in events {
+            match e {
+                Event::Commit(w) => {
+                    self.committed.extend(w);
+                    self.partial.clear();
+                }
+                Event::Replace(w) => {
+                    self.committed = w;
+                    self.partial.clear();
+                }
+                Event::Partial { open, tail } => self.partial = open.into_iter().chain(tail).collect(),
+                Event::Eou { .. } => continue,
+            }
+            changed = true;
+        }
+        changed
+    }
+    fn text(&self) -> String {
+        let mut t = String::new();
+        append(&mut t, &self.committed);
+        t
+    }
+    fn report(&self) {
+        let committed = self.text();
+        let mut all = committed.clone();
+        append(&mut all, &self.partial);
+        let tentative = &all[committed.len()..];
+        say(format!("{{\"type\":\"text\",\"committed\":{},\"tentative\":{}}}", json(&committed), json(tentative)));
+    }
+}
+
+/// zh.tzf writes both scripts; everything else here is English.
+fn model_file(lang: &str) -> &'static str {
+    if lang.starts_with("zh") { "zh.tzf" } else { "en-ru-uk.tzf" }
+}
+
+fn load(dir: &Path, vad: &[u8], lang: &str) -> Models {
+    let asr = std::fs::read(dir.join(model_file(lang))).unwrap_or_else(|e| fail(&format!("speech model: {e}")));
+    let mut m = Models::load(Files { asr: &asr, vad }).unwrap_or_else(|e| fail(e));
+    m.set_threads(4);
+    m
+}
+
+fn options() -> Options {
+    let t = Instant::now();
+    Options { clock: Some(Box::new(move || t.elapsed().as_secs_f64())), ..Options::default() }
+}
+
+struct Input {
+    rx: Receiver<Vec<f32>>,
+    heard: Vec<f32>,
+    ended: bool,
+}
+
+impl Input {
+    /// Waits for audio, then takes everything that has queued up. Returns where the new samples start.
+    fn next(&mut self) -> usize {
+        let from = self.heard.len();
+        match self.rx.recv() {
+            Ok(x) => self.heard.extend(x),
+            Err(_) => self.ended = true,
+        }
+        while let Ok(x) = self.rx.try_recv() {
+            self.heard.extend(x);
+        }
+        from
+    }
+}
+
+fn read_stdin() -> Receiver<Vec<f32>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let (mut buf, mut have) = ([0u8; 16384], 0);
+        loop {
+            let n = match stdin.read(&mut buf[have..]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            have += n;
+            let whole = have / 4 * 4;
+            let x = buf[..whole]
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .map(|v| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 })
+                .collect();
+            buf.copy_within(whole..have, 0);
+            have -= whole;
+            if tx.send(x).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+struct Detector {
+    model: lid::Model,
+    step: usize,
+}
+
+impl Detector {
+    /// Whether anything was said, however short.
+    fn heard_speech(&mut self, heard: &[f32]) -> bool {
+        self.model.speech(lid::first_30s(heard, RATE as u32)).is_some_and(|s| !s.is_empty())
+    }
+
+    /// "zh" or "en" when a check is due and the answer is sure enough; at the end, whatever is likeliest.
+    fn check(&mut self, heard: &[f32], ended: bool) -> Option<&'static str> {
+        let Some(&(seconds, sure)) = CHECKS.get(self.step) else { return None };
+        if !ended && heard.len() < (seconds * RATE as f32) as usize {
+            return None;
+        }
+        let speech = self.model.speech(lid::first_30s(heard, RATE as u32))?;
+        let spoken = speech.len() as f32 / RATE as f32;
+        if spoken < if ended { 0.4 } else { seconds } {
+            return None;
+        }
+        self.step += 1;
+        let (lang, p) = self.model.detect(&speech, &["zh", "en"])?;
+        if p < if ended { 0.6 } else { sure } {
+            return None;
+        }
+        Some(if lang.starts_with("zh") { "zh" } else { "en" })
+    }
+}
+
+fn other<'a>(lang: &str, chinese: &'a str) -> &'a str {
+    if lang.starts_with("zh") { "en" } else { chinese }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [dir, hint, words @ ..] = args.as_slice() else {
+        fail("usage: rapid-voice-input <models-dir> <zh-Hans|zh-Hant|en> [word...]")
+    };
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let dir = PathBuf::from(dir);
+    let mut input = Input { rx: read_stdin(), heard: Vec::new(), ended: false };
+
+    let chinese = if hint == "zh-Hant" { "zh-Hant" } else { "zh-Hans" };
+    let mut lang: &str = if hint.starts_with("zh") { chinese } else { "en" };
+
+    let vad = std::fs::read(dir.join("silero_vad.onnx")).unwrap_or_else(|e| fail(&format!("voice detector: {e}")));
+    let tinylid = std::fs::read(dir.join("tinylid.bin")).unwrap_or_else(|e| fail(&format!("language detector: {e}")));
+    let mut detector = Detector { model: lid::Model::from_bytes(&tinylid).unwrap_or_else(|e| fail(e)), step: 0 };
+    detector.model.set_vad(&vad).unwrap_or_else(|e| fail(e));
+    detector.model.set_threads(4);
+
+    let mut retried = false;
+    // Each turn of this loop recognizes in one language; a switch starts over on everything heard so far.
+    'language: loop {
+        let models = load(&dir, &vad, lang);
+        let mut session = Session::new(&models, lang, options()).unwrap_or_else(|e| fail(&e));
+        session.set_context_phrases(&words, DEFAULT_CONTEXT_SCORE);
+        let mut transcript = Transcript::default();
+        let mut from = 0;
+        loop {
+            if from == input.heard.len() && !input.ended {
+                from = input.next();
+            }
+            if let Some(found) = detector.check(&input.heard, input.ended) {
+                if !retried && found != &lang[..2] {
+                    lang = other(lang, chinese);
+                    continue 'language;
+                }
+            }
+            if transcript.apply(session.push(&input.heard[from..])) && !input.ended {
+                transcript.report();
+            }
+            from = input.heard.len();
+            if input.ended {
+                transcript.apply(session.finish());
+                // A word or two is too short to detect the language from: no text means the wrong one was tried.
+                if !retried && transcript.text().trim().is_empty() && detector.heard_speech(&input.heard) {
+                    retried = true;
+                    lang = other(lang, chinese);
+                    continue 'language;
+                }
+                say(format!("{{\"type\":\"done\",\"text\":{}}}", json(transcript.text().trim())));
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(text: &str, join: bool) -> Word {
+        Word { text: text.into(), start: 0.0, end: 0.0, join }
+    }
+
+    #[test]
+    fn joins_chinese_and_spaces_english() {
+        let mut t = String::new();
+        append(&mut t, &[word("看", false), word("下", true), word("PR", false), word("review", false)]);
+        assert_eq!(t, "看下 PR review");
+    }
+
+    #[test]
+    fn switches_between_english_and_the_chosen_chinese_script() {
+        assert_eq!(other("zh-Hant", "zh-Hant"), "en");
+        assert_eq!(other("en", "zh-Hant"), "zh-Hant");
+    }
+
+    #[test]
+    fn escapes_json() {
+        assert_eq!(json("a\"b\\c\n\u{1}"), "\"a\\\"b\\\\c\\n\\u0001\"");
+    }
+
+    #[test]
+    fn a_commit_replaces_the_partial() {
+        let mut t = Transcript::default();
+        assert!(t.apply(vec![Event::Partial { open: vec![word("helo", false)], tail: vec![] }]));
+        assert_eq!(t.text(), "");
+        assert!(t.apply(vec![Event::Commit(vec![word("hello", false)])]));
+        assert_eq!((t.text().as_str(), t.partial.len()), ("hello", 0));
+        assert!(!t.apply(vec![Event::Eou { at: 0.0, p: 1.0 }]));
+    }
+}

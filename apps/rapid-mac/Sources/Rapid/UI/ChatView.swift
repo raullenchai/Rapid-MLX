@@ -329,6 +329,8 @@ struct ChatView: View {
     /// can use an informational treatment and disappear as soon as the user
     /// continues with text, another conversation, or another model.
     @State private var photoCapabilityNotice = PhotoCapabilityNotice()
+    /// Speaking into the draft. The button is absent in a build without the engine.
+    @State var voice = VoiceInputSession.live()
     @State private var isAttachmentDropTarget = false
     @State private var composeFocusToken: Int = 0
     /// Incremented every time the user tries to send while gated. Drives
@@ -456,6 +458,7 @@ struct ChatView: View {
         .onChange(of: viewModel.isStreaming) { _, _ in resolveStartAndSend() }
         .onChange(of: attachmentDraft.isImportingFiles) { _, _ in resolveStartAndSend() }
         .onDisappear {
+            voice.cancel()
             // Normal startup keeps ChatView mounted: idle/starting/ready all map to .chat.
             viewModel.startAndSendIntent = StartAndSendIntent()
         }
@@ -469,6 +472,8 @@ struct ChatView: View {
         }
         .onChange(of: viewModel.conversations.map(\.id)) { _, _ in pruneAttachmentDrafts() }
         .onChange(of: viewModel.activeConversationID) { _, _ in
+            voice.cancel()
+            voice.dismissNotice()
             // The conversation-keyed editor is replaced, so carry forward
             // focus only from the composer in this window.
             if controlActiveState == .key,
@@ -486,7 +491,10 @@ struct ChatView: View {
         .onChange(of: photoAvailability) { _, availability in
             photoCapabilityNotice.reconcile(with: availability)
         }
-        .onChange(of: draft) { _, _ in photoCapabilityNotice.dismiss() }
+        .onChange(of: draft) { _, text in
+            photoCapabilityNotice.dismiss()
+            voice.draftChanged(to: text)
+        }
     }
 
     // MARK: - Transcript
@@ -933,6 +941,9 @@ struct ChatView: View {
             if !viewModel.ownerDeletions.intents.isEmpty || viewModel.ownerDeletions.persistenceUnavailable {
                 ownerDeletionNotice.frame(maxWidth: contentMaxWidth).frame(maxWidth: .infinity)
             }
+            if voice.notice != nil {
+                VoiceInputNotice(session: voice).frame(maxWidth: contentMaxWidth).frame(maxWidth: .infinity)
+            }
             // Exactly one notice slot. While the model is not ready the
             // readiness banner owns it — it already folds the failure
             // message in, so rendering the raw error underneath would be
@@ -1059,11 +1070,12 @@ struct ChatView: View {
                     text: draftBinding,
                     conversationIdentity: viewModel.activeConversationID,
                     focusToken: composeFocusToken,
-                    isStreaming: viewModel.isStreaming,
-                    placeholder: loadStatus?.phase == .stopped
+                    isStreaming: viewModel.isStreaming || voice.isActive,
+                    placeholder: voice.phase == .listening
+                        ? String(localized: "Speak now…") : loadStatus?.phase == .stopped
                         ? String(localized: "Resume the download to chat…") : readiness.composerPlaceholder,
                     onSubmit: send,
-                    onCancel: { viewModel.stop() },
+                    onCancel: { if voice.isActive { voice.finish() } else { viewModel.stop() } },
                     onPasteAttachments: pasteAttachmentsFromClipboard,
                     onDropAttachments: addAttachmentURLs,
                     onRecallLastUser: {
@@ -1268,6 +1280,13 @@ struct ChatView: View {
                 composerResidentUnloadButton(snapshot: server.residency)
                     .fixedSize()
             }
+            if voice.isAvailable {
+                VoiceInputButton(session: voice) {
+                    composeFocusToken &+= 1
+                    voice.start(draft: draft) { [draftBinding] in draftBinding.wrappedValue = $0 }
+                }
+                .fixedSize()
+            }
             sendOrStopButton
                 .fixedSize()
         }
@@ -1469,6 +1488,11 @@ struct ChatView: View {
     }
 
     private func send() {
+        // Sending mid-sentence waits for the last words, then sends them too.
+        if voice.isActive {
+            voice.finish { send() }
+            return
+        }
         guard viewModel.startAndSendIntent.pending == nil else { return }
         if let target = readiness.startAndSendAlias {
             guard sendEnabled, !viewModel.isStreaming else { return }

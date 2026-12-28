@@ -1,0 +1,257 @@
+import Foundation
+import Testing
+@testable import Rapid
+
+@Suite("Voice input — session")
+@MainActor
+struct VoiceInputSessionTests {
+    final class FakeTranscriber: VoiceTranscriber, @unchecked Sendable {
+        private(set) var finished = false
+        private(set) var cancelled = false
+        func append(_ samples: Data) {}
+        func finish() { finished = true }
+        func cancel() { cancelled = true }
+    }
+
+    /// A session with a scripted microphone and engine, writing into ``draft``.
+    @MainActor
+    final class Fixture {
+        var draft = ""
+        var micOpen = false
+        var transcriber = FakeTranscriber()
+        private var onSamples: (@Sendable (Data) -> Void)?
+        private var onEvent: (@Sendable (VoiceTranscriptEvent) -> Void)?
+        private let allowed: Bool
+        private let silence: Duration
+        private let finishing: Duration
+
+        init(allowed: Bool = true, silence: Duration = .seconds(60), finishing: Duration = .seconds(60)) {
+            self.allowed = allowed
+            self.silence = silence
+            self.finishing = finishing
+        }
+
+        private(set) lazy var session: VoiceInputSession = {
+            let allowed = self.allowed
+            return VoiceInputSession(
+                isAvailable: true,
+                microphone: .init(
+                    requestAccess: { allowed },
+                    start: { [weak self] onSamples, _ in self?.onSamples = onSamples; self?.micOpen = true },
+                    stop: { [weak self] in self?.micOpen = false }
+                ),
+                silenceLimit: silence,
+                finishLimit: finishing
+            ) { [weak self] onEvent in
+                guard let self else { throw CancellationError() }
+                self.onEvent = onEvent
+                self.transcriber = FakeTranscriber()
+                return self.transcriber
+            }
+        }()
+
+        func listen() async throws {
+            session.start(draft: draft) { [weak self] in self?.draft = $0 }
+            try await until { self.onSamples != nil && self.micOpen }
+            onSamples?(Data())
+            try await until { self.session.phase == .listening }
+        }
+
+        func hear(_ event: VoiceTranscriptEvent) async throws {
+            onEvent?(event)
+            for _ in 0..<20 { await Task.yield() }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        func until(_ condition: @MainActor () -> Bool) async throws {
+            for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(condition())
+        }
+    }
+
+    @Test("Words appear after the typed text while speaking, and the final text replaces them")
+    func liveText() async throws {
+        let f = Fixture()
+        f.draft = "Note:"
+        try await f.listen()
+        try await f.hear(.text("hello wor"))
+        #expect(f.draft == "Note: hello wor")
+        f.session.finish()
+        #expect(f.session.phase == .finishing)
+        #expect(!f.micOpen && f.transcriber.finished)
+        try await f.hear(.finished("Hello, world."))
+        #expect(f.draft == "Note: Hello, world.")
+        #expect(f.session.phase == .idle && f.session.notice == nil)
+    }
+
+    @Test("Send while speaking waits for the last words")
+    func sendWaits() async throws {
+        let f = Fixture()
+        try await f.listen()
+        var sent: [String] = []
+        f.session.finish { sent.append(f.draft) }
+        #expect(sent.isEmpty)
+        try await f.hear(.finished("done"))
+        #expect(sent == ["done"])
+    }
+
+    @Test("Send with nothing said still sends what was typed")
+    func sendTypedOnly() async throws {
+        let f = Fixture()
+        f.draft = "typed"
+        try await f.listen()
+        var sent: [String] = []
+        f.session.finish { sent.append(f.draft) }
+        try await f.hear(.finished(""))
+        #expect(sent == ["typed"] && f.session.notice == nil)
+    }
+
+    @Test("A failure keeps the words, says so, and does not send")
+    func failure() async throws {
+        let f = Fixture()
+        try await f.listen()
+        try await f.hear(.text("half a"))
+        var sent = false
+        f.session.finish { sent = true }
+        try await f.hear(.failed("gone"))
+        #expect(!sent && f.draft == "half a" && f.session.notice == .failed)
+        #expect(f.session.phase == .idle && !f.micOpen)
+    }
+
+    @Test("Typing while speaking stops listening and the typed text wins")
+    func typingWins() async throws {
+        let f = Fixture()
+        try await f.listen()
+        try await f.hear(.text("hello"))
+        f.session.draftChanged(to: f.draft)
+        #expect(f.session.isActive, "the session's own text is not typing")
+        f.draft = "hello!"
+        f.session.draftChanged(to: f.draft)
+        #expect(!f.session.isActive && !f.micOpen && f.transcriber.cancelled)
+        try await f.hear(.text("hello there"))
+        #expect(f.draft == "hello!", "a late event must not overwrite the user")
+    }
+
+    @Test("A silent recording ends by itself and says nothing was heard")
+    func silence() async throws {
+        let f = Fixture(silence: .milliseconds(60))
+        try await f.listen()
+        try await f.until { f.session.phase == .finishing }
+        try await f.hear(.finished(""))
+        #expect(f.session.notice == .nothingHeard)
+    }
+
+    @Test("An engine that never answers does not leave the button spinning")
+    func hungEngine() async throws {
+        let f = Fixture(finishing: .milliseconds(60))
+        try await f.listen()
+        f.session.finish()
+        try await f.until { f.session.phase == .idle }
+        #expect(f.session.notice == .failed && f.transcriber.cancelled)
+    }
+
+    @Test("Without microphone access nothing starts, and the notice says why")
+    func denied() async throws {
+        let f = Fixture(allowed: false)
+        f.session.start(draft: "") { _ in }
+        try await f.until { f.session.phase == .idle }
+        #expect(f.session.notice == .microphoneDenied && !f.micOpen)
+    }
+
+    @Test("Cancelled while macOS asks for access, the microphone never opens")
+    func cancelledDuringPermission() async throws {
+        let f = Fixture()
+        f.session.start(draft: "") { _ in }
+        f.session.cancel()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!f.micOpen && f.session.phase == .idle && f.session.notice == nil)
+    }
+
+    @Test("Spacing between typed and spoken text", arguments: [
+        ("", "hi", "hi"), ("a", "b", "a b"), ("a ", "b", "a b"), ("你好", "世界", "你好世界"),
+        ("看下", "PR", "看下PR"), ("好。", "行", "好。行"), ("typed", "", "typed"),
+    ])
+    func spacing(draft: String, spoken: String, joined: String) {
+        #expect(VoiceInputSession.join(draft, spoken) == joined)
+    }
+}
+
+@Suite("Voice input — engine process")
+struct VoiceHelperTranscriberTests {
+    private final class Events: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [VoiceTranscriptEvent] = []
+        var all: [VoiceTranscriptEvent] { lock.withLock { stored } }
+        func add(_ event: VoiceTranscriptEvent) { lock.withLock { stored.append(event) } }
+    }
+
+    /// Runs `script` in place of the engine and waits for its last event.
+    private func run(
+        _ script: String, drive: (VoiceHelperTranscriber) -> Void
+    ) async throws -> [VoiceTranscriptEvent] {
+        let files = FileManager.default
+        let contents = files.temporaryDirectory.appendingPathComponent("voice-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: contents) }
+        #expect(VoiceEngineInstallation.locate(in: contents) == nil, "a build without the engine")
+        try files.createDirectory(at: contents.appendingPathComponent("Helpers"), withIntermediateDirectories: true)
+        try files.createDirectory(
+            at: contents.appendingPathComponent("Resources/voice-input"), withIntermediateDirectories: true)
+        let executable = contents.appendingPathComponent("Helpers/rapid-voice-input")
+        try "#!/bin/sh\n\(script)\n".write(to: executable, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+
+        let events = Events()
+        let helper = try VoiceHelperTranscriber(
+            installation: try #require(VoiceEngineInstallation.locate(in: contents)),
+            languageHint: "en", terms: ["PR"], onEvent: { events.add($0) }
+        )
+        drive(helper)
+        for _ in 0..<1000 {
+            if let last = events.all.last, !last.isText { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return events.all
+    }
+
+    @Test("Streams audio in, text out, and ends when the audio ends")
+    func roundTrip() async throws {
+        let events = try await run(#"""
+        printf '{"type":"text","committed":"a \\"q\\"","tentative":" b"}\n'
+        n=$(/usr/bin/wc -c); printf '{"type":"done","text":"%s %s %s"}\n' $n $2 $3
+        """#) { helper in
+            for _ in 0..<100 { helper.append(Data(count: 4096)) }
+            helper.finish()
+        }
+        #expect(events == [.text(#"a "q" b"#), .finished("409600 en PR")])
+    }
+
+    @Test("An engine that dies reports a failure instead of hanging or killing the app")
+    func crash() async throws {
+        let events = try await run("exit 3") { helper in
+            for _ in 0..<100 { helper.append(Data(count: 65536)) }
+        }
+        #expect(events.count == 1 && events.last?.isFailure == true)
+    }
+
+    @Test("Cancel stops an engine that is not reading")
+    func cancel() async throws {
+        let events = try await run("exec /bin/sleep 60") { helper in
+            for _ in 0..<10 { helper.append(Data(count: 65536)) }
+            helper.cancel()
+        }
+        #expect(events.last?.isFailure == true)
+    }
+
+    @Test("The first language guess follows the user's languages", arguments: [
+        (["en-US"], "en"), (["zh-Hans-CN"], "zh-Hans"), (["en-US", "zh-Hans-US"], "zh-Hans"),
+        (["zh-Hant-TW"], "zh-Hant"), (["zh-HK"], "zh-Hant"), (["zh-Hans-HK"], "zh-Hans"), ([], "en"),
+    ])
+    func hint(languages: [String], expected: String) {
+        #expect(VoiceEngineInstallation.languageHint(preferred: languages) == expected)
+    }
+}
+
+private extension VoiceTranscriptEvent {
+    var isText: Bool { if case .text = self { true } else { false } }
+    var isFailure: Bool { if case .failed = self { true } else { false } }
+}

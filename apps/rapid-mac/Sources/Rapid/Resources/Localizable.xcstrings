@@ -2,6 +2,106 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Speak instead of typing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用说话代替打字"
+          }
+        }
+      }
+    },
+    "Stop and keep the text" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止并保留文字"
+          }
+        }
+      }
+    },
+    "Finish voice input" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结束语音输入"
+          }
+        }
+      }
+    },
+    "Voice input" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音输入"
+          }
+        }
+      }
+    },
+    "Listening" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在听"
+          }
+        }
+      }
+    },
+    "Voice input finished" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音输入已结束"
+          }
+        }
+      }
+    },
+    "Speak now…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请说话…"
+          }
+        }
+      }
+    },
+    "Rapid can't use the microphone yet. Turn it on for Rapid-MLX Desktop in System Settings." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid 还不能使用麦克风。请在“系统设置”中为 Rapid-MLX Desktop 打开麦克风权限。"
+          }
+        }
+      }
+    },
+    "Didn't hear anything. Check that the right microphone is selected, then try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有听到声音。请检查是否选对了麦克风，然后再试一次。"
+          }
+        }
+      }
+    },
+    "Voice input stopped unexpectedly. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音输入意外停止，请再试一次。"
+          }
+        }
+      }
+    },
     "In memory" : {
       "localizations" : {
         "zh-Hans" : {
