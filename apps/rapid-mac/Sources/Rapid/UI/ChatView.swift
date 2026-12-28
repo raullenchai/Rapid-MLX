@@ -364,6 +364,8 @@ struct ChatView: View {
     /// Held in a reference that only ``LiveTranscriptDriver`` observes, so a
     /// new line of text does not re-evaluate this whole view.
     @State private var liveAnswer = LiveAnswerMetrics()
+    /// Which messages have rows; a long conversation opens on its latest ones.
+    @State private var transcriptWindow = TranscriptWindow()
     /// Incremented to ask the probe for an explicit scroll — see
     /// ``TranscriptScrollPositionProbe/scrollToBottomRequest``.
     @State private var scrollToBottomRequest = 0
@@ -514,6 +516,7 @@ struct ChatView: View {
                         )
                     }
                     .onChange(of: messages.map(\.id), initial: true) { _, ids in
+                        transcriptWindow.anchor(in: messages)
                         let visibleIDs = Set(ids)
                         incrementalAssistantIDs.formIntersection(visibleIDs)
                         if let owner = streamingMarkdown.documentMessageID,
@@ -529,6 +532,7 @@ struct ChatView: View {
                             isPinnedToBottom: $isPinnedToBottom,
                             bottomResumeSlack: bottomResumeSlack,
                             scrollToBottomRequest: scrollToBottomRequest,
+                            earlierRows: earlierRows,
                             incrementalAssistantIDs: $incrementalAssistantIDs
                         )
                     )
@@ -537,7 +541,10 @@ struct ChatView: View {
             // A new message is deliberate navigation to the conversation
             // tip; streamed frame changes then keep following from there.
             .onAppear { isPinnedToBottom = true }
-            .onChange(of: messages.count) { _, _ in
+            .onChange(of: messages.count) { old, new in
+                if old < new, messages[old...].contains(where: { $0.role == .user }) {
+                    transcriptWindow.trim(in: messages)
+                }
                 isPinnedToBottom = true
                 // Re-pinning is only policy. If the previous long answer
                 // deliberately released following, the already-attached
@@ -558,6 +565,16 @@ struct ChatView: View {
                 streamingMarkdown.reset()
             }
             .overlay(alignment: .bottom) { jumpToBottomOverlay }
+        }
+    }
+
+    private var earlierRows: TranscriptScrollPositionProbe.EarlierRows {
+        let start = transcriptWindow.startIndex(in: messages)
+        return .init(
+            firstRowID: messages.indices.contains(start) ? messages[start].id : nil,
+            available: start > 0
+        ) {
+            transcriptWindow.extend(in: messages)
         }
     }
 
@@ -603,16 +620,17 @@ struct ChatView: View {
         // `NSCollectionView` with a persistent per-item height cache
         // (`ChatCollectionViewLayout.itemPlacements`), so a recycled row still
         // reports its real height. Reproducing that is a transcript rewrite;
-        // building every row is the same guarantee for a fraction of the work,
-        // and the cost is bounded by conversation length rather than
-        // transcript length. Settled rows are not recompiled on streamed
+        // building every row is the same guarantee for a fraction of the work.
+        // ``TranscriptWindow`` bounds that work: only recent messages have
+        // rows at first, and earlier ones join as the reader scrolls up. Every
+        // row that exists is still laid out for real. Settled rows are not recompiled on streamed
         // deltas — `ForEach` re-instantiates only the row whose identity
         // changed, and their markdown views read no per-delta state. The live
         // assistant receives a presentation snapshot whose growing prose is
         // blanked while streaming, so a token update does not rebuild row
         // chrome. Its Markdown child reads the incremental store directly.
         VStack(alignment: .leading, spacing: RapidTheme.Space.lg) {
-            ForEach(messages) { message in
+            ForEach(messages[transcriptWindow.startIndex(in: messages)...]) { message in
                 if message.role != .tool {
                     let usesIncrementalMarkdown = message.role == .assistant
                         && (
@@ -1897,6 +1915,7 @@ private struct LiveTranscriptDriver: View {
     @Binding var isPinnedToBottom: Bool
     let bottomResumeSlack: CGFloat
     let scrollToBottomRequest: Int
+    let earlierRows: TranscriptScrollPositionProbe.EarlierRows
     @Binding var incrementalAssistantIDs: Set<UUID>
 
     var body: some View {
@@ -1908,7 +1927,8 @@ private struct LiveTranscriptDriver: View {
             streamingMessageID: live?.id,
             streamingContentLength: live?.text.utf8.count ?? 0,
             streamingAnswerHeight: liveAnswer.height,
-            scrollToBottomRequest: scrollToBottomRequest
+            scrollToBottomRequest: scrollToBottomRequest,
+            earlierRows: earlierRows
         )
         .background(PresentationClock(streamingMarkdown: streamingMarkdown))
         .onChange(of: live, initial: true) { previous, body in

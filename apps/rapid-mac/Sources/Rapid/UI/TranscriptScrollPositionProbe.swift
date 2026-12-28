@@ -31,6 +31,15 @@ struct TranscriptScrollPositionProbe: NSViewRepresentable {
     /// a finished transcript. A token the caller changes makes the request
     /// explicit rather than a side effect of re-pinning.
     var scrollToBottomRequest: Int = 0
+    var earlierRows = EarlierRows()
+
+    /// What the scroll view needs to know about messages above the first row.
+    struct EarlierRows {
+        /// Changes when rows are added or removed at the top.
+        var firstRowID: UUID? = nil
+        var available = false
+        var load: @MainActor () -> Void = {}
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -58,6 +67,7 @@ struct TranscriptScrollPositionProbe: NSViewRepresentable {
             contentLength: streamingContentLength,
             answerHeight: streamingAnswerHeight
         )
+        context.coordinator.updateEarlierRows(earlierRows)
         context.coordinator.attach(to: probe)
         // After ``attach``: a first render arrives with the token already at
         // its initial value, and attaching is what anchors that one.
@@ -132,6 +142,7 @@ struct TranscriptScrollPositionProbe: NSViewRepresentable {
             if attachmentChanged, isPinnedToBottom.wrappedValue {
                 requestScrollToBottom(animated: false)
             }
+            if attachmentChanged { checkEarlierRowsAfterLayout() }
         }
 
         /// Scroll if the caller's token moved since we last looked.
@@ -174,7 +185,76 @@ struct TranscriptScrollPositionProbe: NSViewRepresentable {
             if isAtBottom { setPinned(true) }
         }
 
+        private var earlierRows = EarlierRows()
+        private var isLoadingEarlierRows = false
+        /// Until when a height change is taken to come from rows at the top.
+        private var holdsPositionUntil: TimeInterval = 0
+
+        /// Rows can finish their layout over a few passes.
+        private static let positionHoldDuration: TimeInterval = 1
+        /// How close to the top, in viewports, earlier rows are requested.
+        private static let earlierRowsDistance: CGFloat = 1.5
+
+        func updateEarlierRows(_ rows: EarlierRows) {
+            let previous = earlierRows
+            earlierRows = rows
+            guard rows.firstRowID != previous.firstRowID else { return }
+            isLoadingEarlierRows = false
+            if previous.firstRowID != nil { holdPosition() }
+            checkEarlierRowsAfterLayout()
+        }
+
+        /// Rows that do not fill the viewport may never move or resize the
+        /// document, so nothing else would ask for more.
+        private func checkEarlierRowsAfterLayout() {
+            guard earlierRows.available else { return }
+            DispatchQueue.main.async { [weak self] in self?.loadEarlierRowsIfNeeded() }
+        }
+
+        private func holdPosition() {
+            holdsPositionUntil = CACurrentMediaTime() + Self.positionHoldDuration
+        }
+
+        /// Ask for earlier rows before the reader reaches the first one. Also
+        /// covers a window whose rows do not fill the viewport.
+        private func loadEarlierRowsIfNeeded() {
+            guard earlierRows.available, !isLoadingEarlierRows,
+                  let scrollView, let documentView, documentView.isFlipped else { return }
+            let clipBounds = scrollView.contentView.bounds
+            // A pinned transcript may not have arrived at the bottom yet.
+            let top = isPinnedToBottom.wrappedValue
+                ? constrainedBottomOrigin()?.y ?? clipBounds.minY
+                : clipBounds.minY
+            guard clipBounds.height > 0,
+                  top - documentView.bounds.minY
+                    < clipBounds.height * Self.earlierRowsDistance else { return }
+            isLoadingEarlierRows = true
+            // Out of the layout pass that brought us here.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isLoadingEarlierRows else { return }
+                self.holdPosition()
+                self.earlierRows.load()
+            }
+        }
+
+        /// Rows were added or removed above the viewport: move with the text,
+        /// in the same pass, so that what is being read stays where it is.
+        private func keepPosition(afterHeightChange delta: CGFloat) {
+            guard CACurrentMediaTime() < holdsPositionUntil, let scrollView else { return }
+            // The answer being written grows the document as well.
+            if isStreaming { holdsPositionUntil = 0 }
+            if isPinnedToBottom.wrappedValue {
+                if let bottom = constrainedBottomOrigin() { applyScroll(to: bottom) }
+                return
+            }
+            let clipView = scrollView.contentView
+            applyScroll(to: clipView.constrainBoundsRect(
+                clipView.bounds.offsetBy(dx: 0, dy: delta)
+            ).origin)
+        }
+
         @objc private func boundsDidChange(_ notification: Notification) {
+            defer { loadEarlierRowsIfNeeded() }
             // Our frame-driven movement emits this too; it is not user intent.
             guard !isProgrammaticScroll else { return }
             // SwiftUI/AppKit can also adjust the clip bounds while an older
@@ -233,6 +313,8 @@ struct TranscriptScrollPositionProbe: NSViewRepresentable {
             guard Self.documentHeightChanged(
                 from: previousHeight, to: height
             ) else { return }
+            if let previousHeight { keepPosition(afterHeightChange: height - previousHeight) }
+            defer { loadEarlierRowsIfNeeded() }
             guard isPinnedToBottom.wrappedValue else { return }
             if releaseIfAnswerOutgrewViewport() { return }
             requestScrollToBottom()
