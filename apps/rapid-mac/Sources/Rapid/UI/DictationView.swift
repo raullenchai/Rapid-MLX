@@ -449,6 +449,9 @@ struct DictationView: View {
                             alias: entry.alias,
                             family: entry.audioFamily
                         ),
+                        isRecommended: !controller.hasBuiltInEngine && AudioViewModel.transcriptionDetails(
+                            alias: entry.alias, family: entry.audioFamily
+                        ).isRecommended,
                         isSelected: isSelectedModel(entry),
                         downloadState: .resolve(cached: entry.cached, jobStatus: downloads.job(for: entry.alias)?.status,
                                                 fraction: downloads.job(for: entry.alias)?.progress.progressFraction),
@@ -478,7 +481,10 @@ struct DictationView: View {
                     .opacity(controller.usesBuiltInEngine ? 1 : 0)
                     .frame(width: 14, height: 18)
                 VStack(alignment: .leading, spacing: RapidTheme.Space.xxs) {
-                    Text("Built in").font(RapidFont.body)
+                    HStack(spacing: RapidTheme.Space.xs) {
+                        Text("Built in").font(RapidFont.body)
+                        TranscriptionModelOptionRow.pickerBadge(String(localized: "recommended"), emphasized: true)
+                    }
                     Text("Chinese and English. Fastest, and nothing to download.")
                         .font(RapidFont.caption)
                         .foregroundStyle(.secondary)
@@ -881,6 +887,8 @@ enum TranscriptionDownloadControlState: Equatable {
 private struct TranscriptionModelOptionRow: View {
     let entry: ModelEntry
     let details: AudioViewModel.TranscriptionModelDetails
+    /// The built-in engine is the recommendation where it exists.
+    let isRecommended: Bool
     let isSelected: Bool
     let downloadState: TranscriptionDownloadControlState
     let onDownload: () -> Void
@@ -903,9 +911,9 @@ private struct TranscriptionModelOptionRow: View {
                         HStack(alignment: .firstTextBaseline, spacing: RapidTheme.Space.xs) {
                             FlowLayout(spacing: RapidTheme.Space.xs) {
                                 Text(details.displayName).font(RapidFont.body)
-                                pickerBadge(details.badge)
-                                if details.isRecommended {
-                                    pickerBadge(String(localized: "recommended"), emphasized: true)
+                                Self.pickerBadge(details.badge)
+                                if isRecommended {
+                                    Self.pickerBadge(String(localized: "recommended"), emphasized: true)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -988,7 +996,7 @@ private struct TranscriptionModelOptionRow: View {
         }
     }
 
-    private func pickerBadge(_ text: String, emphasized: Bool = false) -> some View {
+    static func pickerBadge(_ text: String, emphasized: Bool = false) -> some View {
         Text(text)
             .font(.rapid(size: 9, weight: .medium))
             .foregroundStyle(emphasized ? RapidTheme.green : Color.secondary)
@@ -1002,7 +1010,7 @@ private struct TranscriptionModelOptionRow: View {
 
     private var accessibilityLabel: String {
         var parts = [details.displayName, details.badge]
-        if details.isRecommended { parts.append(String(localized: "Recommended")) }
+        if isRecommended { parts.append(String(localized: "Recommended")) }
         if case .downloading(let fraction) = downloadState {
             if let fraction {
                 parts.append(String(localized: "Downloading, \(Int((fraction * 100).rounded())) percent"))
