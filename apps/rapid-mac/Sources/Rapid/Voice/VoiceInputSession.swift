@@ -41,6 +41,7 @@ final class VoiceInputSession {
 
     private var transcriber: (any VoiceTranscriber)?
     private var recording = 0
+    private var read: (() -> String?)?
     private var write: ((String) -> Void)?
     private var base = ""
     private var written = ""
@@ -63,10 +64,11 @@ final class VoiceInputSession {
     }
 
     /// - Parameters:
-    ///   - draft: what the chat box holds now; the spoken words go after it.
+    ///   - read: the chat box's text, or nil once it shows another chat. The
+    ///     spoken words go after what it holds now.
     ///   - write: replaces the chat box's text.
-    func start(draft: String, write: @escaping (String) -> Void) {
-        guard isAvailable, phase == .idle else { return }
+    func start(read: @escaping () -> String?, write: @escaping (String) -> Void) {
+        guard isAvailable, phase == .idle, let draft = read() else { return }
         recording += 1
         let id = recording
         notice = nil
@@ -75,6 +77,7 @@ final class VoiceInputSession {
         written = draft
         heard = ""
         level = 0
+        self.read = read
         self.write = write
         Task {
             guard await microphone.requestAccess() else {
@@ -151,6 +154,9 @@ final class VoiceInputSession {
 
     private func receive(_ event: VoiceTranscriptEvent, _ id: Int) {
         guard id == recording, isActive else { return }
+        // Checked in the same step as the write, so words that arrive just
+        // after a keystroke or a chat switch cannot overwrite or send anything.
+        guard read?() == written else { return cancel() }
         switch event {
         case .text(let text):
             guard text != heard else { return }
@@ -179,6 +185,7 @@ final class VoiceInputSession {
         if transcriber != nil { microphone.stop() }
         transcriber?.cancel()
         transcriber = nil
+        read = nil
         write = nil
         afterFinish = nil
         level = 0

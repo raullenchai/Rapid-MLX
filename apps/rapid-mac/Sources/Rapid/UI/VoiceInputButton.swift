@@ -45,6 +45,23 @@ struct VoiceInputButton: View {
     }
 }
 
+/// Ends a recording when the user types, opens another chat or leaves this one.
+struct VoiceInputLifecycle: ViewModifier {
+    let session: VoiceInputSession
+    let draft: String
+    let conversationID: UUID
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: draft) { _, text in session.draftChanged(to: text) }
+            .onChange(of: conversationID) { _, _ in
+                session.cancel()
+                session.dismissNotice()
+            }
+            .onDisappear { session.cancel() }
+    }
+}
+
 /// Says why voice input did not work, with the one step that fixes it.
 struct VoiceInputNotice: View {
     let session: VoiceInputSession

@@ -458,7 +458,6 @@ struct ChatView: View {
         .onChange(of: viewModel.isStreaming) { _, _ in resolveStartAndSend() }
         .onChange(of: attachmentDraft.isImportingFiles) { _, _ in resolveStartAndSend() }
         .onDisappear {
-            voice.cancel()
             // Normal startup keeps ChatView mounted: idle/starting/ready all map to .chat.
             viewModel.startAndSendIntent = StartAndSendIntent()
         }
@@ -472,8 +471,6 @@ struct ChatView: View {
         }
         .onChange(of: viewModel.conversations.map(\.id)) { _, _ in pruneAttachmentDrafts() }
         .onChange(of: viewModel.activeConversationID) { _, _ in
-            voice.cancel()
-            voice.dismissNotice()
             // The conversation-keyed editor is replaced, so carry forward
             // focus only from the composer in this window.
             if controlActiveState == .key,
@@ -491,10 +488,10 @@ struct ChatView: View {
         .onChange(of: photoAvailability) { _, availability in
             photoCapabilityNotice.reconcile(with: availability)
         }
-        .onChange(of: draft) { _, text in
-            photoCapabilityNotice.dismiss()
-            voice.draftChanged(to: text)
-        }
+        .onChange(of: draft) { _, _ in photoCapabilityNotice.dismiss() }
+        .modifier(VoiceInputLifecycle(
+            session: voice, draft: draft, conversationID: viewModel.activeConversationID
+        ))
     }
 
     // MARK: - Transcript
@@ -1080,7 +1077,8 @@ struct ChatView: View {
                     onDropAttachments: addAttachmentURLs,
                     onRecallLastUser: {
                         messages.last(where: { $0.role == .user })?.content
-                    }
+                    },
+                    onComposingBegan: { voice.cancel() }
                 )
                 composerControls
             }
@@ -1283,7 +1281,11 @@ struct ChatView: View {
             if voice.isAvailable {
                 VoiceInputButton(session: voice) {
                     composeFocusToken &+= 1
-                    voice.start(draft: draft) { [draftBinding] in draftBinding.wrappedValue = $0 }
+                    let conversationID = viewModel.activeConversationID
+                    voice.start(
+                        read: { viewModel.activeConversationID == conversationID ? viewModel.composerDraft : nil },
+                        write: { viewModel.composerDraft = $0 }
+                    )
                 }
                 .fixedSize()
             }
@@ -2979,6 +2981,8 @@ struct ComposeField: View {
     /// Raycast convention). Default ``{ nil }`` so existing call
     /// sites that don't wire it stay quiet.
     var onRecallLastUser: () -> String? = { nil }
+    /// An input method started pre-edit text, which ``text`` does not show yet.
+    var onComposingBegan: () -> Void = {}
     /// Accessibility identity forwarded to the underlying ``NSTextView``.
     /// Defaults to the chat compose field; the Images tab overrides it so the
     /// two surfaces are distinguishable to VoiceOver and to automation.
@@ -3028,7 +3032,10 @@ struct ComposeField: View {
                 axIdentifier: axIdentifier,
                 axLabel: axLabel,
                 axRoleDescription: axRoleDescription,
-                onComposingChange: { isComposing = $0 },
+                onComposingChange: {
+                    isComposing = $0
+                    if $0 { onComposingBegan() }
+                },
                 onMeasuredHeight: { measured in
                     let clamped = min(max(measured, minHeight), maxHeight)
                     if abs(clamped - contentHeight) > 0.5 {

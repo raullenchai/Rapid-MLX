@@ -116,7 +116,8 @@ final class VoiceHelperTranscriber: VoiceTranscriber, @unchecked Sendable {
     }
 
     func cancel() {
-        if process.isRunning { process.terminate() }
+        // It holds nothing worth saving, and may be stuck.
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         writer.async { [self] in closeInput() }
     }
 

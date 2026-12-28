@@ -16,7 +16,7 @@ struct VoiceInputSessionTests {
     /// A session with a scripted microphone and engine, writing into ``draft``.
     @MainActor
     final class Fixture {
-        var draft = ""
+        var draft: String! = ""
         var micOpen = false
         var transcriber = FakeTranscriber()
         private var onSamples: (@Sendable (Data) -> Void)?
@@ -51,7 +51,7 @@ struct VoiceInputSessionTests {
         }()
 
         func listen() async throws {
-            session.start(draft: draft) { [weak self] in self?.draft = $0 }
+            session.start(read: { [weak self] in self?.draft }, write: { [weak self] in self?.draft = $0 })
             try await until { self.onSamples != nil && self.micOpen }
             onSamples?(Data())
             try await until { self.session.phase == .listening }
@@ -132,6 +132,19 @@ struct VoiceInputSessionTests {
         #expect(f.draft == "hello!", "a late event must not overwrite the user")
     }
 
+    @Test("Words that land right after a keystroke or a chat switch change and send nothing", arguments: ["hello!", nil])
+    func raceWithUser(newDraft: String?) async throws {
+        let f = Fixture()
+        try await f.listen()
+        try await f.hear(.text("hello"))
+        var sent = false
+        f.session.finish { sent = true }
+        // The view has not reported the change yet.
+        f.draft = newDraft
+        try await f.hear(.finished("hello there"))
+        #expect(f.draft == newDraft && !sent && f.session.phase == .idle && f.session.notice == nil)
+    }
+
     @Test("A silent recording ends by itself and says nothing was heard")
     func silence() async throws {
         let f = Fixture(silence: .milliseconds(60))
@@ -153,7 +166,7 @@ struct VoiceInputSessionTests {
     @Test("Without microphone access nothing starts, and the notice says why")
     func denied() async throws {
         let f = Fixture(allowed: false)
-        f.session.start(draft: "") { _ in }
+        f.session.start(read: { "" }, write: { _ in })
         try await f.until { f.session.phase == .idle }
         #expect(f.session.notice == .microphoneDenied && !f.micOpen)
     }
@@ -161,7 +174,7 @@ struct VoiceInputSessionTests {
     @Test("Cancelled while macOS asks for access, the microphone never opens")
     func cancelledDuringPermission() async throws {
         let f = Fixture()
-        f.session.start(draft: "") { _ in }
+        f.session.start(read: { "" }, write: { _ in })
         f.session.cancel()
         try await Task.sleep(for: .milliseconds(50))
         #expect(!f.micOpen && f.session.phase == .idle && f.session.notice == nil)
