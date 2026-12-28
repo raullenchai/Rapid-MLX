@@ -2,22 +2,12 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
-    "Chinese + English" : {
+    "Text appears as soon as you stop talking. Included with Rapid, nothing to download." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "中英文"
-          }
-        }
-      }
-    },
-    "Text appears as soon as you stop talking. Handles Chinese and English in one sentence. Included with Rapid." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "说完立刻出字，中英文混着说也行。Rapid 自带，无需下载。"
+            "value" : "说完立刻出字。Rapid 自带，无需下载。"
           }
         }
       }

@@ -297,8 +297,8 @@ final class AudioViewModel {
         case DictationController.builtInAlias:
             return .init(
                 displayName: "TinyASR",
-                badge: String(localized: "Chinese + English"),
-                summary: String(localized: "Text appears as soon as you stop talking. Handles Chinese and English in one sentence. Included with Rapid."),
+                badge: String(localized: "fast"),
+                summary: String(localized: "Text appears as soon as you stop talking. Included with Rapid, nothing to download."),
                 isRecommended: true
             )
         case "whisper", "whisper-1", "whisper-large-v3":
