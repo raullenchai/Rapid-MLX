@@ -2285,6 +2285,9 @@ class BatchedEngine(BaseEngine):
             ),
             vision_min_pixels=vision_min_pixels,
             vision_max_pixels=vision_max_pixels,
+            idle_cache_clear_seconds=getattr(
+                self._scheduler_config, "idle_cache_clear_seconds", None
+            ),
         )
 
         # The event loop renders request chat templates while the model worker

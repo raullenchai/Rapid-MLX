@@ -180,6 +180,11 @@ class MLLMSchedulerConfig:
     # disables both directions and keeps the cold image path.
     mllm_media_prefix_cache: str = "auto"
 
+    # Release reusable KV state after this many idle seconds, keeping the
+    # weights loaded. ``None`` defers to RAPID_MLX_IDLE_CACHE_CLEAR_SECONDS;
+    # 0 disables it. Same contract as the text engine's setting.
+    idle_cache_clear_seconds: float | None = None
+
     def __post_init__(self) -> None:
         if self.mllm_singleton_fastpath not in ("auto", "off"):
             raise ValueError(
@@ -331,6 +336,11 @@ class MLLMScheduler:
         ...     print(output.new_text, end="")
     """
 
+    # Defaults for the idle KV release; ``__init__`` resolves the real setting.
+    _idle_cache_clear_seconds: float = 0.0
+    _idle_cache_clear_armed: bool = True
+    _last_request_activity: float = 0.0
+
     def __init__(
         self,
         model: Any,
@@ -451,6 +461,15 @@ class MLLMScheduler:
         # Aborted request IDs that need queue signaling (executor → event loop).
         self._aborted_queue_ids: set[str] = set()
         self._abort_error_kinds: dict[str, str] = {}
+
+        # Optional idle release of reusable KV state (see MLLMSchedulerConfig).
+        idle_clear = self.config.idle_cache_clear_seconds
+        if idle_clear is None:
+            from .engine_core import _env_float
+
+            idle_clear = _env_float("RAPID_MLX_IDLE_CACHE_CLEAR_SECONDS", 0.0)
+        self._idle_cache_clear_seconds = max(0.0, float(idle_clear))
+        self._last_request_activity = time.monotonic()
 
         # Async processing control
         self._running = False
@@ -1894,6 +1913,43 @@ class MLLMScheduler:
 
         logger.info("MLLM Scheduler stopped")
 
+    async def _clear_prefix_cache_if_idle(self) -> None:
+        """Release reusable KV state once per idle spell, weights stay loaded."""
+        idle_for = time.monotonic() - self._last_request_activity
+        if (
+            self._idle_cache_clear_seconds <= 0
+            or not self._idle_cache_clear_armed
+            or idle_for < self._idle_cache_clear_seconds
+            or self._step_executor is None
+        ):
+            return
+        self._idle_cache_clear_armed = False
+
+        def clear() -> bool:
+            # A request can arrive between the idle check and this worker turn.
+            if self.has_requests():
+                return False
+            self._clear_prefix_cache_on_worker(reset_stats=False)
+            mx.clear_cache()
+            return True
+
+        future = self._step_executor.submit(clear)
+        self._inflight_step_cf = future
+        try:
+            cleared = await asyncio.wrap_future(future)
+        except Exception as exc:
+            logger.warning("[idle_cache_clear] failed: %r", exc)
+            return
+        finally:
+            if future.done():
+                self._inflight_step_cf = None
+        if cleared:
+            logger.info(
+                "[idle_cache_clear] released vision-lane KV cache after %.1fs "
+                "idle; model weights remain resident",
+                idle_for,
+            )
+
     async def _process_loop(self) -> None:
         """Main async processing loop.
 
@@ -1945,6 +2001,7 @@ class MLLMScheduler:
             while self._running:
                 try:
                     if self.has_requests():
+                        self._idle_cache_clear_armed = True
                         # MEMORY guideline (knowledge/gotchas.md):
                         # "asyncio Future cancel does NOT stop executor
                         # thread — use ``executor.submit`` +
@@ -2077,6 +2134,8 @@ class MLLMScheduler:
                         # once the loop has exited the
                         # ``has_requests()`` branch on this iteration.
                         self._inflight_step_cf = None
+                        # Idle time counts from the end of the last step.
+                        self._last_request_activity = time.monotonic()
 
                         # Distribute outputs to queues ON the event loop thread
                         # (asyncio.Queue is not thread-safe).
@@ -2093,6 +2152,7 @@ class MLLMScheduler:
                         # The ``wait_for`` timeout is a liveness floor only — a
                         # missed wake can never wedge the loop beyond it — and
                         # ``clear()`` re-arms the Event for the next idle spell.
+                        await self._clear_prefix_cache_if_idle()
                         try:
                             await asyncio.wait_for(
                                 self._new_request_event.wait(), timeout=0.05
