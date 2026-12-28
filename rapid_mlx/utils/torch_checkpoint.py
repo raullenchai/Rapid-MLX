@@ -14,7 +14,15 @@ def load_tensor_checkpoint(path: str | Path) -> Any:
     Passing True also prevents TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD from weakening
     this call. Never retry with unrestricted pickle here.
     """
-    import torch
+    try:
+        import torch
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "This model stores its weights in a PyTorch checkpoint (.pt/.bin), "
+            "which needs PyTorch to read. Rapid-MLX Desktop does not include "
+            "PyTorch: use a safetensors version of the model, or run it with the "
+            "command-line version (pip install rapid-mlx)."
+        ) from exc
 
     try:
         installed = Version(str(getattr(torch, "__version__", "unknown")))

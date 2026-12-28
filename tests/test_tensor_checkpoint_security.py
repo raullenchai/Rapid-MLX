@@ -30,6 +30,12 @@ def test_unpatched_torch_is_rejected_before_deserialization(monkeypatch, version
     assert calls == []
 
 
+def test_missing_torch_explains_the_alternatives(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    with pytest.raises(RuntimeError, match="safetensors version.*command-line"):
+        load_tensor_checkpoint("tensor.ckpt")
+
+
 def test_restricted_pickle_is_explicit_even_with_unsafe_env(monkeypatch):
     calls = []
     monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
