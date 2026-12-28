@@ -31,7 +31,7 @@ fetch() {
     matches "$CACHE/$name" "$sha" && return
     part="$(mktemp "$CACHE/.$name.XXXXXX")"
     curl -fsSL --retry 3 --retry-all-errors --max-time 600 \
-        "https://raw.githubusercontent.com/dkaraush/tinyasr/$COMMIT/models/$name.gz" | gunzip > "$part"
+        "https://github.com/raullenchai/rapid-voice-models/releases/download/tinyasr-${COMMIT:0:7}/$name.gz" | gunzip > "$part"
     matches "$part" "$sha" || { rm -f "$part"; echo "ERR: $name does not match its pinned SHA-256" >&2; return 1; }
     mv -f "$part" "$CACHE/$name"
 }

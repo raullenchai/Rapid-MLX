@@ -44,6 +44,11 @@ credits"** link opens.
   Rapid's own code stays Apache-2.0. `RAPID_VOICE_INPUT=0 scripts/build.sh`
   builds the app without this component.
   https://github.com/dkaraush/tinyasr
+  The builds download its models from our unmodified copy:
+  https://github.com/raullenchai/rapid-voice-models
+* **Silero VAD** — Silero Team — **MIT**
+  Speech detection for the same voice-input program (`silero_vad.onnx`).
+  https://github.com/snakers4/silero-vad
 
 **Scope.** Components this project declares directly: the Swift packages
 in `Package.swift` (plus the transitive ones actually linked into the
