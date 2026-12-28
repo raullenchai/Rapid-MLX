@@ -825,7 +825,7 @@ def test_mllm_reclaims_retained_prefix_before_backpressure(prefill_scheduler):
     "layout,growth,fixed",
     [
         ("explicit", 65536, 156893184),
-        ("interval", 524288, 0),
+        ("interval", 131072, 156893184),
         ("dense", 262144, 0),
         ("unknown", 524288, 0),
     ],
@@ -834,9 +834,9 @@ def test_mllm_reclaims_retained_prefix_before_backpressure(prefill_scheduler):
 def test_mtp_estimate_and_cap_match_main(
     prefill_scheduler, layout, growth, fixed, holder
 ):
-    # Golden terms from main's unmodified estimator at the task base.
-    # Explicit bf16 checkpoint map is the actual MTP lane; a live dataclass
-    # without dtype/map intentionally keeps main's conservative fallback.
+    # Explicit bf16 checkpoint map is the actual MTP lane. A model loaded with
+    # its vision tower has a live dataclass without dtype or map: the interval
+    # gives the growing layers, the width stays the conservative fallback.
     s = prefill_scheduler
     s._mllm_context_accounting = False
     config = _config()
@@ -881,12 +881,16 @@ def test_measured_mtp_cap_is_main_cap(prefill_scheduler):
     assert s.memory_context_ceiling(262144) == 162082
 
 
-def test_mllm_layout_recovery_does_not_change_shared_estimator():
+def test_interval_layout_counts_only_growing_layers():
     from rapid_mlx.kv_estimation import footprint_from_model
 
     config = _config()
     model = SimpleNamespace(config=config, parameters=_parameters())
-    assert footprint_from_config(config).per_token_growth_bytes == 524288
+    # 16 of 64 layers grow; the unknown width is still charged as 4 bytes.
+    for holder in (config, SimpleNamespace(**config), {"text_config": config}):
+        shared = footprint_from_config(holder)
+        assert shared.per_token_growth_bytes == 131072
+        assert shared.fixed_baseline_bytes == 156893184
     recovered = footprint_from_model(model)
     assert recovered.per_token_growth_bytes == 65536
     assert recovered.fixed_baseline_bytes == 156893184
