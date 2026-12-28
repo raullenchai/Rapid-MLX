@@ -341,6 +341,9 @@ class MLLMScheduler:
     _idle_cache_clear_armed: bool = True
     _last_request_activity: float = 0.0
 
+    # Work currently on the step executor; shutdown drains it.
+    _inflight_step_cf: concurrent.futures.Future | None = None
+
     def __init__(
         self,
         model: Any,
@@ -1995,7 +1998,7 @@ class MLLMScheduler:
         # block wait on THIS specific future with a bounded timeout
         # instead of issuing a blocking ``shutdown(wait=True)`` second
         # join that no asyncio cancel can unblock (codex r3 BLOCKING #1).
-        self._inflight_step_cf: concurrent.futures.Future | None = None
+        self._inflight_step_cf = None
 
         try:
             while self._running:
