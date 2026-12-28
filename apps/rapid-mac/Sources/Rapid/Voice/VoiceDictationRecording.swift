@@ -19,8 +19,13 @@ struct VoiceDictationRecording: Sendable {
         transcriber = try make(terms) { continuation.yield($0) }
     }
 
-    /// The whole transcript, or nil if the engine failed or took too long.
-    func finish(within limit: Duration = .seconds(10)) async -> String? {
+    enum Outcome: Equatable {
+        case complete(String)
+        /// The engine failed or took too long; this is what it had heard by then.
+        case partial(String)
+    }
+
+    func finish(within limit: Duration = .seconds(10)) async -> Outcome {
         transcriber.finish()
         let watchdog = Task { [continuation] in
             try? await Task.sleep(for: limit)
@@ -30,14 +35,15 @@ struct VoiceDictationRecording: Sendable {
             watchdog.cancel()
             transcriber.cancel()
         }
+        var heard = ""
         for await event in events {
             switch event {
-            case .text: continue
-            case .finished(let text): return text
-            case .failed: return nil
+            case .text(let text): heard = text
+            case .finished(let text): return .complete(text)
+            case .failed: return .partial(heard)
             }
         }
-        return nil
+        return .partial(heard)
     }
 
     func cancel() {

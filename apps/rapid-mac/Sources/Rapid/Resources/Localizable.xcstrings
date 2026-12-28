@@ -22,6 +22,16 @@
         }
       }
     },
+    "Part of that recording couldn't be recognized." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这段录音有一部分没能识别。"
+          }
+        }
+      }
+    },
     "That recording couldn't be recognized. Try again." : {
       "localizations" : {
         "zh-Hans" : {

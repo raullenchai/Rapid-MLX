@@ -83,6 +83,29 @@ struct BuiltInDictationTests {
         }
     }
 
+    @Test("The default engine is still there after a relaunch, though it was never picked")
+    func defaultSurvivesRelaunch() async throws {
+        try await withDefaults { defaults in
+            // What the setup page of an earlier version may have left behind.
+            defaults.set("whisper-small", forKey: "dictation.model")
+            let first = controller(defaults)
+            first.isEnabled = true
+            await first._testingWaitForLifecycleTask()
+            let relaunched = controller(defaults)
+            #expect(relaunched.isEnabled && relaunched.usesBuiltInEngine)
+            first.disable()
+        }
+    }
+
+    @Test("Someone who dictated before keeps their model even with a cleared history")
+    func migrationWithClearedHistory() async throws {
+        try await withDefaults { defaults in
+            defaults.set("whisper-small", forKey: "dictation.model")
+            EffectiveUse(defaults: defaults).record(.dictationTranscript)
+            #expect(controller(defaults).modelAlias == "whisper-small")
+        }
+    }
+
     @Test("Existing users keep their model; a model the setup page filled in does not count")
     func migration() async throws {
         for (enabled, used, keeps) in [(true, false, true), (false, true, true), (false, false, false)] {
@@ -131,11 +154,37 @@ struct BuiltInDictationTests {
         }
     }
 
-    @Test("The final text is returned; a failure or an engine that never answers is nil")
+    @Test("When the engine dies, a fresh one gets the whole recording; failing that, what was heard is kept")
+    func engineDies() async throws {
+        for (second, expected) in [
+            (VoiceTranscriptEvent.finished("all of it"), "all of it"), (.failed("x"), "so far"),
+        ] {
+            try await withDefaults { defaults in
+                var engines: [FakeTranscriber] = []
+                let dictation = controller(defaults) { _, onEvent in
+                    let engine = FakeTranscriber(answer: engines.isEmpty ? .failed("x") : second, onEvent: onEvent)
+                    engines.append(engine)
+                    return engine
+                }
+                let recording = try VoiceDictationRecording(terms: []) { _, onEvent in
+                    let engine = FakeTranscriber(answer: .failed("x"), onEvent: onEvent)
+                    engines.append(engine)
+                    return engine
+                }
+                recording.transcriber.append(Data())
+                let wav = DictationRecorder.wavData(from: [0, 1], sampleRate: 16_000)
+                let (text, complete) = await dictation.text(of: recording, audio: wav)
+                #expect(text == expected && complete == (expected == "all of it"))
+                #expect(engines.count == 2 && engines.allSatisfy(\.cancelled))
+            }
+        }
+    }
+
+    @Test("The final text is returned; a failure or an engine that never answers gives what was heard")
     func recording() async throws {
         for (answer, expected) in [
-            (VoiceTranscriptEvent.finished("done"), "done"), (.failed("x"), nil), (nil, nil),
-        ] as [(VoiceTranscriptEvent?, String?)] {
+            (.finished("done"), .complete("done")), (.failed("x"), .partial("so far")), (nil, .partial("so far")),
+        ] as [(VoiceTranscriptEvent?, VoiceDictationRecording.Outcome)] {
             let recording = try VoiceDictationRecording(terms: []) { _, onEvent in
                 FakeTranscriber(answer: answer, onEvent: onEvent)
             }
@@ -161,6 +210,6 @@ struct BuiltInDictationTests {
         recording.transcriber.append(
             VoiceDictationRecording.samples(fromWAV: try Data(contentsOf: URL(fileURLWithPath: parts[1])))
         )
-        #expect(await recording.finish(within: .seconds(60)) == parts[2])
+        #expect(await recording.finish(within: .seconds(60)) == .complete(parts[2]))
     }
 }

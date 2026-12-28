@@ -68,6 +68,8 @@ final class DictationController {
             guard isEnabled != oldValue else { return }
             defaults.set(isEnabled, forKey: Keys.enabled)
             if isEnabled {
+                // The default is only in memory until someone relies on it.
+                rememberEngine()
                 scheduleModelPreparation()
             } else {
                 disable()
@@ -86,8 +88,7 @@ final class DictationController {
     var modelAlias: String {
         didSet {
             guard modelAlias != oldValue else { return }
-            defaults.set(modelAlias, forKey: Keys.model)
-            if makeBuiltIn != nil { defaults.set(true, forKey: Keys.engineChosen) }
+            rememberEngine()
             // `modelSelected` is part of readiness, so the snapshot the UI
             // renders from has to move with it — otherwise picking a model
             // leaves the Enable switch stuck until something else refreshes.
@@ -112,13 +113,18 @@ final class DictationController {
         }
     }
 
+    private func rememberEngine() {
+        defaults.set(modelAlias, forKey: Keys.model)
+        if makeBuiltIn != nil { defaults.set(true, forKey: Keys.engineChosen) }
+    }
+
     private enum Keys {
         static let enabled = "dictation.enabled"
         static let trigger = "dictation.trigger"
         static let model = "dictation.model"
         static let archiveAudio = "dictation.archiveAudio"
-        /// Set once the user picks an engine themselves; before that, a stored
-        /// model may just be the one the setup page used to fill in.
+        /// Set once the user picks an engine or turns dictation on; before that,
+        /// a stored model may just be the one the setup page used to fill in.
         static let engineChosen = "dictation.engineChosen"
     }
 
@@ -309,8 +315,10 @@ final class DictationController {
         if builtInEngine == nil {
             if restoredModelAlias == Self.builtInAlias { restoredModelAlias = "" }
         } else if testingModelAlias == nil, !defaults.bool(forKey: Keys.engineChosen),
-                  !restoredIsEnabled, self.history.entries.isEmpty {
-            // Someone already dictating keeps the model they dictate with.
+                  !restoredIsEnabled, self.history.entries.isEmpty,
+                  EffectiveUse(defaults: defaults).count(.dictationTranscript) == 0 {
+            // Someone who has dictated keeps the model they dictated with, even
+            // if they cleared their history since.
             restoredModelAlias = Self.builtInAlias
         }
         let initialPhase = testingPhase ?? .off
@@ -1222,9 +1230,9 @@ final class DictationController {
 
         let started = Date()
         if let recording {
-            let heard = await recording.finish()
+            let (heard, complete) = await text(of: recording, audio: audio)
             guard !Task.isCancelled, transcribeRequestID == requestID, modelAlias == alias else { return }
-            guard let heard else {
+            guard complete || !Self.tidy(heard).isEmpty else {
                 lastError = String(localized: "That recording couldn't be recognized. Try again.")
                 hud.update(.failed(message: String(localized: "Couldn't recognize that")))
                 try? await Task.sleep(nanoseconds: 1_600_000_000)
@@ -1234,6 +1242,7 @@ final class DictationController {
                 heard, audio: audio, duration: duration, appName: appName,
                 latency: Date().timeIntervalSince(started), latencyDetail: nil
             )
+            if !complete { lastError = String(localized: "Part of that recording couldn't be recognized.") }
             return
         }
         // Phase timing: "how long was that" is unanswerable from one opaque
@@ -1342,12 +1351,9 @@ final class DictationController {
     /// unsafe default.
     func retranscribe(_ entry: DictationHistory.Entry) async -> String? {
         guard let audio = history.audioData(for: entry), !modelAlias.isEmpty else { return nil }
-        if usesBuiltInEngine, let makeBuiltIn {
-            guard let recording = try? VoiceDictationRecording(
-                terms: vocabulary.activeTerms.map(\.text), make: makeBuiltIn
-            ) else { return nil }
-            recording.transcriber.append(VoiceDictationRecording.samples(fromWAV: audio))
-            return await recording.finish(within: .seconds(60)).map(Self.tidy)
+        if usesBuiltInEngine {
+            guard case .complete(let text) = await recognize(audio, within: .seconds(60)) else { return nil }
+            return Self.tidy(text)
         }
         let alias = modelAlias
         guard await ensureModelServing(alias: alias), modelAlias == alias else { return nil }
@@ -1360,6 +1366,30 @@ final class DictationController {
             bearer: server.activeBearer
         ) else { return nil }
         return Self.tidy(result.text)
+    }
+
+    /// If the engine died or got stuck, the recording itself is still whole: a
+    /// fresh engine gets it before settling for what the first one had heard.
+    func text(of recording: VoiceDictationRecording, audio: Data) async -> (text: String, complete: Bool) {
+        switch await recording.finish() {
+        case .complete(let text): return (text, true)
+        case .partial(let heard):
+            guard !Task.isCancelled else { return (heard, false) }
+            switch await recognize(audio, within: .seconds(20)) {
+            case .complete(let text): return (text, true)
+            case .partial(let again) where again.count > heard.count: return (again, false)
+            default: return (heard, false)
+            }
+        }
+    }
+
+    /// A finished recording through a fresh copy of the built-in engine.
+    private func recognize(_ audio: Data, within limit: Duration) async -> VoiceDictationRecording.Outcome? {
+        guard let makeBuiltIn, let recording = try? VoiceDictationRecording(
+            terms: vocabulary.activeTerms.map(\.text), make: makeBuiltIn
+        ) else { return nil }
+        recording.transcriber.append(VoiceDictationRecording.samples(fromWAV: audio))
+        return await recording.finish(within: limit)
     }
 
     // MARK: - Ticking
