@@ -179,7 +179,7 @@ struct AudioView: View {
         } else {
             switch viewModel.mode {
             case .dictation:
-                if viewModel.transcriptionModels.isEmpty {
+                if viewModel.transcriptionModels.isEmpty, !dictation.hasBuiltInEngine {
                     unavailableState(operation: String(localized: "dictation"))
                 } else {
                     DictationView(

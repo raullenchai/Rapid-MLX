@@ -2,6 +2,56 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Chinese and English" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中文和英文"
+          }
+        }
+      }
+    },
+    "Chinese and English. Fastest, and nothing to download." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中文和英文。最快，无需下载。"
+          }
+        }
+      }
+    },
+    "Understands Chinese and English. Choose another model to dictate in other languages." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "能听懂中文和英文。要用其他语言听写，请选择别的模型。"
+          }
+        }
+      }
+    },
+    "That recording couldn't be recognized. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这段录音没能识别，请再试一次。"
+          }
+        }
+      }
+    },
+    "Couldn't recognize that" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能识别"
+          }
+        }
+      }
+    },
     "Speak instead of typing" : {
       "localizations" : {
         "zh-Hans" : {
