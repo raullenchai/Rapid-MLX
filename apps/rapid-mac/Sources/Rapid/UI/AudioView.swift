@@ -173,7 +173,8 @@ struct AudioView: View {
 
     @ViewBuilder
     private var content: some View {
-        if !viewModel.catalogLoaded {
+        // Dictation with the built-in engine has nothing to wait for.
+        if !viewModel.catalogLoaded, viewModel.mode != .dictation || !dictation.usesBuiltInEngine {
             ProgressView("Loading audio models...")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
