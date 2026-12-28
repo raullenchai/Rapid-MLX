@@ -16,9 +16,6 @@ struct DictationView: View {
     @State private var newTerm = ""
     @State private var fixTarget: DictationHistory.Entry?
     @State private var showModelPicker = false
-    /// nil until the user opens or closes it: open for someone who chose a
-    /// model, closed for everyone else.
-    @State private var showAdvanced: Bool?
     @State private var handledCompletedDownloads: Set<String> = []
     @State private var notifiedSelectedCompletion: String?
 
@@ -158,7 +155,6 @@ struct DictationView: View {
 
     private var statusColor: Color {
         guard controller.isEnabled else { return .secondary }
-        if controller.usesBuiltInEngine { return controller.isHotkeyArmed ? RapidTheme.green : .orange }
         switch audioReadinessState {
         case .ready, .active:
             return RapidTheme.green
@@ -193,7 +189,7 @@ struct DictationView: View {
             return controller.lastError
                 ?? String(localized: "Rapid will load \(ModelDisplayName.name(for: controller.modelAlias)) when you next use dictation.")
         }
-        var parts = [controller.usesBuiltInEngine ? String(localized: "Chinese and English") : controller.modelAlias]
+        var parts = [controller.modelAlias]
         if let latency = controller.lastLatency {
             parts.append(String(localized: "\(String(format: "%.2f", latency)) s last"))
         }
@@ -212,10 +208,46 @@ struct DictationView: View {
         VStack(alignment: .leading, spacing: 0) {
             enableRow
             Divider().overlay(RapidTheme.hairline)
-            if !controller.hasBuiltInEngine {
-                modelRows
-                Divider().overlay(RapidTheme.hairline)
+            setupRow(
+                label: String(localized: "Model"),
+                done: controller.readinessSnapshot.modelSelected
+                    && controller.readinessSnapshot.modelOnDisk
+            ) {
+                Button {
+                    showModelPicker.toggle()
+                } label: {
+                    PopupControlChrome(
+                        title: selectedModelDetails?.displayName ?? String(localized: "Choose…"),
+                        width: 260
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!audioReadinessState.allowsModelSelection)
+                .accessibilityLabel("Model")
+                .accessibilityValue(ModelDisplayName.name(for: controller.modelAlias))
+                .accessibilityIdentifier("Dictation.Model")
+                .popover(isPresented: $showModelPicker, arrowEdge: .top) {
+                    transcriptionModelPicker
+                }
+            } detail: {
+                Text(modelDetail)
             }
+
+            // The one rendering of download state, shared with Chat, Images
+            // and the sibling Audio tabs: headline + bytes/speed/ETA detail,
+            // a determinate bar, and the single next action. Nothing here is
+            // hand-rolled, so it cannot drift out of alignment with the rest
+            // of the app's model management.
+            if let readiness = modelReadiness {
+                ReadinessBanner(readiness: readiness, modelDisplayName: selectedModelDetails?.displayName, onAction: handleModelReadinessAction)
+                    // xs outside + the banner's own md inside = lg: the
+                    // banner's text sits on the rows' content line and its
+                    // action button on the rows' trailing control line.
+                    .padding(.horizontal, RapidTheme.Space.xs)
+                    .padding(.bottom, RapidTheme.Space.lg)
+            }
+
+            Divider().overlay(RapidTheme.hairline)
 
             setupRow(
                 label: String(localized: "Microphone"),
@@ -282,83 +314,12 @@ struct DictationView: View {
                 Text("Tap once to start, once more to stop. Only right-hand modifiers are offered — the left ones collide with everyday shortcuts.")
             }
 
-            if controller.hasBuiltInEngine {
-                Divider().overlay(RapidTheme.hairline)
-                advancedSection
-            }
         }
         .background(RapidTheme.card, in: RoundedRectangle(cornerRadius: RapidTheme.cardRadius))
         .overlay(
             RoundedRectangle(cornerRadius: RapidTheme.cardRadius)
                 .strokeBorder(RapidTheme.hairline)
         )
-    }
-
-    /// The built-in engine needs no choice, so other models stay out of the way.
-    @ViewBuilder
-    private var advancedSection: some View {
-        let isOpen = showAdvanced ?? !controller.usesBuiltInEngine
-        Button {
-            showAdvanced = !isOpen
-        } label: {
-            HStack(spacing: RapidTheme.Space.xs) {
-                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 14)
-                    .accessibilityHidden(true)
-                Text("Advanced").font(.rapid(.subheadline))
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(.secondary)
-            .padding(RapidTheme.Space.lg)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(isOpen ? String(localized: "Expanded") : String(localized: "Collapsed"))
-        .accessibilityIdentifier("Dictation.Advanced")
-        if isOpen { modelRows }
-    }
-
-    @ViewBuilder
-    private var modelRows: some View {
-        setupRow(
-            label: String(localized: "Model"),
-            done: controller.readinessSnapshot.modelSelected
-                && controller.readinessSnapshot.modelOnDisk
-        ) {
-            Button {
-                showModelPicker.toggle()
-            } label: {
-                PopupControlChrome(
-                    title: controller.usesBuiltInEngine ? String(localized: "Built in") : selectedModelDetails?.displayName ?? String(localized: "Choose…"),
-                    width: 260
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(!controller.usesBuiltInEngine && !audioReadinessState.allowsModelSelection)
-            .accessibilityLabel("Model")
-            .accessibilityValue(ModelDisplayName.name(for: controller.modelAlias))
-            .accessibilityIdentifier("Dictation.Model")
-            .popover(isPresented: $showModelPicker, arrowEdge: .top) {
-                transcriptionModelPicker
-            }
-        } detail: {
-            Text(modelDetail)
-        }
-
-        // The one rendering of download state, shared with Chat, Images
-        // and the sibling Audio tabs: headline + bytes/speed/ETA detail,
-        // a determinate bar, and the single next action. Nothing here is
-        // hand-rolled, so it cannot drift out of alignment with the rest
-        // of the app's model management.
-        if let readiness = modelReadiness {
-            ReadinessBanner(readiness: readiness, modelDisplayName: selectedModelDetails?.displayName, onAction: handleModelReadinessAction)
-                // xs outside + the banner's own md inside = lg: the
-                // banner's text sits on the rows' content line and its
-                // action button on the rows' trailing control line.
-                .padding(.horizontal, RapidTheme.Space.xs)
-                .padding(.bottom, RapidTheme.Space.lg)
-        }
     }
 
     /// Names the one thing still missing. A disabled control with no stated
@@ -377,8 +338,14 @@ struct DictationView: View {
         return ""
     }
 
+    /// The included engine leads the list; the catalog follows.
+    private var pickerModels: [ModelEntry] {
+        (controller.hasBuiltInEngine ? [DictationController.builtInEntry] : []) + viewModel.transcriptionModels
+    }
+
     private var selectedModelEntry: ModelEntry? {
-        viewModel.audioModels.first {
+        if controller.usesBuiltInEngine { return DictationController.builtInEntry }
+        return viewModel.audioModels.first {
             $0.alias == controller.modelAlias
                 && $0.audioCapability?.supportsTranscription == true
         }
@@ -400,7 +367,7 @@ struct DictationView: View {
 
         return .resolve(.init(
             alias: alias,
-            catalogLoaded: viewModel.catalogLoaded,
+            catalogLoaded: viewModel.catalogLoaded || controller.usesBuiltInEngine,
             cached: selectedModelEntry?.cached,
             sizeText: selectedModelEntry?.displayedModelSize?.displayText,
             download: AudioReadinessState.downloadSnapshot(
@@ -441,17 +408,16 @@ struct DictationView: View {
     private var transcriptionModelPicker: some View {
         ScrollView {
             LazyVStack(spacing: RapidTheme.Space.xs) {
-                if controller.hasBuiltInEngine { builtInOption }
-                ForEach(viewModel.transcriptionModels, id: \.alias) { entry in
+                ForEach(pickerModels, id: \.alias) { entry in
                     TranscriptionModelOptionRow(
                         entry: entry,
                         details: AudioViewModel.transcriptionDetails(
                             alias: entry.alias,
                             family: entry.audioFamily
                         ),
-                        isRecommended: !controller.hasBuiltInEngine && AudioViewModel.transcriptionDetails(
-                            alias: entry.alias, family: entry.audioFamily
-                        ).isRecommended,
+                        isRecommended: controller.hasBuiltInEngine
+                            ? entry.alias == DictationController.builtInAlias
+                            : AudioViewModel.transcriptionDetails(alias: entry.alias, family: entry.audioFamily).isRecommended,
                         isSelected: isSelectedModel(entry),
                         downloadState: .resolve(cached: entry.cached, jobStatus: downloads.job(for: entry.alias)?.status,
                                                 fraction: downloads.job(for: entry.alias)?.progress.progressFraction),
@@ -469,39 +435,8 @@ struct DictationView: View {
         .frame(width: 410, height: transcriptionModelPopoverHeight)
     }
 
-    private var builtInOption: some View {
-        Button {
-            controller.modelAlias = DictationController.builtInAlias
-            showModelPicker = false
-        } label: {
-            HStack(alignment: .top, spacing: RapidTheme.Space.sm) {
-                Image(systemName: "checkmark")
-                    .accessibilityHidden(true)
-                    .font(.system(size: 10, weight: .semibold))
-                    .opacity(controller.usesBuiltInEngine ? 1 : 0)
-                    .frame(width: 14, height: 18)
-                VStack(alignment: .leading, spacing: RapidTheme.Space.xxs) {
-                    HStack(spacing: RapidTheme.Space.xs) {
-                        Text("Built in").font(RapidFont.body)
-                        TranscriptionModelOptionRow.pickerBadge(String(localized: "recommended"), emphasized: true)
-                    }
-                    Text("Chinese and English. Fastest, and nothing to download.")
-                        .font(RapidFont.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, RapidTheme.Space.sm)
-            .padding(.vertical, RapidTheme.Space.xs)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(controller.usesBuiltInEngine ? .isSelected : [])
-        .accessibilityIdentifier("Dictation.Model.Option.BuiltIn")
-    }
-
     private var transcriptionModelPopoverHeight: CGFloat {
-        min(max(CGFloat(viewModel.transcriptionModels.count + (controller.hasBuiltInEngine ? 1 : 0)) * 76 + 16, 92), 460)
+        min(max(CGFloat(pickerModels.count) * 76 + 16, 92), 460)
     }
 
     /// Alias + job status folded into one value so `.task(id:)` re-fires on
@@ -547,9 +482,6 @@ struct DictationView: View {
     }
 
     private var modelDetail: String {
-        if controller.usesBuiltInEngine {
-            return String(localized: "Understands Chinese and English. Choose another model to dictate in other languages.")
-        }
         guard !controller.modelAlias.isEmpty else {
             // Only name models the catalog can actually offer. The engine's STT
             // side is whisper/parakeet/sensevoice today; recommending anything
@@ -561,6 +493,9 @@ struct DictationView: View {
                 return String(localized: "Downloading — dictation can turn on when it finishes.")
             }
             return selectedModelDetails?.summary ?? ModelDisplayName.name(for: entry.alias)
+        }
+        if controller.usesBuiltInEngine {
+            return String(localized: "Included with Rapid. Nothing to download.")
         }
         var detail = String(localized: "Ready on disk.")
         if let serving = server.servingAlias, !serving.isEmpty, serving != controller.modelAlias {
@@ -887,7 +822,6 @@ enum TranscriptionDownloadControlState: Equatable {
 private struct TranscriptionModelOptionRow: View {
     let entry: ModelEntry
     let details: AudioViewModel.TranscriptionModelDetails
-    /// The built-in engine is the recommendation where it exists.
     let isRecommended: Bool
     let isSelected: Bool
     let downloadState: TranscriptionDownloadControlState
@@ -911,9 +845,9 @@ private struct TranscriptionModelOptionRow: View {
                         HStack(alignment: .firstTextBaseline, spacing: RapidTheme.Space.xs) {
                             FlowLayout(spacing: RapidTheme.Space.xs) {
                                 Text(details.displayName).font(RapidFont.body)
-                                Self.pickerBadge(details.badge)
+                                pickerBadge(details.badge)
                                 if isRecommended {
-                                    Self.pickerBadge(String(localized: "recommended"), emphasized: true)
+                                    pickerBadge(String(localized: "recommended"), emphasized: true)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -996,7 +930,7 @@ private struct TranscriptionModelOptionRow: View {
         }
     }
 
-    static func pickerBadge(_ text: String, emphasized: Bool = false) -> some View {
+    private func pickerBadge(_ text: String, emphasized: Bool = false) -> some View {
         Text(text)
             .font(.rapid(size: 9, weight: .medium))
             .foregroundStyle(emphasized ? RapidTheme.green : Color.secondary)

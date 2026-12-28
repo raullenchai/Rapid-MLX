@@ -294,6 +294,13 @@ final class AudioViewModel {
     ) -> TranscriptionModelDetails {
         let normalized = alias.lowercased()
         switch normalized {
+        case DictationController.builtInAlias:
+            return .init(
+                displayName: "TinyASR",
+                badge: String(localized: "Chinese + English"),
+                summary: String(localized: "Text appears as soon as you stop talking. Handles Chinese and English in one sentence. Included with Rapid."),
+                isRecommended: true
+            )
         case "whisper", "whisper-1", "whisper-large-v3":
             return .init(
                 displayName: "Whisper Large v3",

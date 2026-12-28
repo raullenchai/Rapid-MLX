@@ -122,9 +122,13 @@ final class DictationController {
         static let engineChosen = "dictation.engineChosen"
     }
 
-    /// The value of ``modelAlias`` that means the bundled voice engine: nothing
-    /// to choose, download or load, and no server involved.
-    static let builtInAlias = "built-in"
+    /// The voice engine included with the app. It is listed like any other
+    /// model, but there is nothing to download or load, and no server involved.
+    static let builtInAlias = "tinyasr"
+    static let builtInEntry = ModelEntry(
+        alias: builtInAlias, hfRepo: nil, sizeOnDisk: nil, cached: true,
+        kind: .audio, audioCapability: .transcription, audioFamily: "tinyasr"
+    )
     var hasBuiltInEngine: Bool { makeBuiltIn != nil }
     var usesBuiltInEngine: Bool { hasBuiltInEngine && modelAlias == Self.builtInAlias }
     private let makeBuiltIn: VoiceDictationRecording.Make?

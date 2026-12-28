@@ -2,32 +2,32 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
-    "Chinese and English" : {
+    "Chinese + English" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "中文和英文"
+            "value" : "中英文"
           }
         }
       }
     },
-    "Chinese and English. Fastest, and nothing to download." : {
+    "Text appears as soon as you stop talking. Handles Chinese and English in one sentence. Included with Rapid." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "中文和英文。最快，无需下载。"
+            "value" : "说完立刻出字，中英文混着说也行。Rapid 自带，无需下载。"
           }
         }
       }
     },
-    "Understands Chinese and English. Choose another model to dictate in other languages." : {
+    "Included with Rapid. Nothing to download." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "能听懂中文和英文。要用其他语言听写，请选择别的模型。"
+            "value" : "Rapid 自带，无需下载。"
           }
         }
       }
