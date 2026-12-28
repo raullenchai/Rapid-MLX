@@ -22,6 +22,46 @@
         }
       }
     },
+    "Couldn't download %@. Check your internet connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@没能下载。请检查网络后再试一次。"
+          }
+        }
+      }
+    },
+    "Downloading %@. This happens once; you can keep talking." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在下载%@，只需要这一次，可以继续说。"
+          }
+        }
+      }
+    },
+    "Adding %@\u2026" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在添加%@…"
+          }
+        }
+      }
+    },
+    "%@ isn't ready" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@还没准备好"
+          }
+        }
+      }
+    },
     "Part of that recording couldn't be recognized." : {
       "localizations" : {
         "zh-Hans" : {

@@ -46,6 +46,8 @@ credits"** link opens.
   https://github.com/dkaraush/tinyasr
   The builds download its models from our unmodified copy:
   https://github.com/raullenchai/rapid-voice-models
+  The app downloads the models of further languages from there, unmodified,
+  the first time they are spoken.
 * **Silero VAD** — Silero Team — **MIT**
   Speech detection for the same voice-input program (`silero_vad.onnx`).
   https://github.com/snakers4/silero-vad

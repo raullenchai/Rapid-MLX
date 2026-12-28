@@ -91,8 +91,18 @@ struct VoiceInputNotice: View {
                 message: String(localized: "Voice input stopped unexpectedly. Try again."),
                 tone: .error
             )
+        case .languageUnavailable(let language):
+            InlineNotice(
+                message: String(localized: "Couldn't download \(VoiceLanguagePacks.name(of: language)). Check your internet connection and try again."),
+                tone: .warning
+            )
         case nil:
-            EmptyView()
+            if let language = session.fetching {
+                InlineNotice(
+                    message: String(localized: "Downloading \(VoiceLanguagePacks.name(of: language)). This happens once; you can keep talking."),
+                    tone: .info
+                )
+            }
         }
     }
 }

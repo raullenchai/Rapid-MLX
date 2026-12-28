@@ -23,14 +23,24 @@ struct VoiceDictationRecording: Sendable {
         case complete(String)
         /// The engine failed or took too long; this is what it had heard by then.
         case partial(String)
+        /// The spoken language (a code) could not be downloaded.
+        case unavailable(String)
     }
 
-    func finish(within limit: Duration = .seconds(10)) async -> Outcome {
+    /// - Parameter onFetching: the language being downloaded, then nil.
+    @MainActor
+    func finish(
+        within limit: Duration = .seconds(10), onFetching: (String?) -> Void = { _ in }
+    ) async -> Outcome {
         transcriber.finish()
-        let watchdog = Task { [continuation] in
-            try? await Task.sleep(for: limit)
-            continuation.finish()
+        func expire(after limit: Duration) -> Task<Void, Never> {
+            Task { [continuation] in
+                try? await Task.sleep(for: limit)
+                if !Task.isCancelled { continuation.finish() }
+            }
         }
+        var watchdog = expire(after: limit)
+        var fetching: String?
         defer {
             watchdog.cancel()
             transcriber.cancel()
@@ -38,11 +48,24 @@ struct VoiceDictationRecording: Sendable {
         var heard = ""
         for await event in events {
             switch event {
-            case .text(let text): heard = text
+            case .text(let text):
+                heard = text
+                guard fetching != nil else { continue }
+                fetching = nil
+                onFetching(nil)
+                watchdog.cancel()
+                watchdog = expire(after: limit)
+            case .fetching(let language):
+                fetching = language
+                onFetching(language)
+                watchdog.cancel()
+                watchdog = expire(after: VoiceInputSession.fetchLimit)
+            case .unavailable(let language): return .unavailable(language)
             case .finished(let text): return .complete(text)
             case .failed: return .partial(heard)
             }
         }
+        if let fetching { return .unavailable(fetching) }
         return .partial(heard)
     }
 

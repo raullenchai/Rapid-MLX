@@ -17,8 +17,12 @@ protocol VoiceTranscriber: AnyObject, Sendable {
 enum VoiceTranscriptEvent: Equatable, Sendable {
     /// The whole transcript so far. It may still be revised.
     case text(String)
+    /// The language being spoken (a code) needs a download; text follows it.
+    case fetching(String)
     case finished(String)
     case failed(String)
+    /// That download failed.
+    case unavailable(String)
 }
 
 /// Where the bundled voice engine lives, or nil in a build without it.
@@ -44,7 +48,10 @@ struct VoiceEngineInstallation: Equatable, Sendable {
     /// The first guess at the spoken language; the engine corrects it from the
     /// audio. Any Chinese in the user's languages also picks the script.
     static func languageHint(preferred: [String] = Locale.preferredLanguages) -> String {
-        guard let chinese = preferred.first(where: { $0.hasPrefix("zh") }) else { return "en" }
+        guard let chinese = preferred.first(where: { $0.hasPrefix("zh") }) else {
+            let code = preferred.first.flatMap { Locale(identifier: $0).language.languageCode?.identifier } ?? "en"
+            return ["nb", "nn"].contains(code) ? "no" : code
+        }
         let traditional = ["Hant", "-TW", "-HK", "-MO"].contains { chinese.contains($0) }
         return traditional && !chinese.contains("Hans") ? "zh-Hant" : "zh-Hans"
     }
@@ -70,10 +77,11 @@ final class VoiceHelperTranscriber: VoiceTranscriber, @unchecked Sendable {
         installation: VoiceEngineInstallation,
         languageHint: String,
         terms: [String],
+        packs: VoiceLanguagePacks = .shared,
         onEvent: @escaping @Sendable (VoiceTranscriptEvent) -> Void
     ) throws {
         process.executableURL = installation.executable
-        process.arguments = [installation.models.path, languageHint] + terms
+        process.arguments = [installation.models.path, packs.directory.path, languageHint] + terms
         process.environment = [:]
         process.standardInput = input
         process.standardOutput = output
@@ -82,6 +90,14 @@ final class VoiceHelperTranscriber: VoiceTranscriber, @unchecked Sendable {
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         try process.run()
 
+        // The engine waits for the file to appear, and goes on by itself.
+        let fetch: @Sendable (_ file: String, _ language: String) -> Void = { [weak self] file, language in
+            Task {
+                guard await !packs.fetch(file) else { return }
+                onEvent(.unavailable(language))
+                self?.cancel()
+            }
+        }
         let reader = output.fileHandleForReading
         DispatchQueue.global(qos: .userInitiated).async {
             var pending = Data()
@@ -91,12 +107,17 @@ final class VoiceHelperTranscriber: VoiceTranscriber, @unchecked Sendable {
                 if chunk.isEmpty { break }
                 pending.append(chunk)
                 while let newline = pending.firstIndex(of: 0x0A) {
-                    let event = Self.event(from: pending[pending.startIndex..<newline])
+                    let message = Self.message(from: pending[pending.startIndex..<newline])
                     pending = Data(pending[pending.index(after: newline)...])
-                    guard let event else { continue }
+                    guard let message, let event = message.event else { continue }
                     onEvent(event)
-                    if case .text = event { continue }
-                    ended = true
+                    switch event {
+                    case .text: continue
+                    case .fetching(let language):
+                        fetch(message.file ?? "", language)
+                        continue
+                    case .finished, .failed, .unavailable: ended = true
+                    }
                     break
                 }
             }
@@ -127,20 +148,27 @@ final class VoiceHelperTranscriber: VoiceTranscriber, @unchecked Sendable {
         try? input.fileHandleForWriting.close()
     }
 
-    static func event(from line: Data) -> VoiceTranscriptEvent? {
-        struct Message: Decodable {
-            let type: String
-            var committed: String?
-            var tentative: String?
-            var text: String?
-            var message: String?
+    private struct Message: Decodable {
+        let type: String
+        var committed: String?
+        var tentative: String?
+        var text: String?
+        var message: String?
+        var language: String?
+        var file: String?
+
+        var event: VoiceTranscriptEvent? {
+            switch type {
+            case "text": .text((committed ?? "") + (tentative ?? ""))
+            case "need": .fetching(language ?? "")
+            case "done": .finished(text ?? "")
+            case "error": .failed(message ?? "")
+            default: nil
+            }
         }
-        guard let message = try? JSONDecoder().decode(Message.self, from: line) else { return nil }
-        switch message.type {
-        case "text": return .text((message.committed ?? "") + (message.tentative ?? ""))
-        case "done": return .finished(message.text ?? "")
-        case "error": return .failed(message.message ?? "")
-        default: return nil
-        }
+    }
+
+    private static func message(from line: Data) -> Message? {
+        try? JSONDecoder().decode(Message.self, from: line)
     }
 }

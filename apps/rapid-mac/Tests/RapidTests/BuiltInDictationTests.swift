@@ -173,8 +173,8 @@ struct BuiltInDictationTests {
                 }
                 recording.transcriber.append(Data())
                 let wav = DictationRecorder.wavData(from: [0, 1], sampleRate: 16_000)
-                let (text, complete) = await dictation.text(of: recording, audio: wav)
-                #expect(text == expected && complete == (expected == "all of it"))
+                let outcome = await dictation.outcome(of: recording, audio: wav)
+                #expect(outcome == (expected == "all of it" ? .complete(expected) : .partial(expected)))
                 #expect(engines.count == 2 && engines.allSatisfy(\.cancelled))
             }
         }
@@ -184,12 +184,25 @@ struct BuiltInDictationTests {
     func recording() async throws {
         for (answer, expected) in [
             (.finished("done"), .complete("done")), (.failed("x"), .partial("so far")), (nil, .partial("so far")),
+            (.unavailable("de"), .unavailable("de")), (.fetching("de"), .complete("late")),
         ] as [(VoiceTranscriptEvent?, VoiceDictationRecording.Outcome)] {
             let recording = try VoiceDictationRecording(terms: []) { _, onEvent in
                 FakeTranscriber(answer: answer, onEvent: onEvent)
             }
             recording.transcriber.append(Data())
-            #expect(await recording.finish(within: .milliseconds(50)) == expected)
+            var shown: [String?] = []
+            let outcome = await recording.finish(within: .milliseconds(50)) { language in
+                shown.append(language)
+                guard language != nil, let engine = recording.transcriber as? FakeTranscriber else { return }
+                // The download takes longer than the engine normally may.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    engine.onEvent(.text("lat"))
+                    engine.onEvent(.finished("late"))
+                }
+            }
+            #expect(outcome == expected)
+            #expect(shown == (answer == .fetching("de") ? ["de", nil] : []))
             #expect((recording.transcriber as? FakeTranscriber)?.cancelled == true)
         }
     }

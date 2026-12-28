@@ -1,7 +1,9 @@
 # rapid-voice-input
 
 Turns one recording into text while it is being spoken, for the microphone button in the chat box.
-Chinese and English, detected from the audio.
+The language is detected from the audio. Chinese and English are included; for German, French, Japanese,
+Cantonese, Korean, Spanish, Italian, Portuguese, Dutch, Swedish, Norwegian and Danish it asks the app for
+one more model file the first time.
 
 **License: GPL-3.0-or-later**, unlike the rest of this repository, because it contains
 [TinyASR](https://github.com/dkaraush/tinyasr) (`vendor/tinyasr`, unmodified). To keep the two apart:

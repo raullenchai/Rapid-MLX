@@ -9,7 +9,7 @@ import Observation
 @Observable
 final class VoiceInputSession {
     enum Phase: Equatable { case idle, starting, listening, finishing }
-    enum Notice: Equatable { case microphoneDenied, nothingHeard, failed }
+    enum Notice: Equatable { case microphoneDenied, nothingHeard, failed, languageUnavailable(String) }
 
     /// The microphone, as this session uses it.
     struct Microphone {
@@ -31,6 +31,9 @@ final class VoiceInputSession {
     /// 0…1, for the meter.
     private(set) var level: Float = 0
 
+    /// The language being downloaded, while it is.
+    private(set) var fetching: String?
+
     var isActive: Bool { phase != .idle }
     let isAvailable: Bool
 
@@ -38,6 +41,8 @@ final class VoiceInputSession {
     private let makeTranscriber: MakeTranscriber
     private let silenceLimit: Duration
     private let finishLimit: Duration
+    /// Enough for a language file on a slow connection.
+    static let fetchLimit: Duration = .seconds(120)
 
     private var transcriber: (any VoiceTranscriber)?
     private var recording = 0
@@ -125,7 +130,7 @@ final class VoiceInputSession {
             phase = .finishing
             microphone.stop()
             transcriber?.finish()
-            expire(after: finishLimit) { $0.end(.failed) }
+            expire(after: fetching == nil ? finishLimit : Self.fetchLimit) { $0.giveUp() }
         }
     }
 
@@ -162,6 +167,12 @@ final class VoiceInputSession {
         guard read?() == written else { return cancel() }
         switch event {
         case .text(let text):
+            if fetching != nil {
+                fetching = nil
+                expire(after: phase == .finishing ? finishLimit : silenceLimit) {
+                    if $0.phase == .finishing { $0.end(.failed) } else { $0.finish() }
+                }
+            }
             guard text != heard else { return }
             put(text)
             if phase != .finishing { expire(after: silenceLimit) { $0.finish() } }
@@ -170,9 +181,18 @@ final class VoiceInputSession {
             let next = afterFinish
             end(text.isEmpty && next == nil ? .nothingHeard : nil)
             next?()
+        case .fetching(let language):
+            fetching = language
+            expire(after: Self.fetchLimit) { $0.giveUp() }
+        case .unavailable(let language):
+            end(.languageUnavailable(language))
         case .failed:
             end(.failed)
         }
+    }
+
+    private func giveUp() {
+        end(fetching.map(Notice.languageUnavailable) ?? .failed)
     }
 
     private func put(_ text: String) {
@@ -191,6 +211,7 @@ final class VoiceInputSession {
         read = nil
         write = nil
         afterFinish = nil
+        fetching = nil
         level = 0
         phase = .idle
         self.notice = notice

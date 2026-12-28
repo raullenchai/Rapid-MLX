@@ -1230,8 +1230,21 @@ final class DictationController {
 
         let started = Date()
         if let recording {
-            let (heard, complete) = await text(of: recording, audio: audio)
+            let outcome = await outcome(of: recording, audio: audio)
             guard !Task.isCancelled, transcribeRequestID == requestID, modelAlias == alias else { return }
+            if case .unavailable(let language) = outcome {
+                let name = VoiceLanguagePacks.name(of: language)
+                lastError = String(localized: "Couldn't download \(name). Check your internet connection and try again.")
+                hud.update(.failed(message: String(localized: "\(name) isn't ready")))
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                return
+            }
+            let heard: String, complete: Bool
+            switch outcome {
+            case .complete(let text): (heard, complete) = (text, true)
+            case .partial(let text): (heard, complete) = (text, false)
+            case .unavailable: return
+            }
             guard complete || !Self.tidy(heard).isEmpty else {
                 lastError = String(localized: "That recording couldn't be recognized. Try again.")
                 hud.update(.failed(message: String(localized: "Couldn't recognize that")))
@@ -1370,16 +1383,16 @@ final class DictationController {
 
     /// If the engine died or got stuck, the recording itself is still whole: a
     /// fresh engine gets it before settling for what the first one had heard.
-    func text(of recording: VoiceDictationRecording, audio: Data) async -> (text: String, complete: Bool) {
-        switch await recording.finish() {
-        case .complete(let text): return (text, true)
-        case .partial(let heard):
-            guard !Task.isCancelled else { return (heard, false) }
-            switch await recognize(audio, within: .seconds(20)) {
-            case .complete(let text): return (text, true)
-            case .partial(let again) where again.count > heard.count: return (again, false)
-            default: return (heard, false)
-            }
+    func outcome(of recording: VoiceDictationRecording, audio: Data) async -> VoiceDictationRecording.Outcome {
+        let first = await recording.finish { [weak self] language in
+            guard let self, phase == .transcribing else { return }
+            hud.update(language.map { .fetching(language: VoiceLanguagePacks.name(of: $0)) } ?? .transcribing)
+        }
+        guard case .partial(let heard) = first, !Task.isCancelled else { return first }
+        switch await recognize(audio, within: .seconds(20)) {
+        case .partial(let again) where again.count > heard.count: return .partial(again)
+        case .partial, .unavailable, nil: return first
+        case .complete(let text): return .complete(text)
         }
     }
 

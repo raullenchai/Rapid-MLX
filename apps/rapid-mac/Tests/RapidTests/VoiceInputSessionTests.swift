@@ -77,6 +77,32 @@ struct VoiceInputSessionTests {
         }
     }
 
+    @Test("While a language downloads the recording waits for it, past the usual limit")
+    func fetching() async throws {
+        let fixture = Fixture(finishing: .milliseconds(100))
+        try await fixture.listen()
+        try await fixture.hear(.fetching("de"))
+        #expect(fixture.session.fetching == "de")
+        fixture.session.finish()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(fixture.session.phase == .finishing)
+        try await fixture.hear(.text("Guten"))
+        #expect(fixture.session.fetching == nil)
+        try await fixture.hear(.finished("Guten Tag"))
+        #expect(fixture.draft == "Guten Tag" && fixture.session.notice == nil)
+    }
+
+    @Test("A language that cannot be downloaded says so and leaves the draft alone")
+    func languageUnavailable() async throws {
+        let fixture = Fixture()
+        fixture.draft = "typed"
+        try await fixture.listen()
+        try await fixture.hear(.fetching("de"))
+        try await fixture.hear(.unavailable("de"))
+        #expect(fixture.session.notice == .languageUnavailable("de") && fixture.session.fetching == nil)
+        #expect(fixture.draft == "typed" && !fixture.micOpen)
+    }
+
     @Test("Words appear after the typed text while speaking, and the final text replaces them")
     func liveText() async throws {
         let f = Fixture()
@@ -257,7 +283,7 @@ struct VoiceHelperTranscriberTests {
 
     /// Runs `script` in place of the engine and waits for its last event.
     private func run(
-        _ script: String, drive: (VoiceHelperTranscriber) -> Void
+        _ script: String, packs: VoiceLanguagePacks = .shared, drive: (VoiceHelperTranscriber) -> Void
     ) async throws -> [VoiceTranscriptEvent] {
         let files = FileManager.default
         let contents = files.temporaryDirectory.appendingPathComponent("voice-\(UUID().uuidString)")
@@ -273,7 +299,7 @@ struct VoiceHelperTranscriberTests {
         let events = Events()
         let helper = try VoiceHelperTranscriber(
             installation: try #require(VoiceEngineInstallation.locate(in: contents)),
-            languageHint: "en", terms: ["PR"], onEvent: { events.add($0) }
+            languageHint: "en", terms: ["PR"], packs: packs, onEvent: { events.add($0) }
         )
         drive(helper)
         for _ in 0..<1000 {
@@ -287,7 +313,7 @@ struct VoiceHelperTranscriberTests {
     func roundTrip() async throws {
         let events = try await run(#"""
         printf '{"type":"text","committed":"a \\"q\\"","tentative":" b"}\n'
-        n=$(/usr/bin/wc -c); printf '{"type":"done","text":"%s %s %s"}\n' $n $2 $3
+        n=$(/usr/bin/wc -c); printf '{"type":"done","text":"%s %s %s"}\n' $n $3 $4
         """#) { helper in
             for _ in 0..<100 { helper.append(Data(count: 4096)) }
             helper.finish()
@@ -303,6 +329,52 @@ struct VoiceHelperTranscriberTests {
         #expect(events.count == 1 && events.last?.isFailure == true)
     }
 
+    /// Asks for a file like the engine does, and waits for it.
+    private static let asking = #"""
+        printf '{"type":"need","language":"de","file":"x.tzf"}\n'
+        while [ ! -e "$2/x.tzf" ]; do /bin/sleep 0.02; done
+        printf '{"type":"done","text":"%s"}\n' "$(/bin/cat "$2/x.tzf")"
+        """#
+
+    private func packs(serving content: String?) -> VoiceLanguagePacks {
+        let temporary = FileManager.default.temporaryDirectory
+        return VoiceLanguagePacks(
+            directory: temporary.appendingPathComponent("packs-\(UUID().uuidString)"),
+            files: ["x.tzf": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"] // "foo"
+        ) { _ in
+            guard let content else { throw URLError(.notConnectedToInternet) }
+            let file = temporary.appendingPathComponent(UUID().uuidString)
+            try Data(content.utf8).write(to: file)
+            return file
+        }
+    }
+
+    @Test("A language the app does not include is downloaded once, and the recording goes on with it")
+    func languagePack() async throws {
+        let packs = packs(serving: "foo")
+        defer { try? FileManager.default.removeItem(at: packs.directory) }
+        #expect(try await run(Self.asking, packs: packs) { _ in } == [.fetching("de"), .finished("foo")])
+        #expect(await packs.fetch("x.tzf"), "already there")
+        #expect(await !packs.fetch("other.tzf"), "not one of ours")
+    }
+
+    @Test("Offline, or with a damaged file, the language is unavailable and nothing is kept", arguments: [nil, "bar"])
+    func languagePackFails(content: String?) async throws {
+        let packs = packs(serving: content)
+        let events = try await run(Self.asking, packs: packs) { _ in }
+        #expect(events.prefix(2) == [.fetching("de"), .unavailable("de")])
+        #expect(!FileManager.default.fileExists(atPath: packs.directory.appendingPathComponent("x.tzf").path))
+    }
+
+    @Test("The app can provide every file the engine may ask for, and no others")
+    func languageFiles() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("VoiceInputHelper/src/main.rs"), encoding: .utf8)
+        let named = Set(source.matches(of: /\("[a-z]+", "([a-z-]+\.tzf)"\)/).map { String($0.output.1) })
+        #expect(named.subtracting(["en-ru-uk.tzf", "zh.tzf"]) == Set(VoiceLanguagePacks.files.keys))
+    }
+
     @Test("Cancel stops an engine that is not reading")
     func cancel() async throws {
         let events = try await run("exec /bin/sleep 60") { helper in
@@ -315,6 +387,7 @@ struct VoiceHelperTranscriberTests {
     @Test("The first language guess follows the user's languages", arguments: [
         (["en-US"], "en"), (["zh-Hans-CN"], "zh-Hans"), (["en-US", "zh-Hans-US"], "zh-Hans"),
         (["zh-Hant-TW"], "zh-Hant"), (["zh-HK"], "zh-Hant"), (["zh-Hans-HK"], "zh-Hans"), ([], "en"),
+        (["de-AT", "en-US"], "de"), (["nb-NO"], "no"), (["yue-Hant-HK"], "yue"),
     ])
     func hint(languages: [String], expected: String) {
         #expect(VoiceEngineInstallation.languageHint(preferred: languages) == expected)
@@ -322,6 +395,11 @@ struct VoiceHelperTranscriberTests {
 }
 
 private extension VoiceTranscriptEvent {
-    var isText: Bool { if case .text = self { true } else { false } }
+    var isText: Bool {
+        switch self {
+        case .text, .fetching: true
+        default: false
+        }
+    }
     var isFailure: Bool { if case .failed = self { true } else { false } }
 }

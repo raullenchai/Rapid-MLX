@@ -14,5 +14,5 @@ at = b.index(b"data") + 8
 sys.stdout.buffer.write(b[at : at + int.from_bytes(b[at - 4 : at], "little")])
 PY
 # The wrong first guess on purpose: the helper must find the language itself.
-"$DIR/rapid-voice-input" "$DIR/models" zh-Hans < "$TMP/a.f32" | tee "$TMP/out"
+"$DIR/rapid-voice-input" "$DIR/models" "$TMP" zh-Hans < "$TMP/a.f32" | tee "$TMP/out"
 tail -1 "$TMP/out" | grep '"type":"done"' | grep -qi "email to my landlord"

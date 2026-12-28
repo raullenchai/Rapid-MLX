@@ -4,22 +4,45 @@
 //! stdin: mono 16 kHz little-endian f32 samples; end of file finishes the recording.
 //! stdout: one JSON object per line.
 //!   {"type":"text","committed":"...","tentative":"..."}  the whole transcript so far
+//!   {"type":"need","language":"de","file":"fr-de.tzf"}   waits until that file is in <extra-models-dir>
 //!   {"type":"done","text":"..."}                         the final transcript, then exit 0
 //!   {"type":"error","message":"..."}                     then exit 1
 //!
-//! usage: rapid-voice-input <models-dir> <zh-Hans|zh-Hant|en> [word...]
-//! The language is only the first guess: the spoken one is detected from the audio.
+//! usage: rapid-voice-input <models-dir> <extra-models-dir> <language> [word...]
+//! The language (a code from LANGUAGES, or zh-Hans or zh-Hant) is only the first guess: the spoken
+//! one is detected from the audio.
 //! The words are names and terms to prefer when the audio is close to them.
 
 use std::io::{Read, Write};
+use std::os::unix::process::parent_id;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tinyasr::{DEFAULT_CONTEXT_SCORE, Event, Files, Models, Options, Session, Word, lid};
 
 const RATE: usize = tinyasr::SAMPLE_RATE as usize;
 /// Seconds of speech at which the language is checked, and how sure an early answer must be to switch.
 const CHECKS: [(f32, f32); 3] = [(1.0, 0.9), (2.0, 0.8), (5.0, 0.7)];
+/// What can be spoken, as the detector calls it, and the file that recognizes it. Files that are not
+/// in the models directory are asked for the first time they are needed.
+const LANGUAGES: [(&str, &str); 16] = [
+    ("en", "en-ru-uk.tzf"),
+    ("zh", "zh.tzf"),
+    ("ru", "en-ru-uk.tzf"),
+    ("uk", "en-ru-uk.tzf"),
+    ("de", "fr-de.tzf"),
+    ("fr", "fr-de.tzf"),
+    ("ja", "ja.tzf"),
+    ("yue", "yue.tzf"),
+    ("ko", "ko.tzf"),
+    ("es", "en-es-it-pt.tzf"),
+    ("it", "en-es-it-pt.tzf"),
+    ("pt", "en-es-it-pt.tzf"),
+    ("nl", "nl-sv-no-da-is-af.tzf"),
+    ("sv", "nl-sv-no-da-is-af.tzf"),
+    ("no", "nl-sv-no-da-is-af.tzf"),
+    ("da", "nl-sv-no-da-is-af.tzf"),
+];
 
 fn json(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
@@ -99,13 +122,44 @@ impl Transcript {
     }
 }
 
-/// zh.tzf writes both scripts; everything else here is English.
-fn model_file(lang: &str) -> &'static str {
-    if lang.starts_with("zh") { "zh.tzf" } else { "en-ru-uk.tzf" }
+struct Library {
+    bundled: PathBuf,
+    extra: PathBuf,
 }
 
-fn load(dir: &Path, vad: &[u8], lang: &str) -> Models {
-    let asr = std::fs::read(dir.join(model_file(lang))).unwrap_or_else(|e| fail(&format!("speech model: {e}")));
+impl Library {
+    fn path(&self, lang: &str) -> (&'static str, Option<PathBuf>) {
+        let file = LANGUAGES.iter().find(|l| l.0 == lang).map_or(LANGUAGES[0].1, |l| l.1);
+        (file, [&self.bundled, &self.extra].map(|d| d.join(file)).into_iter().find(|p| p.exists()))
+    }
+
+    fn has(&self, lang: &str) -> bool {
+        self.path(lang).1.is_some()
+    }
+
+    /// The file for `lang`, once the app has put it there. What is said meanwhile queues up.
+    fn get(&self, lang: &str) -> PathBuf {
+        if let (_, Some(path)) = self.path(lang) {
+            return path;
+        }
+        // The words so far were guesses in the wrong language.
+        Transcript::default().report();
+        say(format!("{{\"type\":\"need\",\"language\":{},\"file\":{}}}", json(lang), json(self.path(lang).0)));
+        let app = parent_id();
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            if let (_, Some(path)) = self.path(lang) {
+                return path;
+            }
+            if parent_id() != app {
+                std::process::exit(0);
+            }
+        }
+    }
+}
+
+fn load(file: &Path, vad: &[u8]) -> Models {
+    let asr = std::fs::read(file).unwrap_or_else(|e| fail(&format!("speech model: {e}")));
     let mut m = Models::load(Files { asr: &asr, vad }).unwrap_or_else(|e| fail(e));
     m.set_threads(4);
     m
@@ -175,7 +229,7 @@ impl Detector {
         self.model.speech(lid::first_30s(heard, RATE as u32)).is_some_and(|s| !s.is_empty())
     }
 
-    /// "zh" or "en" when a check is due and the answer is sure enough; at the end, whatever is likeliest.
+    /// The language when a check is due and the answer is sure enough; at the end, whatever is likeliest.
     fn check(&mut self, heard: &[f32], ended: bool) -> Option<&'static str> {
         let Some(&(seconds, sure)) = CHECKS.get(self.step) else { return None };
         if !ended && heard.len() < (seconds * RATE as f32) as usize {
@@ -187,29 +241,51 @@ impl Detector {
             return None;
         }
         self.step += 1;
-        let (lang, p) = self.model.detect(&speech, &["zh", "en"])?;
+        let (lang, p) = self.model.detect(&speech, &LANGUAGES.map(|l| l.0))?;
         if p < if ended { 0.6 } else { sure } {
             return None;
         }
-        Some(if lang.starts_with("zh") { "zh" } else { "en" })
+        LANGUAGES.iter().map(|l| l.0).find(|l| *l == lang)
     }
 }
 
-fn other<'a>(lang: &str, chinese: &'a str) -> &'a str {
-    if lang.starts_with("zh") { "en" } else { chinese }
+/// What the recognizer calls a language.
+fn spelling<'a>(lang: &'a str, chinese: &'a str) -> &'a str {
+    match lang {
+        "zh" => chinese,
+        "no" => "no-Bokmål",
+        _ => lang,
+    }
+}
+
+/// What to try when `lang` gave no text: the user's own language, or else English or Chinese.
+fn second(lang: &str, own: &'static str) -> &'static str {
+    match lang {
+        _ if lang != own => own,
+        "en" => "zh",
+        _ => "en",
+    }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [dir, hint, words @ ..] = args.as_slice() else {
-        fail("usage: rapid-voice-input <models-dir> <zh-Hans|zh-Hant|en> [word...]")
+    let [dir, extra, hint, words @ ..] = args.as_slice() else {
+        fail("usage: rapid-voice-input <models-dir> <extra-models-dir> <language> [word...]")
     };
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let dir = PathBuf::from(dir);
+    let library = Library { bundled: dir.clone(), extra: PathBuf::from(extra) };
     let mut input = Input { rx: read_stdin(), heard: Vec::new(), ended: false };
 
-    let chinese = if hint == "zh-Hant" { "zh-Hant" } else { "zh-Hans" };
-    let mut lang: &str = if hint.starts_with("zh") { chinese } else { "en" };
+    let chinese = if hint == "zh-Hant" || hint == "yue" { "zh-Hant" } else { "zh-Hans" };
+    // A guess is not worth a download.
+    let own = LANGUAGES
+        .iter()
+        .map(|l| l.0)
+        .find(|l| *l == hint.strip_suffix("-Hans").or(hint.strip_suffix("-Hant")).unwrap_or(hint))
+        .filter(|l| library.has(l))
+        .unwrap_or("en");
+    let mut lang = own;
 
     let vad = std::fs::read(dir.join("silero_vad.onnx")).unwrap_or_else(|e| fail(&format!("voice detector: {e}")));
     let tinylid = std::fs::read(dir.join("tinylid.bin")).unwrap_or_else(|e| fail(&format!("language detector: {e}")));
@@ -220,8 +296,8 @@ fn main() {
     let mut retried = false;
     // Each turn of this loop recognizes in one language; a switch starts over on everything heard so far.
     'language: loop {
-        let models = load(&dir, &vad, lang);
-        let mut session = Session::new(&models, lang, options()).unwrap_or_else(|e| fail(&e));
+        let models = load(&library.get(lang), &vad);
+        let mut session = Session::new(&models, spelling(lang, chinese), options()).unwrap_or_else(|e| fail(&e));
         session.set_context_phrases(&words, DEFAULT_CONTEXT_SCORE);
         let mut transcript = Transcript::default();
         let mut from = 0;
@@ -230,8 +306,8 @@ fn main() {
                 from = input.next();
             }
             if let Some(found) = detector.check(&input.heard, input.ended) {
-                if !retried && found != &lang[..2] {
-                    lang = other(lang, chinese);
+                if !retried && found != lang {
+                    lang = found;
                     continue 'language;
                 }
             }
@@ -244,7 +320,7 @@ fn main() {
                 // A word or two is too short to detect the language from: no text means the wrong one was tried.
                 if !retried && transcript.text().trim().is_empty() && detector.heard_speech(&input.heard) {
                     retried = true;
-                    lang = other(lang, chinese);
+                    lang = second(lang, own);
                     continue 'language;
                 }
                 say(format!("{{\"type\":\"done\",\"text\":{}}}", json(transcript.text().trim())));
@@ -270,9 +346,17 @@ mod tests {
     }
 
     #[test]
-    fn switches_between_english_and_the_chosen_chinese_script() {
-        assert_eq!(other("zh-Hant", "zh-Hant"), "en");
-        assert_eq!(other("en", "zh-Hant"), "zh-Hant");
+    fn tries_the_users_language_before_giving_up() {
+        assert_eq!(second("de", "en"), "en");
+        assert_eq!(second("en", "de"), "de");
+        assert_eq!(second("en", "en"), "zh");
+        assert_eq!(second("zh", "zh"), "en");
+        assert_eq!(second("de", "de"), "en");
+    }
+
+    #[test]
+    fn spells_languages_as_the_recognizer_does() {
+        assert_eq!(["zh", "no", "de"].map(|l| spelling(l, "zh-Hant")), ["zh-Hant", "no-Bokmål", "de"]);
     }
 
     #[test]
