@@ -92,15 +92,16 @@ struct VoiceInputSessionTests {
         #expect(fixture.draft == "Guten Tag" && fixture.session.notice == nil)
     }
 
-    @Test("A language that cannot be downloaded says so and leaves the draft alone")
+    @Test("A language that cannot be downloaded says so and keeps every word shown so far")
     func languageUnavailable() async throws {
         let fixture = Fixture()
         fixture.draft = "typed"
         try await fixture.listen()
+        try await fixture.hear(.text("Good n"))
         try await fixture.hear(.fetching("de"))
         try await fixture.hear(.unavailable("de"))
         #expect(fixture.session.notice == .languageUnavailable("de") && fixture.session.fetching == nil)
-        #expect(fixture.draft == "typed" && !fixture.micOpen)
+        #expect(fixture.draft == "typed Good n" && !fixture.micOpen)
     }
 
     @Test("Words appear after the typed text while speaking, and the final text replaces them")

@@ -142,8 +142,6 @@ impl Library {
         if let (_, Some(path)) = self.path(lang) {
             return path;
         }
-        // The words so far were guesses in the wrong language.
-        Transcript::default().report();
         say(format!("{{\"type\":\"need\",\"language\":{},\"file\":{}}}", json(lang), json(self.path(lang).0)));
         let app = parent_id();
         loop {
@@ -158,11 +156,11 @@ impl Library {
     }
 }
 
-fn load(file: &Path, vad: &[u8]) -> Models {
-    let asr = std::fs::read(file).unwrap_or_else(|e| fail(&format!("speech model: {e}")));
-    let mut m = Models::load(Files { asr: &asr, vad }).unwrap_or_else(|e| fail(e));
+fn load(file: &Path, vad: &[u8]) -> Result<Models, String> {
+    let asr = std::fs::read(file).map_err(|e| format!("speech model: {e}"))?;
+    let mut m = Models::load(Files { asr: &asr, vad })?;
     m.set_threads(4);
-    m
+    Ok(m)
 }
 
 fn options() -> Options {
@@ -296,7 +294,14 @@ fn main() {
     let mut retried = false;
     // Each turn of this loop recognizes in one language; a switch starts over on everything heard so far.
     'language: loop {
-        let models = load(&library.get(lang), &vad);
+        let file = library.get(lang);
+        let models = load(&file, &vad).unwrap_or_else(|e| {
+            // A downloaded file that was damaged since: ask for it once more.
+            if !file.starts_with(&library.extra) || std::fs::remove_file(&file).is_err() {
+                fail(&e);
+            }
+            load(&library.get(lang), &vad).unwrap_or_else(|e| fail(&e))
+        });
         let mut session = Session::new(&models, spelling(lang, chinese), options()).unwrap_or_else(|e| fail(&e));
         session.set_context_phrases(&words, DEFAULT_CONTEXT_SCORE);
         let mut transcript = Transcript::default();
