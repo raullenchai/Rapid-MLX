@@ -536,6 +536,27 @@ rm -rf \
     "$STAGE/site-packages/"mpmath-*.dist-info \
     "$STAGE/site-packages/networkx" \
     "$STAGE/site-packages/"networkx-*.dist-info
+# transformers decides that an image-processing module needs torchvision when
+# its source merely mentions "TorchvisionBackend". That also hides the
+# AutoImageProcessor entry point and the PIL-only SmolVLM / Idefics processors,
+# whose docstrings name it. Match modules that subclass it instead. Fail when
+# upstream changes the rule, so the patch is reviewed and not skipped.
+"$STAGE/python/bin/python3.12" - \
+    "$STAGE/site-packages/transformers/utils/import_utils.py" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+old = '"image_processing_" in name and "TorchvisionBackend" in content'
+new = '"image_processing_" in name and "(TorchvisionBackend)" in content'
+if source.count(old) != 1:
+    raise SystemExit(
+        "ERR: transformers' torchvision rule changed; re-check that "
+        "AutoImageProcessor loads without PyTorch"
+    )
+path.write_text(source.replace(old, new), encoding="utf-8")
+PY
 # Fail closed if any GPL FFmpeg component is still staged (OpenCV, PyAV or any
 # future wheel can carry one). The minimal FFmpeg built above is LGPL-only.
 GPL_FFMPEG_LIBS="$(find "$STAGE" \( -name 'libx264*' -o -name 'libx265*' \
@@ -1221,6 +1242,10 @@ from rapid_mlx.image.hidream_runtime import HiDreamO1
 from rapid_mlx.image.sd35_runtime import SD35Large
 from rapid_mlx.image.sdxl_runtime import SDXL
 assert importlib.util.find_spec("torch") is None, "PyTorch must stay out of the DMG (size)"
+import transformers
+transformers.AutoImageProcessor.from_pretrained
+for family in ("Gemma3", "SmolVLM", "Idefics2", "Idefics3"):
+    getattr(transformers, family + "ImageProcessorPil")()
 assert importlib.util.find_spec("cv2") is None, "OpenCV must stay out of the DMG (GPL FFmpeg)"
 importlib.import_module("mflux.models.common.weights.loading.weight_loader")
 importlib.import_module("mflux.models.qwen.variants.txt2img.qwen_image")

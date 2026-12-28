@@ -30,9 +30,22 @@ def test_unpatched_torch_is_rejected_before_deserialization(monkeypatch, version
     assert calls == []
 
 
-def test_missing_torch_explains_the_alternatives(monkeypatch):
+@pytest.mark.parametrize(
+    ("desktop", "error", "message"),
+    [
+        (True, RuntimeError, "safetensors version.*command-line"),
+        (False, ModuleNotFoundError, "torch"),
+    ],
+)
+def test_missing_torch_explains_alternatives_only_in_desktop(
+    monkeypatch, desktop, error, message
+):
     monkeypatch.setitem(sys.modules, "torch", None)
-    with pytest.raises(RuntimeError, match="safetensors version.*command-line"):
+    monkeypatch.setattr(
+        "rapid_mlx.runtime.optional_runtime._running_in_desktop_sidecar",
+        lambda: desktop,
+    )
+    with pytest.raises(error, match=message):
         load_tensor_checkpoint("tensor.ckpt")
 
 

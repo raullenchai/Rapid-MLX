@@ -23,6 +23,18 @@ def test_torch_and_its_exclusive_dependencies_are_removed() -> None:
     assert 'find_spec("torch") is None' in script
 
 
+def test_image_processors_stay_reachable_without_torch() -> None:
+    script = SIDECAR_BUILD.read_text()
+    patch = script.index("(TorchvisionBackend)")
+
+    # Patch the source before it is compiled and dropped, and refuse to build
+    # when the upstream rule no longer matches.
+    assert patch < script.index('"$STAGE/python/bin/python3.12" -m compileall')
+    assert "if source.count(old) != 1:" in script
+    assert "transformers.AutoImageProcessor.from_pretrained\n" in script
+    assert '"SmolVLM", "Idefics2", "Idefics3"' in script
+
+
 def test_test_suite_sweep_is_guarded_and_scoped_to_matplotlib() -> None:
     script = SIDECAR_BUILD.read_text()
     sweep = re.search(r"^for package in (.+); do\n(.*?)^done$", script, re.M | re.S)

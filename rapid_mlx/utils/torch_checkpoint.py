@@ -17,6 +17,12 @@ def load_tensor_checkpoint(path: str | Path) -> Any:
     try:
         import torch
     except ModuleNotFoundError as exc:
+        from rapid_mlx.runtime.optional_runtime import _running_in_desktop_sidecar
+
+        # Elsewhere PyTorch is a base dependency: keep the import error so the
+        # CLI's dependency repair can handle a damaged install.
+        if exc.name != "torch" or not _running_in_desktop_sidecar():
+            raise
         raise RuntimeError(
             "This model stores its weights in a PyTorch checkpoint (.pt/.bin), "
             "which needs PyTorch to read. Rapid-MLX Desktop does not include "
