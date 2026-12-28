@@ -19,6 +19,7 @@ Architecture:
 """
 
 import asyncio
+import concurrent.futures
 import logging
 import threading
 import time
@@ -1976,7 +1977,6 @@ class MLLMScheduler:
         requests are fully deferred via ``_pending_abort_ids`` to
         avoid compound mutations across threads.
         """
-        import concurrent.futures
 
         # Reuse the executor that loaded the model (so step calls hit the
         # same thread the model arrays are tagged with). Only fall back to
