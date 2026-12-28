@@ -1075,10 +1075,10 @@ struct ChatView: View {
                     onCancel: { if voice.isActive { voice.finish() } else { viewModel.stop() } },
                     onPasteAttachments: pasteAttachmentsFromClipboard,
                     onDropAttachments: addAttachmentURLs,
+                    onComposingBegan: { voice.cancel() },
                     onRecallLastUser: {
                         messages.last(where: { $0.role == .user })?.content
-                    },
-                    onComposingBegan: { voice.cancel() }
+                    }
                 )
                 composerControls
             }
@@ -2975,14 +2975,14 @@ struct ComposeField: View {
     var onCancel: () -> Void
     var onPasteAttachments: () -> Bool = { false }
     var onDropAttachments: (([URL]) -> Bool)?
+    /// An input method started pre-edit text, which ``text`` does not show yet.
+    var onComposingBegan: () -> Void = {}
     /// Resolves the text of the last user message in the active
     /// session, or ``nil`` when there's nothing to recall. Bound to
     /// the Up-arrow-in-empty-compose recall affordance (Claude /
     /// Raycast convention). Default ``{ nil }`` so existing call
     /// sites that don't wire it stay quiet.
     var onRecallLastUser: () -> String? = { nil }
-    /// An input method started pre-edit text, which ``text`` does not show yet.
-    var onComposingBegan: () -> Void = {}
     /// Accessibility identity forwarded to the underlying ``NSTextView``.
     /// Defaults to the chat compose field; the Images tab overrides it so the
     /// two surfaces are distinguishable to VoiceOver and to automation.
