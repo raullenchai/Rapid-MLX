@@ -323,8 +323,10 @@ class Request:
     )
     # Memory that loading this prompt's state from disk waits for.
     _restore_needs_bytes: int = field(default=0, init=False, repr=False)
-    # Prompt tokens read for requests that went ahead of this one.
-    _read_passed_tokens: int = field(default=0, init=False, repr=False)
+    # Where the fair reading clock stood when this request joined the queue.
+    _read_start: float = field(default=0.0, init=False, repr=False)
+    # Where that clock will stand when its prompt should have been read.
+    _read_due: float = field(default=float("inf"), init=False, repr=False)
     # Shown by the status route: tokens read, set aside, and why it waits.
     _prompt_tokens_read: int = field(default=0, init=False, repr=False)
     _read_paused: bool = field(default=False, init=False, repr=False)

@@ -18,6 +18,7 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from rapid_mlx.fair_share import FairShare
 from rapid_mlx.request import Request, SamplingParams
 from rapid_mlx.scheduler import Scheduler, SchedulerConfig, _common_prefix_len
 
@@ -391,6 +392,7 @@ def _wait_request(name, tokens, *, emitted=0):
 
 def _wait_scheduler(*running, waiting=(), wait_tokens=1024):
     scheduler = Scheduler.__new__(Scheduler)
+    scheduler._fair_share = FairShare()
     scheduler.config = SchedulerConfig(shared_prefix_wait_tokens=wait_tokens)
     scheduler.running = {r.request_id: r for r in running}
     scheduler.waiting = deque(waiting)

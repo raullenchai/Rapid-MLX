@@ -116,12 +116,21 @@ def test_short_request_does_not_wait_for_a_long_read(model):
 
 def test_long_reads_run_one_after_the_other_shortest_first(model):
     scheduler = _scheduler(model)
-    for name, chunks in (("c", 12), ("b", 8), ("a", 4)):
+    for name, chunks in (("c", 24), ("b", 8), ("a", 2)):
         _add(scheduler, name, _tokens(STEP * chunks, chunks))
     scheduler.step()
     waiting = {r["request_id"]: r for r in scheduler.get_running_requests_info()}
     assert waiting["b"]["wait_reason"] == "reading"
     assert _run(scheduler)[0] == ["a", "b", "c"]
+
+
+def test_similar_reads_keep_arrival_order(model):
+    scheduler = _scheduler(model)
+    for name, chunks in (("first", 9), ("second", 9), ("third", 8)):
+        _add(scheduler, name, _tokens(STEP * chunks, chunks))
+        scheduler.step()  # the clock moves while the one before is read
+        scheduler.step()
+    assert _run(scheduler)[0] == ["first", "second", "third"]
 
 
 def test_interactive_read_goes_before_a_shorter_background_one(model):
@@ -141,16 +150,32 @@ def test_background_never_passes_an_interactive_read(model):
     assert _run(scheduler)[0] == ["fg", "bg"]
 
 
-def test_a_read_is_passed_only_so_often(model):
+def test_prompts_that_keep_coming_cannot_starve_a_long_one(model):
     scheduler = _scheduler(model)
-    _add(scheduler, "long", _tokens(STEP * 6))
+    _add(scheduler, "long", _tokens(STEP * 10))
     scheduler.step()
     done = []
-    for i in range(12):
-        _add(scheduler, f"s{i}", _tokens(STEP * 3, i + 1), out=2)
-    done = _run(scheduler)[0]
-    # Three-chunk prompts may take the long prompt's own six chunks.
-    assert done.index("long") == 2
+    for i in range(60):
+        if len(scheduler.waiting) < 2:
+            _add(scheduler, f"s{i}", _tokens(STEP * 4, i + 1), out=2)
+        for item in scheduler.step().outputs:
+            if item.request_id not in done:
+                done.append(item.request_id)
+    # At most three others are read beside it, and in the time side-by-side
+    # reading takes for its ten chunks each of those gets three prompts read.
+    assert 0 < done.index("long") <= 9
+
+
+def test_one_token_prompts_cannot_starve_a_long_one(model):
+    scheduler = _scheduler(model)
+    _add(scheduler, "long", _tokens(STEP * 2), out=2)
+    scheduler.step()
+    for i in range(STEP):
+        _add(scheduler, f"s{i}", [i % 60 + 1], out=1)
+        for item in scheduler.step().outputs:
+            if item.request_id == "long":
+                return
+    raise AssertionError("the long prompt never finished")
 
 
 def test_short_prompts_keep_arrival_order_and_read_together(model):
@@ -269,7 +294,7 @@ def test_chunk_shrinks_before_a_kept_conversation_is_dropped(model):
 
 
 def test_read_waits_for_running_answers_when_no_chunk_fits(model):
-    scheduler = _scheduler(model, prefill_decode_interval=0)
+    scheduler = _scheduler(model)
     _add(scheduler, "writer", _tokens(10), out=12)
     scheduler.step()
     reader = _add(scheduler, "reader", _tokens(STEP * 6, 1))

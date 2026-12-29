@@ -13,6 +13,7 @@ from rapid_mlx.engine.batched import (  # noqa: E402
     _admission_token_context,
 )
 from rapid_mlx.engine_core import EngineCore  # noqa: E402
+from rapid_mlx.fair_share import FairShare  # noqa: E402
 from rapid_mlx.mllm_scheduler import MLLMScheduler  # noqa: E402
 from rapid_mlx.output_collector import RequestOutputCollector  # noqa: E402
 from rapid_mlx.scheduler import BackpressureError, Scheduler  # noqa: E402
@@ -832,6 +833,7 @@ def test_request_publication_is_atomic_with_wait_queue(scheduler_type):
             super().append(request)
 
     scheduler = scheduler_type.__new__(scheduler_type)
+    scheduler._fair_share = FairShare()
     scheduler._cancel_counter_lock = TracedLock()
     scheduler._generation_paused = False
     scheduler._paused_admission_tokens = set()
@@ -841,7 +843,13 @@ def test_request_publication_is_atomic_with_wait_queue(scheduler_type):
     scheduler._cancelled_request_ids = set()
     scheduler._disconnect_abort_ids = set()
     scheduler._orphaned_running_candidates = {}
-    request = SimpleNamespace(request_id="publishing", lifecycle_admission_token=None)
+    request = SimpleNamespace(
+        request_id="publishing",
+        lifecycle_admission_token=None,
+        prompt_token_ids=[1],
+        cached_tokens=0,
+        _read_due=float("inf"),
+    )
     errors = []
 
     def publish():
