@@ -1879,7 +1879,16 @@ def _add_serve_parser(
         default=None,
         help=(
             "Optional HMAC-SHA256 verification key for MongrelKV manifests "
-            "(kept in memory only; never persisted to disk)."
+            "(kept in memory only; never persisted to disk). Prefer --mongrel-kv-hmac-key-file."
+        ),
+    )
+    serve_parser.add_argument(
+        "--mongrel-kv-hmac-key-file",
+        type=str,
+        default=None,
+        help=(
+            "Optional path to an owner-only (0600) regular file holding the HMAC-SHA256 "
+            "verification key for MongrelKV manifests (<= 4096 bytes)."
         ),
     )
     serve_parser.add_argument(

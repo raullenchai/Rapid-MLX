@@ -8794,12 +8794,15 @@ def serve_command(args):
         server._mongrel_kv_dir = str(resolved_mk_dir)
     else:
         server._mongrel_kv_dir = None
-    mongrel_kv_hmac = getattr(args, "mongrel_kv_hmac_key", None)
-    server._mongrel_kv_hmac_key = (
-        mongrel_kv_hmac.encode("utf-8")
-        if isinstance(mongrel_kv_hmac, str) and mongrel_kv_hmac
-        else None
-    )
+    from .mongrelkv import resolve_mongrel_kv_hmac_key
+
+    try:
+        server._mongrel_kv_hmac_key = resolve_mongrel_kv_hmac_key(
+            key_str=getattr(args, "mongrel_kv_hmac_key", None),
+            key_file=getattr(args, "mongrel_kv_hmac_key_file", None),
+        )
+    except ValueError as exc:
+        raise SystemExit(f"Invalid MongrelKV HMAC configuration: {exc}") from exc
     server._relocate_mid_conversation_system = getattr(
         args, "relocate_mid_conversation_system", False
     )
