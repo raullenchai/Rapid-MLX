@@ -573,6 +573,33 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                 )
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        mongrel_kv_kwargs: dict = {}
+        if (
+            request.mongrel_kv is not None
+            or request.mongrel_kv_page is not None
+            or request.mongrel_kv_pos_offset is not None
+        ):
+            from ..mongrelkv import prepare_route_mongrel_kv_kwargs
+
+            if len(prompts) != 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="MongrelKV injection supports a single prompt per /v1/completions request",
+                )
+            _comp_tok_count = (
+                len(engine.tokenizer.encode(prompts[0]))
+                if hasattr(engine, "tokenizer") and engine.tokenizer is not None
+                else None
+            )
+            mongrel_kv_kwargs = prepare_route_mongrel_kv_kwargs(
+                request,
+                engine,
+                cfg=get_config(),
+                model_key=_served_telemetry_id or request.model,
+                num_prompt_tokens=_comp_tok_count,
+                is_completions=True,
+            )
+
         if request.stream:
             # C-01 force-abort: holder list the engine populates with
             # the admitted scheduler request id; the disconnect_guard
@@ -589,6 +616,7 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                 )(
                     request_id_holder=_completion_rid_holder,
                     served_telemetry_id=_served_telemetry_id,
+                    mongrel_kv_kwargs=mongrel_kv_kwargs or None,
                     caller_agent=raw_request.headers.get("user-agent")
                     if raw_request is not None
                     else None,
@@ -623,6 +651,8 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
         completed_outputs = []
 
         extended_kwargs = build_extended_sampling_kwargs(request)
+        if mongrel_kv_kwargs:
+            extended_kwargs.update(mongrel_kv_kwargs)
         extended_kwargs.update(dry_sampling_kwargs(engine, request))
 
         # F-152/F-153: ``logprobs`` is an integer (top-k count). When
@@ -964,6 +994,7 @@ async def stream_completion(
     caller_agent: str | None = None,
     caller_client: str | None = None,
     served_telemetry_id: str | None = None,
+    mongrel_kv_kwargs: dict | None = None,
 ) -> AsyncIterator[str]:
     """Stream completion response.
 
@@ -981,6 +1012,8 @@ async def stream_completion(
     # scheduler request id without changing every engine signature.
     if request_id_holder is not None:
         extended_kwargs["request_id_holder"] = request_id_holder
+    if mongrel_kv_kwargs:
+        extended_kwargs.update(mongrel_kv_kwargs)
     extended_kwargs.update(await _json_object_grammar_kwargs(engine, request))
 
     # F-152: ``echo`` on the streaming path emits the prompt as the

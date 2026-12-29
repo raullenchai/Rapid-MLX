@@ -223,6 +223,11 @@ class ServerConfig:
     no_thinking: bool = False
     pin_system_prompt: bool = False
     pinned_system_prompt_hash: str | None = None
+    # Opt-in allowlisted directory for MongrelKV binary memory pages.
+    # None disables disk page loading (fail closed).
+    mongrel_kv_dir: str | None = None
+    # Optional in-memory HMAC-SHA256 verification key for MongrelKV manifests.
+    mongrel_kv_hmac_key: bytes | None = None
 
     # Keep a mid-conversation ``role="system"`` message at its original
     # position (folded into the following user turn) instead of hoisting

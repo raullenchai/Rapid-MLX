@@ -5179,95 +5179,118 @@ async def _create_chat_completion_impl(
 
     response_format = request.response_format
 
-    # #448 — translate the OpenAI ``reasoning_effort`` knob into rapid-mlx's
-    # native controls. MUST run BEFORE the tool auto-disable below so a
-    # ``reasoning_effort="none"`` request registers its enable_thinking
-    # preference first (the tool auto-disable then no-ops on it) and a
-    # graded value lands its ``reasoning_max_tokens`` cap from one source.
-    # #3714: ``serve --default-reasoning-effort`` fills the knob first when
-    # the client sent no reasoning signal at all, so a template whose own
-    # default is the most expensive level (GLM-5.3 → "Max") does not burn
-    # ``max_tokens`` in thinking on "say hello".
-    if maybe_apply_default_reasoning_effort(
-        request, default_effort=cfg.default_reasoning_effort
-    ):
-        logger.info(
-            "#3714 reasoning_effort defaulted to %s on /v1/chat/completions "
-            "(serve --default-reasoning-effort; client sent no reasoning knob)",
-            request.reasoning_effort,
-        )
-    if maybe_apply_reasoning_effort(
-        request, chat_template=served_chat_template(engine)
-    ):
-        logger.info(
-            "#448/#3043 reasoning_effort=%s translated on /v1/chat/completions "
-            "(template reasoning_effort=%s, reasoning_max_tokens=%s). "
-            "Explicit client enable_thinking / chat_template_kwargs."
-            "reasoning_effort / reasoning_max_tokens always wins.",
-            request.reasoning_effort,
-            (request.chat_template_kwargs or {}).get("reasoning_effort"),
-            request.reasoning_max_tokens,
-        )
+    from ..mongrelkv import (
+        enforce_mongrel_kv_thinking_disabled as _enforce_mk_thinking_disabled,
+    )
+    from ..mongrelkv import has_mongrel_kv_fields as _has_mk_fields
 
-    # R12-T1F (0.8.16 operator dogfood) — auto-disable thinking when
-    # ``tools`` is non-empty and the client did NOT pin a thinking
-    # preference. Same shape as M-2's strict-json_schema auto-disable
-    # (PR #877): default-on thinking on Qwen3 / DeepSeek-R1 burns the
-    # entire ``max_tokens`` budget inside ``<think>...</think>`` before
-    # the model emits a ``<tool_call>`` envelope, so the agent-SDK
-    # tight-budget pattern (``max_tokens=50..100``) finishes with
-    # ``finish_reason="length"`` and ``tool_calls=None``. The injection
-    # is non-destructive (forward-compat keys preserved) and explicit
-    # ``True`` / ``False`` from the client is always honored. MUST run
-    # BEFORE ``_resolve_enable_thinking`` so the resolved value drives
-    # ``max_tokens`` headroom + the engine kwarg below from one source.
-    if maybe_auto_disable_thinking_for_tools(request):
-        logger.info(
-            "R12-T1F auto-disable: /v1/chat/completions request has "
-            "tools=%d with no client-set thinking preference — "
-            "injecting chat_template_kwargs.enable_thinking=False so "
-            "thinking models do not burn the token budget inside "
-            "<think> before emitting the tool_call. Set "
-            "chat_template_kwargs.enable_thinking=true to opt back in.",
-            len(request.tools),
-        )
+    _mk_active = _has_mk_fields(request)
+    if _mk_active:
+        # Validate raw client thinking/reasoning intent BEFORE server defaults
+        # or prompt-token counting run, and suppress default_reasoning_effort.
+        _enforce_mk_thinking_disabled(request)
+        if request.chat_template_kwargs is not None and isinstance(
+            request.chat_template_kwargs, dict
+        ):
+            request.chat_template_kwargs = {
+                **request.chat_template_kwargs,
+                "enable_thinking": False,
+            }
+        else:
+            request.chat_template_kwargs = {"enable_thinking": False}
+        request.enable_thinking = False
+        request.reasoning_effort = None
+        resolved_thinking = False
+    else:
+        # #448 — translate the OpenAI ``reasoning_effort`` knob into rapid-mlx's
+        # native controls. MUST run BEFORE the tool auto-disable below so a
+        # ``reasoning_effort="none"`` request registers its enable_thinking
+        # preference first (the tool auto-disable then no-ops on it) and a
+        # graded value lands its ``reasoning_max_tokens`` cap from one source.
+        # #3714: ``serve --default-reasoning-effort`` fills the knob first when
+        # the client sent no reasoning signal at all, so a template whose own
+        # default is the most expensive level (GLM-5.3 → "Max") does not burn
+        # ``max_tokens`` in thinking on "say hello".
+        if maybe_apply_default_reasoning_effort(
+            request, default_effort=cfg.default_reasoning_effort
+        ):
+            logger.info(
+                "#3714 reasoning_effort defaulted to %s on /v1/chat/completions "
+                "(serve --default-reasoning-effort; client sent no reasoning knob)",
+                request.reasoning_effort,
+            )
+        if maybe_apply_reasoning_effort(
+            request, chat_template=served_chat_template(engine)
+        ):
+            logger.info(
+                "#448/#3043 reasoning_effort=%s translated on /v1/chat/completions "
+                "(template reasoning_effort=%s, reasoning_max_tokens=%s). "
+                "Explicit client enable_thinking / chat_template_kwargs."
+                "reasoning_effort / reasoning_max_tokens always wins.",
+                request.reasoning_effort,
+                (request.chat_template_kwargs or {}).get("reasoning_effort"),
+                request.reasoning_max_tokens,
+            )
 
-    # R12-T2F-276 (0.8.16 brand-new-user simulation) — auto-disable
-    # thinking on a casual chat completion (no tools, no explicit
-    # reasoning intent) so a first-time SDK user
-    # gets a useful first request without having to learn
-    # ``chat_template_kwargs``. Third member of the auto-disable
-    # family (after R12-T1F TOOLS-AUTO above and R12-M2 strict-json
-    # earlier); the helper short-circuits when an earlier trigger
-    # already injected the kwarg OR when the client expressed
-    # explicit reasoning intent (top-level / nested
-    # ``enable_thinking``, ``reasoning_max_tokens``,
-    # ``reasoning_effort``, or the Responses-native ``reasoning``
-    # dict). MUST run BEFORE ``_resolve_enable_thinking`` so the
-    # resolved value drives ``max_tokens`` headroom + the engine
-    # kwarg below from one source. Mirrors the ``rapid-mlx chat``
-    # REPL's ``--no-think`` default for thinking-capable models on
-    # the OpenAI-SDK surface.
-    # response_format controls the answer grammar, not reasoning intent. Apply
-    # the same decision to plain and structured answers; explicit thinking
-    # preferences still take precedence inside the helper.
-    if maybe_auto_disable_thinking_for_casual_chat(request):
-        logger.info(
-            "R12-T2F auto-disable: /v1/chat/completions casual chat "
-            "request to a thinking-capable model (model=%s) with no "
-            "client-set thinking preference and no explicit reasoning "
-            "intent — injecting chat_template_kwargs."
-            "enable_thinking=False so thinking models do not burn the "
-            "token budget inside <think> before emitting the answer. "
-            "Set chat_template_kwargs.enable_thinking=true (or "
-            "reasoning_max_tokens / reasoning_effort) to opt back in.",
-            request.model,
-        )
+        # R12-T1F (0.8.16 operator dogfood) — auto-disable thinking when
+        # ``tools`` is non-empty and the client did NOT pin a thinking
+        # preference. Same shape as M-2's strict-json_schema auto-disable
+        # (PR #877): default-on thinking on Qwen3 / DeepSeek-R1 burns the
+        # entire ``max_tokens`` budget inside ``<think>...</think>`` before
+        # the model emits a ``<tool_call>`` envelope, so the agent-SDK
+        # tight-budget pattern (``max_tokens=50..100``) finishes with
+        # ``finish_reason="length"`` and ``tool_calls=None``. The injection
+        # is non-destructive (forward-compat keys preserved) and explicit
+        # ``True`` / ``False`` from the client is always honored. MUST run
+        # BEFORE ``_resolve_enable_thinking`` so the resolved value drives
+        # ``max_tokens`` headroom + the engine kwarg below from one source.
+        if maybe_auto_disable_thinking_for_tools(request):
+            logger.info(
+                "R12-T1F auto-disable: /v1/chat/completions request has "
+                "tools=%d with no client-set thinking preference — "
+                "injecting chat_template_kwargs.enable_thinking=False so "
+                "thinking models do not burn the token budget inside "
+                "<think> before emitting the tool_call. Set "
+                "chat_template_kwargs.enable_thinking=true to opt back in.",
+                len(request.tools),
+            )
 
-    # Resolve enable_thinking once and reuse — drives both the
-    # max_tokens default (thinking models need more headroom) and the
-    # chat_template kwarg below. (#387)
-    resolved_thinking = _resolve_enable_thinking(request)
+        # R12-T2F-276 (0.8.16 brand-new-user simulation) — auto-disable
+        # thinking on a casual chat completion (no tools, no explicit
+        # reasoning intent) so a first-time SDK user
+        # gets a useful first request without having to learn
+        # ``chat_template_kwargs``. Third member of the auto-disable
+        # family (after R12-T1F TOOLS-AUTO above and R12-M2 strict-json
+        # earlier); the helper short-circuits when an earlier trigger
+        # already injected the kwarg OR when the client expressed
+        # explicit reasoning intent (top-level / nested
+        # ``enable_thinking``, ``reasoning_max_tokens``,
+        # ``reasoning_effort``, or the Responses-native ``reasoning``
+        # dict). MUST run BEFORE ``_resolve_enable_thinking`` so the
+        # resolved value drives ``max_tokens`` headroom + the engine
+        # kwarg below from one source. Mirrors the ``rapid-mlx chat``
+        # REPL's ``--no-think`` default for thinking-capable models on
+        # the OpenAI-SDK surface.
+        # response_format controls the answer grammar, not reasoning intent. Apply
+        # the same decision to plain and structured answers; explicit thinking
+        # preferences still take precedence inside the helper.
+        if maybe_auto_disable_thinking_for_casual_chat(request):
+            logger.info(
+                "R12-T2F auto-disable: /v1/chat/completions casual chat "
+                "request to a thinking-capable model (model=%s) with no "
+                "client-set thinking preference and no explicit reasoning "
+                "intent — injecting chat_template_kwargs."
+                "enable_thinking=False so thinking models do not burn the "
+                "token budget inside <think> before emitting the answer. "
+                "Set chat_template_kwargs.enable_thinking=true (or "
+                "reasoning_max_tokens / reasoning_effort) to opt back in.",
+                request.model,
+            )
+
+        # Resolve enable_thinking once and reuse — drives both the
+        # max_tokens default (thinking models need more headroom) and the
+        # chat_template kwarg below. (#387)
+        resolved_thinking = _resolve_enable_thinking(request)
 
     if request.continue_final_message:
         _continuation_prompt_context(request, cfg, messages, engine)
@@ -5622,14 +5645,18 @@ async def _create_chat_completion_impl(
     # holds the tool grammar OFF through the ``<think>`` span, so the budget's
     # force-close of ``</think>`` lands before any tool-call token — safe despite
     # vLLM #44676 (which is the UNGATED auto/parser path this never touches).
-    _rblp = _build_reasoning_budget_processor(
-        engine,
-        request,
-        cfg,
-        messages,
-        resolved_thinking,
-        allow_tools=_line1_gate_engaged,
-        seed_prefix=(_line1_prefix if _line1_gate_engaged else _LINE1_SEED_UNSET),
+    _rblp = (
+        None
+        if _mk_active
+        else _build_reasoning_budget_processor(
+            engine,
+            request,
+            cfg,
+            messages,
+            resolved_thinking,
+            allow_tools=_line1_gate_engaged,
+            seed_prefix=(_line1_prefix if _line1_gate_engaged else _LINE1_SEED_UNSET),
+        )
     )
     if _rblp is not None:
         chat_kwargs["reasoning_budget_logits_processor"] = _rblp
@@ -5783,6 +5810,7 @@ async def _create_chat_completion_impl(
     _cacheable = (
         not request.stream
         and request.local_search is None
+        and not _mk_active
         and not has_media
         and not engine.is_mllm
         and is_deterministic(chat_kwargs)
@@ -6091,6 +6119,51 @@ async def _create_chat_completion_impl(
                 )
 
     _buffer_strict_tool_stream = bool(request.stream and strict_mode and request.tools)
+    if _mk_active:
+        from ..mongrelkv import prepare_route_mongrel_kv_kwargs
+
+        if use_guided and json_schema:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "MongrelKV injection cannot be combined with legacy guided "
+                    "generation (generate_with_schema); use scheduler grammar "
+                    "decoding or omit response_format"
+                ),
+            )
+        _mk_prompt_tokens: int | None = None
+        if not engine.is_mllm and hasattr(engine, "tokenizer") and hasattr(engine, "build_prompt"):
+            try:
+                _mk_rendered = _build_prompt_with_thinking_compat(
+                    engine.build_prompt,
+                    messages,
+                    tools=chat_kwargs.get("tools"),
+                    enable_thinking=chat_kwargs.get("enable_thinking"),
+                    chat_template_kwargs=chat_kwargs.get("chat_template_kwargs"),
+                    **prompt_options,
+                )
+                if isinstance(_mk_rendered, list):
+                    _mk_prompt_tokens = len(_mk_rendered)
+                elif isinstance(_mk_rendered, str):
+                    _mk_prompt_tokens = len(engine.tokenizer.encode(_mk_rendered))
+            except Exception:
+                _mk_prompt_tokens = None
+        chat_kwargs.update(
+            prepare_route_mongrel_kv_kwargs(
+                request,
+                engine,
+                cfg=get_config(),
+                model_key=served_telemetry_id or request.model,
+                messages=messages,
+                raw_messages=request.messages,
+                num_prompt_tokens=_mk_prompt_tokens,
+                enable_thinking=chat_kwargs.get("enable_thinking"),
+                chat_template_kwargs=chat_kwargs.get("chat_template_kwargs"),
+                has_media=bool(has_media),
+                for_chat=True,
+            )
+        )
+        chat_kwargs.pop("reasoning_budget_logits_processor", None)
     if request.stream and not _buffer_strict_tool_stream:
         # Validate chat template eagerly so template errors return 400
         if not engine.is_mllm:
@@ -7267,6 +7340,10 @@ async def _create_chat_completion_impl(
                         retry_kwargs["reasoning_budget_logits_processor"] = budget
                     retry_coro = engine.chat(messages=messages, **retry_kwargs)
                 else:
+                    if retry_kwargs.get("mongrel_kv") is not None:
+                        raise RuntimeError(
+                            "MongrelKV injection cannot fall back to legacy generate_with_schema"
+                        )
                     retry_coro = engine.generate_with_schema(
                         messages=messages,
                         json_schema=retry_schema,

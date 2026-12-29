@@ -386,6 +386,8 @@ _relocate_mid_conversation_system: bool = False
 # Pinned prefix cache (Tier 0 optimization)
 _pin_system_prompt: bool = False  # Auto-pin system prompt prefix cache blocks
 _pinned_system_prompt_hash: str | None = None  # Hash of pinned system prompt
+_mongrel_kv_dir: str | None = None
+_mongrel_kv_hmac_key: bytes | None = None
 
 
 from . import disk_caches
@@ -3970,6 +3972,8 @@ def _sync_config() -> None:
     cfg.thinking_token_budget = _thinking_token_budget
     cfg.pin_system_prompt = _pin_system_prompt
     cfg.pinned_system_prompt_hash = _pinned_system_prompt_hash
+    cfg.mongrel_kv_dir = _mongrel_kv_dir
+    cfg.mongrel_kv_hmac_key = _mongrel_kv_hmac_key
     cfg.mcp_executor = _mcp_executor
     cfg.mcp_init_error = _mcp_init_error
     cfg.mcp_rejected = _mcp_rejected

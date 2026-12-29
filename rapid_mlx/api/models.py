@@ -1611,6 +1611,23 @@ class LocalSearchGrounding(BaseModel):
     sources: list[LocalSearchSource]
 
 
+class MongrelKVRequestOptions(BaseModel):
+    """Per-request MongrelKV injection options accepted on OpenAI and Anthropic routes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page: str = Field(min_length=1)
+    pos_offset: int = Field(default=0, ge=0)
+    expected_crc32: int | str | None = None
+    expected_sha256: str | None = None
+    expected_system_prompt_sha256: str | None = None
+    expected_base_fingerprint: str | None = None
+    expected_tokenizer_fingerprint: str | None = None
+    expected_adapter_fingerprint: str | None = None
+    strict_bolt_geometry: bool = False
+    tenant_id: str | None = None
+
+
 class ChatCompletionRequest(BaseModel):
     """Request for chat completion."""
 
@@ -1625,6 +1642,9 @@ class ChatCompletionRequest(BaseModel):
         default=True,
         description="Allow this request to populate on-disk prefix/KV caches.",
     )
+    mongrel_kv: MongrelKVRequestOptions | None = None
+    mongrel_kv_page: str | None = None
+    mongrel_kv_pos_offset: int | None = Field(default=None, ge=0)
     ignore_eos: bool = Field(
         default=False,
         description="Ignore model EOS tokens; user stop strings and max_tokens still apply.",
@@ -2463,6 +2483,9 @@ class CompletionRequest(BaseModel):
         default=True,
         description="Allow this request to populate on-disk prefix/KV caches.",
     )
+    mongrel_kv: MongrelKVRequestOptions | None = None
+    mongrel_kv_page: str | None = None
+    mongrel_kv_pos_offset: int | None = Field(default=None, ge=0)
     ignore_eos: bool = Field(
         default=False,
         description="Ignore model EOS tokens; user stop strings and max_tokens still apply.",

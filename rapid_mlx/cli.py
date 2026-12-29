@@ -8750,6 +8750,29 @@ def serve_command(args):
 
     # Configure system prompt pinning
     server._pin_system_prompt = args.pin_system_prompt
+    mongrel_kv_dir = getattr(args, "enable_mongrel_kv_dir", None)
+    if mongrel_kv_dir is not None:
+        from pathlib import Path
+
+        try:
+            resolved_mk_dir = Path(mongrel_kv_dir).expanduser().resolve(strict=True)
+        except OSError as exc:
+            raise SystemExit(
+                f"Invalid --enable-mongrel-kv-dir: directory does not exist: {mongrel_kv_dir}"
+            ) from exc
+        if not resolved_mk_dir.is_dir():
+            raise SystemExit(
+                f"Invalid --enable-mongrel-kv-dir: path is not a directory: {mongrel_kv_dir}"
+            )
+        server._mongrel_kv_dir = str(resolved_mk_dir)
+    else:
+        server._mongrel_kv_dir = None
+    mongrel_kv_hmac = getattr(args, "mongrel_kv_hmac_key", None)
+    server._mongrel_kv_hmac_key = (
+        mongrel_kv_hmac.encode("utf-8")
+        if isinstance(mongrel_kv_hmac, str) and mongrel_kv_hmac
+        else None
+    )
     server._relocate_mid_conversation_system = getattr(
         args, "relocate_mid_conversation_system", False
     )

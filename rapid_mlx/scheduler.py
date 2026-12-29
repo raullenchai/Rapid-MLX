@@ -290,7 +290,11 @@ def _skip_prefix_cache(request: Request) -> bool:
     )
     # Only an actual scoring result opts out of cache storage. Optional
     # attributes on request adapters must not bypass the guarded store path.
-    return isinstance(scoring, PromptLogprobs) or _pflash_compressed(request)
+    return (
+        isinstance(scoring, PromptLogprobs)
+        or _pflash_compressed(request)
+        or getattr(request, "mongrel_kv", None) is not None
+    )
 
 
 def _pflash_compressed(request: Request) -> bool:
@@ -6248,6 +6252,10 @@ class Scheduler:
             resp.uid
             for resp in prompt_responses
             if getattr(resp, "end_of_prompt", False)
+            and not _skip_prefix_cache(
+                self.requests.get(self.uid_to_request_id.get(resp.uid, ""))
+            )
+            if self.requests.get(self.uid_to_request_id.get(resp.uid, "")) is not None
         ]
         if not promoted_uids:
             return
@@ -6849,8 +6857,17 @@ class Scheduler:
             for layer_cache in cache:
                 if layer_cache is None:
                     return False
-                # Check if layer has expected structure
+                # Check if layer has expected structure.
+                # Empty RotatingKVCache (keys=None, values=None, offset=0) is
+                # valid for sparse global-only MongrelKV pages where SWA layers
+                # stay clean.
                 if hasattr(layer_cache, "keys") and layer_cache.keys is None:
+                    if (
+                        hasattr(layer_cache, "max_size")
+                        and getattr(layer_cache, "values", None) is None
+                        and getattr(layer_cache, "offset", 0) == 0
+                    ):
+                        continue
                     return False
                 if hasattr(layer_cache, "values") and layer_cache.values is None:
                     return False
@@ -9099,9 +9116,18 @@ class Scheduler:
         # uncompressed request that shares the same sink prefix.
         if request.sampling_params.prompt_logprobs is not None:
             request.requires_prompt_integrity = True
+        if request.mongrel_kv is not None:
+            request.sampling_params.cache_persist = False
+            request.requires_prompt_integrity = True
+            request.prefix_boundary = 0
+            request.shared_prefix_snapshot_at = 0
         pflash_compressed = False
         _pflash_prefetched: tuple[Any, list[int], float, str | None] | None = None
-        if self.config.pflash_config.mode != "off" and request.prompt_token_ids:
+        if (
+            request.mongrel_kv is None
+            and self.config.pflash_config.mode != "off"
+            and request.prompt_token_ids
+        ):
             original_tokens = list(request.prompt_token_ids)
             original_prefix_boundary = request.prefix_boundary
             scoring_start = time.monotonic()
@@ -9201,7 +9227,33 @@ class Scheduler:
         # Check prefix cache for cached KV state. Compressed requests
         # MUST skip the lookup — see PFlash comment above for the
         # positional-fiction explanation.
-        if pflash_compressed or request.sampling_params.prompt_logprobs is not None:
+        if request.mongrel_kv is not None:
+            if getattr(self, "_live_kv_quant", None) is not None:
+                raise ValueError(
+                    "MongrelKV injection is unsupported when live KV cache quantization is enabled"
+                )
+            if (
+                getattr(self.config, "spec_decode", "none") not in (None, "none")
+                or getattr(self.config, "enable_suffix_decoding", False)
+                or getattr(self, "spec_decode_runtime_method", None) is not None
+            ):
+                raise ValueError(
+                    "MongrelKV injection is unsupported when speculative decoding is enabled"
+                )
+            from .mongrelkv import hydrate_rapid_prompt_cache
+
+            hydrated_cache, remaining, cached_tokens, _summary = (
+                hydrate_rapid_prompt_cache(
+                    self.model,
+                    request.prompt_token_ids,
+                    request.mongrel_kv,
+                )
+            )
+            request.cache_hit_type = "miss"
+            request.prompt_cache = hydrated_cache
+            request.cached_tokens = cached_tokens
+            request.remaining_tokens = remaining
+        elif pflash_compressed or request.sampling_params.prompt_logprobs is not None:
             request.cache_hit_type = "miss"
             request.remaining_tokens = request.prompt_token_ids
         elif self.block_aware_cache is not None:
@@ -10210,6 +10262,10 @@ class Scheduler:
         actual tokenized prompt.  Treat an out-of-range value as absent so it
         cannot suppress the bounded N-1 fallback for non-trimmable caches.
         """
+        if _skip_prefix_cache(request):
+            skipped_state: Any = request
+            skipped_state._cache_snapshot_boundary = 0
+            return 0
         prompt_tokens = request.prompt_token_ids or []
         if self.config.non_trimmable_exact_prefix_reuse and skip_prefix_boundary(
             self.model,
@@ -11080,7 +11136,12 @@ class Scheduler:
             == "shortest_validated_tail"
             and getattr(self, "_shortest_tail_runtime_supported", None) is not False
         )
+        active_has_mongrel_kv = any(
+            getattr(r, "mongrel_kv", None) is not None for r in self.running.values()
+        )
         while self.waiting and len(self.running) < self._max_running_sequences():
+            if active_has_mongrel_kv:
+                break
             if shortest_tail:
                 if self._shortest_tail_admission_capacity() <= 0:
                     break
@@ -11096,6 +11157,13 @@ class Scheduler:
                 request = popped
                 selection_forced = False
 
+            # Keep MongrelKV requests strictly solo so sparse/hybrid caches never
+            # share a live BatchGenerator with standard text rows or other pages.
+            if request.mongrel_kv is not None and (len(scheduled) > 0 or self.running):
+                if not shortest_tail:
+                    self.waiting.insert(waiting_order.index(request), request)
+                break
+
             self._step_request_id = request.request_id
             self._admitting_request_id = request.request_id
 
@@ -11105,6 +11173,10 @@ class Scheduler:
             if request.prompt_cache is not None and not self._validate_cache(
                 request.prompt_cache
             ):
+                if request.mongrel_kv is not None:
+                    raise RuntimeError(
+                        f"Request {request.request_id}: hydrated MongrelKV cache failed validation"
+                    )
                 logger.debug(
                     f"Request {request.request_id}: invalid cache detected, "
                     f"proceeding without cache"
@@ -11254,6 +11326,10 @@ class Scheduler:
             # batch (#1197).
             _lq = getattr(self, "_live_kv_quant", None)
             if _lq is not None and cache_to_use:
+                if request.mongrel_kv is not None:
+                    raise RuntimeError(
+                        "MongrelKV injection is unsupported when live KV cache quantization is enabled"
+                    )
                 from .quantized_batch_cache import (
                     normalize_caches_for_quantization,
                 )
@@ -11482,7 +11558,7 @@ class Scheduler:
                         logits_processors=request_logits_processors,
                     )
             except Exception as e:
-                if cache_to_use is not None:
+                if cache_to_use is not None and request.mongrel_kv is None:
                     self._step_request_id = request.request_id
                     logger.warning(
                         f"[cache_insert_error] request={request.request_id[:12]} "
@@ -11542,6 +11618,10 @@ class Scheduler:
                             logits_processors=request_logits_processors,
                         )
                 else:
+                    if request.mongrel_kv is not None:
+                        self._discard_prefill_cache(request)
+                        if not self.running:
+                            self._step_request_id = request.request_id
                     raise
 
             # Opt-in selection is deliberately transactional: an empty insert
@@ -11555,7 +11635,10 @@ class Scheduler:
 
             if uids:
                 uid = uids[0]
-                self._seed_hybrid_checkpoints(uid, cache_to_use)
+                if request.mongrel_kv is None:
+                    self._seed_hybrid_checkpoints(uid, cache_to_use)
+                else:
+                    active_has_mongrel_kv = True
                 if shortest_tail:
                     self._commit_waiting_selection(request, selection_forced)
                 self.request_id_to_uid[request.request_id] = uid

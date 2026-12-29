@@ -1241,6 +1241,7 @@ class EngineCore:
         on_request_committed: Callable[[], None] | None = None,
         dry_logits_processor: Any | None = None,
         on_prompt_prepared: Callable[[list[int] | None], None] | None = None,
+        mongrel_kv: Any | None = None,
     ) -> str:
         """
         Add a request for processing.
@@ -1275,6 +1276,10 @@ class EngineCore:
         if sampling_params is None:
             sampling_params = SamplingParams()
 
+        if mongrel_kv is not None:
+            sampling_params.cache_persist = False
+            requires_prompt_integrity = True
+
         request = Request(
             request_id=request_id,
             serve_priority=request_priority.get(),
@@ -1291,6 +1296,8 @@ class EngineCore:
             suppressed_tokens_logits_processor=suppressed_tokens_logits_processor,
             dry_logits_processor=dry_logits_processor,
             lifecycle_admission_token=lifecycle_admission_token,
+            mongrel_kv=mongrel_kv,
+            mongrel_kv_cache_salt=getattr(mongrel_kv, "cache_salt", None),
         )
 
         # Throttle requests for hybrid models (GatedDeltaNet + Transformer).

@@ -1861,6 +1861,24 @@ def _add_serve_parser(
         help="Auto-pin system prompt in prefix cache to prevent eviction under memory pressure",
     )
     serve_parser.add_argument(
+        "--enable-mongrel-kv-dir",
+        type=str,
+        default=None,
+        help=(
+            "Allowlisted directory for opt-in MongrelKV binary memory pages "
+            "(.mkkv, MHSP, CHSP). Disabled by default."
+        ),
+    )
+    serve_parser.add_argument(
+        "--mongrel-kv-hmac-key",
+        type=str,
+        default=None,
+        help=(
+            "Optional HMAC-SHA256 verification key for MongrelKV manifests "
+            "(kept in memory only; never persisted to disk)."
+        ),
+    )
+    serve_parser.add_argument(
         "--relocate-mid-conversation-system",
         action="store_true",
         default=False,

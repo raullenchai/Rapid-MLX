@@ -792,6 +792,45 @@ async def create_anthropic_message(
             if _clamped_max_tokens is not None:
                 openai_request.max_tokens = _clamped_max_tokens
 
+        mongrel_kv_kwargs: dict = {}
+        if (
+            anthropic_request.mongrel_kv is not None
+            or anthropic_request.mongrel_kv_page is not None
+            or anthropic_request.mongrel_kv_pos_offset is not None
+        ):
+            from ..mongrelkv import prepare_route_mongrel_kv_kwargs
+
+            _anth_thinking_type = (
+                anthropic_request.thinking.get("type")
+                if isinstance(anthropic_request.thinking, dict)
+                else getattr(anthropic_request.thinking, "type", None)
+            )
+            mongrel_kv_kwargs = prepare_route_mongrel_kv_kwargs(
+                anthropic_request,
+                engine,
+                cfg=get_config(),
+                model_key=_served_telemetry_id or anthropic_request.model,
+                messages=messages,
+                raw_messages=anthropic_request.messages,
+                anthropic_system=anthropic_request.system,
+                num_prompt_tokens=_ctx_prompt_tokens,
+                enable_thinking=_resolve_enable_thinking(openai_request),
+                chat_template_kwargs=getattr(
+                    openai_request, "chat_template_kwargs", None
+                ),
+                thinking_type=_anth_thinking_type,
+                reasoning_effort=getattr(openai_request, "reasoning_effort", None),
+                reasoning_max_tokens=getattr(
+                    openai_request, "reasoning_max_tokens", None
+                ),
+                has_media=bool(images or videos),
+                for_chat=True,
+            )
+            if mongrel_kv_kwargs:
+                openai_request.enable_thinking = False
+                openai_request.reasoning_effort = None
+                openai_request.reasoning_max_tokens = None
+
         if anthropic_request.stream:
             # C-01 force-abort: holder list the engine populates with
             # the admitted scheduler request id; the disconnect_guard
@@ -810,6 +849,7 @@ async def create_anthropic_message(
                     prepared_messages=messages,
                     prepared_images=images,
                     prepared_videos=videos,
+                    mongrel_kv_kwargs=mongrel_kv_kwargs or None,
                     caller_agent=(
                         request.headers.get("user-agent")
                         if request is not None
@@ -891,6 +931,9 @@ async def create_anthropic_message(
         await _attach_mllm_schema_processor(engine, openai_request, chat_kwargs)
         await _attach_tool_choice_processor(engine, openai_request, chat_kwargs)
         _attach_mllm_reasoning_budget(engine, openai_request, messages, chat_kwargs)
+        if mongrel_kv_kwargs:
+            chat_kwargs.update(mongrel_kv_kwargs)
+            chat_kwargs.pop("reasoning_budget_logits_processor", None)
 
         start_time = time.perf_counter()
         timeout = cfg.default_timeout
@@ -1702,6 +1745,7 @@ async def _stream_anthropic_messages(
     prepared_messages: list | None = None,
     prepared_images: list | None = None,
     prepared_videos: list | None = None,
+    mongrel_kv_kwargs: dict | None = None,
     caller_agent: str | None = None,
     caller_client: str | None = None,
     served_telemetry_id: str | None = None,
@@ -2332,6 +2376,8 @@ async def _stream_anthropic_messages(
     from rapid_mlx.telemetry import inference as _telemetry_inference
 
     chat_kwargs["request_admitted_event"] = _stream_admission_event()
+    if mongrel_kv_kwargs:
+        chat_kwargs.update(mongrel_kv_kwargs)
     _generation_stream = _telemetry_inference.emit_failed_on_stream_error(
         engine.stream_chat(messages=messages, **chat_kwargs),
         model=served_telemetry_id or "<custom>",

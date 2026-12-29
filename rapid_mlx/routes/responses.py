@@ -957,6 +957,12 @@ async def create_response(request: Request):
 
     _caller_agent, _caller_client = _telemetry_inference.request_caller_headers(request)
     body = await request.json()
+    from ..mongrelkv import (
+        escape_untrusted_cache_salt,
+        reject_unsupported_mongrel_kv_fields,
+    )
+
+    reject_unsupported_mongrel_kv_fields(body, endpoint="/v1/responses")
     # ``ResponsesRequest`` is constructed manually (not as a FastAPI body
     # parameter). The raw :class:`pydantic.ValidationError` it can raise
     # is now caught by the global ``_pydantic_validation_handler`` in
@@ -967,6 +973,10 @@ async def create_response(request: Request):
     # version (``errors.pydantic.dev/2.13/...``), and any attacker-
     # supplied ``input_value`` blob — see Rhea r0.8.1 audit.
     responses_request = ResponsesRequest(**body)
+    if responses_request.prompt_cache_key is not None:
+        responses_request.prompt_cache_key = escape_untrusted_cache_salt(
+            responses_request.prompt_cache_key
+        )
 
     # Statelessness gate — see module docstring. Codex CLI does not set
     # this field; clients that DO use it would get silent prompt loss

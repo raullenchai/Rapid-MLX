@@ -3741,8 +3741,15 @@ class BatchedEngine(BaseEngine):
         continue_final_message = kwargs.pop("_continue_final_message", False)
         initial_channel = kwargs.pop("_output_router_initial_channel", None)
         request_prompt_tokens = kwargs.pop("_prompt_tokens", None)
+        mongrel_kv = kwargs.pop("mongrel_kv", None)
 
         if self._select_mllm_request_path(images, videos, admission_token):
+            if mongrel_kv is not None:
+                if owns_admission:
+                    self.release_admission_reservation()
+                raise ValueError(
+                    "MongrelKV page injection is not supported on the MLLM path"
+                )
             mllm_scheduler = self._mllm_scheduler
             assert mllm_scheduler is not None
             # Media requests always use the MLLM scheduler. Qualified hybrid
@@ -3934,6 +3941,7 @@ class BatchedEngine(BaseEngine):
                 dry_logits_processor=dry_logits_processor,
                 lifecycle_admission_token=admission_token,
                 on_request_committed=request_committed,
+                mongrel_kv=mongrel_kv,
                 **(
                     {"on_prompt_prepared": kwargs["_on_prompt_prepared"]}
                     if "_on_prompt_prepared" in kwargs
@@ -4092,8 +4100,14 @@ class BatchedEngine(BaseEngine):
                 self.release_admission_reservation()
 
         request_prompt_tokens = kwargs.pop("_prompt_tokens", None)
+        mongrel_kv = kwargs.pop("mongrel_kv", None)
 
         if self._select_mllm_request_path(images, videos, admission_token):
+            if mongrel_kv is not None:
+                release_uncommitted_admission()
+                raise ValueError(
+                    "MongrelKV page injection is not supported on the MLLM path"
+                )
             mllm_scheduler = self._mllm_scheduler
             assert mllm_scheduler is not None
             # Media always stays on MLLMScheduler; only qualified text-only
@@ -4250,6 +4264,7 @@ class BatchedEngine(BaseEngine):
                 dry_logits_processor=dry_logits_processor,
                 lifecycle_admission_token=admission_token,
                 on_request_committed=commit_admission,
+                mongrel_kv=mongrel_kv,
                 **(
                     {"on_prompt_prepared": kwargs["_on_prompt_prepared"]}
                     if "_on_prompt_prepared" in kwargs
@@ -6165,6 +6180,11 @@ class BatchedEngine(BaseEngine):
                 (codex Round 2 finding on the guided-streaming PR).
         """
         import asyncio
+
+        if kwargs.get("mongrel_kv") is not None:
+            raise ValueError(
+                "MongrelKV injection is not supported in legacy generate_with_schema"
+            )
 
         if not self.supports_guided_generation:
             from rapid_mlx.connect import package_install_command

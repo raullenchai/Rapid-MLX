@@ -1403,6 +1403,41 @@ def _build_codex_model_info(info: ModelInfo) -> dict:
     )
 
 
+@router.get("/v1/mongrelkv/capabilities", dependencies=[Depends(verify_api_key)])
+async def get_mongrelkv_capabilities() -> JSONResponse:
+    """Report dynamic MongrelKV + Hybrid (MKKV/MHSP/CHSP) capabilities for loaded engines."""
+    from ..mongrelkv import (
+        describe_rapid_mongrelkv_capabilities,
+        resolve_engine_mlx_model,
+    )
+
+    cfg = get_config()
+    enabled = bool(getattr(cfg, "mongrel_kv_dir", None))
+    hmac_required = getattr(cfg, "mongrel_kv_hmac_key", None) is not None
+    models_out: dict[str, Any] = {}
+    if getattr(cfg, "model_registry", None) is not None:
+        for entry in cfg.model_registry.list_entries():
+            eng = getattr(entry, "engine", None)
+            if eng is not None:
+                mlx_model = resolve_engine_mlx_model(eng)
+                models_out[entry.model_name] = describe_rapid_mongrelkv_capabilities(
+                    mlx_model
+                ).to_dict()
+    elif getattr(cfg, "engine", None) is not None:
+        mlx_model = resolve_engine_mlx_model(cfg.engine)
+        name = getattr(cfg, "model_name", None) or "default"
+        models_out[str(name)] = describe_rapid_mongrelkv_capabilities(
+            mlx_model
+        ).to_dict()
+    return JSONResponse(
+        content={
+            "enabled": enabled,
+            "hmac_required": hmac_required,
+            "models": models_out,
+        }
+    )
+
+
 @router.get(
     "/v1/models", dependencies=[Depends(verify_api_key)], response_model=ModelsResponse
 )

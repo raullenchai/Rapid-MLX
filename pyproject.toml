@@ -521,6 +521,10 @@ dev = [
 guided = [
     "llguidance>=1.7.6,<2",
 ]
+mongrelkv = [
+    "mongrelkv>=0.1.0",
+    "mongrelkv-mlx>=0.1.0",
+]
 # Audio dependencies for TTS/STT (mlx-audio)
 audio = [
     # 0.5.3 is the first qualified release that includes the Silero VAD

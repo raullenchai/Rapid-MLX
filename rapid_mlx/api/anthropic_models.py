@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .models import (
     _TOP_K_SENTINEL_CAP,
+    MongrelKVRequestOptions,
     StreamOptions,
     _enforce_max_generation_tokens_ceiling,
     _scrub_nonfinite_sampling_raw,
@@ -417,6 +418,9 @@ class AnthropicRequest(BaseModel):
         default=True,
         description="Allow this request to populate on-disk prefix/KV caches.",
     )
+    mongrel_kv: MongrelKVRequestOptions | None = None
+    mongrel_kv_page: str | None = None
+    mongrel_kv_pos_offset: int | None = Field(default=None, ge=0)
 
     model: str
     # D-ANTHRO-VALIDATION F11 — ``messages`` must be a non-empty array.
