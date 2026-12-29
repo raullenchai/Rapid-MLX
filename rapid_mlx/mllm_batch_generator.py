@@ -1806,6 +1806,7 @@ class MLLMBatchGenerator:
             extra_hash=extra_hash,
             prefix_len=prefix_len,
         )
+        self._drop_superseded_exact_entries(cache, token_ids, extra_hash)
         self._enforce_exact_cache_budget(cache)
 
     # -- media-aware boundary store/lookup ------------------------------------
@@ -3388,6 +3389,46 @@ class MLLMBatchGenerator:
                 allowance >> 20,
             )
         return freed, evicted, total
+
+    def _drop_superseded_exact_entries(
+        self, cache: Any, token_ids: list[int], extra_hash: int
+    ) -> int:
+        """Drop older turns of the conversation that was just stored.
+
+        Every turn stores a full copy of the conversation so far, so without
+        this a single long chat fills the store with near-duplicates of
+        itself. The copies that stay are the newest one, the two turns before
+        it (editing or retrying a recent message), and the shortest one, which
+        is what a new chat with the same system prompt continues from. A
+        prefix that another stored prompt also continues from stays as well.
+        """
+        found = self._exact_entries(cache)
+        if found is None:
+            return 0
+        newest = tuple(token_ids)
+        lock, entries = found
+        with lock:
+            peers = [
+                (key, tuple(entry.token_ids))
+                for key, entry in entries.items()
+                if getattr(entry, "extra_hash", None) == extra_hash
+            ]
+            older = [
+                (key, stored)
+                for key, stored in peers
+                if len(stored) < len(newest) and newest[: len(stored)] == stored
+            ]
+            others = [stored for _, stored in peers if newest[: len(stored)] != stored]
+            older.sort(key=lambda item: len(item[1]))
+            dropped = 0
+            for key, stored in older[1:-2]:
+                if any(other[: len(stored)] == stored for other in others):
+                    continue
+                del entries[key]
+                dropped += 1
+        if dropped:
+            logger.debug("[mllm_apc] dropped %d superseded entries", dropped)
+        return dropped
 
     def _enforce_exact_cache_budget(self, cache: Any) -> None:
         """Evict the oldest exact entries until the retained snapshots fit
