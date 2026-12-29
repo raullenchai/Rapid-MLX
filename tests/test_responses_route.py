@@ -1117,6 +1117,55 @@ class TestResponsesNonStream:
         assert "serving text-only" in error["message"]
         assert engine.calls == []
 
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("vision", [False, True])
+    def test_tool_output_image_reaches_vision_engine_or_is_rejected(
+        self, responses_client, vision, stream
+    ):
+        """The history Codex replays after its ``view_image`` tool ran."""
+        from rapid_mlx.api.utils import extract_multimodal_content
+
+        engine = responses_client.engine
+        engine.is_mllm = vision
+        url = "data:image/png;base64,abc"
+
+        response = responses_client.client.post(
+            "/v1/responses",
+            json=_payload(
+                stream=stream,
+                input=[
+                    {"type": "message", "role": "user", "content": "Look at a.png"},
+                    {
+                        "type": "function_call",
+                        "call_id": "call_1",
+                        "name": "view_image",
+                        "arguments": '{"path":"a.png"}',
+                    },
+                    {
+                        "type": "function_call_output",
+                        "call_id": "call_1",
+                        "output": [{"type": "input_image", "image_url": url}],
+                    },
+                ],
+            ),
+            headers={"Authorization": "Bearer test-secret"},
+        )
+
+        calls = engine.calls + engine.stream_calls
+        if not vision:
+            assert response.status_code == 400, response.text
+            body = response.json()
+            assert body.get("detail", body)["error"]["code"] == (
+                "image_input_unsupported"
+            )
+            assert calls == []
+            return
+        assert response.status_code == 200, response.text
+        sent = calls[-1].messages
+        assert [m["role"] for m in sent] == ["user", "assistant", "tool", "user"]
+        assert extract_multimodal_content(sent)[1] == [url]
+        assert "base64" not in sent[2]["content"]
+
     @pytest.mark.parametrize(
         ("content_part", "expected"),
         [

@@ -118,6 +118,10 @@ nothing more.
   (garbage → 400).
 - `input_image` content blocks → Chat `image_url` parts (needs a
   multimodal model to do anything useful)
+- `function_call_output` content arrays (`input_text` / `input_image`,
+  e.g. from Codex's `view_image` tool) → text in the tool message, images
+  in a user message right after the tool replies. A text-only model
+  rejects the images with 400, as it does for images in user messages
 - SSE: the streaming lifecycle events Codex parses
   (`response.created`, `response.in_progress`,
   `response.output_item.added` / `.done`,
