@@ -1844,6 +1844,20 @@ def alias_ignoring_case(name: object) -> str | None:
 def suggest_similar(name: str, n: int = 3, cutoff: float = 0.5) -> list[str]:
     """Return up to ``n`` aliases similar to ``name`` for typo suggestions.
 
+    A name that only lacks its ``-4bit`` ending gets that alias first: by
+    spelling alone ``qwen3.5-4b`` is closer to ``qwen3.5-9b-4bit`` and to the
+    larger builds of the same model. The rest comes from ``_similar_in_family``.
+    """
+    completed = f"{name.strip().lower()}-4bit"
+    similar = _similar_in_family(name, n, cutoff)
+    if completed in _load() and draft_only_conflict(completed) is None:
+        similar = [completed, *(alias for alias in similar if alias != completed)]
+    return similar[:n]
+
+
+def _similar_in_family(name: str, n: int, cutoff: float) -> list[str]:
+    """Order the aliases of ``name``'s family by closeness of spelling.
+
     Family-aware in two passes:
     1. **Strict family match** — uses ``_family_prefix`` (drops trailing
        size/quant tokens). Keeps the wrong-family bait-and-switch (typing
