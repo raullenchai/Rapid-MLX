@@ -88,12 +88,17 @@ struct TranscriptWindowTests {
 @Suite("Transcript window scrolling", .serialized)
 @MainActor
 struct TranscriptWindowScrollTests {
-    @Observable
+    @MainActor @Observable
     final class Model {
         var first: Int
         var last = 60
         var pinned = true
         var streaming = false
+        /// Height of the row being written, at the very end.
+        var tail: CGFloat = 0
+        /// Rows reach their final height a little after they appear.
+        var settlesLate = false
+        let marks = TranscriptRowMarks()
         let ids = (0..<200).map { _ in UUID() }
         var loads = 0
         init(first: Int) { self.first = first }
@@ -109,14 +114,36 @@ struct TranscriptWindowScrollTests {
         func updateNSView(_ nsView: NSView, context: Context) {}
     }
 
+    private struct Row: View {
+        let index: Int
+        let settlesLate: Bool
+        @State private var extra: CGFloat = 0
+        var body: some View {
+            Marker(index: index)
+                .frame(height: CGFloat(60 + index % 7 * 25) + extra)
+                .task {
+                    guard settlesLate else { return }
+                    for _ in 0..<3 {
+                        try? await Task.sleep(for: .milliseconds(25))
+                        extra += 17
+                    }
+                }
+        }
+    }
+
     private struct Transcript: View {
         @Bindable var model: Model
         var body: some View {
             ScrollView {
                 VStack(spacing: 8) {
                     ForEach(model.first..<model.last, id: \.self) { index in
-                        Marker(index: index).frame(height: CGFloat(60 + index % 7 * 25))
+                        Row(index: index, settlesLate: model.settlesLate)
+                            .background(alignment: .top) {
+                                TranscriptRowMark(marks: model.marks)
+                                    .frame(height: 1)
+                            }
                     }
+                    Color.clear.frame(height: model.tail)
                 }
                 .frame(maxWidth: .infinity)
                 .background(TranscriptScrollPositionProbe(
@@ -124,7 +151,8 @@ struct TranscriptWindowScrollTests {
                     bottomResumeSlack: 24,
                     isStreaming: model.streaming,
                     earlierRows: .init(
-                        firstRowID: model.ids[model.first], available: model.first > 0
+                        firstRowID: model.ids[model.first], available: model.first > 0,
+                        marks: model.marks
                     ) {
                         model.loads += 1
                         model.first = max(0, model.first - 6)
@@ -194,6 +222,25 @@ struct TranscriptWindowScrollTests {
         }
         #expect(model.first < 40)
         #expect(!model.pinned)
+    }
+
+    @Test("Text stays put while an answer grows below and new rows settle above")
+    func keepsReadingPositionWhileStreaming() async throws {
+        let fixture = try await mount(first: 40)
+        defer { fixture.window.close() }
+        let model = fixture.model
+        model.settlesLate = true
+        model.streaming = true
+        scroll(fixture, to: 300)
+        model.pinned = false
+        let before = try #require(fixture.y(ofRow: 43))
+        for _ in 0..<80 {
+            model.tail += 9
+            try await Task.sleep(for: .milliseconds(5))
+            fixture.window.contentView?.layoutSubtreeIfNeeded()
+            #expect(abs(try #require(fixture.y(ofRow: 43)) - before) < 1)
+        }
+        #expect(model.first < 40)
     }
 
     @Test("The reader can get to the very first row")

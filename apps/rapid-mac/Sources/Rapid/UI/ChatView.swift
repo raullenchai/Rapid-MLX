@@ -366,6 +366,7 @@ struct ChatView: View {
     @State private var liveAnswer = LiveAnswerMetrics()
     /// Which messages have rows; a long conversation opens on its latest ones.
     @State private var transcriptWindow = TranscriptWindow()
+    @State private var transcriptRowMarks = TranscriptRowMarks()
     /// Incremented to ask the probe for an explicit scroll — see
     /// ``TranscriptScrollPositionProbe/scrollToBottomRequest``.
     @State private var scrollToBottomRequest = 0
@@ -572,7 +573,8 @@ struct ChatView: View {
         let start = transcriptWindow.startIndex(in: messages)
         return .init(
             firstRowID: messages.indices.contains(start) ? messages[start].id : nil,
-            available: start > 0
+            available: start > 0,
+            marks: transcriptRowMarks
         ) {
             transcriptWindow.extend(in: messages)
         }
@@ -710,6 +712,9 @@ struct ChatView: View {
                     )
                     .frame(maxWidth: contentMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .background(alignment: .top) {
+                        TranscriptRowMark(marks: transcriptRowMarks).frame(height: 1)
+                    }
                     .background {
                         if message.role == .assistant,
                            message.status == .streaming {
