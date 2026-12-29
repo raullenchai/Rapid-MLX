@@ -436,7 +436,7 @@ def _contended(scheduler, *, decoding=1, processed=0, samples=()):
     bg._generation_batch = [object()] * decoding
     bg._currently_processing[0][1] = processed
     bg.prefill_batch_size = 8
-    scheduler._prefill_cost_samples = deque(samples, maxlen=4)
+    scheduler._prefill_cost_samples = deque(((128, c) for c in samples), maxlen=4)
     scheduler._decode_stall_chunk_size = None
     scheduler._decode_stall_bounded_chunks = 0
     scheduler.waiting, scheduler.running = deque(), {}
@@ -445,7 +445,7 @@ def _contended(scheduler, *, decoding=1, processed=0, samples=()):
 
 def test_decode_stall_bound_is_idle_without_a_decoding_row():
     scheduler = _contended(_prefill_scheduler(prompt_tokens=16_000), decoding=0)
-    scheduler._prefill_cost_samples.append(0.003)
+    scheduler._prefill_cost_samples.append((128, 0.003))
     assert scheduler._apply_adaptive_prefill_size() == 2048
     assert scheduler._decode_stall_bounded_chunks == 0
 
@@ -471,7 +471,8 @@ def test_decode_stall_bound_divides_budget_across_prefilling_rows():
     scheduler = _contended(_prefill_scheduler(prompt_tokens=16_000), samples=(0.001,))
     scheduler.batch_generator._currently_processing.append([[[0]], 0, 16_000])
     scheduler.config.decode_stall_target_ms = 500
-    assert scheduler._apply_adaptive_prefill_size() == 224  # 500 / 2 rows, tiled
+    # 250 tokens a row, tiled, and an equal part of the grid.
+    assert scheduler._apply_adaptive_prefill_size() == 224
 
 
 def test_decode_stall_bound_respects_floor_and_cold_start():
@@ -486,6 +487,21 @@ def test_decode_stall_bound_keeps_chunks_on_the_configured_grid():
         _prefill_scheduler(prompt_tokens=16_000), processed=2048 - 40, samples=(0.0036,)
     )
     assert scheduler._apply_adaptive_prefill_size() == 40
+
+
+def test_decode_stall_bound_ignores_what_a_short_prompt_cost():
+    # 100 tokens at 3 ms each say nothing about 1,000 tokens at 0.5 ms each.
+    scheduler = _contended(_prefill_scheduler(prompt_tokens=16_000))
+    scheduler._prefill_cost_samples.extend([(1000, 0.0005), (100, 0.003)])
+    scheduler.config.decode_stall_target_ms = 400
+    row = scheduler.batch_generator._currently_processing[0]
+    sizes = []
+    while row[1] < 4096:
+        sizes.append(scheduler._apply_adaptive_prefill_size())
+        row[1] += sizes[-1]
+    # 800 tokens fit the target; a grid step is three equal parts, not 800,
+    # 800 and a remainder that costs a whole forward too.
+    assert sizes == [704, 672, 672] * 2
 
 
 def test_decode_stall_bound_keeps_every_row_on_the_grid():
@@ -552,7 +568,7 @@ def test_prefill_cost_sample_ignores_tiny_chunks():
     before = scheduler._prefill_cost_probe()
     bg._prompt_tokens_counter, bg._prompt_time_counter = 136, 0.48
     scheduler._record_prefill_cost(before)
-    assert list(scheduler._prefill_cost_samples) == [pytest.approx(0.4 / 128)]
+    assert list(scheduler._prefill_cost_samples) == [(128, pytest.approx(0.4 / 128))]
 
 
 def test_decode_stall_config_rejects_invalid_values():
@@ -567,7 +583,7 @@ def test_decode_stall_bound_applies_with_the_pressure_policy_disabled():
     scheduler.config.adaptive_prefill = False
     scheduler.config.decode_stall_target_ms = 500
     dispatched = scheduler._apply_adaptive_prefill_size()
-    assert dispatched == 480
+    assert dispatched == 416  # five equal parts of 2048, tiled, not 480
     bg = scheduler.batch_generator
     assert bg.prefill_step_size == dispatched
     assert bg._prompt_batch.prefill_step_size == dispatched
