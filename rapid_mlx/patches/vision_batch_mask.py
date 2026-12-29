@@ -20,7 +20,6 @@ import functools
 import inspect
 import sys
 import threading
-from importlib import import_module
 
 _LOCK = threading.Lock()
 _CUT_FAMILIES = {"qwen2_vl", "qwen2_5_vl"}
@@ -39,7 +38,9 @@ def _first_padded(caches):
 
 
 def _patch_mask_function() -> None:
-    from mlx_vlm.models import base
+    base = sys.modules.get("mlx_vlm.models.base")
+    if base is None:  # no model of the library is loaded
+        return
 
     released = base.create_attention_mask
     if hasattr(released, _MARK):
@@ -123,5 +124,6 @@ def install_vision_batch_mask(model_type: str | None = None) -> None:
     """Install once; safe to call before every vision model load."""
     with _LOCK:
         _patch_mask_function()
-        if model_type in _CUT_FAMILIES:
-            _patch_early_cut(import_module(f"mlx_vlm.models.{model_type}.language"))
+        language = sys.modules.get(f"mlx_vlm.models.{model_type}.language")
+        if model_type in _CUT_FAMILIES and language is not None:
+            _patch_early_cut(language)

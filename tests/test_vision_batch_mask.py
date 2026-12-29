@@ -75,9 +75,21 @@ def _step(model, tokens, cache):
     return model(mx.array(tokens), cache=cache).logits[:, -1]
 
 
-@pytest.mark.parametrize("family", ["qwen2_vl", "qwen2_5_vl", "llava", "idefics3"])
-def test_batched_sessions_match_single_sessions(family):
+@pytest.mark.parametrize(
+    "family,fused_positions",
+    [
+        ("qwen2_vl", True),
+        ("qwen2_vl", False),
+        ("qwen2_5_vl", True),
+        ("llava", True),
+        ("idefics3", True),
+    ],
+)
+def test_batched_sessions_match_single_sessions(family, fused_positions):
     model = _tiny(family)
+    if not fused_positions:
+        for layer in model.model.layers:
+            layer.self_attn.rotary_emb.fused_apply = False
     patch.install_vision_batch_mask(family)
 
     alone = []
@@ -95,18 +107,18 @@ def test_batched_sessions_match_single_sessions(family):
 
 
 def test_single_sessions_keep_the_released_mask():
-    patch.install_vision_batch_mask()
     from mlx_vlm.models import base
 
+    patch.install_vision_batch_mask()
     cache = [KVCache(), KVCache()]
     assert base.create_attention_mask(mx.zeros((1, 1, 8)), cache) is None
     assert base.create_attention_mask(mx.zeros((1, 3, 8)), cache) == "causal"
 
 
 def test_mixed_layer_caches_use_the_attention_cache():
-    patch.install_vision_batch_mask()
     from mlx_vlm.models import base
 
+    patch.install_vision_batch_mask()
     padded = BatchKVCache([2, 0])
     padded.update_and_fetch(mx.zeros((2, 1, 3, 8)), mx.zeros((2, 1, 3, 8)))
     mask = base.create_attention_mask(
@@ -118,10 +130,10 @@ def test_mixed_layer_caches_use_the_attention_cache():
 
 
 def test_patch_is_idempotent_and_yields_to_a_fixed_release():
-    patch.install_vision_batch_mask("qwen2_vl")
     from mlx_vlm.models import base
 
     language = importlib.import_module("mlx_vlm.models.qwen2_vl.language")
+    patch.install_vision_batch_mask("qwen2_vl")
     before = base.create_attention_mask, language.Attention.__call__
     patch.install_vision_batch_mask("qwen2_vl")
     assert (base.create_attention_mask, language.Attention.__call__) == before
@@ -138,3 +150,12 @@ def test_patch_is_idempotent_and_yields_to_a_fixed_release():
     released = Attention.__call__
     assert patch._patch_early_cut(SimpleNamespace(Attention=Attention)) is False
     assert Attention.__call__ is released
+
+
+def test_nothing_is_imported_when_the_library_is_not_loaded(monkeypatch):
+    import sys
+
+    for name in ("base", "qwen2_vl.language"):
+        monkeypatch.delitem(sys.modules, f"mlx_vlm.models.{name}", raising=False)
+    patch.install_vision_batch_mask("qwen2_vl")
+    assert "mlx_vlm.models.base" not in sys.modules
