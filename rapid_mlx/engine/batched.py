@@ -1009,25 +1009,45 @@ class SharedTextModel(MLLMModelWrapper):
     language module and therefore the exact same weights and operations.
     """
 
+    def __init__(self, model):
+        super().__init__(model)
+        import mlx.nn as nn
+
+        # The private values of a model no request has used yet. nn.Module keeps
+        # arrays and containers as items, everything else as attributes.
+        values = dict(model) if isinstance(model, dict) else {}
+        values.update(getattr(model, "__dict__", {}))
+        self._unused_state = {
+            name: value
+            for name, value in values.items()
+            if name.startswith("_") and not isinstance(value, nn.Module)
+        }
+
     def __call__(self, *args, **kwargs):
-        # mlx-vlm keeps MRoPE bookkeeping on the language module rather than in
-        # the request cache. Media requests own those values, so each text
-        # forward gets its own and puts theirs back. Nothing is kept from one
-        # text forward to the next, which can be another prompt. Both
-        # schedulers run on one single-thread executor, so the swap is atomic.
-        own = self._text_positions(args, kwargs)
+        # Language modules keep some request state on themselves rather than in
+        # the request cache: positions, and for some models a mask. Media
+        # requests own those values, so a text forward runs with those of an
+        # unused model and its own positions, and then puts theirs back.
+        # Nothing is kept from one text forward to the next, which can be
+        # another prompt. Both schedulers run on one single-thread executor, so
+        # the swap is atomic.
+        own = {**self._unused_state, **self._text_positions(args, kwargs)}
         missing = object()
         previous = {name: getattr(self._model, name, missing) for name in own}
-        for name, value in own.items():
-            setattr(self._model, name, value)
+        self._set_state(own)
         try:
             return super().__call__(*args, **kwargs)
         finally:
+            self._set_state({n: v for n, v in previous.items() if v is not missing})
             for name, value in previous.items():
                 if value is missing:
                     delattr(self._model, name)
-                else:
-                    setattr(self._model, name, value)
+
+    def _set_state(self, values: dict[str, Any]) -> None:
+        missing = object()
+        for name, value in values.items():
+            if getattr(self._model, name, missing) is not value:
+                setattr(self._model, name, value)
 
     @staticmethod
     def _text_positions(args, kwargs) -> dict[str, Any]:
@@ -2251,7 +2271,7 @@ class BatchedEngine(BaseEngine):
             logger.debug("Resolved lattice: %s", lattice.dump(self._lattice_context))
         if (
             spec_decode == "none"
-            and not (arrays_cache_compat and getattr(self, "_no_hybrid", False))
+            and not getattr(self, "_no_hybrid", False)
             and _can_share_with_text_scheduler(language_model)
         ):
             await self._start_shared_text_engine(language_model)

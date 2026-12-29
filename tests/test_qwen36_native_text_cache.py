@@ -221,6 +221,41 @@ def test_wrapper_restores_mllm_mrope_state_when_forward_fails():
     assert model._rope_deltas == "mllm-delta"
 
 
+def test_text_forward_never_sees_other_media_state():
+    """Some models keep a mask or an axis delta next to the positions."""
+    import mlx.core as mx
+    import mlx.nn as nn
+
+    seen = []
+
+    class _PerceptionLanguageModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self._full_attn_mask = None
+            self._rope_delta = None
+            self._frequencies = mx.ones((2,))
+
+        def __call__(self, inputs, cache=None):
+            seen.append((self._full_attn_mask, self._rope_delta, self._late))
+            assert self._frequencies.shape == (2,)
+            self._rope_delta = 7
+            return inputs
+
+    model = _PerceptionLanguageModel()
+    wrapper = SharedTextModel(model)
+    # A media request arrives, and a late patch adds a value of its own.
+    mask, frequencies = mx.zeros((4, 4)), model._frequencies
+    model._full_attn_mask, model._rope_delta, model._late = mask, 3, "kept"
+
+    for _ in range(2):
+        wrapper(mx.zeros((1, 4), dtype=mx.int32))
+
+    assert seen == [(None, None, "kept")] * 2
+    assert model._full_attn_mask is mask
+    assert model._rope_delta == 3
+    assert model._frequencies is frequencies
+
+
 def test_wrapper_gives_every_text_forward_its_own_zero_mrope_deltas():
     """From the first forward on, which may continue a restored conversation."""
     import mlx.core as mx
@@ -547,11 +582,7 @@ async def test_mllm_start_shares_text_whenever_the_cache_layout_allows(
         engine._model_load_executor = None
 
     assert loader_modes == ["auto" if force_spec else spec_decode]
-    shared = (
-        layout != "unknown"
-        and spec_decode == "none"
-        and not (layout == "hybrid" and no_hybrid)
-    )
+    shared = layout != "unknown" and spec_decode == "none" and not no_hybrid
     assert activated == ([language_model] if shared else [])
     assert isinstance(engine._mllm_scheduler, _FakeMLLMScheduler)
     assert engine._mllm_scheduler.cooperative_prefill is shared
