@@ -569,7 +569,7 @@ async def test_stream_system_tools_warm_boundary_and_template_errors():
 async def test_text_stream_passes_exact_prefix_flag_without_breaking_admission(exact):
     engine = _engine(_SectionTokenizer())
     engine._loaded = True
-    engine._select_mllm_request_path = lambda *_args: False
+    engine._uses_mllm_request_path = lambda *_args: False
     engine._ensure_generation_admission = lambda: ("admission", False)
     seen = {}
 
@@ -1269,7 +1269,7 @@ async def test_deferred_lane_uses_selected_scheduler_bos_policy(stream, mllm_ste
     engine._tokenizer = tokenizer
     engine.__dict__["_mllm_text_ids_probe_result"] = True  # Eligible processor.
     engine._ensure_generation_admission = lambda: ("test", False)
-    engine._select_mllm_request_path = lambda *args: mllm_step
+    engine._uses_mllm_request_path = lambda *args: mllm_step
     engine._transfer_admission_to_scheduler = lambda *a, **kw: None
     seen = {}
     output = RequestOutput(
@@ -1702,15 +1702,13 @@ def test_build_prompt_falls_back_when_signature_is_unavailable(monkeypatch, erro
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("dense", [False, True])
-async def test_transient_chat_boundary_retains_request_tokens(stream, dense):
+async def test_transient_chat_boundary_retains_request_tokens(stream):
     from rapid_mlx.prompt_token_reuse import RequestPromptTokens
 
     tokenizer = _SectionTokenizer()
     engine = _engine(tokenizer)
     engine._loaded = True
-    engine._is_mllm = dense
-    engine._mllm_dense_singleton_fastpath = dense
+    engine._is_mllm = False
     engine._needs_prefix_boundary_snapshot = lambda: True
     engine._create_output_router = lambda: None
     engine._prepare_harmony_no_thinking_prompt = lambda prompt, **_kwargs: (
@@ -1753,12 +1751,8 @@ async def test_transient_chat_boundary_retains_request_tokens(stream, dense):
     else:
         assert (await engine.chat(messages, _prompt_tokens=state)).text == "ok"
     assert seen["prefix_boundary"] == expected_boundary
-    if dense:
-        assert seen["prompt"] == rendered
-        assert seen["_prompt_tokens"] is state
-    else:
-        assert seen["prompt"] == tokenizer.encode(rendered)
-        assert state.encode(tokenizer, rendered) == seen["prompt"]
+    assert seen["prompt"] == tokenizer.encode(rendered)
+    assert state.encode(tokenizer, rendered) == seen["prompt"]
     # The boundary computation remembers the text scheduler's exact IDs.
     assert state._tokens[(id(tokenizer), rendered, True)] == tuple(
         tokenizer.encode(rendered)

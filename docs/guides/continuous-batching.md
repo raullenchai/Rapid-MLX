@@ -13,11 +13,9 @@ rapid-mlx serve qwen3.5-4b-4bit
 
 Qualified Qwen hybrid checkpoints share their already-loaded language weights
 with a native-cache text scheduler. This includes the dense 27B backbone used
-by Qwen3.8-27B and the previously qualified 35B-A3B backbone. Concurrent text
-requests can batch while image and video requests retain the vision scheduler.
-For qualified dense models, a sole admitted text request with both schedulers
-idle retains the existing vision singleton fast path. If other requests are
-admitted, queued, running, or awaiting abort cleanup, text uses native batching.
+by Qwen3.8-27B and the previously qualified 35B-A3B backbone. All text requests
+use the text scheduler, so they batch and share time evenly, while image and
+video requests retain the vision scheduler.
 There is one copy of the model weights; both schedulers execute on the same
 model worker and isolate their position and cache state.
 

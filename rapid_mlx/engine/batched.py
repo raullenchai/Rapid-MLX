@@ -1329,7 +1329,6 @@ class BatchedEngine(BaseEngine):
         self._engine = None  # AsyncEngineCore for LLM
         self._mllm_scheduler = None  # MLLMScheduler for MLLM
         self._mllm_native_text_engine = False
-        self._mllm_dense_singleton_fastpath = False
         self._model_load_executor = None  # mlx-step worker (#170)
         self._mllm_instance = None  # MLXMultimodalLM instance
         # The MLLM lane has no text EngineCore/model_config to query. Set this
@@ -2328,7 +2327,6 @@ class BatchedEngine(BaseEngine):
                 mode="plain" if spec_decode == "none" else spec_decode,
             )
             logger.debug("Resolved lattice: %s", lattice.dump(self._lattice_context))
-        self._mllm_dense_singleton_fastpath = False
         if _should_start_qwen36_native_text_cache(
             language_model,
             config_model_type=config_model_type,
@@ -2337,13 +2335,10 @@ class BatchedEngine(BaseEngine):
             no_hybrid=getattr(self, "_no_hybrid", False),
         ):
             await self._start_qwen36_native_text_engine(language_model)
-            self._mllm_dense_singleton_fastpath = bool(
-                config_model_type == "qwen3_5" and self._mllm_native_text_engine
-            )
             if self._mllm_native_text_engine:
-                # Both schedulers use the model-loading thread. A text-only
-                # singleton must return between prefill chunks so native
-                # peers can run without waiting for its entire prompt.
+                # Both schedulers use the model-loading thread. A media
+                # request must return between prefill chunks so text requests
+                # can run without waiting for its entire prompt.
                 mllm_scheduler.cooperative_prefill = True
 
         logger.info(
@@ -2426,8 +2421,8 @@ class BatchedEngine(BaseEngine):
             return
 
         self._engine = candidate
-        # Plain singletons retain MLLM routing, so its existing text chunk
-        # loop must enforce the same workspace reserve as the served ceiling.
+        # Media prompts stay on the MLLM scheduler, so its text chunk loop must
+        # enforce the same workspace reserve as the served ceiling.
         mllm = getattr(self, "_mllm_scheduler", None)
         if mllm is not None and self._no_spec_decode:
             mllm._prefill_memory_guard = candidate.engine.scheduler._mllm_prefill_chunk
@@ -3062,7 +3057,6 @@ class BatchedEngine(BaseEngine):
         self._loaded = False
         self._engine_started = False
         self._mllm_native_text_engine = False
-        self._mllm_dense_singleton_fastpath = False
         logger.info("BatchedEngine stopped")
 
     def _prepare_harmony_no_thinking_prompt(
@@ -3672,34 +3666,6 @@ class BatchedEngine(BaseEngine):
             and (getattr(self, "_engine", None) is None or images or videos)
         )
 
-    def _select_mllm_request_path(
-        self,
-        images: list[str] | None,
-        videos: list[str] | None,
-        admission_token: str,
-    ) -> bool:
-        """Pin dense singleton routing using existing request ownership.
-
-        A sole admitted dense text request retains the vision scheduler's
-        singleton fast path. Concurrent text uses the shared native-cache
-        scheduler. The admission token covers preparation until scheduler
-        insertion; scheduler IDs cover committed and deferred-abort work.
-        No request cache moves between lanes.
-        """
-        if self._uses_mllm_request_path(images, videos):
-            return True
-        if not getattr(self, "_mllm_dense_singleton_fastpath", False):
-            return False
-        # Same lock order as pause_generation(). Both schedulers publish
-        # ownership before on_request_committed consumes the admission token.
-        with self._admission_lock:
-            tokens = self._admission_tokens
-            return bool(
-                admission_token in tokens
-                and tokens == {admission_token}
-                and not self._lifecycle_request_ids()
-            )
-
     async def generate(
         self,
         prompt: str | list[int],
@@ -3745,7 +3711,7 @@ class BatchedEngine(BaseEngine):
         initial_channel = kwargs.pop("_output_router_initial_channel", None)
         request_prompt_tokens = kwargs.pop("_prompt_tokens", None)
 
-        if self._select_mllm_request_path(images, videos, admission_token):
+        if self._uses_mllm_request_path(images, videos):
             mllm_scheduler = self._mllm_scheduler
             assert mllm_scheduler is not None
             # Media requests always use the MLLM scheduler. Qualified hybrid
@@ -4096,7 +4062,7 @@ class BatchedEngine(BaseEngine):
 
         request_prompt_tokens = kwargs.pop("_prompt_tokens", None)
 
-        if self._select_mllm_request_path(images, videos, admission_token):
+        if self._uses_mllm_request_path(images, videos):
             mllm_scheduler = self._mllm_scheduler
             assert mllm_scheduler is not None
             # Media always stays on MLLMScheduler; only qualified text-only
@@ -4582,9 +4548,7 @@ class BatchedEngine(BaseEngine):
             )
 
         if request_prompt_tokens is not None and not all_images and not all_videos:
-            if getattr(self, "_mllm_dense_singleton_fastpath", False):
-                kwargs["_prompt_tokens"] = request_prompt_tokens
-            elif (
+            if (
                 getattr(
                     getattr(getattr(self, "_model", None), "config", None),
                     "model_type",
@@ -5609,9 +5573,7 @@ class BatchedEngine(BaseEngine):
             router.seed_channel(getattr(context, "initial_channel", None) or "content")
 
         if request_prompt_tokens is not None and not all_images and not all_videos:
-            if getattr(self, "_mllm_dense_singleton_fastpath", False):
-                kwargs["_prompt_tokens"] = request_prompt_tokens
-            elif (
+            if (
                 getattr(
                     getattr(getattr(self, "_model", None), "config", None),
                     "model_type",
