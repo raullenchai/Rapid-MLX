@@ -24,6 +24,7 @@ from mlx_lm.models.cache import (
     RotatingKVCache,
 )
 
+from rapid_mlx.engine import batched
 from rapid_mlx.engine.batched import (
     BatchedEngine,
     SharedTextModel,
@@ -68,6 +69,17 @@ def test_benchmark_behavioral_contract_accepts_valid_outputs(name, text):
 )
 def test_benchmark_behavioral_contract_rejects_missing_requirements(name, text):
     assert _behavioral_pass(name, text) is False
+
+
+@pytest.fixture(autouse=True)
+def _stand_ins_count_as_checked(monkeypatch):
+    """The stand-in models below belong to no family; real ones keep the rule."""
+    check = batched._rows_are_independent
+    monkeypatch.setattr(
+        batched,
+        "_rows_are_independent",
+        lambda model: type(model).__module__ in {"types", __name__} or check(model),
+    )
 
 
 class _LanguageModel:
@@ -264,16 +276,53 @@ def test_language_module_tied_to_its_vision_model_is_not_shared():
     assert not _can_share_with_text_scheduler(model)
 
 
-@pytest.mark.parametrize("family", ["mllama", "hunyuan_vl"])
-def test_family_without_row_positions_is_not_shared(family):
-    from importlib import import_module
-
-    language = import_module(f"mlx_vlm.models.{family}.language").LanguageModel
+def _of_family(family, **attributes):
     model = _LanguageModel()
     model.__class__ = type(
-        "Model", (_LanguageModel,), {"__module__": language.__module__}
+        "LanguageModel",
+        (_LanguageModel,),
+        {"__module__": f"mlx_vlm.models.{family}.language", **attributes},
     )
-    assert not _can_share_with_text_scheduler(model)
+    return model
+
+
+@pytest.mark.parametrize(
+    ("family", "model_type", "shared"),
+    [
+        ("gemma4", "gemma4_text", True),
+        ("qwen3_5_moe", "qwen3_5_moe_text", True),
+        ("mistral3", "mistral", True),
+        # One position for every row of a batch.
+        ("mistral3", "ministral3", False),
+        ("mistral3", "mistral4", False),
+        ("jina_vlm", "jina_vlm", False),
+        ("mllama", "mllama", False),
+        ("hunyuan_vl", "hunyuan_vl", False),
+        # Not checked yet.
+        ("a_new_family", "a_new_family", False),
+    ],
+)
+def test_only_families_with_independent_rows_are_shared(family, model_type, shared):
+    model = _of_family(family, model_type=model_type)
+    assert _can_share_with_text_scheduler(model) is shared
+
+    # A patch that puts its own subclass in front changes nothing.
+    model.__class__ = type(
+        "Patched", (type(model),), {"__module__": "rapid_mlx.patches.some_patch"}
+    )
+    assert _can_share_with_text_scheduler(model) is shared
+
+
+def test_every_shared_family_exists():
+    from importlib.util import find_spec
+
+    places = (
+        "mlx_vlm.models.{}",
+        "rapid_mlx.models.{}",
+        "rapid_mlx.models.mlx_vlm_vendored.models.{}",
+    )
+    for family in batched._ROWS_ARE_INDEPENDENT:
+        assert any(find_spec(place.format(family)) for place in places), family
 
 
 def test_wrapper_gives_every_text_forward_its_own_zero_mrope_deltas():

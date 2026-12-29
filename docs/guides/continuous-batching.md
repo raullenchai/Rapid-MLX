@@ -17,13 +17,14 @@ video requests use the vision scheduler. There is one copy of the model
 weights; both schedulers execute on the same model worker and isolate their
 position and cache state.
 
-This applies to every model whose language part keeps its state in plain,
-sliding-window or recurrent caches; the server checks the caches the loaded
-model builds, not its name. A model with another cache layout keeps all
-requests on the vision scheduler, and so do explicit speculative decoding and
-the few models whose language part cannot run apart from the vision part or
-cannot place sessions of unequal length. To keep text requests there for
-comparison or rollback, pass `--mllm --no-hybrid --no-spec-decode`.
+This applies to the model families that were checked to answer the same beside a
+much longer session as alone. They include Gemma 3 and 4, Qwen 2 to 3.8 with
+vision, MiniCPM-V, LFM2.5-VL, LLaVA, InternVL and Mistral Small 3. Their language
+part has to keep its state in plain, sliding-window or recurrent caches. All
+other models keep every request on the vision scheduler, among them Devstral
+Small 2, Ministral 3 and Llama 3.2 Vision, and so does explicit speculative
+decoding. To keep text requests there for comparison or rollback, pass
+`--mllm --no-hybrid --no-spec-decode`.
 
 See the [27B qualification](../engineering/performance/2026-10-10-hybrid-vision-text-batching.md)
 for reproducible measurements and qualification of the routing policy.

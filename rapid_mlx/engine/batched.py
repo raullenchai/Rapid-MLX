@@ -1083,9 +1083,70 @@ class SharedTextModel(MLLMModelWrapper):
         return caches
 
 
-# These place every row of a batch at the longest row's position, so shorter
-# sessions would answer differently than on their own.
-_ONE_POSITION_FOR_ALL_ROWS = frozenset({"mllama", "hunyuan_vl"})
+# Families whose sessions answer the same beside a much longer one as alone,
+# checked with a tiny model per family. Others take one position for the whole
+# batch, from its first or longest row, so a model that has not been checked
+# keeps its text on the vision scheduler. Names are those of the module that
+# defines the language model.
+_ROWS_ARE_INDEPENDENT = frozenset(
+    {
+        "aya_vision",
+        "cohere_compass",
+        "deepseek_vl_v2",
+        "deepseekocr",
+        "fastvlm",
+        "gemma3",
+        "gemma3n",
+        "gemma4",
+        "glm4v",
+        "glm_ocr",
+        "granite4_vision",
+        "granite_vision",
+        "idefics2",
+        "idefics3",
+        "internvl_chat",
+        "kimi_k25",
+        "kimi_vl",
+        "lfm2_vl",
+        "llava",
+        "llava_bunny",
+        "llava_next",
+        "llava_onevision",
+        "llmjpvl",
+        "locateanything",
+        "minicpmv4_6",
+        "minicpmv4_7",
+        "minimax_m3_vl",
+        "mistral3",
+        "molmo_point",
+        "multi_modality",
+        "muse_glimmer",
+        "paddleocr_vl",
+        "paligemma",
+        "phi4_siglip",
+        "pixtral",
+        "qwen2_5_vl",
+        "qwen2_vl",
+        "qwen3",
+        "qwen3_5",
+        "qwen3_5_moe",
+        "qwen3_omni_moe",
+        "qwen3_vl",
+        "qwen3_vl_moe",
+    }
+)
+# The newer Mistral text models scale attention by the first row's position.
+_ONE_POSITION_FOR_ALL_ROWS = frozenset({"ministral3", "mistral4"})
+
+
+def _rows_are_independent(language_model: Any) -> bool:
+    if getattr(language_model, "model_type", None) in _ONE_POSITION_FOR_ALL_ROWS:
+        return False
+    for cls in type(language_model).__mro__:
+        # A patch may have put a subclass of its own in front.
+        if cls.__module__.startswith(("mlx_vlm.models.", "rapid_mlx.models.")):
+            return not _ROWS_ARE_INDEPENDENT.isdisjoint(cls.__module__.split("."))
+    return False
 
 
 def _can_share_with_text_scheduler(language_model: Any) -> bool:
@@ -1097,7 +1158,7 @@ def _can_share_with_text_scheduler(language_model: Any) -> bool:
     """
     if getattr(language_model, "_parent_model_ref", None) is not None:
         return False
-    if _ONE_POSITION_FOR_ALL_ROWS & set(type(language_model).__module__.split(".")):
+    if not _rows_are_independent(language_model):
         return False
     try:
         SharedTextModel(language_model).make_cache()
