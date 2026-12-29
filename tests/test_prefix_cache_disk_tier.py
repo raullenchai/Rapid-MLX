@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from rapid_mlx import disk_caches, memory_cache, prefix_cache_disk
+from rapid_mlx.fair_share import FairShare
 from rapid_mlx.hybrid_state_checkpoints import (
     StateCheckpoints,
     attach_checkpoints,
@@ -1471,6 +1472,7 @@ def _restoring_scheduler(payload, active, running):
 
     calls = []
     scheduler = Scheduler.__new__(Scheduler)
+    scheduler._fair_share = FairShare()
     scheduler.running = running
     scheduler.waiting = []
     scheduler._resolve_metal_cap_bytes = lambda: 10_000
