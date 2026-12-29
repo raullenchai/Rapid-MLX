@@ -160,6 +160,13 @@ def test_eligibility_and_masks(runtime, lengths, eligible):
     assert "_make_batch" not in Generator().__dict__
 
 
+def test_one_new_token_keeps_the_fast_path_for_common_heads(runtime, monkeypatch):
+    layer = adapted(runtime).prompt_cache[0]
+    monkeypatch.setattr(type(layer), "_plain_mask", staticmethod(lambda *args: None))
+    layer.keys = SimpleNamespace(shape=(1, 1, 4, 256))
+    assert layer.make_mask(1) is None
+
+
 @pytest.mark.parametrize(
     "kwargs,eligible",
     [

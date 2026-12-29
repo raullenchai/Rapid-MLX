@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -840,3 +841,13 @@ def test_dual_lane_cache_stats_preserve_mllm_shape_and_expose_text_lane():
         "entries": 1,
         "text_scheduler": {"hits": 5, "entries": 3},
     }
+
+
+def test_text_caches_convert_without_the_vision_library(monkeypatch):
+    from mlx_lm.models import cache as text
+
+    from rapid_mlx.engine.batched import _text_scheduler_cache
+
+    monkeypatch.setitem(sys.modules, "mlx_vlm.models", None)
+    assert type(_text_scheduler_cache(text.KVCache())) is text.KVCache
+    assert _text_scheduler_cache(object()) is None
