@@ -82,6 +82,8 @@ def test_round_trip(tmp_path):
         )
         for actual, expected in zip(hit[1].cache, tensors(tag)[1].cache):
             assert mx.array_equal(actual, expected)
+    # Conversations are private to the account, whatever the umask.
+    assert (tmp_path / "cache").stat().st_mode & 0o777 == 0o700
     # Reading must not change persisted LRU order.
     assert generator().load_exact_prefix_cache_from_disk(tmp_path / "cache") == 2
 
