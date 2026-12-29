@@ -9,6 +9,7 @@ import pytest
 
 mx = pytest.importorskip("mlx.core", exc_type=ImportError)
 pytest.importorskip("mlx_vlm", exc_type=ImportError)
+pytestmark = pytest.mark.requires_mlx
 
 from mlx_vlm.models.cache import (
     ArraysCache,
