@@ -843,7 +843,13 @@ def test_request_publication_is_atomic_with_wait_queue(scheduler_type):
     scheduler._cancelled_request_ids = set()
     scheduler._disconnect_abort_ids = set()
     scheduler._orphaned_running_candidates = {}
-    request = SimpleNamespace(request_id="publishing", lifecycle_admission_token=None)
+    request = SimpleNamespace(
+        request_id="publishing",
+        lifecycle_admission_token=None,
+        prompt_token_ids=[1],
+        cached_tokens=0,
+        _read_due=float("inf"),
+    )
     errors = []
 
     def publish():

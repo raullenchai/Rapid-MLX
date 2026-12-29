@@ -3,6 +3,7 @@
 Only the clock is simulated: every decision comes from ``FairShare``.
 """
 
+import random
 from dataclasses import dataclass, field
 from itertools import product
 
@@ -18,7 +19,7 @@ class Session:
     arrives: float
     prompt: int
     writes: int = 400
-    start: float | None = None
+    due: float | None = None
     done: int = 0
     tokens: list = field(default_factory=list)
 
@@ -28,13 +29,13 @@ def serve(sessions, *, round_s, token_s):
     fair, now, log = FairShare(), 0.0, []
     while any(len(s.tokens) < s.writes for s in sessions):
         for s in sessions:
-            if s.start is None and s.arrives <= now:
-                s.start = fair.clock
-        here = [s for s in sessions if s.start is not None]
+            if s.due is None and s.arrives <= now:
+                s.due = fair.join(str(id(s)), fair.clock, s.prompt)
+        here = [s for s in sessions if s.due is not None]
         reading = [s for s in here if s.done < s.prompt]
         writing = [s for s in here if s.done >= s.prompt and len(s.tokens) < s.writes]
         if not reading and not writing:
-            now = min(s.arrives for s in sessions if s.start is None)
+            now = min(s.arrives for s in sessions if s.due is None)
             continue
         if not reading or not writing:
             fair.settle()
@@ -50,13 +51,13 @@ def serve(sessions, *, round_s, token_s):
                 fair.wrote(spent)
             if held or not reading:
                 continue
-        s = min(reading, key=lambda s: fair.finish(s.start, s.prompt))
+        s = min(reading, key=lambda s: s.due)
         limit = max(64, int(TARGET_S / token_s)) if writing else 2048
         chunk = min(limit, s.prompt - s.done)
         now += chunk * token_s
         s.done += chunk
         share = decode_share(len(writing), len(reading)) if writing else 0.0
-        fair.read(chunk, chunk * token_s, share, len(reading))
+        fair.read(chunk, chunk * token_s, share)
         log.append((False, chunk * token_s, len(writing), len(reading)))
     return log
 
@@ -91,18 +92,27 @@ def test_every_session_keeps_moving_at_the_same_speed(round_s, token_s, count, a
     assert owed - slack <= spent <= owed + slack + chunks * longest_round
 
 
-@pytest.mark.parametrize("count", [2, 3, 4, 8])
-@pytest.mark.parametrize("seed", range(20))
-def test_no_prompt_is_read_later_than_side_by_side(count, seed):
-    """Fair queueing's bound: at worst one chunk after equal-speed reading."""
-    import random
-
+def _arrivals(seed, count, spread):
     rng = random.Random(seed)
-    sessions = [
-        Session(rng.uniform(0, 4), rng.choice((60, 900, 7000, 20000)), writes=1)
+    return [
+        (rng.uniform(0, spread), rng.choice((60, 900, 7000, 20000)))
         for _ in range(count)
     ]
-    first = {}
+
+
+@pytest.mark.parametrize(
+    "arrivals",
+    # A short prompt after one of two long ones was already read.
+    [[(0, 20000), (0, 20000), (15, 100)]]
+    + [
+        _arrivals(seed, count, spread)
+        for seed, count, spread in product(range(20), (2, 3, 4, 8), (4, 25))
+    ],
+)
+def test_no_prompt_is_read_later_than_side_by_side(arrivals):
+    """Fair queueing's bound: at worst one chunk after equal-speed reading."""
+    sessions = [Session(at, prompt, writes=1) for at, prompt in arrivals]
+    count, first = len(sessions), {}
     serve(sessions, round_s=0.0, token_s=0.0005)
     for i, s in enumerate(sessions):
         first[i] = s.tokens[0]
@@ -118,26 +128,36 @@ def test_no_prompt_is_read_later_than_side_by_side(count, seed):
                 side_by_side[i] = now
     one_chunk = 2048 * 0.0005
     for i in range(count):
-        assert first[i] <= side_by_side[i] + 2 * one_chunk
+        assert first[i] <= side_by_side[i] + one_chunk + count * tick
 
 
 def test_a_stream_of_short_prompts_cannot_hold_a_long_one_back():
     fair = FairShare()
-    long = fair.finish(fair.clock, 5000)
+    long = fair.join("long", fair.clock, 5000)
     passed = 0
-    while fair.finish(fair.clock, 100) < long and passed <= 3 * 5000:
-        fair.read(100, 0.1, 1.0, 2)
+    while fair.join("short", fair.clock, 100) < long and passed <= 3 * 5000:
+        fair.read(100, 0.1, 1.0)
         passed += 100
     assert passed <= 2 * 5000
 
 
+def test_a_session_that_gave_up_no_longer_slows_the_clock():
+    fair = FairShare()
+    fair.join("gone", 0, 5000)
+    fair.join("here", 0, 5000)
+    fair.read(100, 0.1, 1.0)
+    fair.leave("gone")
+    fair.read(100, 0.1, 1.0)
+    assert fair.clock == 50 + 100
+
+
 def test_balance_is_carried_and_can_be_dropped():
     fair = FairShare()
-    fair.read(100, 0.1, 1.0, 1)
+    fair.read(100, 0.1, 1.0)
     fair.wrote(0.13)
     assert fair.owed_s == pytest.approx(-0.03)
     fair.wrote(1.0)  # held for another reason: not charged
-    fair.read(100, 0.1, 1.0, 1)
+    fair.read(100, 0.1, 1.0)
     assert fair.owed_s == pytest.approx(0.07)
     fair.settle()
     assert fair.owed_s == 0

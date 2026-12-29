@@ -75,6 +75,7 @@ def req(s, name, tokens, uid=None, priority="interactive", prompt=None):
     r.num_prompt_tokens = len(r.prompt)
     r.batch_uid = uid
     r._read_start = s._fair_share.clock
+    s._set_read_due(r)
     if uid is None:
         s.waiting.append(r)
     else:
@@ -191,6 +192,16 @@ def test_read_order(sched):
     assert sorted([similar, long], key=sched._read_order) == [long, similar]
     assert not sched._may_read_before(similar, [(long, 0)])
     assert sched._may_read_before(req(sched, "f", 400), [(long, 0)])
+
+
+def test_place_in_line_only_improves(sched):
+    r = req(sched, "r", 1000)
+    r.cached_tokens = 900
+    sched._set_read_due(r)
+    assert r._read_due == 100
+    r.cached_tokens = 0  # lost with a failed batch: the place is kept
+    sched._set_read_due(r)
+    assert r._read_due == 100
 
 
 def test_shared_opening_is_read_once(sched, bg):

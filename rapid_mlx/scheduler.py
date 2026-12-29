@@ -7446,7 +7446,6 @@ class Scheduler:
                 after[0] - before[0],
                 after[1] - before[1],
                 decode_share(writing, reading) if fair else 0.0,
-                reading,
             )
         return result
 
@@ -9430,6 +9429,7 @@ class Scheduler:
             self._orphaned_running_candidates.pop(request.request_id, None)
             self.requests[request.request_id] = request
             request._read_start = self._fair_share.clock
+            self._set_read_due(request)
             self.waiting.append(request)
 
     def set_generation_paused(self, paused: bool, *, add_allowance: int = 0) -> None:
@@ -9896,6 +9896,7 @@ class Scheduler:
         # Engine cleanup deliberately removes the canonical request before the
         # orphan reconciler reaps its still-running batch slot. Preserve that
         # exact, identity-validated lifetime for cancellation accounting.
+        self._fair_share.leave(request_id)
         request = orphan_request or self.requests.get(request_id)
         was_waiting = False
         was_running = False
@@ -10508,11 +10509,16 @@ class Scheduler:
         Interactive before background, then the prompt that fair side-by-side
         reading would finish first.
         """
+        background = self._waiting_priority(request, time.monotonic())
+        return background, request._read_due
+
+    def _set_read_due(self, request: Request) -> None:
+        """Place ``request`` in the reading order, never further back."""
         unread = _prompt_len(request) - request.cached_tokens
-        return (
-            self._waiting_priority(request, time.monotonic()),
-            self._fair_share.finish(request._read_start, unread),
-        )
+        if request._read_start + unread < request._read_due:
+            request._read_due = self._fair_share.join(
+                request.request_id, request._read_start, unread
+            )
 
     def _may_read_before(
         self, request: Request, rows: list[tuple[Request, int]]
@@ -10556,6 +10562,7 @@ class Scheduler:
                     not self.running or self._restore_fits(request._restore_needs_bytes)
                 ):
                     self._fetch_memory_aware_prefix(request)
+                    self._set_read_due(request)
                 continue
             leader = self.running.get(request.prefix_wait_leader)
             if (
@@ -10569,6 +10576,7 @@ class Scheduler:
                 request.prefix_wait_leader = None
                 request.prefix_wait_done = True
                 self._fetch_memory_aware_prefix(request)
+                self._set_read_due(request)
         if can_park_prefills(getattr(self, "batch_generator", None)):
             waiting.sort(key=self._read_order)
         for request in waiting:

@@ -10,9 +10,9 @@ length only, so nothing here depends on the Mac or the model:
   chunk puts the writers in credit for one equal part per session, and decode
   rounds spend that credit before the next chunk runs.
 * Whose prompt: fair queueing. ``clock`` counts the tokens each reading session
-  would have had if all of them were read side by side. The prompt that would
-  finish first that way is read first, which gets every session to its first
-  token as early as side-by-side reading would, or earlier.
+  would have had if all of them were read side by side, and a prompt is due when
+  it would have been finished that way. The prompt due first is read first, so
+  each is read at most about one chunk later than side by side, mostly earlier.
 """
 
 from __future__ import annotations
@@ -34,16 +34,32 @@ class FairShare:
     def __init__(self) -> None:
         self.owed_s = 0.0
         self.clock = 0.0
+        # Sessions that side-by-side reading would not have finished yet. One
+        # whose prompt was in fact read earlier stays until its time comes.
+        self._due: dict[str, float] = {}
 
-    def finish(self, start: float, tokens: int) -> float:
-        """When a prompt of ``tokens`` that joined at ``start`` is due."""
-        return start + max(1, tokens)
+    def join(self, session: str, start: float, tokens: int) -> float:
+        """When a prompt of ``tokens`` that arrived at ``start`` is due."""
+        self._due[session] = due = start + max(1, tokens)
+        return due
 
-    def read(self, tokens: int, seconds: float, share: float, reading: int) -> None:
+    def leave(self, session: str) -> None:
+        """Drop a session that gave up."""
+        self._due.pop(session, None)
+
+    def read(self, tokens: int, seconds: float, share: float) -> None:
         """Account for one prompt chunk."""
-        self.clock += tokens / max(1, reading)
         # What the last round ran over is carried, so shares hold over time.
         self.owed_s += seconds * share
+        left = float(tokens)
+        for session, due in sorted(self._due.copy().items(), key=lambda i: i[1]):
+            step = max(0.0, due - self.clock)
+            if step * len(self._due) > left:
+                self.clock += left / len(self._due)
+                return
+            left -= step * len(self._due)
+            self.clock += step
+            self.leave(session)
 
     def wrote(self, seconds: float) -> None:
         """Account for one decode round that kept a prompt chunk waiting."""

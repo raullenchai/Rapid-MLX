@@ -161,9 +161,9 @@ def test_prompts_that_keep_coming_cannot_starve_a_long_one(model):
         for item in scheduler.step().outputs:
             if item.request_id not in done:
                 done.append(item.request_id)
-    # Read side by side with two or three others at a time it would have been
-    # done after its ten chunks and at most that many of each of theirs.
-    assert 0 < done.index("long") <= 8
+    # At most three others are read beside it, and in the time side-by-side
+    # reading takes for its ten chunks each of those gets three prompts read.
+    assert 0 < done.index("long") <= 9
 
 
 def test_short_prompts_keep_arrival_order_and_read_together(model):
