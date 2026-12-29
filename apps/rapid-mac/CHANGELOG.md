@@ -25,6 +25,28 @@ can actually understand.
 
 
 
+
+## [1.2.5] — 2026-12-29
+
+The bundled engine is 1.2.5. The app is about half the size, frees memory when you leave it idle, and several conversations or agents on one Mac now write side by side.
+
+### Changed
+
+- **About half the size.** The bundled engine went from 1.18 GB to about 0.6 GB and starts in half the time. Old `.pt` and `.bin` checkpoints and Clef's joint-schema model need the command-line version.
+- **The model leaves memory after 30 idle minutes.** Your next message loads it again. If you already chose a value under "Unload model when idle", it stays, and you can set it to Never.
+- **Long chats** open on their latest messages and scroll smoothly, and the app uses much less memory for them. Earlier messages appear as you scroll up.
+- **Faster launch** when you have hundreds of saved chats.
+- **Several sessions share the engine equally.** One that is writing keeps writing while another sends a long prompt.
+- **Use your local model in your coding agent.** The chat shows one row that opens the Agent page when a reply contains code or a coding agent is installed. It appears once.
+
+### Fixed
+
+- The first message after you reopen the app in a long chat with a vision model no longer reads the whole chat again.
+- Qwen 3.5 models accept longer prompts on small Macs.
+- Prompts that are read at the same time no longer disturb each other on Qwen 3.5, Qwen 3.6, LFM and MiniCPM-V models.
+- Chats saved by models with vision can no longer be read by other accounts on the same Mac.
+
+
 ## [1.2.4] — 2026-12-23
 
 The bundled engine is 1.2.4. Higher-precision Qwen 35B models answer faster, and web search is safer with your own provider key.
@@ -4905,7 +4927,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.4...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.5...HEAD
+[1.2.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.4...rapid-mac-v1.2.5
 [1.2.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...rapid-mac-v1.2.4
 [1.2.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.2...rapid-mac-v1.2.3
 [1.2.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.1...rapid-mac-v1.2.2
