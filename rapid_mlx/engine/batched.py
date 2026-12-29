@@ -966,7 +966,11 @@ def _qwen36_text_arrays_cache_type() -> type:
             ]
             return cache
 
-    return Qwen36TextArraysCache
+    # A saved conversation names its cache classes; this one has no module-level
+    # name to look up.
+    from ..memory_cache import register_cache_class
+
+    return register_cache_class(Qwen36TextArraysCache)
 
 
 class Qwen36NativeCacheTextWrapper(MLLMModelWrapper):
@@ -2385,6 +2389,8 @@ class BatchedEngine(BaseEngine):
         )
         candidate = None
         try:
+            # Registers the class before saved conversations are loaded.
+            _qwen36_text_arrays_cache_type()
             candidate = AsyncEngineCore(
                 model=Qwen36NativeCacheTextWrapper(language_model),
                 tokenizer=self.tokenizer,
@@ -5877,6 +5883,16 @@ class BatchedEngine(BaseEngine):
             accepted = bool(result) or accepted
         return accepted
 
+    def _text_snapshot_dir(self, cache_dir: str) -> str:
+        """Where the text engine keeps its conversations.
+
+        Next to a vision model it uses its own cache classes, so it must not
+        read what a text-only start of the same checkpoint saved.
+        """
+        if self._is_mllm:
+            return os.path.normpath(cache_dir) + ".mllm-text"
+        return cache_dir
+
     def save_cache_to_disk(self, cache_dir: str, should_abort=None) -> bool:
         """Save prefix cache to disk for persistence across restarts.
 
@@ -5891,20 +5907,25 @@ class BatchedEngine(BaseEngine):
                 "--adapter disables persisted prefix/KV cache import and export"
             )
 
+        # A vision checkpoint can also run a text engine, and each keeps its own
+        # conversations. Text goes first: both share one shutdown deadline.
+        saved = False
+        if self._engine:
+            saved = bool(
+                self._engine.save_cache_to_disk(
+                    self._text_snapshot_dir(cache_dir), should_abort=should_abort
+                )
+            )
         if self._is_mllm:
             scheduler = getattr(self, "_mllm_scheduler", None)
             save = getattr(scheduler, "save_prefix_cache_to_disk", None)
-            if save is not None:
-                return bool(
-                    save(os.path.normpath(cache_dir) + ".mllm-exact", should_abort)
+            if save is None:
+                logger.info(
+                    "[cache_persist] vision lane: no exact prefix scheduler available"
                 )
-            logger.info(
-                "[cache_persist] vision lane: no exact prefix scheduler available"
-            )
-            return False
-        if self._engine and not self._is_mllm:
-            return self._engine.save_cache_to_disk(cache_dir, should_abort=should_abort)
-        return False
+            elif save(os.path.normpath(cache_dir) + ".mllm-exact", should_abort):
+                saved = True
+        return saved
 
     def load_cache_from_disk(
         self, cache_dir: str, replace: bool = False, protected_import: bool = True
@@ -5926,17 +5947,19 @@ class BatchedEngine(BaseEngine):
                 "--adapter disables persisted prefix/KV cache import and export"
             )
 
+        loaded = 0
+        if self._engine:
+            loaded = self._engine.load_cache_from_disk(
+                self._text_snapshot_dir(cache_dir),
+                replace=replace,
+                protected_import=protected_import,
+            )
         if self._is_mllm:
             scheduler = getattr(self, "_mllm_scheduler", None)
             load = getattr(scheduler, "load_prefix_cache_from_disk", None)
             if load is not None:
-                return int(load(os.path.normpath(cache_dir) + ".mllm-exact"))
-            return 0
-        if self._engine and not self._is_mllm:
-            return self._engine.load_cache_from_disk(
-                cache_dir, replace=replace, protected_import=protected_import
-            )
-        return 0
+                loaded += int(load(os.path.normpath(cache_dir) + ".mllm-exact"))
+        return loaded
 
     def save_cache_with_outcome(self, cache_dir: str, should_abort=None):
         """Forward to the inner engine's outcome-returning save (#1100 codex
@@ -5950,8 +5973,8 @@ class BatchedEngine(BaseEngine):
         no-op-False for lifespan persistence, where "no engine, nothing to
         persist" is legitimate — only the export/import outcome path must fail
         loudly.) A loaded vision backend instead raises
-        ``CachePersistenceUnsupportedError``: its in-memory cache has no
-        persistence implementation, even when a text lane is also loaded.
+        ``CachePersistenceUnsupportedError``: its cache can be saved for the
+        next start but not exported, even when a text lane is also loaded.
         """
         if getattr(self, "_adapter", None) is not None:
             from ..cache.protocol import CachePersistenceUnsupportedError
