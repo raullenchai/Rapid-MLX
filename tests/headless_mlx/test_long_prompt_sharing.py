@@ -18,5 +18,4 @@ from tests.test_prefill_solo_memory_price import (  # noqa: F401
 )
 from tests.test_scheduler_admission_policy import (  # noqa: F401
     test_decode_stall_bound_is_idle_without_a_decoding_row,
-    test_decode_stall_target_doubles_while_long_prompts_are_backed_up,
 )

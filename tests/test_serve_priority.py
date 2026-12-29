@@ -18,7 +18,7 @@ from tests.test_mllm_prompt_admission_cpu import _load_function
 
 def _scheduler(requests, now, monkeypatch):
     monkeypatch.setattr(time, "monotonic", lambda: now)
-    namespace = {"time": time}
+    namespace = {"time": time, "can_park_prefills": lambda bg: False}
     methods = {
         name: _load_function("rapid_mlx/scheduler.py", name, namespace, "Scheduler")
         for name in (

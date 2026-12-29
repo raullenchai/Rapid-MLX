@@ -966,7 +966,11 @@ def _qwen36_text_arrays_cache_type() -> type:
             ]
             return cache
 
-    return Qwen36TextArraysCache
+    # A saved conversation names its cache classes; this one has no module-level
+    # name to look up.
+    from ..memory_cache import register_cache_class
+
+    return register_cache_class(Qwen36TextArraysCache)
 
 
 class Qwen36NativeCacheTextWrapper(MLLMModelWrapper):
@@ -982,7 +986,6 @@ class Qwen36NativeCacheTextWrapper(MLLMModelWrapper):
     def __init__(self, model):
         super().__init__(model)
         self._native_position_ids = None
-        self._native_rope_deltas = None
 
     def __call__(self, *args, **kwargs):
         # mlx-vlm retains MRoPE bookkeeping on the language module rather than
@@ -994,12 +997,11 @@ class Qwen36NativeCacheTextWrapper(MLLMModelWrapper):
         previous_position_ids = getattr(self._model, "_position_ids", missing)
         previous_rope_deltas = getattr(self._model, "_rope_deltas", missing)
         self._model._position_ids = self._native_position_ids
-        self._model._rope_deltas = self._lane_rope_deltas(args, kwargs)
+        self._model._rope_deltas = self._text_rope_deltas(args, kwargs)
         try:
             return super().__call__(*args, **kwargs)
         finally:
             self._native_position_ids = getattr(self._model, "_position_ids", None)
-            self._native_rope_deltas = getattr(self._model, "_rope_deltas", None)
             if previous_position_ids is missing:
                 del self._model._position_ids
             else:
@@ -1009,27 +1011,22 @@ class Qwen36NativeCacheTextWrapper(MLLMModelWrapper):
             else:
                 self._model._rope_deltas = previous_rope_deltas
 
-    def _lane_rope_deltas(self, args, kwargs):
-        """Return this lane's MRoPE deltas with one row per batch row.
+    @staticmethod
+    def _text_rope_deltas(args, kwargs):
+        """Zero MRoPE deltas, one row per batch row.
 
-        The language module keeps the deltas computed by the first forward
-        and reuses them for later batched forwards, slicing when the batch
-        shrinks but never growing them. A lane that first prefilled 3 rows
-        then crashed every later batch of 4+ rows with a broadcast error, and
-        error recovery left the stale rows in place. This lane is text-only,
-        so every row's MRoPE delta is zero; size it to the current batch.
+        The language module derives the deltas in its first forward and keeps
+        them. That goes wrong when the batch later grows, and when the first
+        forward continues a conversation restored from disk: without deltas
+        it counts positions from zero again. Text has no deltas to derive.
         """
-        deltas = self._native_rope_deltas
         inputs = args[0] if args else kwargs.get("inputs")
-        rows_shape = getattr(deltas, "shape", None)
-        inputs_shape = getattr(inputs, "shape", None)
-        if not rows_shape or not inputs_shape or len(inputs_shape) < 2:
-            return deltas
-        if rows_shape[0] == inputs_shape[0]:
-            return deltas
+        shape = getattr(inputs, "shape", None)
+        if not shape or len(shape) < 2:
+            return None
         import mlx.core as mx
 
-        return mx.zeros((inputs_shape[0], 1), dtype=deltas.dtype)
+        return mx.zeros((shape[0], 1), dtype=mx.int32)
 
     def make_cache(self):
         from mlx_lm.models.cache import KVCache
@@ -1332,7 +1329,6 @@ class BatchedEngine(BaseEngine):
         self._engine = None  # AsyncEngineCore for LLM
         self._mllm_scheduler = None  # MLLMScheduler for MLLM
         self._mllm_native_text_engine = False
-        self._mllm_dense_singleton_fastpath = False
         self._model_load_executor = None  # mlx-step worker (#170)
         self._mllm_instance = None  # MLXMultimodalLM instance
         # The MLLM lane has no text EngineCore/model_config to query. Set this
@@ -1989,7 +1985,8 @@ class BatchedEngine(BaseEngine):
         config = getattr(self, "_scheduler_config", None)
         if (
             config is None
-            or getattr(config, "prefix_cache_disk_gb", 0) <= 0
+            # Not asked for (``None`` is the default), or turned off.
+            or not getattr(config, "prefix_cache_disk_gb", None)
             or disk_caches.disabled()
         ):
             return
@@ -2284,6 +2281,9 @@ class BatchedEngine(BaseEngine):
             ),
             vision_min_pixels=vision_min_pixels,
             vision_max_pixels=vision_max_pixels,
+            idle_cache_clear_seconds=getattr(
+                self._scheduler_config, "idle_cache_clear_seconds", None
+            ),
         )
 
         # The event loop renders request chat templates while the model worker
@@ -2327,7 +2327,6 @@ class BatchedEngine(BaseEngine):
                 mode="plain" if spec_decode == "none" else spec_decode,
             )
             logger.debug("Resolved lattice: %s", lattice.dump(self._lattice_context))
-        self._mllm_dense_singleton_fastpath = False
         if _should_start_qwen36_native_text_cache(
             language_model,
             config_model_type=config_model_type,
@@ -2336,13 +2335,10 @@ class BatchedEngine(BaseEngine):
             no_hybrid=getattr(self, "_no_hybrid", False),
         ):
             await self._start_qwen36_native_text_engine(language_model)
-            self._mllm_dense_singleton_fastpath = bool(
-                config_model_type == "qwen3_5" and self._mllm_native_text_engine
-            )
             if self._mllm_native_text_engine:
-                # Both schedulers use the model-loading thread. A text-only
-                # singleton must return between prefill chunks so native
-                # peers can run without waiting for its entire prompt.
+                # Both schedulers use the model-loading thread. A media
+                # request must return between prefill chunks so text requests
+                # can run without waiting for its entire prompt.
                 mllm_scheduler.cooperative_prefill = True
 
         logger.info(
@@ -2388,6 +2384,8 @@ class BatchedEngine(BaseEngine):
         )
         candidate = None
         try:
+            # Registers the class before saved conversations are loaded.
+            _qwen36_text_arrays_cache_type()
             candidate = AsyncEngineCore(
                 model=Qwen36NativeCacheTextWrapper(language_model),
                 tokenizer=self.tokenizer,
@@ -2423,8 +2421,8 @@ class BatchedEngine(BaseEngine):
             return
 
         self._engine = candidate
-        # Plain singletons retain MLLM routing, so its existing text chunk
-        # loop must enforce the same workspace reserve as the served ceiling.
+        # Media prompts stay on the MLLM scheduler, so its text chunk loop must
+        # enforce the same workspace reserve as the served ceiling.
         mllm = getattr(self, "_mllm_scheduler", None)
         if mllm is not None and self._no_spec_decode:
             mllm._prefill_memory_guard = candidate.engine.scheduler._mllm_prefill_chunk
@@ -2734,7 +2732,7 @@ class BatchedEngine(BaseEngine):
         # Create engine config
         scheduler_config = self._scheduler_config or SchedulerConfig()
         self._rapid_mlx_prefix_cache_snapshot_dir = None
-        if identity and scheduler_config.prefix_cache_disk_gb:
+        if identity and scheduler_config.prefix_cache_disk_gb != 0:
             from .. import disk_caches
 
             if not disk_caches.disabled():
@@ -3059,7 +3057,6 @@ class BatchedEngine(BaseEngine):
         self._loaded = False
         self._engine_started = False
         self._mllm_native_text_engine = False
-        self._mllm_dense_singleton_fastpath = False
         logger.info("BatchedEngine stopped")
 
     def _prepare_harmony_no_thinking_prompt(
@@ -3669,34 +3666,6 @@ class BatchedEngine(BaseEngine):
             and (getattr(self, "_engine", None) is None or images or videos)
         )
 
-    def _select_mllm_request_path(
-        self,
-        images: list[str] | None,
-        videos: list[str] | None,
-        admission_token: str,
-    ) -> bool:
-        """Pin dense singleton routing using existing request ownership.
-
-        A sole admitted dense text request retains the vision scheduler's
-        singleton fast path. Concurrent text uses the shared native-cache
-        scheduler. The admission token covers preparation until scheduler
-        insertion; scheduler IDs cover committed and deferred-abort work.
-        No request cache moves between lanes.
-        """
-        if self._uses_mllm_request_path(images, videos):
-            return True
-        if not getattr(self, "_mllm_dense_singleton_fastpath", False):
-            return False
-        # Same lock order as pause_generation(). Both schedulers publish
-        # ownership before on_request_committed consumes the admission token.
-        with self._admission_lock:
-            tokens = self._admission_tokens
-            return bool(
-                admission_token in tokens
-                and tokens == {admission_token}
-                and not self._lifecycle_request_ids()
-            )
-
     async def generate(
         self,
         prompt: str | list[int],
@@ -3743,7 +3712,7 @@ class BatchedEngine(BaseEngine):
         request_prompt_tokens = kwargs.pop("_prompt_tokens", None)
         mongrel_kv = kwargs.pop("mongrel_kv", None)
 
-        if self._select_mllm_request_path(images, videos, admission_token):
+        if self._uses_mllm_request_path(images, videos):
             if mongrel_kv is not None:
                 if owns_admission:
                     self.release_admission_reservation()
@@ -4102,7 +4071,7 @@ class BatchedEngine(BaseEngine):
         request_prompt_tokens = kwargs.pop("_prompt_tokens", None)
         mongrel_kv = kwargs.pop("mongrel_kv", None)
 
-        if self._select_mllm_request_path(images, videos, admission_token):
+        if self._uses_mllm_request_path(images, videos):
             if mongrel_kv is not None:
                 release_uncommitted_admission()
                 raise ValueError(
@@ -4594,9 +4563,7 @@ class BatchedEngine(BaseEngine):
             )
 
         if request_prompt_tokens is not None and not all_images and not all_videos:
-            if getattr(self, "_mllm_dense_singleton_fastpath", False):
-                kwargs["_prompt_tokens"] = request_prompt_tokens
-            elif (
+            if (
                 getattr(
                     getattr(getattr(self, "_model", None), "config", None),
                     "model_type",
@@ -5621,9 +5588,7 @@ class BatchedEngine(BaseEngine):
             router.seed_channel(getattr(context, "initial_channel", None) or "content")
 
         if request_prompt_tokens is not None and not all_images and not all_videos:
-            if getattr(self, "_mllm_dense_singleton_fastpath", False):
-                kwargs["_prompt_tokens"] = request_prompt_tokens
-            elif (
+            if (
                 getattr(
                     getattr(getattr(self, "_model", None), "config", None),
                     "model_type",
@@ -5895,6 +5860,16 @@ class BatchedEngine(BaseEngine):
             accepted = bool(result) or accepted
         return accepted
 
+    def _text_snapshot_dir(self, cache_dir: str) -> str:
+        """Where the text engine keeps its conversations.
+
+        Next to a vision model it uses its own cache classes, so it must not
+        read what a text-only start of the same checkpoint saved.
+        """
+        if self._is_mllm:
+            return os.path.normpath(cache_dir) + ".mllm-text"
+        return cache_dir
+
     def save_cache_to_disk(self, cache_dir: str, should_abort=None) -> bool:
         """Save prefix cache to disk for persistence across restarts.
 
@@ -5909,20 +5884,25 @@ class BatchedEngine(BaseEngine):
                 "--adapter disables persisted prefix/KV cache import and export"
             )
 
+        # A vision checkpoint can also run a text engine, and each keeps its own
+        # conversations. Text goes first: both share one shutdown deadline.
+        saved = False
+        if self._engine:
+            saved = bool(
+                self._engine.save_cache_to_disk(
+                    self._text_snapshot_dir(cache_dir), should_abort=should_abort
+                )
+            )
         if self._is_mllm:
             scheduler = getattr(self, "_mllm_scheduler", None)
             save = getattr(scheduler, "save_prefix_cache_to_disk", None)
-            if save is not None:
-                return bool(
-                    save(os.path.normpath(cache_dir) + ".mllm-exact", should_abort)
+            if save is None:
+                logger.info(
+                    "[cache_persist] vision lane: no exact prefix scheduler available"
                 )
-            logger.info(
-                "[cache_persist] vision lane: no exact prefix scheduler available"
-            )
-            return False
-        if self._engine and not self._is_mllm:
-            return self._engine.save_cache_to_disk(cache_dir, should_abort=should_abort)
-        return False
+            elif save(os.path.normpath(cache_dir) + ".mllm-exact", should_abort):
+                saved = True
+        return saved
 
     def load_cache_from_disk(
         self, cache_dir: str, replace: bool = False, protected_import: bool = True
@@ -5944,17 +5924,19 @@ class BatchedEngine(BaseEngine):
                 "--adapter disables persisted prefix/KV cache import and export"
             )
 
+        loaded = 0
+        if self._engine:
+            loaded = self._engine.load_cache_from_disk(
+                self._text_snapshot_dir(cache_dir),
+                replace=replace,
+                protected_import=protected_import,
+            )
         if self._is_mllm:
             scheduler = getattr(self, "_mllm_scheduler", None)
             load = getattr(scheduler, "load_prefix_cache_from_disk", None)
             if load is not None:
-                return int(load(os.path.normpath(cache_dir) + ".mllm-exact"))
-            return 0
-        if self._engine and not self._is_mllm:
-            return self._engine.load_cache_from_disk(
-                cache_dir, replace=replace, protected_import=protected_import
-            )
-        return 0
+                loaded += int(load(os.path.normpath(cache_dir) + ".mllm-exact"))
+        return loaded
 
     def save_cache_with_outcome(self, cache_dir: str, should_abort=None):
         """Forward to the inner engine's outcome-returning save (#1100 codex
@@ -5968,8 +5950,8 @@ class BatchedEngine(BaseEngine):
         no-op-False for lifespan persistence, where "no engine, nothing to
         persist" is legitimate — only the export/import outcome path must fail
         loudly.) A loaded vision backend instead raises
-        ``CachePersistenceUnsupportedError``: its in-memory cache has no
-        persistence implementation, even when a text lane is also loaded.
+        ``CachePersistenceUnsupportedError``: its cache can be saved for the
+        next start but not exported, even when a text lane is also loaded.
         """
         if getattr(self, "_adapter", None) is not None:
             from ..cache.protocol import CachePersistenceUnsupportedError

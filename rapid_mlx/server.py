@@ -4692,11 +4692,12 @@ Examples:
     parser.add_argument(
         "--decode-stall-target-ms",
         type=float,
-        default=500.0,
+        default=250.0,
         metavar="MS",
         help=(
             "Target wait between a decoding request's tokens while another "
-            "prompt prefills (default: 500). 0 disables the bound."
+            "prompt prefills (default: 250). 0 disables the bound and the "
+            "even time split between writing and reading sessions."
         ),
     )
     parser.add_argument(

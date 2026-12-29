@@ -385,3 +385,30 @@ def test_gear_law_ignores_models_without_a_loop():
     assert inkling2_gear_law(plain) is None
     assert inkling2_gear_law(SimpleNamespace()) is None
     assert inkling2_gear_law(MagicMock()) is None
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_conversation_root_is_private(tmp_path, existing):
+    from rapid_mlx.runtime.cache import _exclusive_cache_lock
+
+    root = tmp_path / "prefix_cache"
+    if existing:  # left by a version that did not restrict it
+        root.mkdir()
+        root.chmod(0o755)
+    with _exclusive_cache_lock(str(root / "model"), operation="load") as acquired:
+        assert acquired
+    assert root.stat().st_mode & 0o777 == 0o700
+
+
+def test_unprotectable_conversation_root_does_not_stop_the_server(
+    tmp_path, monkeypatch, caplog
+):
+    from rapid_mlx.runtime import cache
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(cache.os, "chmod", refuse)
+    with cache._exclusive_cache_lock(str(tmp_path / "model"), operation="load") as ok:
+        assert ok
+    assert "cannot protect" in caplog.text

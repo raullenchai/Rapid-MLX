@@ -413,7 +413,9 @@ struct SidebarView: View {
     /// One history layout for both the full column and the compact popover.
     private var conversationHistory: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 1) {
+            // Lazy: every row carries menus and a drag source, and building
+            // all of them was most of the launch time with a long history.
+            LazyVStack(alignment: .leading, spacing: 1) {
                 folderSectionsList
                 ForEach(historySections, id: \.title) { section in
                     SectionHeader(section.title)
@@ -1823,7 +1825,8 @@ struct SidebarView: View {
     ///     resigned first responder and focused nothing at all. The
     ///     `.contentShape` + tap handler make the whole pill focus the field.
     private func renameField(_ conv: ChatConversation) -> some View {
-        TextField("Conversation name", text: $renameDraft)
+        let session = renameSession
+        return TextField("Conversation name", text: $renameDraft)
             .textFieldStyle(.plain)
             .font(RapidFont.body)
             .focused($renameFieldFocused)
@@ -1865,6 +1868,11 @@ struct SidebarView: View {
                 // clicking away; the opening `false` is just the editor
                 // waiting for its first responder.
                 guard renameFieldDidFocus else { return }
+                cancelRename()
+            }
+            // The list is lazy, so scrolling can take the editor away as well.
+            .onDisappear {
+                guard renamingID == conv.id, renameSession == session else { return }
                 cancelRename()
             }
     }

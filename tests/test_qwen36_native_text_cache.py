@@ -187,7 +187,6 @@ def test_wrapper_isolates_lane_local_mrope_state():
 
     assert wrapper("same-array") == "same-array"
     assert wrapper._native_position_ids == "native-position"
-    assert wrapper._native_rope_deltas == "native-delta"
     assert model._position_ids == "mllm-position"
     assert model._rope_deltas == "mllm-delta"
 
@@ -209,43 +208,32 @@ def test_wrapper_restores_mllm_mrope_state_when_forward_fails():
         wrapper("unused")
 
     assert wrapper._native_position_ids == "native-position-before-error"
-    assert wrapper._native_rope_deltas == "native-delta-before-error"
     assert model._position_ids == "mllm-position"
     assert model._rope_deltas == "mllm-delta"
 
 
-@pytest.mark.parametrize("first_rows,next_rows", [(3, 4), (2, 5), (4, 2), (3, 3)])
-def test_wrapper_sizes_text_lane_mrope_deltas_to_each_batch(first_rows, next_rows):
-    """A lane that first batched N rows must serve a later batch of M rows."""
+def test_wrapper_gives_every_text_forward_its_own_zero_mrope_deltas():
+    """From the first forward on, which may continue a restored conversation."""
     import mlx.core as mx
 
     seen = []
 
     class _BatchedLanguageModel(_LanguageModel):
+        _rope_deltas = "mllm-delta"
+
         def __call__(self, inputs, cache=None):
-            rows = inputs.shape[0]
-            if self._rope_deltas is None:
-                self._rope_deltas = mx.zeros((rows, 1), dtype=mx.int32)
-            seen.append(tuple(self._rope_deltas.shape))
-            # Mirrors the language module's batched offset arithmetic.
-            offsets = mx.arange(rows)
-            deltas = self._rope_deltas
-            if deltas.shape[0] > rows:
-                deltas = deltas[:rows]
-            return offsets + deltas.squeeze(-1)
+            seen.append(self._rope_deltas.tolist())
+            return inputs
 
     model = _BatchedLanguageModel()
-    model._rope_deltas = None
     wrapper = Qwen36NativeCacheTextWrapper(model)
 
-    wrapper(mx.zeros((first_rows, 4), dtype=mx.int32))
-    out = wrapper(inputs=mx.zeros((next_rows, 1), dtype=mx.int32))
+    for rows in (1, 3, 4, 2):
+        wrapper(mx.zeros((rows, 4), dtype=mx.int32))
+        wrapper(inputs=mx.zeros((rows, 1), dtype=mx.int32))
 
-    assert out.shape == (next_rows,)
-    assert seen == [(first_rows, 1), (next_rows, 1)]
-    assert wrapper._native_rope_deltas.shape == (next_rows, 1)
-    assert not mx.any(wrapper._native_rope_deltas).item()
-    assert model._rope_deltas is None
+    assert seen == [[[0]] * rows for rows in (1, 1, 3, 3, 4, 4, 2, 2)]
+    assert model._rope_deltas == "mllm-delta"
 
 
 def test_eligibility_is_pinned_to_qualified_qwen36_geometry():
@@ -344,127 +332,33 @@ def test_request_routing_keeps_media_on_mllm_and_text_on_native_engine():
     assert engine._uses_mllm_request_path(None, None) is True
 
 
-def _dense_routing_engine():
-    engine = BatchedEngine("fake/dense")
-    engine._loaded = True
-    engine._is_mllm = True
-    engine._mllm_dense_singleton_fastpath = True
-    media_requests = {}
-    text_requests = {}
-    engine._mllm_scheduler = SimpleNamespace(
-        config=SimpleNamespace(max_concurrent_requests=16),
-        requests=media_requests,
-        request_ids_snapshot=lambda: tuple(media_requests),
-    )
-    text_scheduler = SimpleNamespace(
-        requests=text_requests,
-        request_ids_snapshot=lambda: tuple(text_requests),
-    )
-    engine._engine = SimpleNamespace(engine=SimpleNamespace(scheduler=text_scheduler))
-    return engine, media_requests, text_requests
-
-
-def test_dense_singleton_selection_requires_owned_admission():
-    engine, _, _ = _dense_routing_engine()
-    assert not engine._select_mllm_request_path(None, None, "unowned")
-    token, _ = engine._ensure_generation_admission()
-    try:
-        assert engine._select_mllm_request_path(None, None, token)
-        assert engine._select_mllm_request_path(None, None, token)
-        assert engine._admission_tokens == {token}  # selector has no side effects
-    finally:
-        engine.release_admission_reservation()
-
-
-def test_dense_concurrent_route_admissions_use_native_before_insertion():
-    engine, _, _ = _dense_routing_engine()
-    first, _ = engine._ensure_generation_admission()
-    assert engine._select_mllm_request_path(None, None, first)
-    engine.check_admission()
-    second = engine._current_admission_token()
-    try:
-        assert not engine._select_mllm_request_path(None, None, second)
-        assert not engine._select_mllm_request_path(None, None, first)
-    finally:
-        engine.release_admission_reservation()
-        engine.release_admission_reservation()
-
-
-@pytest.mark.parametrize("lane", ["media", "text"])
-def test_dense_handoff_and_deferred_abort_keep_singleton_lane_occupied(lane):
-    engine, media, text = _dense_routing_engine()
-    requests = media if lane == "media" else text
-    first, _ = engine._ensure_generation_admission()
-    requests["first"] = object()  # insertion precedes the commit callback
-    assert not engine._select_mllm_request_path(None, None, first)
-    engine._transfer_admission_to_scheduler(first, clear_context=True)
-    assert engine._admission_tokens == set()
-    next_token, _ = engine._ensure_generation_admission()
-    try:
-        # A deferred abort retains scheduler ownership until actual removal.
-        assert not engine._select_mllm_request_path(None, None, next_token)
-        requests.clear()
-        assert engine._select_mllm_request_path(None, None, next_token)
-    finally:
-        engine.release_admission_reservation()
-
-
-def test_dense_cancelled_preparation_releases_existing_admission():
-    engine, _, _ = _dense_routing_engine()
-    token, _ = engine._ensure_generation_admission()
-    assert engine._select_mllm_request_path(None, None, token)
-    engine.release_admission_reservation()
-    replacement, _ = engine._ensure_generation_admission()
-    try:
-        assert replacement != token
-        assert engine._select_mllm_request_path(None, None, replacement)
-        engine._mllm_dense_singleton_fastpath = False
-        assert not engine._select_mllm_request_path(None, None, replacement)
-        assert engine._select_mllm_request_path(["image"], None, replacement)
-        assert engine._select_mllm_request_path(None, ["video"], replacement)
-    finally:
-        engine.release_admission_reservation()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("busy", [False, True])
-async def test_dense_entrypoints_pin_lane_and_release_failed_submission(
-    streaming, busy, monkeypatch
-):
-    engine, _, text = _dense_routing_engine()
-    if busy:
-        text["running"] = object()
-    selected = []
-    selector = engine._select_mllm_request_path
-
-    def select(*args):
-        decision = selector(*args)
-        selected.append(decision)
-        return decision
+async def test_a_lone_text_request_uses_the_text_scheduler(streaming):
+    """Two schedulers would stall the first session while the next one reads."""
 
     class SubmissionFailedError(Exception):
         pass
 
-    async def media_submit(**_kwargs):
-        assert not busy
-        raise SubmissionFailedError("media")
+    async def submit(**_kwargs):
+        raise SubmissionFailedError
 
-    async def text_submit(**_kwargs):
-        assert busy
-        raise SubmissionFailedError("text")
-
-    monkeypatch.setattr(engine, "_select_mllm_request_path", select)
-    engine._mllm_scheduler.generate = media_submit
-    engine._mllm_scheduler.add_request_async = media_submit
-    engine._engine.generate = text_submit
-    engine._engine.add_request = text_submit
-    with pytest.raises(SubmissionFailedError, match="text" if busy else "media"):
+    engine = BatchedEngine("fake/dense")
+    engine._loaded = True
+    engine._is_mllm = True
+    engine._mllm_scheduler = SimpleNamespace(
+        config=SimpleNamespace(max_concurrent_requests=16),
+        request_ids_snapshot=tuple,
+    )
+    text = SimpleNamespace(requests={}, request_ids_snapshot=tuple)
+    engine._engine = SimpleNamespace(
+        engine=SimpleNamespace(scheduler=text), generate=submit, add_request=submit
+    )
+    with pytest.raises(SubmissionFailedError):
         if streaming:
             await anext(engine.stream_generate("prompt"))
         else:
             await engine.generate("prompt")
-    assert selected == [not busy]
     assert engine._admission_tokens == set()
     assert engine._admission_reservations == 0
 
@@ -686,9 +580,6 @@ async def test_mllm_start_activates_native_text_lane_only_after_qualification(
     qualified = backbone != "unqualified_dense" and spec_decode == "none"
     assert activated == ([language_model] if qualified else [])
     assert isinstance(engine._mllm_scheduler, _FakeMLLMScheduler)
-    assert engine._mllm_dense_singleton_fastpath is (
-        qualified and backbone == "dense27b"
-    )
     assert engine._mllm_scheduler.cooperative_prefill is qualified
 
 
@@ -821,21 +712,85 @@ async def test_dual_lane_stop_drains_both_before_shared_executor_shutdown():
     assert engine._mllm_native_text_engine is False
 
 
-def test_dual_lane_does_not_enable_mllm_cache_persistence():
-    class _Text:
-        def save_cache_to_disk(self, *_args, **_kwargs):
-            raise AssertionError("MLLM persistence contract must stay disabled")
+@pytest.mark.parametrize("vision_has_chats", [True, False])
+@pytest.mark.parametrize("text_has_chats", [True, False])
+def test_both_lanes_keep_their_chats_across_a_restart(text_has_chats, vision_has_chats):
+    calls = []
+    deadline = object()
 
-        def load_cache_from_disk(self, *_args, **_kwargs):
-            raise AssertionError("MLLM persistence contract must stay disabled")
+    class _Text:
+        def save_cache_to_disk(self, cache_dir, should_abort=None):
+            calls.append(("save text", cache_dir, should_abort))
+            return text_has_chats
+
+        def load_cache_from_disk(self, cache_dir, replace, protected_import):
+            calls.append(("load text", cache_dir, replace, protected_import))
+            return 2 * text_has_chats
+
+    class _Vision:
+        def save_prefix_cache_to_disk(self, cache_dir, should_abort):
+            calls.append(("save vision", cache_dir, should_abort))
+            return vision_has_chats
+
+        def load_prefix_cache_from_disk(self, cache_dir):
+            calls.append(("load vision", cache_dir))
+            return 3 * vision_has_chats
 
     engine = BatchedEngine.__new__(BatchedEngine)
     engine._is_mllm = True
     engine._loaded = True
     engine._engine = _Text()
+    engine._mllm_scheduler = _Vision()
 
-    assert engine.save_cache_to_disk("unused") is False
-    assert engine.load_cache_from_disk("unused") == 0
+    saved = engine.save_cache_to_disk("cache", should_abort=deadline)
+    loaded = engine.load_cache_from_disk("cache", protected_import=False)
+
+    assert saved is (text_has_chats or vision_has_chats)
+    assert loaded == 2 * text_has_chats + 3 * vision_has_chats
+    assert calls == [
+        ("save text", "cache.mllm-text", deadline),
+        ("save vision", "cache.mllm-exact", deadline),
+        ("load text", "cache.mllm-text", False, False),
+        ("load vision", "cache.mllm-exact"),
+    ]
+
+
+def test_text_only_engine_keeps_its_snapshot_folder():
+    engine = BatchedEngine.__new__(BatchedEngine)
+    engine._is_mllm = False
+    assert engine._text_snapshot_dir("cache") == "cache"
+
+
+def test_saved_native_cache_is_restored_as_its_own_class(tmp_path):
+    import mlx.core as mx
+
+    from rapid_mlx.memory_cache import (
+        _load_prompt_cache_compat,
+        _save_prompt_cache_compat,
+    )
+
+    cache_type = _qwen36_text_arrays_cache_type()
+    cache = cache_type(size=2)
+    cache.cache = [mx.ones((1, 3, 4)), mx.full((1, 2, 2), 2.0)]
+    path = str(tmp_path / "entry.safetensors")
+    _save_prompt_cache_compat(path, [cache], {"num_tokens": "3"})
+
+    (restored,) = _load_prompt_cache_compat(path)
+
+    # The vision language module calls ``update_window`` on it right away.
+    assert type(restored) is cache_type
+    assert restored.lengths is None and restored.left_padding is None
+    for before, after in zip(cache.cache, restored.cache):
+        assert mx.array_equal(before, after)
+    restored.update_window(0, mx.zeros((1, 5, 4)), 3)
+    assert restored[0].shape == (1, 3, 4)
+
+
+def test_dual_lane_cache_export_stays_unsupported():
+    engine = BatchedEngine.__new__(BatchedEngine)
+    engine._is_mllm = True
+    engine._loaded = True
+    engine._engine = object()
 
     from rapid_mlx.cache.protocol import CachePersistenceUnsupportedError
 

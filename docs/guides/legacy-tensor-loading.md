@@ -10,3 +10,7 @@ this helper. SAM and VoxCPM adapters use it for PyTorch tensor checkpoints;
 SA3 starts with the same restricted loader and has a separate
 [checkpoint consent policy](sa3-checkpoint-consent.md) for reviewed files
 requiring object loading.
+
+Rapid-MLX Desktop does not include PyTorch, so it cannot read these
+checkpoints. Use a safetensors version of the model there, or run the model
+with the command-line version (`pip install rapid-mlx`).

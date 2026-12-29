@@ -189,3 +189,52 @@ def test_qwen_next_chunked_prefill_and_decode_with_quantized_live_kv(bits):
     assert any(width > 1 for width, _ in seen)
     assert any(width == 1 for width, _ in seen)
     assert all(types == (ArraysCache, QuantizedBatchKVCache) for _, types in seen)
+
+
+def test_padding_after_a_shorter_new_prompt_is_not_read(monkeypatch):
+    from mlx_lm.generate import BatchGenerator
+
+    # Importing the scheduler corrects the cache for every batch.
+    import rapid_mlx.scheduler  # noqa: F401
+
+    model = _tiny_qwen_next()
+    kept = []
+    make_mask = ArraysCache.make_mask
+
+    def observed_mask(self, width):
+        mask = make_mask(self, width)
+        if width > 1:
+            kept.append([width] * 3 if mask is None else mask.sum(-1).tolist())
+        return mask
+
+    monkeypatch.setattr(ArraysCache, "make_mask", observed_mask)
+    generator = BatchGenerator(
+        model,
+        max_tokens=1,
+        prefill_step_size=16,
+        prefill_batch_size=4,
+        completion_batch_size=4,
+        stream=mx.default_stream(mx.default_device()),
+    )
+    # The last token of each prompt is read on its own.
+    generator.insert([[1] * 4, [2] * 9, [3] * 16])
+    generator.next()
+    assert kept[0] == [3, 8, 15]
+
+
+def test_left_padding_still_ahead_survives_prepare():
+    import rapid_mlx.scheduler  # noqa: F401
+
+    cache = ArraysCache(2, left_padding=[0, 3])
+    cache.prepare(lengths=[8, 5])
+    assert cache.make_mask(8).sum(-1).tolist() == [8, 5]
+
+
+def test_right_padding_counts_once_left_padding_is_behind():
+    import rapid_mlx.scheduler  # noqa: F401
+
+    cache = ArraysCache(2, left_padding=[0, 3])
+    cache.advance(3)
+    # The next chunk is four wide; the second row has one token and three pads.
+    cache.prepare(lengths=[4, 1], right_padding=[0, 3])
+    assert cache.make_mask(4).tolist() == [[True] * 4, [True, False, False, False]]

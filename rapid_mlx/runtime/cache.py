@@ -59,7 +59,14 @@ def _exclusive_cache_lock(cache_dir: str, *, operation: str):
     across different inodes.
     """
     lock_path = cache_dir.rstrip(os.sep) + ".txlock"
-    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    root = os.path.dirname(lock_path)
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    try:
+        # Saved conversations disclose prompts. This also covers folders that
+        # earlier versions left readable by other accounts on the machine.
+        os.chmod(root, 0o700)
+    except OSError as exc:
+        logger.warning("[cache_persist] cannot protect %s: %s", root, exc)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:

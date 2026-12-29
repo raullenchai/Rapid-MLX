@@ -2485,3 +2485,91 @@ def test_cooperative_prefill_reaches_lazily_created_generator(enabled):
     scheduler.cooperative_prefill = enabled
     scheduler._ensure_batch_generator()
     assert scheduler.batch_generator.cooperative_prefill is enabled
+
+
+class TestVisionLaneIdleRelease:
+    """An idle vision lane gives back its saved chat state, once per spell."""
+
+    @staticmethod
+    def _scheduler(idle_seconds: float, idle_for: float = 60):
+        import collections
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from rapid_mlx.mllm_scheduler import MLLMScheduler
+
+        scheduler = MLLMScheduler.__new__(MLLMScheduler)
+        scheduler.running = {}
+        scheduler.waiting = collections.deque()
+        scheduler.batch_generator = MagicMock()
+        scheduler._step_executor = ThreadPoolExecutor(max_workers=1)
+        scheduler._idle_cache_clear_seconds = idle_seconds
+        scheduler._last_request_activity = time.monotonic() - idle_for
+        return scheduler
+
+    @pytest.mark.asyncio
+    async def test_releases_once_per_idle_spell(self):
+        scheduler = self._scheduler(30)
+        await scheduler._clear_prefix_cache_if_idle()
+        await scheduler._clear_prefix_cache_if_idle()
+        scheduler.batch_generator.clear_prefix_cache.assert_called_once_with(
+            reset_stats=False
+        )
+        assert scheduler._inflight_step_cf is None
+        scheduler._step_executor.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("idle_seconds", "busy"), [(0, False), (90, False), (30, True)]
+    )
+    async def test_keeps_state_when_disabled_recent_or_busy(self, idle_seconds, busy):
+        scheduler = self._scheduler(idle_seconds)
+        if busy:
+            scheduler.waiting.append(object())
+        await scheduler._clear_prefix_cache_if_idle()
+        scheduler.batch_generator.clear_prefix_cache.assert_not_called()
+        scheduler._step_executor.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_release_does_not_reach_the_loop(self):
+        scheduler = self._scheduler(30)
+        scheduler.batch_generator.clear_prefix_cache.side_effect = RuntimeError("no")
+        await scheduler._clear_prefix_cache_if_idle()
+        assert scheduler._inflight_step_cf is None
+        scheduler._step_executor.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_idle_time_counts_from_the_last_step(self):
+        """The loop itself restarts the clock and re-arms the release."""
+        import asyncio
+        import time
+
+        scheduler = self._scheduler(0.2)
+        scheduler._injected_step_executor = scheduler._step_executor
+        scheduler._new_request_event = asyncio.Event()
+        scheduler._running = True
+        scheduler._idle_cache_clear_armed = False
+        scheduler.waiting.append(object())
+        released: list[float] = []
+        scheduler.batch_generator.clear_prefix_cache.side_effect = lambda **_: (
+            released.append(time.monotonic())
+        )
+        stepped: list[float] = []
+
+        def step():
+            stepped.append(time.monotonic())
+            scheduler.waiting.clear()
+
+        scheduler._step_no_queue = step
+        loop_task = asyncio.create_task(scheduler._process_loop())
+        for _ in range(200):
+            if released:
+                break
+            await asyncio.sleep(0.02)
+        scheduler._running = False
+        await asyncio.wait_for(loop_task, 10)
+
+        assert len(stepped) == 1
+        assert len(released) == 1
+        assert released[0] - stepped[0] >= 0.2
+        scheduler._injected_step_executor.shutdown()

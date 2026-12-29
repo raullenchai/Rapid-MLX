@@ -751,6 +751,12 @@ def footprint_from_config(
     size = dtype_bytes if dtype_bytes is not None else kv_dtype_bytes(config)
     uniform = 2 * layers * heads * dim * size
     try:
+        if _cfg_get(holder, "layer_types") is None:
+            # A checkpoint loaded with its vision tower describes its layers by
+            # interval only; without the map every layer counts as growing.
+            layout = _resolved_layer_types(holder, layers)
+            if layout is not None:
+                holder = {**_cfg_values(holder), "layer_types": layout}
         return estimate_kv_footprint(
             holder,
             dtype_bytes=size,
@@ -805,6 +811,11 @@ def memory_fit_context(
         else:
             hi = mid - 1
     return lo if lo > 0 else None
+
+
+def _cfg_values(config: Any) -> dict[str, Any]:
+    """Copy a config's fields, whether it is a mapping or an object."""
+    return dict(config) if isinstance(config, dict) else dict(vars(config))
 
 
 def _resolved_layer_types(config: Any, layers: int) -> list[str] | None:
@@ -866,13 +877,13 @@ def _live_kv_dtype_bytes(model: Any) -> int | None:
 
 
 def footprint_from_model(model: Any) -> KVFootprintEstimate | None:
-    """MLLM-only live dtype and interval layout recovery; text estimates stay unchanged."""
+    """MLLM-only live dtype recovery, on top of the interval layout."""
     for config in (getattr(model, "config", None), getattr(model, "args", None)):
         # Work on copies: live dataclasses can omit the checkpoint layer map.
         def recover(cfg: Any) -> Any:
             if cfg is None:
                 return None
-            values = dict(cfg) if isinstance(cfg, dict) else dict(vars(cfg))
+            values = _cfg_values(cfg)
             layers = _pos_int(values.get("num_hidden_layers"))
             layout = _resolved_layer_types(cfg, layers)
             if layout is not None:

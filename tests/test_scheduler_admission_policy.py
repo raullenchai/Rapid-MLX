@@ -455,6 +455,7 @@ def test_decode_stall_bound_sizes_chunk_from_slowest_recent_cost():
     scheduler = _contended(
         _prefill_scheduler(prompt_tokens=16_000), samples=(0.003, 0.0036)
     )
+    scheduler.config.decode_stall_target_ms = 500
     assert scheduler._apply_adaptive_prefill_size() == 128
     assert scheduler.batch_generator.prefill_step_size == 128
     assert scheduler.batch_generator._prompt_batch.prefill_step_size == 128
@@ -469,6 +470,7 @@ def test_decode_stall_bound_sizes_chunk_from_slowest_recent_cost():
 def test_decode_stall_bound_divides_budget_across_prefilling_rows():
     scheduler = _contended(_prefill_scheduler(prompt_tokens=16_000), samples=(0.001,))
     scheduler.batch_generator._currently_processing.append([[[0]], 0, 16_000])
+    scheduler.config.decode_stall_target_ms = 500
     assert scheduler._apply_adaptive_prefill_size() == 224  # 500 / 2 rows, tiled
 
 
@@ -551,37 +553,6 @@ def test_prefill_cost_sample_ignores_tiny_chunks():
     bg._prompt_tokens_counter, bg._prompt_time_counter = 136, 0.48
     scheduler._record_prefill_cost(before)
     assert list(scheduler._prefill_cost_samples) == [pytest.approx(0.4 / 128)]
-
-
-@pytest.mark.parametrize(
-    ("second_prompt", "cached", "expected"),
-    [
-        (16_000, 0, 992),  # two long prompts unread: twice the wait
-        (1_000, 0, 480),  # a short chat beside one long prompt keeps the target
-        (16_000, 15_000, 480),  # mostly cached, so little is left to read
-    ],
-)
-def test_decode_stall_target_doubles_while_long_prompts_are_backed_up(
-    second_prompt, cached, expected
-):
-    scheduler = _contended(_prefill_scheduler(prompt_tokens=16_000), samples=[0.001])
-    scheduler.config.decode_stall_target_ms = 500
-    reading = _request("reading", 16_000)
-    reading.batch_uid = 7
-    scheduler.running = {"reading": reading}
-    scheduler.batch_generator._prompt_batch.uids = [7]
-    assert scheduler._bound_prefill_chunk_for_decode(2048) == 480
-    queued = _request("queued", second_prompt)
-    queued.cached_tokens = cached
-    scheduler.waiting = deque([queued])
-    assert scheduler._bound_prefill_chunk_for_decode(2048) == expected
-    # The last prompt of a burst keeps the longer target; a new one does not.
-    scheduler.waiting.clear()
-    assert scheduler._bound_prefill_chunk_for_decode(2048) == expected
-    scheduler.batch_generator._generation_batch = []
-    assert scheduler._bound_prefill_chunk_for_decode(2048) == 2048
-    scheduler.batch_generator._generation_batch = [object()]
-    assert scheduler._bound_prefill_chunk_for_decode(2048) == 480
 
 
 def test_decode_stall_config_rejects_invalid_values():

@@ -93,14 +93,12 @@ struct SidecarBuildScriptTests {
                 "The bundled sidecar must prove SD3.5's tokenizer dependency imports.")
         #expect(script.contains("from rapid_mlx.image.sdxl_runtime import SDXL"),
                 "The bundled sidecar must include the vendored SDXL image adapter.")
-        #expect(script.contains("import torch\nimport torchvision"),
-                "The Desktop ships the base vision runtime and must prove it imports.")
         #expect(script.contains(#"assert importlib.util.find_spec("cv2") is None, "OpenCV must stay out of the DMG (GPL FFmpeg)""#),
                 "OpenCV (GPL FFmpeg) is excluded from the DMG pending a licensing decision.")
         #expect(script.contains("ERR: GPL FFmpeg components staged in the Desktop sidecar"),
                 "Any staged GPL FFmpeg component must fail the build.")
-        #expect(!script.contains(#"find_spec("torch") is None"#),
-                "The reduced torch-free vision bundle is gone; do not re-assert it.")
+        #expect(script.contains(#"find_spec("torch") is None"#),
+                "PyTorch must stay out of the Desktop; every model runs on MLX.")
     }
 
     @Test("Desktop MLX wheels target the app's minimum macOS")
@@ -132,7 +130,7 @@ struct SidecarBuildScriptTests {
         #expect(constraints.contains("mflux==0.23.0"),
                 "The image runtime must never float within a range in signed builds.")
         #expect(!script.contains("mflux still pulls torch at import time"),
-                "mflux ships unpatched with torch; the torch-deferral patch is gone.")
+                "mflux ships unpatched; it already defers its torch imports.")
         #expect(script.contains(#"importlib.import_module("mflux.models.qwen.variants.txt2img.qwen_image")"#),
                 "The bundle build must prove qwen-image imports.")
         #expect(script.contains(#"importlib.import_module("mflux.models.qwen21.variants.txt2img.qwen_image_21")"#),
@@ -186,10 +184,9 @@ struct SidecarBuildScriptTests {
                 "Qwen3 TTS and its mlx-audio 0.5.3 Chatterbox codec closure must survive trimming.")
         #expect(!script.contains(#"rm -rf "$STAGE/site-packages/mlx_audio/tts/models""#),
                 "The trim must never remove the complete TTS model directory.")
-        // 194 pre-full-runtime Mach-O files plus torch/torchvision/matplotlib
-        // from the base runtimes, plus torch_shm_manager and the bundled ffprobe
-        // (build-only protoc and OpenCV excluded).
-        #expect(script.contains(#"MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-230}""#),
+        // Measured base runtimes plus the bundled ffmpeg and ffprobe, with
+        // PyTorch and OpenCV excluded.
+        #expect(script.contains(#"MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-206}""#),
                 "The signing baseline must include the measured full-runtime closure.")
     }
 

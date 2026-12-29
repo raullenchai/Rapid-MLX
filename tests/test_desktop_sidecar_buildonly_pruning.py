@@ -5,54 +5,42 @@ ROOT = Path(__file__).parents[1]
 SIDECAR_BUILD = ROOT / "apps" / "rapid-mac" / "scripts" / "build-sidecar.sh"
 
 
-def test_torch_pruning_removes_only_build_payload() -> None:
+def test_torch_and_its_exclusive_dependencies_are_removed() -> None:
     script = SIDECAR_BUILD.read_text()
     removals = re.findall(r"^rm -rf \\\n(?:[^\n]*\\\n)*[^\n]*", script, re.M)
-    torch_removals = [block for block in removals if "/torch/" in block]
+    torch_removals = [block for block in removals if '/torch"' in block]
 
     assert len(torch_removals) == 1
-    assert re.findall(
-        r'"\$STAGE/site-packages/torch/([^"\n]+)"(\*)?', torch_removals[0]
-    ) == [
-        ("include", ""),
-        ("share", ""),
-        ("bin/protoc", ""),
-        ("bin/protoc-", "*"),
-    ]
-    assert "torch_shm_manager" not in torch_removals[0]
-    assert "torch/testing" not in torch_removals[0]
-    assert not re.search(r'^rm -rf.*"\$STAGE/site-packages/torch"', script, re.M)
+    for package in ("torch", "torchvision", "sympy", "mpmath", "networkx"):
+        assert f'"$STAGE/site-packages/{package}"' in torch_removals[0]
+        assert f'"$STAGE/site-packages/"{package}-*.dist-info' in torch_removals[0]
+    for package in ("torchgen", "functorch", "isympy.py"):
+        assert f'"$STAGE/site-packages/{package}"' in torch_removals[0]
+    # Metadata, trimming and the import smoke must all see the shipped set.
+    assert script.index(torch_removals[0]) < script.index(
+        "check-sidecar-distributions.py"
+    )
+    assert 'find_spec("torch") is None' in script
 
 
-def test_test_suite_sweep_is_guarded_and_scoped_to_five_packages() -> None:
+def test_image_processors_stay_reachable_without_torch() -> None:
     script = SIDECAR_BUILD.read_text()
-    sweep = re.search(r"^for package in (.+); do\n(.*?)^done$", script, re.M | re.S)
+    patch = script.index("(TorchvisionBackend)")
 
-    assert sweep is not None
-    assert sweep[1].split() == [
-        "sympy",
-        "networkx",
-        "matplotlib",
-        "mpmath",
-        "mpl_toolkits",
-    ]
-    assert 'if [ -d "$STAGE/site-packages/$package" ]; then' in sweep[2]
-    assert (
-        'find "$STAGE/site-packages/$package" -type d '
-        r"\( -name tests -o -name test \) -prune -exec rm -rf {} +"
-    ) in sweep[2]
-    assert "-name testing" not in sweep[2]
+    # Patch the source before it is compiled and dropped, and refuse to build
+    # when the upstream rule no longer matches.
+    assert patch < script.index('"$STAGE/python/bin/python3.12" -m compileall')
+    assert "if source.count(old) != 1:" in script
+    assert "transformers.AutoImageProcessor.from_pretrained\n" in script
+    assert '"SmolVLM", "Idefics2", "Idefics3"' in script
 
 
 def test_build_payload_pruning_precedes_compileall() -> None:
     script = SIDECAR_BUILD.read_text()
     compileall = script.index('"$STAGE/python/bin/python3.12" -m compileall')
 
-    assert script.index('"$STAGE/site-packages/torch/bin/protoc-"*') < compileall
-    assert (
-        script.index("for package in sympy networkx matplotlib mpmath mpl_toolkits;")
-        < compileall
-    )
+    assert script.index('"$STAGE/site-packages/torch"') < compileall
+    assert script.index('"$STAGE/site-packages/matplotlib"') < compileall
 
 
 def test_arm64_thinning_runs_after_inventory_before_counting_and_signing() -> None:
