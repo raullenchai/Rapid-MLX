@@ -281,7 +281,7 @@ async def test_mllm_generate_drops_ids_when_assistant_prefix_is_injected(
             return _CoreOutput()
 
     engine._mllm_scheduler = _Scheduler()
-    monkeypatch.setattr(engine, "_select_mllm_request_path", lambda *_args: True)
+    monkeypatch.setattr(engine, "_uses_mllm_request_path", lambda *_args: True)
     monkeypatch.setattr(
         engine, "_ensure_generation_admission", lambda: ("admission", True)
     )
