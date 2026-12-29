@@ -99,6 +99,8 @@ struct IdleModelReleaseTests {
         let name = "IdleModelReleaseTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
+        #expect(IdleModelReleasePreference.value(in: defaults) == 1800)
+        defaults.set(0, forKey: IdleModelReleasePreference.storageKey)
         #expect(IdleModelReleasePreference.value(in: defaults) == 0)
         defaults.set(300, forKey: IdleModelReleasePreference.storageKey)
         #expect(IdleModelReleasePreference.value(in: defaults) == 300)

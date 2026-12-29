@@ -570,7 +570,8 @@ struct ServerResidencyClient {
 /// Persisted timeout in seconds; unknown values fail safely to Never.
 enum IdleModelReleasePreference {
     static let storageKey = "rapid.server.idle_model_release.v1"
-    static let defaultValue = 0
+    /// Applies until the user picks a value, so an explicit Never is kept.
+    static let defaultValue = 1800
     static let choices = [0, 300, 900, 1800, 3600]
 
     enum Mode: Equatable, Sendable { case off, native, legacyStop }
@@ -616,7 +617,7 @@ enum IdleModelReleasePreference {
 
     static func value(in defaults: UserDefaults = .standard) -> Int {
         let value = defaults.object(forKey: storageKey) as? Int ?? defaultValue
-        return choices.contains(value) ? value : defaultValue
+        return choices.contains(value) ? value : 0
     }
 
     static func shouldUnload(setting: Int, lastActivity: Date, inFlight: Bool, now: Date, loaded: Bool, operating: Bool, activity: ServerActivity? = nil) -> Bool {
