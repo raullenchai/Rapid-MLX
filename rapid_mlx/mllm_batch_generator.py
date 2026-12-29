@@ -3519,6 +3519,10 @@ class MLLMBatchGenerator:
         shutil.rmtree(staging, ignore_errors=True)
         moved_old = False
         try:
+            # Entries hold the token IDs and state of whole conversations, so
+            # protect the folder before the first byte, regardless of umask.
+            staging.mkdir(mode=0o700, parents=True)
+            staging.chmod(0o700)
             store = apc.DiskBlockStore(staging)
             saved: list[int] = []
             skipped = 0
