@@ -785,7 +785,7 @@ class SchedulerConfig:
     # decode step and then one prompt chunk per ``BatchGenerator.next()``, so
     # a decoding request waits a whole chunk between tokens while a long
     # prompt prefills next to it. While at least one row is decoding, the
-    # chunk is capped so its predicted time stays near this target, and
+    # chunk is capped so its predicted time stays within this target, and
     # decode runs alone after it until the writing sessions have had a fifth
     # of the time; an uncontended prefill keeps the configured chunk. ``0``
     # disables both.
@@ -7563,7 +7563,7 @@ class Scheduler:
 
         ``selected`` is the chunk the memory policy would dispatch. While a
         row is decoding, the chunk is sized so that its predicted time, at the
-        median recent per-row-token cost, stays near
+        median recent per-row-token cost, stays within
         ``decode_stall_target_ms``. Each sample amortizes the fixed
         per-forward cost over its chunk, so the bound settles at the chunk
         whose whole forward meets the target rather than collapsing. Chunks
@@ -7612,21 +7612,15 @@ class Scheduler:
         # still ends a chunk on every multiple of ``selected``.
         # A row admitted from the queue in this dispatch starts at 0, a whole
         # ``selected`` from its first grid position, so it needs no entry.
-        sizes = []
         for item in processing:
             try:
                 to_grid = selected - int(item[1]) % selected
             except (IndexError, TypeError, ValueError):
                 continue
             # Equal chunks up to there, not full ones and a costly remainder.
-            # As many as come nearest to the target, which is at most a quarter
-            # over it: always rounding up would read in far smaller chunks.
-            parts = to_grid / bounded
-            even = math.ceil(
-                to_grid / (round(parts) if parts > 2 else math.ceil(parts))
-            )
-            sizes.append(min(even + -even % _PREFILL_TILE_ROWS, to_grid))
-        bounded = min(sizes, default=bounded)
+            even = -(-to_grid // -(-to_grid // bounded))
+            even += -even % _PREFILL_TILE_ROWS
+            bounded = min(bounded, even, to_grid)
         if bounded < selected:
             self._decode_stall_bounded_chunks = (
                 getattr(self, "_decode_stall_bounded_chunks", 0) + 1

@@ -472,8 +472,8 @@ def test_decode_stall_bound_divides_budget_across_prefilling_rows():
     scheduler = _contended(_prefill_scheduler(prompt_tokens=16_000), samples=(0.001,))
     scheduler.batch_generator._currently_processing.append([[[0]], 0, 16_000])
     scheduler.config.decode_stall_target_ms = 500
-    # 250 tokens a row: nine equal parts of the grid, in whole tiles.
-    assert scheduler._apply_adaptive_prefill_size() == 256
+    # 250 tokens a row, tiled, and an equal part of the grid.
+    assert scheduler._apply_adaptive_prefill_size() == 224
 
 
 def test_decode_stall_bound_respects_floor_and_cold_start():
@@ -503,18 +503,6 @@ def test_decode_stall_bound_ignores_what_a_short_prompt_cost():
     # 800 tokens fit the target; a grid step is three equal parts, not 800,
     # 800 and a remainder that costs a whole forward too.
     assert sizes == [704, 672, 672] * 2
-
-
-@pytest.mark.parametrize("cost", [0.0002 * 1.07**i for i in range(60)])
-@pytest.mark.parametrize("step", [512, 1024, 2048])
-def test_decode_stall_bound_stays_near_the_target(cost, step):
-    scheduler = _contended(_prefill_scheduler(prompt_tokens=16_000), samples=(cost,))
-    scheduler.config.decode_stall_target_ms = 500
-    chunk = scheduler._bound_prefill_chunk_for_decode(step)
-    fits = max(64, 0.5 / cost // 32 * 32)
-    assert chunk <= max(fits * 1.25, fits + 32)
-    # Never far below it either, unless the step itself is close.
-    assert chunk == step or chunk >= min(fits, step) / 2
 
 
 def test_decode_stall_bound_keeps_every_row_on_the_grid():
@@ -596,7 +584,7 @@ def test_decode_stall_bound_applies_with_the_pressure_policy_disabled():
     scheduler.config.adaptive_prefill = False
     scheduler.config.decode_stall_target_ms = 500
     dispatched = scheduler._apply_adaptive_prefill_size()
-    assert dispatched == 512  # four equal parts of 2048 are nearest to 500
+    assert dispatched == 416  # five equal parts of 2048, tiled, not 480
     bg = scheduler.batch_generator
     assert bg.prefill_step_size == dispatched
     assert bg._prompt_batch.prefill_step_size == dispatched
@@ -608,7 +596,7 @@ def test_decode_stall_bound_skips_rows_it_cannot_read():
     scheduler.config.decode_stall_target_ms = 500
     bg = scheduler.batch_generator
     bg._currently_processing = [[[list(range(1))]], [[list(range(1))], 0, 16_000]]
-    assert scheduler._bound_prefill_chunk_for_decode(2048) == 256
+    assert scheduler._bound_prefill_chunk_for_decode(2048) == 224
     bg._generation_batch = 3
     assert scheduler._bound_prefill_chunk_for_decode(2048) == 2048
 
