@@ -114,6 +114,125 @@ def test_short_request_does_not_wait_for_a_long_read(model):
         assert _run(alone)[1][name] == tokens[name]
 
 
+@pytest.fixture(scope="module")
+def mtp_model():
+    from mlx_lm.models.qwen3_5 import TextModel, TextModelArgs
+
+    from rapid_mlx.spec_decode.mtp.qwen3_5_inject import inject_mtp_support
+
+    mx.random.seed(0)
+    args = TextModelArgs(
+        model_type="qwen3_5",
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        rms_norm_eps=1e-6,
+        vocab_size=64,
+        num_key_value_heads=2,
+        max_position_embeddings=4096,
+        linear_num_value_heads=2,
+        linear_num_key_heads=2,
+        linear_key_head_dim=8,
+        linear_value_head_dim=8,
+        linear_conv_kernel_dim=4,
+        tie_word_embeddings=False,
+        attention_bias=False,
+        head_dim=16,
+        full_attention_interval=2,
+        num_experts=0,
+        num_experts_per_tok=0,
+        decoder_sparse_step=0,
+        shared_expert_intermediate_size=0,
+        moe_intermediate_size=0,
+        norm_topk_prob=True,
+    )
+    object.__setattr__(args, "mtp_num_hidden_layers", 1)
+    model = TextModel(args)
+    assert inject_mtp_support(model, allow_random_init=True)
+    return model
+
+
+LANES = {
+    "mtp": {"spec_decode": "mtp", "mtp_model_type": "qwen3_5"},
+    "suffix": {"spec_decode": "suffix"},
+    "quantized": {"kv_cache_quantization": True},
+}
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_every_lane_lets_a_short_prompt_pass_a_long_read(lane, model, request):
+    """A session writes, a long prompt is read, a question arrives (#6309)."""
+    if lane == "mtp":
+        model = request.getfixturevalue("mtp_model")
+    prompts = {
+        "writer": (_tokens(30, 2), 60),
+        "long": (_tokens(STEP * 20), 12),
+        "short": (_tokens(20, 1), 24),
+    }
+    scheduler = _scheduler(model, **LANES[lane])
+    _add(scheduler, "writer", prompts["writer"][0], out=prompts["writer"][1])
+    seen = {}
+
+    def step(times):
+        for _ in range(times):
+            for item in scheduler.step().outputs:
+                seen.setdefault(item.request_id, []).extend(item.new_token_ids)
+
+    step(5)
+    _add(scheduler, "long", prompts["long"][0], out=prompts["long"][1])
+    step(4)
+    if lane == "mtp":
+        assert scheduler.spec_decode_runtime_method == "mtp"
+        assert scheduler.batch_generator._mtp_vendored_stats["vendored_steps"] > 0
+    _add(scheduler, "short", prompts["short"][0], out=prompts["short"][1])
+    step(4)
+    assert "short" in seen and "long" not in seen
+    _, rest = _run(scheduler)
+    for name, tokens in rest.items():
+        seen.setdefault(name, []).extend(tokens)
+
+    # Nobody's answer depends on who else was there.
+    for name, (prompt, out) in prompts.items():
+        alone = _scheduler(model, **LANES[lane])
+        _add(alone, name, prompt, out=out)
+        assert _run(alone)[1][name] == seen[name], name
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_every_lane_frees_a_paused_read_on_abort(lane, model, request):
+    if lane == "mtp":
+        model = request.getfixturevalue("mtp_model")
+    scheduler = _scheduler(model, **LANES[lane])
+    _add(scheduler, "long", _tokens(STEP * 20))
+    for _ in range(3):
+        scheduler.step()
+    _add(scheduler, "short", _tokens(20, 1), out=20)
+    scheduler.step()
+    assert parked_rows(scheduler.batch_generator)
+    scheduler.abort_request("long")
+    order, _ = _run(scheduler)
+    assert order == ["short"]
+    assert not parked_rows(scheduler.batch_generator)
+
+
+def test_mtp_stays_off_while_a_read_is_paused(mtp_model):
+    """The verifier takes the batch for itself, which would lock a paused
+    prompt out; it starts once that prompt is done."""
+    scheduler = _scheduler(mtp_model, **LANES["mtp"])
+    _add(scheduler, "long", _tokens(STEP * 6), out=30)
+    scheduler.step()
+    _add(scheduler, "short", _tokens(20, 1), out=20)
+    scheduler.step()
+    bg = scheduler.batch_generator
+    while parked_rows(bg):
+        assert bg._mtp_vendored_admission_owner is None
+        assert not bg._mtp_vendored_stats["vendored_steps"]
+        scheduler.step()
+    assert _run(scheduler)[0][-1] == "long"
+    assert bg._mtp_vendored_stats["vendored_steps"] > 0
+
+
 def test_long_reads_run_one_after_the_other_shortest_first(model):
     scheduler = _scheduler(model)
     for name, chunks in (("c", 24), ("b", 8), ("a", 2)):

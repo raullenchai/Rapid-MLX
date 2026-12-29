@@ -1833,7 +1833,11 @@ def _install_mtp_vendored(
     def _others_waiting() -> bool:
         queue = getattr(batch_gen, "_unprocessed_sequences", None)
         prompt_batch = getattr(batch_gen, "_prompt_batch", None)
-        return bool(queue) or bool(getattr(prompt_batch, "uids", None))
+        return (
+            bool(queue)
+            or bool(getattr(prompt_batch, "uids", None))
+            or bool(getattr(batch_gen, "_parked_prefills", None))
+        )
 
     def _lock_singleton_admission(uid: int) -> None:
         nonlocal _admission_owner_uid
@@ -2786,6 +2790,7 @@ def _install_mtp_vendored(
             return (
                 not gb.uids
                 and not getattr(batch_gen, "_unprocessed_sequences", None)
+                and not getattr(batch_gen, "_parked_prefills", None)
                 and all(u == uid for u in batch_gen._prompt_batch.uids)
                 and uid not in _disabled_uids
                 # Before GenerationBatch exists, safe processors have no
@@ -5621,6 +5626,11 @@ class Scheduler:
             # mlx-lm < 0.31.3 — no `stream` kwarg; fall back to legacy path.
             bg = BatchGenerator(**bg_kwargs)
 
+        # Parking only moves whole prompt batches, so it works with every lane.
+        # Installed first: the speculative lanes wrap ``remove`` on top of it.
+        if hasattr(bg, "_currently_processing"):
+            install_prefill_parking(bg)
+
         # Instance-local admission optimization; MLLM and speculative lanes keep
         # their existing cache/transition implementations.
         if (
@@ -5632,8 +5642,6 @@ class Scheduler:
 
             if install_batchgen_fastpath(bg):
                 logger.info("Batch generator unpadded admission fast path enabled")
-            if hasattr(bg, "_currently_processing"):
-                install_prefill_parking(bg)
 
         from .execution_reference import observe_plain_steps
 
