@@ -203,7 +203,9 @@ def test_reload_multiple_models_fallbacks_and_kill_switch(monkeypatch, caplog):
     x = mx.zeros((1, 1, 2048), mx.bfloat16)
     assert first(x).sum().item() == 2048
     assert untouched(x).sum().item() == 0
-    assert first(mx.zeros((2, 1, 2048), mx.bfloat16)).sum().item() == 0
+    rows = first(mx.zeros((2, 1, 2048), mx.bfloat16))
+    assert rows.shape == (2, 1, 2048) and rows.sum().item() == 4096
+    assert first(mx.zeros((10, 1, 2048), mx.bfloat16)).sum().item() == 0
     assert first(mx.zeros((1, 2, 2048), mx.bfloat16)).sum().item() == 4096
     assert first(mx.zeros((1, 10, 2048), mx.bfloat16)).sum().item() == 0
     assert first(x.astype(mx.float32)).sum().item() == 0

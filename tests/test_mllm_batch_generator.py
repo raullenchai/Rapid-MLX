@@ -3758,3 +3758,31 @@ def test_mllm_text_prefix_boundary_threshold(
     assert [n for n, _ in model.calls] == shapes
     assert stores == stores_expected
     assert request.prefix_boundary == (58 if not cached else 175)
+
+
+def test_storing_a_turn_drops_older_turns_of_the_same_conversation(monkeypatch):
+    gen = _make_real_apc_generator(monkeypatch)
+    for turn in range(1, 7):
+        _store_entry_with_checkpoints(gen, list(range(turn * 20)), [])
+
+    # The first turn (new chats with the same system prompt), the two turns
+    # before the newest (edits and retries), and the newest.
+    assert [len(e.token_ids) for e in _stored_entries(gen)] == [20, 80, 100, 120]
+
+
+def test_superseded_cleanup_keeps_shared_prefixes_and_other_conversations(monkeypatch):
+    gen = _make_real_apc_generator(monkeypatch)
+    shared = list(range(30))
+    chat_a = shared + list(range(1000, 1050))
+    chat_b = shared + list(range(2000, 2020))
+    _store_entry_with_checkpoints(gen, shared[:20], [])
+    _store_entry_with_checkpoints(gen, shared, [])
+    _store_entry_with_checkpoints(gen, chat_b, [])
+    for length in (40, 50, 60, 80):
+        _store_entry_with_checkpoints(gen, chat_a[:length], [])
+
+    stored = [list(e.token_ids) for e in _stored_entries(gen)]
+    assert shared in stored
+    assert chat_b in stored
+    assert chat_a[:40] not in stored
+    assert [chat_a[:n] in stored for n in (50, 60, 80)] == [True] * 3
