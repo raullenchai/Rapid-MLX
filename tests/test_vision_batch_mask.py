@@ -10,7 +10,12 @@ import pytest
 mx = pytest.importorskip("mlx.core", exc_type=ImportError)
 pytest.importorskip("mlx_vlm", exc_type=ImportError)
 
-from mlx_vlm.models.cache import KVCache, make_prompt_cache  # noqa: E402
+from mlx_vlm.models.cache import (
+    ArraysCache,
+    BatchKVCache,
+    KVCache,
+    make_prompt_cache,
+)  # noqa: E402
 
 from rapid_mlx.patches import vision_batch_mask as patch  # noqa: E402
 
@@ -95,6 +100,20 @@ def test_single_sessions_keep_the_released_mask():
     cache = [KVCache(), KVCache()]
     assert base.create_attention_mask(mx.zeros((1, 1, 8)), cache) is None
     assert base.create_attention_mask(mx.zeros((1, 3, 8)), cache) == "causal"
+
+
+def test_mixed_layer_caches_use_the_attention_cache():
+    patch.install_vision_batch_mask()
+    from mlx_vlm.models import base
+
+    padded = BatchKVCache([2, 0])
+    padded.update_and_fetch(mx.zeros((2, 1, 3, 8)), mx.zeros((2, 1, 3, 8)))
+    mask = base.create_attention_mask(
+        mx.zeros((2, 1, 8)), [None, ArraysCache(2), padded]
+    )
+    assert mask[:, 0, 0].tolist() == [[False, False, True, True], [True] * 4]
+    state_only = [None, ArraysCache(2)]
+    assert base.create_attention_mask(mx.zeros((2, 1, 8)), state_only) is None
 
 
 def test_patch_is_idempotent_and_yields_to_a_fixed_release():

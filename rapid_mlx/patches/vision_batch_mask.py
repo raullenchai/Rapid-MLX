@@ -27,8 +27,13 @@ _CUT = "mask[..., : keys.shape[-2]]"
 
 
 def _first_padded(caches):
-    """The first layer cache that pads its rows, if any."""
-    return next((c for c in caches if hasattr(c, "left_padding")), None)
+    """The first attention cache that pads its rows, if any.
+
+    State caches also have ``left_padding`` but own no attention mask.
+    """
+    return next(
+        (c for c in caches if hasattr(c, "left_padding") and hasattr(c, "keys")), None
+    )
 
 
 def _patch_mask_function() -> None:
