@@ -9,21 +9,20 @@ users and is always enabled.
 rapid-mlx serve qwen3.5-4b-4bit
 ```
 
-## Hybrid Vision Models
+## Vision Models
 
-Qualified Qwen hybrid checkpoints share their already-loaded language weights
-with a native-cache text scheduler. This includes the dense 27B backbone used
-by Qwen3.8-27B and the previously qualified 35B-A3B backbone. All text requests
-use the text scheduler, so they batch and share time, while image and
-video requests retain the vision scheduler.
-There is one copy of the model weights; both schedulers execute on the same
-model worker and isolate their position and cache state.
+A vision model's text requests use the text scheduler, with the language
+weights that are already loaded, so they batch and share time evenly. Image and
+video requests use the vision scheduler. There is one copy of the model
+weights; both schedulers execute on the same model worker and isolate their
+position and cache state.
 
-Qualification uses the loaded architecture and exact layer geometry, rather
-than the model name. Other hybrid backbones keep the serialized vision path.
-Explicit speculative decoding retains its existing routing behavior. To keep
-all requests on the serialized vision scheduler for comparison or rollback,
-pass `--mllm --no-hybrid --no-spec-decode`.
+This applies to every model whose language part keeps its state in plain,
+sliding-window or recurrent caches; the server checks the caches the loaded
+model builds, not its name. A model with another cache layout keeps all
+requests on the vision scheduler, and so does explicit speculative decoding. To
+keep a hybrid model's requests there for comparison or rollback, pass
+`--mllm --no-hybrid --no-spec-decode`.
 
 See the [27B qualification](../engineering/performance/2026-10-10-hybrid-vision-text-batching.md)
 for reproducible measurements and qualification of the routing policy.

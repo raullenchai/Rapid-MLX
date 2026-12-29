@@ -295,7 +295,7 @@ async def test_text_and_shared_engine_paths_bind_prompt_host_cache(monkeypatch):
 
     engine._is_mllm = True
     engine._processor = SimpleNamespace(tokenizer=tokenizer)
-    await engine._start_qwen36_native_text_engine(model)
+    await engine._start_shared_text_engine(model)
     assert (
         engine._engine.engine.scheduler.prompt_host_cache is engine._prompt_host_cache
     )
