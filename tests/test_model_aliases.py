@@ -108,6 +108,20 @@ def test_suggest_similar_correctly_typo_for_close_size():
     assert suggestions[0] == "qwen3.5-35b-8bit", suggestions
 
 
+@pytest.mark.parametrize("typed", ["qwen3.5-4b", "qwen3-8b", "Qwen3.5-4B"])
+def test_suggest_similar_puts_the_missing_4bit_ending_first(typed):
+    suggestions = suggest_similar(typed)
+    assert suggestions[0] == f"{typed.lower()}-4bit"
+    assert len(suggestions) == len(set(suggestions)) <= 3
+
+
+def test_suggest_similar_does_not_complete_to_a_draft_only_alias(monkeypatch):
+    monkeypatch.setattr(
+        "rapid_mlx.model_aliases.draft_only_conflict", lambda _alias: "draft only"
+    )
+    assert suggest_similar("qwen3.5-4b") == []
+
+
 def test_suggest_similar_empty_for_nonsense():
     assert suggest_similar("xyzabc12345") == []
 
