@@ -134,7 +134,8 @@ FFMPEG_BUILD_JOBS="${FFMPEG_BUILD_JOBS:-4}"
 # Re-locked at 230: bundled ffprobe adds one executable.
 # Re-locked at 217 on 2026-12-28: PyTorch and torchvision are no longer bundled.
 # The 17 removed Mach-Os (234 measured before) were all theirs; nothing new is signed.
-MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-217}"
+# Re-locked at 206 on 2026-12-28: matplotlib's 11 extension modules are gone too.
+MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-206}"
 # Allow modest drift without blocking — wheel updates sometimes shift
 # 1-2 .so files. Bigger drift means a new dependency, needs review.
 # Kept at 5 across the 51 → 77 baseline rebase to give Pillow and
@@ -536,6 +537,20 @@ rm -rf \
     "$STAGE/site-packages/"mpmath-*.dist-info \
     "$STAGE/site-packages/networkx" \
     "$STAGE/site-packages/"networkx-*.dist-info
+# mflux declares matplotlib (~27 MB with its exclusive dependencies) for a FLUX
+# attention heatmap the engine never calls; the only other use is a plotting
+# helper in mlx-vlm. fontTools stays: pypdf uses it to read some PDF fonts.
+rm -rf \
+    "$STAGE/site-packages/matplotlib" \
+    "$STAGE/site-packages/"matplotlib-*.dist-info \
+    "$STAGE/site-packages/mpl_toolkits" \
+    "$STAGE/site-packages/pylab.py" \
+    "$STAGE/site-packages/contourpy" \
+    "$STAGE/site-packages/"contourpy-*.dist-info \
+    "$STAGE/site-packages/kiwisolver" \
+    "$STAGE/site-packages/"kiwisolver-*.dist-info \
+    "$STAGE/site-packages/cycler" \
+    "$STAGE/site-packages/"cycler-*.dist-info
 # transformers decides that an image-processing module needs torchvision when
 # its source merely mentions "TorchvisionBackend". That also hides the
 # AutoImageProcessor entry point and the PIL-only SmolVLM / Idefics processors,
@@ -855,15 +870,6 @@ find "$STAGE/site-packages/numpy" -type d -name tests -prune -exec rm -rf {} + 2
 # numpy.testing while `from scipy import signal` initializes.
 find "$STAGE/site-packages/scipy" -type d -name tests -prune -exec rm -rf {} + 2>/dev/null || true
 find "$STAGE/site-packages/mlx_audio" -type d -name tests -prune -exec rm -rf {} + 2>/dev/null || true
-
-# These packages never import their test suites at runtime. Scope the sweep
-# to them and match only tests/test, preserving runtime helpers such as
-# matplotlib/testing and numpy/testing.
-for package in matplotlib mpl_toolkits; do
-    if [ -d "$STAGE/site-packages/$package" ]; then
-        find "$STAGE/site-packages/$package" -type d \( -name tests -o -name test \) -prune -exec rm -rf {} +
-    fi
-done
 
 # pyobjc-core wheels include their upstream extension test bundle and dSYM
 # companions. Neither is imported by ApplicationServices/Quartz at runtime;
@@ -1242,6 +1248,8 @@ from rapid_mlx.image.hidream_runtime import HiDreamO1
 from rapid_mlx.image.sd35_runtime import SD35Large
 from rapid_mlx.image.sdxl_runtime import SDXL
 assert importlib.util.find_spec("torch") is None, "PyTorch must stay out of the DMG (size)"
+assert importlib.util.find_spec("matplotlib") is None, "matplotlib must stay out of the DMG (size)"
+importlib.import_module("fontTools.ttLib")
 import transformers
 transformers.AutoImageProcessor.from_pretrained
 for family in ("Gemma3", "SmolVLM", "Idefics2", "Idefics3"):

@@ -35,26 +35,12 @@ def test_image_processors_stay_reachable_without_torch() -> None:
     assert '"SmolVLM", "Idefics2", "Idefics3"' in script
 
 
-def test_test_suite_sweep_is_guarded_and_scoped_to_matplotlib() -> None:
-    script = SIDECAR_BUILD.read_text()
-    sweep = re.search(r"^for package in (.+); do\n(.*?)^done$", script, re.M | re.S)
-
-    assert sweep is not None
-    assert sweep[1].split() == ["matplotlib", "mpl_toolkits"]
-    assert 'if [ -d "$STAGE/site-packages/$package" ]; then' in sweep[2]
-    assert (
-        'find "$STAGE/site-packages/$package" -type d '
-        r"\( -name tests -o -name test \) -prune -exec rm -rf {} +"
-    ) in sweep[2]
-    assert "-name testing" not in sweep[2]
-
-
 def test_build_payload_pruning_precedes_compileall() -> None:
     script = SIDECAR_BUILD.read_text()
     compileall = script.index('"$STAGE/python/bin/python3.12" -m compileall')
 
     assert script.index('"$STAGE/site-packages/torch"') < compileall
-    assert script.index("for package in matplotlib mpl_toolkits;") < compileall
+    assert script.index('"$STAGE/site-packages/matplotlib"') < compileall
 
 
 def test_arm64_thinning_runs_after_inventory_before_counting_and_signing() -> None:
