@@ -269,7 +269,7 @@ def test_chunk_shrinks_before_a_kept_conversation_is_dropped(model):
 
 
 def test_read_waits_for_running_answers_when_no_chunk_fits(model):
-    scheduler = _scheduler(model, prefill_decode_interval=0)
+    scheduler = _scheduler(model)
     _add(scheduler, "writer", _tokens(10), out=12)
     scheduler.step()
     reader = _add(scheduler, "reader", _tokens(STEP * 6, 1))

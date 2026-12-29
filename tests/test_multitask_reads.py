@@ -184,6 +184,11 @@ def test_read_order(sched):
     assert sched._may_read_before(
         long, [(req(sched, "d", 5000, priority="background"), 0)]
     )
+    # A later prompt of similar length waits its turn.
+    similar = req(sched, "e", 800)
+    assert sorted([long, similar], key=sched._read_order) == [long, similar]
+    assert not sched._may_read_before(similar, [(long, 0)])
+    assert sched._may_read_before(req(sched, "f", 400), [(long, 0)])
     long._read_passed_tokens = 1800
     assert sched._read_order(long) == (False, 0)
 
@@ -280,9 +285,9 @@ def test_dispatch_sizes_the_next_chunk_and_holds_what_cannot_fit(sched, bg):
     bg.read(1, 1000, 100)
     assert sched._dispatch_prefill_step() == STEP
     bg._generation_batch = [object()]
-    sched._decode_rounds_before_prefill = 2
+    sched._decode_owed_s = 0.1
     assert sched._dispatch_prefill_step() == 0
-    sched._decode_rounds_before_prefill = 0
+    sched._decode_owed_s = 0.0
     room[0] = 50
     sched._dispatch_prefill_step()
     assert sched._prefill_held_for_memory

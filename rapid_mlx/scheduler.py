@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from itertools import chain, islice
+from itertools import islice
 from types import MemberDescriptorType
 from typing import Any, cast
 
@@ -411,10 +411,9 @@ _PREFILL_ATTENTION_SCORE_COPIES = 8
 # 6.22 GB vs 6.29 GB peak growth from admission (two rows: 12.35 vs 12.04 GB).
 # Step peak - active misses persistent non-KV growth (~0.2 GB at 49k).
 _PREFILL_WORKSPACE_MEASURED_HEADROOM = 1.25
-# Longer prompt chunks beside live decode while several long prompts wait.
-# M4 Pro 48 GB, 35B MoE, one writer and two 8k prompts: 500 ms chunks finished
-# all three in 55 s, 1,000 ms chunks in 50 s.
-_DECODE_STALL_BACKLOG_FACTOR = 2
+# Widest split between writing and reading sessions, either way: neither a long
+# queue nor a full batch may leave the other side almost no time.
+_DECODE_SHARE_LIMIT = 4
 # Others may read this many times a prompt's own length before it; after that
 # it is not passed again, so what goes ahead at most doubles its read.
 _PREFILL_PASS_LIMIT = 1
@@ -793,11 +792,12 @@ class SchedulerConfig:
     # decode step and then one prompt chunk per ``BatchGenerator.next()``, so
     # a decoding request waits a whole chunk between tokens while a long
     # prompt prefills next to it. While at least one row is decoding, the
-    # chunk is capped so its predicted time stays near this target; an
-    # uncontended prefill keeps the configured chunk. The target is doubled
-    # while several long prompts are backed up. ``0`` disables the bound.
+    # chunk is capped so its predicted time stays near this target, and decode
+    # runs alone after it until the writing sessions have had their share of
+    # time; an uncontended prefill keeps the configured chunk. ``0`` disables
+    # both.
     # Appended for positional callers.
-    decode_stall_target_ms: float = 500.0
+    decode_stall_target_ms: float = 250.0
     # Smallest chunk the cost estimate may select (per prefilling row). The
     # last chunk before a grid position can still be shorter.
     decode_stall_min_chunk_size: int = 64
@@ -822,20 +822,7 @@ class SchedulerConfig:
     # Resolved by the loaded engine from its pinned persistence identity.
     prefix_cache_snapshot_dir: str | None = None
 
-    # Decode rounds to run after a prompt chunk before the next one, while a
-    # row is decoding. ``BatchGenerator.next()`` alternates one decode step
-    # with one chunk, so without this a decoding request gets a single token
-    # per chunk for as long as its neighbours prefill. ``0`` disables it.
-    # Appended for positional callers.
-    prefill_decode_interval: int = 8
-
     def __post_init__(self) -> None:
-        if (
-            isinstance(self.prefill_decode_interval, bool)
-            or not isinstance(self.prefill_decode_interval, int)
-            or self.prefill_decode_interval < 0
-        ):
-            raise ValueError("prefill_decode_interval must be an integer >= 0")
         if (
             isinstance(self.prefill_gpu_hold_target_ms, bool)
             or not isinstance(self.prefill_gpu_hold_target_ms, (int, float))
@@ -5059,7 +5046,7 @@ class Scheduler:
         self._prefill_cost_samples: deque[float] = deque(maxlen=_PREFILL_COST_SAMPLES)
         self._decode_stall_chunk_size: int | None = None
         self._decode_stall_bounded_chunks = 0
-        self._decode_rounds_before_prefill = 0
+        self._decode_owed_s = 0.0
         from .memory_budget import model_weights_bytes
 
         self._model_weights_bytes = model_weights_bytes(self.model)
@@ -7434,25 +7421,30 @@ class Scheduler:
             int(getattr(self, "_prefill_hold_context", 0)),
         )
 
-    def _next_with_decode_interval(self) -> Any:
+    def _next_with_fair_share(self) -> Any:
         """Run one ``next()``, deferring its prompt chunk while decode is owed.
 
-        After a chunk runs beside a decoding row, the next
-        ``prefill_decode_interval`` calls only decode. mlx-lm returns after its
+        ``next()`` alternates one decode step with one chunk, which would give
+        a writing session a single token per chunk while its neighbours read.
+        So a chunk is followed by decode-only calls until the writers have had
+        their share of time (``_decode_share``), measured rather than counted
+        in steps so it holds on any Mac and model. mlx-lm returns after its
         decode step when the completion batch is full, so a zero capacity for
         the duration of the call leaves prompt work where it is.
         """
         bg: Any = self.batch_generator
-        interval = getattr(self.config, "prefill_decode_interval", 0) or 0
+        fair = (getattr(self.config, "decode_stall_target_ms", 0) or 0) > 0
         held = getattr(self, "_prefill_held_for_memory", False)
-        if interval <= 0 and not held:
+        if not fair and not held:
             return bg.next()
         if held or self._defer_prefill_for_decode(bg):
             capacity = bg.completion_batch_size
             bg.completion_batch_size = 0
+            started = time.perf_counter()
             try:
                 return bg.next()
             finally:
+                self._decode_owed_s -= time.perf_counter() - started
                 # The MTP admission lock may set its own capacity in the call.
                 if bg.completion_batch_size == 0:
                     bg.completion_batch_size = capacity
@@ -7460,13 +7452,23 @@ class Scheduler:
         result = bg.next()
         after = self._prefill_cost_probe()
         if before is not None and after is not None and after[0] > before[0]:
-            self._decode_rounds_before_prefill = interval
+            self._decode_owed_s = (after[1] - before[1]) * self._decode_share(bg)
         return result
+
+    def _decode_share(self, bg: Any) -> float:
+        """Decode time owed per second of reading: one equal part per session."""
+        writing = len(getattr(bg, "_generation_batch", ()) or ())
+        reading = (
+            len(self._prefill_memory_rows())
+            + len(self._parked_prefill_rows())
+            + len(self.waiting)
+        )
+        ratio = writing / max(1, reading)
+        return min(_DECODE_SHARE_LIMIT, max(1 / _DECODE_SHARE_LIMIT, ratio))
 
     def _defer_prefill_for_decode(self, bg: Any) -> bool:
         """Whether this call owes its time to the rows already decoding."""
-        remaining = getattr(self, "_decode_rounds_before_prefill", 0)
-        if remaining <= 0:
+        if getattr(self, "_decode_owed_s", 0.0) <= 0:
             return False
         processing = getattr(bg, "_currently_processing", ()) or ()
         if (
@@ -7476,9 +7478,8 @@ class Scheduler:
             # would only delay its first token.
             or any(len(seq[0]) == 1 and len(seq[0][0]) == 1 for seq in processing)
         ):
-            self._decode_rounds_before_prefill = 0
+            self._decode_owed_s = 0.0
             return False
-        self._decode_rounds_before_prefill = remaining - 1
         return True
 
     def _arm_prefill_gpu_hold(self, exc: BaseException) -> None:
@@ -7549,26 +7550,6 @@ class Scheduler:
             self._prefill_hold_chunk_size = size
         return bounded
 
-    def _long_prompts_backed_up(self) -> bool:
-        """Whether several long prompts are being read beside live decode.
-
-        Starts when two prompts still have a full chunk unread and lasts until
-        none has, so the last one of a burst is not slowed down again.
-        """
-        full_chunk = max(1, int(getattr(self.config, "prefill_step_size", 2048)))
-        queued = islice(self.waiting, _LONG_PROMPT_QUEUE_SCAN)
-        unread = sum(
-            _prompt_len(request) - request.cached_tokens - done >= full_chunk
-            for request, done in chain(
-                self._prefill_memory_rows(),
-                self._parked_prefill_rows(),
-                ((r, 0) for r in queued),
-            )
-        )
-        if unread != 1:
-            self._long_prompt_backlog = unread > 1
-        return getattr(self, "_long_prompt_backlog", False)
-
     def _bound_prefill_chunk_for_decode(
         self, selected: int, *, extra_rows: int = 0
     ) -> int:
@@ -7577,9 +7558,7 @@ class Scheduler:
         ``selected`` is the chunk the memory policy would dispatch. While a
         row is decoding, the chunk is sized so that its predicted time, at the
         slowest recently observed per-row-token cost, stays near
-        ``decode_stall_target_ms``, or twice that while several long prompts
-        are backed up: small chunks repeat the fixed per-forward cost, and
-        every queued prompt waits for it. Each sample amortizes the fixed
+        ``decode_stall_target_ms``. Each sample amortizes the fixed
         per-forward cost over its chunk, so the bound settles at the chunk
         whose whole forward meets the target rather than collapsing. Chunks
         still end on the ``selected`` grid, so recurrent-state checkpoints
@@ -7601,13 +7580,10 @@ class Scheduler:
             rows += min(len(queued), slots)
         rows += extra_rows
         if decoding <= 0 or rows <= 0:
-            self._long_prompt_backlog = False
             if getattr(self, "_decode_stall_chunk_size", None) is not None:
                 logger.info("[decode_stall] prefill chunk bound released")
                 self._decode_stall_chunk_size = None
             return selected
-        if self._long_prompts_backed_up():
-            target_ms *= _DECODE_STALL_BACKLOG_FACTOR
         samples = getattr(self, "_prefill_cost_samples", None)
         if samples:
             row_tokens = (target_ms / 1000.0) / max(samples)
@@ -10538,8 +10514,8 @@ class Scheduler:
 
         Interactive before background, then the least left to read, which
         gives every session its first token as early as the total allows.
-        Prompts under one chunk tie, so a burst of them stays in arrival order,
-        and a prompt that has been passed often enough is not passed again.
+        Prompts of similar length tie, so they stay in arrival order, as do
+        those under one chunk and one that has been passed often enough.
         """
         background = self._waiting_priority(request, time.monotonic())
         total = max(1, _prompt_len(request) - request.cached_tokens)
@@ -10549,7 +10525,7 @@ class Scheduler:
             or request._read_passed_tokens >= _PREFILL_PASS_LIMIT * total
         ):
             return background, 0
-        return background, left
+        return background, left.bit_length()
 
     def _may_read_before(
         self, request: Request, rows: list[tuple[Request, int]]
@@ -10565,7 +10541,7 @@ class Scheduler:
             if background != row_background:
                 if background:
                     return False
-            elif own >= total - processed:
+            elif 2 * own > total - processed:  # not clearly shorter
                 return False
         return True
 
@@ -11311,7 +11287,7 @@ class Scheduler:
             return 0
         request, done = rows[0]
         decoding = len(getattr(self.batch_generator, "_generation_batch", ()) or ())
-        if decoding and getattr(self, "_decode_rounds_before_prefill", 0) > 0:
+        if decoding and getattr(self, "_decode_owed_s", 0.0) > 0:
             # No chunk runs in this step, so nothing has to make room for one.
             return 0
         processed = {r.request_id: n for r, n in self._parked_prefill_rows()}
@@ -13137,7 +13113,7 @@ class Scheduler:
                         if st[3]:
                             st[1].append(_t0 - st[3])
                             st[3] = 0.0
-                        raw_next = self._next_with_decode_interval()
+                        raw_next = self._next_with_fair_share()
                         st[0].append(time.perf_counter() - _t0)
                         st[2] += 1
                         if st[2] % 256 == 0:
@@ -13159,7 +13135,7 @@ class Scheduler:
                             )
                             st[0], st[1] = [], []
                     else:
-                        raw_next = self._next_with_decode_interval()
+                        raw_next = self._next_with_fair_share()
                     self._finish_prefill_memory_sample(_prefill_memory_before, raw_next)
                     self._record_prefill_cost(_prefill_cost_before)
                     # Bound functional recurrent-state graphs without forcing
