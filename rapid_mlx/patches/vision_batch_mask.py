@@ -16,6 +16,7 @@ nothing once mlx-vlm no longer needs them.
 
 from __future__ import annotations
 
+import functools
 import inspect
 import sys
 import threading
@@ -23,6 +24,7 @@ from importlib import import_module
 
 _LOCK = threading.Lock()
 _CUT_FAMILIES = {"qwen2_vl", "qwen2_5_vl"}
+_MARK = "_rapid_mlx_batch_mask"
 _CUT = "mask[..., : keys.shape[-2]]"
 
 
@@ -40,15 +42,18 @@ def _patch_mask_function() -> None:
     from mlx_vlm.models import base
 
     released = base.create_attention_mask
-    if released.__module__ == __name__:
+    if hasattr(released, _MARK):
         return
 
+    @functools.wraps(released)  # source checks still see the released function
     def create_attention_mask(h, cache=None, *args, **kwargs):
         if isinstance(cache, (list, tuple)):
             padded = _first_padded(cache)
             if padded is not None:
                 cache = padded
         return released(h, cache, *args, **kwargs)
+
+    setattr(create_attention_mask, _MARK, True)
 
     # Model modules import the function by name, so rebind the loaded ones.
     attribute = released.__name__

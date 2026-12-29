@@ -126,6 +126,9 @@ def test_patch_is_idempotent_and_yields_to_a_fixed_release():
     patch.install_vision_batch_mask("qwen2_vl")
     assert (base.create_attention_mask, language.Attention.__call__) == before
     assert language.create_attention_mask is base.create_attention_mask
+    # Checks that compare against the released source must still find it.
+    assert base.create_attention_mask.__module__ == base.__name__
+    assert "_first_padded" not in inspect.getsource(base.create_attention_mask)
 
     class Attention:
         def __call__(self, keys, mask, cache):
