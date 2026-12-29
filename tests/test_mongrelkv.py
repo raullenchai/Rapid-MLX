@@ -2287,6 +2287,145 @@ class TestRapidMLXMongrelKV(unittest.TestCase):
         finally:
             reset_config()
 
+    def test_pr_review_rope_yarn_flat_nope_thinking_and_parked_isolation(self):
+        """Regression tests for YaRN/mscale rejection, flat rope_parameters, pure-NoPE, thinking, and parked-prefill isolation."""
+        from collections import deque
+        from fastapi import HTTPException
+
+        # 1. YaRN/mscale parameters MUST fail closed even when rope_type is "default" or "linear".
+        for bad_rp in (
+            {"rope_type": "default", "rope_theta": 10000.0, "ext_factor": 1.0},
+            {"rope_type": "linear", "rope_theta": 10000.0, "factor": 2.0, "mscale": 1.2},
+            {"rope_type": "default", "rope_theta": 10000.0, "mscale_all_dim": 1.1},
+            {"rope_type": "default", "rope_theta": 10000.0, "beta_fast": 32},
+        ):
+            bad_model = SimpleNamespace(
+                model_type="llama",
+                args=SimpleNamespace(model_type="llama", rope_parameters=bad_rp),
+                layers=[
+                    SimpleNamespace(
+                        self_attn=SimpleNamespace(
+                            config=SimpleNamespace(
+                                model_type="llama", rope_parameters=bad_rp
+                            ),
+                            rope=SimpleNamespace(dims=64),
+                        )
+                    )
+                ],
+            )
+            with self.assertRaises(
+                MongrelKVCompatibilityError, msg=f"Failed to reject {bad_rp}"
+            ):
+                rapid_mk._resolve_rapid_layer_rope_params(
+                    bad_model, 0, 64, allow_mlx_inspect=False
+                )
+
+        # 2. Flat rope_parameters without explicit "type" key still resolves theta & rounded partial_rotary_factor.
+        flat_model = SimpleNamespace(
+            model_type="qwen3",
+            args=SimpleNamespace(
+                model_type="qwen3",
+                rope_parameters={"rope_theta": 1000000.0, "partial_rotary_factor": 0.25},
+            ),
+            layers=[
+                SimpleNamespace(
+                    self_attn=SimpleNamespace(
+                        config=SimpleNamespace(
+                            model_type="qwen3",
+                            rope_parameters={
+                                "rope_theta": 1000000.0,
+                                "partial_rotary_factor": 0.25,
+                            },
+                        ),
+                        rope=SimpleNamespace(dims=16),
+                    )
+                )
+            ],
+        )
+        self.assertEqual(
+            rapid_mk._resolve_rapid_layer_rope_params(
+                flat_model, 0, 64, allow_mlx_inspect=False
+            ),
+            (16, 1000000.0, "neox", 1.0),
+        )
+
+        # 3. Pure-NoPE Nemotron-H MUST return rope_dim=0, rope_type="none" regardless
+        #    of any stray partial_rotary_factor on config/rope_parameters.
+        nope_model = SimpleNamespace(
+            model_type="nemotron_h",
+            args=SimpleNamespace(
+                model_type="nemotron_h",
+                partial_rotary_factor=0.5,
+                rope_parameters={
+                    "rope_type": "default",
+                    "rope_theta": 1000000.0,
+                    "partial_rotary_factor": 0.5,
+                },
+            ),
+            layers=[
+                SimpleNamespace(
+                    mixer=SimpleNamespace(
+                        config=SimpleNamespace(
+                            model_type="nemotron_h",
+                            partial_rotary_factor=0.5,
+                        ),
+                        rope=SimpleNamespace(dims=32),
+                    )
+                )
+            ],
+        )
+        self.assertEqual(
+            rapid_mk._resolve_rapid_layer_rope_params(
+                nope_model, 0, 64, allow_mlx_inspect=False
+            ),
+            (0, 10000.0, "none", 1.0),
+        )
+
+        # 4. Nested chat_template_kwargs.{thinking,reasoning,output_config} MUST fail closed.
+        for bad_req in (
+            {"chat_template_kwargs": {"thinking": {"type": "enabled"}}},
+            {"chat_template_kwargs": {"thinking": {"type": "disabled", "budget_tokens": 64}}},
+            {"chat_template_kwargs": {"thinking": True}},
+            {"chat_template_kwargs": {"reasoning": {}}},
+            {"chat_template_kwargs": {"reasoning": {"enabled": True}}},
+            {"chat_template_kwargs": {"reasoning": {"effort": "high"}}},
+            {"chat_template_kwargs": {"reasoning": {"budget_tokens": 128}}},
+            {"chat_template_kwargs": {"output_config": {"effort": "medium"}}},
+        ):
+            with self.assertRaises(HTTPException, msg=f"Failed to reject {bad_req}"):
+                rapid_mk.enforce_mongrel_kv_thinking_disabled(bad_req)
+
+        rapid_mk.enforce_mongrel_kv_thinking_disabled(
+            {
+                "chat_template_kwargs": {
+                    "enable_thinking": False,
+                    "thinking": {"type": "disabled"},
+                    "reasoning": {"enabled": False, "effort": "none"},
+                    "output_config": {"effort": "none"},
+                }
+            }
+        )
+
+        # 5. Scheduler._schedule_waiting MUST defer a MongrelKV request while parked prefills exist.
+        sched = Scheduler.__new__(Scheduler)
+        sched.config = SchedulerConfig()
+        sched.running = {}
+        mk_req = Request(
+            request_id="mk-parked-1",
+            prompt="hello",
+            prompt_token_ids=[1, 2, 3],
+            sampling_params=SamplingParams(max_tokens=4),
+            mongrel_kv=SimpleNamespace(cache_salt="mk:salt"),
+        )
+        sched.waiting = deque([mk_req])
+        sched.batch_generator = None
+        sched._max_running_sequences = lambda: 4
+        sched._pop_waiting_for_admission = lambda: sched.waiting.popleft() if sched.waiting else None
+        sched._parked_prefill_rows = lambda: [(SimpleNamespace(request_id="parked-0"), 16)]
+        scheduled = sched._schedule_waiting()
+        self.assertEqual(scheduled, [])
+        self.assertEqual(list(sched.waiting), [mk_req])
+
 
 if __name__ == "__main__":
     unittest.main()

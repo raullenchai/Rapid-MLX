@@ -343,6 +343,62 @@ def enforce_mongrel_kv_thinking_disabled(
                     status_code=400,
                     detail=f"MongrelKV pages cannot be combined with chat_template_kwargs.{bkey}",
                 )
+        ct_thinking = ctk_src.get("thinking")
+        if ct_thinking is not None and ct_thinking is not False:
+            if isinstance(ct_thinking, Mapping):
+                tt = ct_thinking.get("type")
+                if not isinstance(tt, str) or tt.strip().lower() != "disabled":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="MongrelKV pages require chat_template_kwargs.thinking disabled",
+                    )
+                if ct_thinking.get("budget_tokens") is not None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="MongrelKV pages cannot be combined with chat_template_kwargs.thinking.budget_tokens",
+                    )
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="MongrelKV pages require chat_template_kwargs.thinking disabled",
+                )
+        ct_reasoning = ctk_src.get("reasoning")
+        if ct_reasoning is not None and ct_reasoning is not False:
+            if isinstance(ct_reasoning, Mapping):
+                if (
+                    not ct_reasoning
+                    or ct_reasoning.get("enabled") not in (None, False)
+                    or ct_reasoning.get("max_tokens") is not None
+                    or ct_reasoning.get("budget_tokens") is not None
+                    or (
+                        ct_reasoning.get("effort") is not None
+                        and (
+                            not isinstance(ct_reasoning.get("effort"), str)
+                            or ct_reasoning.get("effort").strip().lower()
+                            not in _DISABLED_EFFORTS
+                        )
+                    )
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="MongrelKV pages require chat_template_kwargs.reasoning disabled",
+                    )
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="MongrelKV pages require chat_template_kwargs.reasoning disabled",
+                )
+        ct_oc = ctk_src.get("output_config")
+        if isinstance(ct_oc, Mapping):
+            oc_eff = ct_oc.get("effort")
+            if oc_eff is not None and (
+                not isinstance(oc_eff, str)
+                or oc_eff.strip().lower() not in _DISABLED_EFFORTS
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="MongrelKV pages require chat_template_kwargs.output_config.effort disabled",
+                )
 
     for eff_val in (
         _get(request, "reasoning_effort"),
@@ -743,6 +799,13 @@ def _resolve_rapid_layer_rope_params(
             f"Layer {layer_idx} has no attention module for RoPE rebasing"
         )
     cfg = getattr(attn, "config", None) or getattr(model, "args", None)
+    model_type = str(
+        getattr(model, "model_type", "")
+        or getattr(cfg, "model_type", "")
+        or ""
+    ).lower()
+    if model_type in ("nemotron_h", "nemotron_h_puzzle", "nemotron_h_omni"):
+        return 0, 10000.0, "none", 1.0
     if getattr(attn, "k_norm_after_rope", False) or (
         cfg is not None and getattr(cfg, "has_k_norm_after_rope", False)
     ):
@@ -751,7 +814,7 @@ def _resolve_rapid_layer_rope_params(
         )
     rope = getattr(attn, "rope", None)
     if rope is None:
-        return 0, 10000.0, "proportional", 1.0
+        return 0, 10000.0, "none", 1.0
 
     is_sliding = getattr(attn, "is_sliding", False)
     key = "sliding_attention" if is_sliding else "full_attention"
@@ -765,12 +828,28 @@ def _resolve_rapid_layer_rope_params(
             if isinstance(nested, dict):
                 rp = nested
                 break
-            if "type" in raw_rp or "rope_type" in raw_rp or "factor" in raw_rp:
+            if (
+                "type" in raw_rp
+                or "rope_type" in raw_rp
+                or "rope_theta" in raw_rp
+                or "partial_rotary_factor" in raw_rp
+                or "factor" in raw_rp
+            ):
                 rp = raw_rp
                 break
 
     if isinstance(rp, dict):
-        rtype = str(rp.get("type") or rp.get("rope_type", "default"))
+        rtype = str(rp.get("type") or rp.get("rope_type", "default")).lower()
+        if (
+            float(rp.get("ext_factor", 0.0)) != 0.0
+            or float(rp.get("mscale", 1.0)) != 1.0
+            or float(rp.get("mscale_all_dim", 1.0)) != 1.0
+            or rp.get("beta_fast") is not None
+            or rp.get("beta_slow") is not None
+        ):
+            raise MongrelKVCompatibilityError(
+                f"Non-zero pos_offset is unsupported for YaRN/mscale RoPE on layer {layer_idx}"
+            )
         if rtype not in ("default", "linear", "proportional"):
             raise MongrelKVCompatibilityError(
                 f"Non-zero pos_offset is unsupported for RoPE type {rtype!r}"
@@ -793,11 +872,11 @@ def _resolve_rapid_layer_rope_params(
         base = float(raw_base)
         raw_prf = rp.get("partial_rotary_factor")
         if raw_prf is not None:
-            r_dim = int(head_dim * float(raw_prf))
+            r_dim = int(round(head_dim * float(raw_prf)))
         elif (
             cfg is not None and getattr(cfg, "partial_rotary_factor", None) is not None
         ):
-            r_dim = int(head_dim * float(cfg.partial_rotary_factor))
+            r_dim = int(round(head_dim * float(cfg.partial_rotary_factor)))
         elif getattr(rope, "dims", None) is not None:
             r_dim = int(rope.dims)
         else:

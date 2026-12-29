@@ -11519,8 +11519,13 @@ class Scheduler:
                 selection_forced = False
 
             # Keep MongrelKV requests strictly solo so sparse/hybrid caches never
-            # share a live BatchGenerator with standard text rows or other pages.
-            if request.mongrel_kv is not None and (len(scheduled) > 0 or self.running):
+            # share a live BatchGenerator with standard text rows, parked prefills, or other pages.
+            if request.mongrel_kv is not None and (
+                len(scheduled) > 0
+                or self.running
+                or bool(self._parked_prefill_rows())
+                or bool(parked_rows(getattr(self, "batch_generator", None)))
+            ):
                 if not shortest_tail:
                     self.waiting.insert(waiting_order.index(request), request)
                 break
