@@ -7440,12 +7440,21 @@ class Scheduler:
         before = self._prefill_cost_probe()
         result = bg.next()
         after = self._prefill_cost_probe()
-        if before is not None and after is not None and after[0] > before[0]:
+        if before is None or after is None:
+            return result
+        # mlx-lm does not count a prompt's last token, which may be all of it.
+        ended = sum(
+            bool(getattr(response, "end_of_prompt", False))
+            for response in (result[0] if isinstance(result, tuple) else ())
+        )
+        tokens = after[0] - before[0] + ended
+        if tokens > 0:
             writing, reading = self._writing_and_reading(bg)
             self._fair_share.read(
-                after[0] - before[0],
-                after[1] - before[1],
+                tokens,
+                after[1] - before[1] if after[0] > before[0] else 0.0,
                 decode_share(writing, reading) if fair else 0.0,
+                ended,
             )
         return result
 

@@ -20,6 +20,9 @@ from __future__ import annotations
 # Widest split between writing and reading sessions, either way: neither a long
 # queue nor a full batch may leave the other side almost no time.
 SHARE_LIMIT = 4
+# Least a prompt counts for, in tokens. Reading one token takes a whole pass
+# through the model, which costs about as much as a full row of matmul tiles.
+LEAST_COST = 32
 
 
 def decode_share(writing: int, reading: int) -> float:
@@ -40,18 +43,18 @@ class FairShare:
 
     def join(self, session: str, start: float, tokens: int) -> float:
         """When a prompt of ``tokens`` that arrived at ``start`` is due."""
-        self._due[session] = due = start + max(1, tokens)
+        self._due[session] = due = start + max(LEAST_COST, tokens)
         return due
 
     def leave(self, session: str) -> None:
         """Drop a session that gave up."""
         self._due.pop(session, None)
 
-    def read(self, tokens: int, seconds: float, share: float) -> None:
-        """Account for one prompt chunk."""
+    def read(self, tokens: int, seconds: float, share: float, ended: int = 0) -> None:
+        """Account for one prompt chunk, with which ``ended`` prompts were done."""
         # What the last round ran over is carried, so shares hold over time.
         self.owed_s += seconds * share
-        left = float(tokens)
+        left = float(max(tokens, LEAST_COST * ended))
         for session, due in sorted(self._due.copy().items(), key=lambda i: i[1]):
             step = max(0.0, due - self.clock)
             if step * len(self._due) > left:

@@ -166,6 +166,18 @@ def test_prompts_that_keep_coming_cannot_starve_a_long_one(model):
     assert 0 < done.index("long") <= 9
 
 
+def test_one_token_prompts_cannot_starve_a_long_one(model):
+    scheduler = _scheduler(model)
+    _add(scheduler, "long", _tokens(STEP * 2), out=2)
+    scheduler.step()
+    for i in range(STEP):
+        _add(scheduler, f"s{i}", [i % 60 + 1], out=1)
+        for item in scheduler.step().outputs:
+            if item.request_id == "long":
+                return
+    raise AssertionError("the long prompt never finished")
+
+
 def test_short_prompts_keep_arrival_order_and_read_together(model):
     scheduler = _scheduler(model)
     for i, size in enumerate((50, 10, 30)):

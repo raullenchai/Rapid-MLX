@@ -57,7 +57,7 @@ def serve(sessions, *, round_s, token_s):
         now += chunk * token_s
         s.done += chunk
         share = decode_share(len(writing), len(reading)) if writing else 0.0
-        fair.read(chunk, chunk * token_s, share)
+        fair.read(chunk, chunk * token_s, share, s.done >= s.prompt)
         log.append((False, chunk * token_s, len(writing), len(reading)))
     return log
 
