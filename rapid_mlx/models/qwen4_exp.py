@@ -1124,9 +1124,9 @@ class GatedDeltaNet(nn.Module):
         ty, precise, in_qmv, out_qmv = plan
         try:
             if hasattr(self, "in_proj_fused") and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION"):
-                if in_qmv is not None and in_qmv.matches(self.in_proj_fused):
-                    # The direct launch reads one row; a batch takes the same packed layout from MLX.
-                    mixed = in_qmv(inputs) if rows == 1 else self.in_proj_fused(inputs)
+                # The direct launch reads one row; a batch takes the width-guarded path.
+                if rows == 1 and in_qmv is not None and in_qmv.matches(self.in_proj_fused):
+                    mixed = in_qmv(inputs)
                     z = beta = alpha = None
                     record_fastpath("gdn_projection", True)
                 else:
