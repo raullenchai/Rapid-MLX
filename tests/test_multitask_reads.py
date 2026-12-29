@@ -64,6 +64,7 @@ def sched(bg):
 
 
 def req(s, name, tokens, uid=None, priority="interactive", prompt=None):
+    """A request that joins now, on the scheduler's fair reading clock."""
     r = Request(
         name,
         prompt or [1] * tokens,
@@ -73,6 +74,7 @@ def req(s, name, tokens, uid=None, priority="interactive", prompt=None):
     r.prompt_token_ids = list(r.prompt)
     r.num_prompt_tokens = len(r.prompt)
     r.batch_uid = uid
+    r._read_start = s._fair_share.clock
     if uid is None:
         s.waiting.append(r)
     else:
@@ -118,14 +120,13 @@ def test_split_unread_segment(bg):
 def test_admission_pauses_orders_and_counts(sched, bg):
     long = req(sched, "long", 1000, uid=1)
     bg.read(1, 1000, 200)
-    early = req(sched, "early", 5000)
-    same = req(sched, "same", 900)
+    req(sched, "early", 5000)
+    same = req(sched, "same", 1000)
     assert not sched._prefill_cohort_fits(same)
     assert same._wait_reason == "reading"
     short = req(sched, "short", 300)
     assert sched._prefill_cohort_fits(short)
-    assert long._read_paused and long._read_passed_tokens == 300
-    assert early._read_passed_tokens == 300
+    assert long._read_paused
     # Two long prompts are not read together; short ones are.
     sched.running["short"], short.batch_uid = short, 2
     bg.read(2, 300)
@@ -133,13 +134,13 @@ def test_admission_pauses_orders_and_counts(sched, bg):
     bg._prompt_batch, bg._currently_processing = Batch(), []
     sched._resume_parked_prefill()
     assert bg._prompt_batch.uids == [1] and not long._read_paused
-    # Passed twice its own length: not again.
-    long._read_passed_tokens = 1990
+    # Fair reading would have finished it by now: not passed again.
+    sched._fair_share.clock = 990
     assert not sched._prefill_cohort_fits(req(sched, "late", 20))
 
 
 def test_short_prompts_cannot_hold_a_paused_one_back(sched, bg):
-    paused = req(sched, "paused", STEP * 5, uid=1)
+    req(sched, "paused", STEP * 5, uid=1)
     bg.read(1, STEP * 5, done=STEP)
     first = req(sched, "first", 50)
     assert sched._prefill_cohort_fits(first)
@@ -148,9 +149,9 @@ def test_short_prompts_cannot_hold_a_paused_one_back(sched, bg):
     sched.running["first"] = first
     sched.uid_to_request_id[2] = "first"
     bg.read(2, 50)
-    # A queue of short ones never empties, but the passing budget does.
+    # A queue of short ones never empties, but the clock moves on.
     assert sched._prefill_cohort_fits(req(sched, "second", 50))
-    paused._read_passed_tokens = STEP * 5
+    sched._fair_share.clock = STEP * 5
     late = req(sched, "late", 50)
     assert not sched._prefill_cohort_fits(late)
     assert late._wait_reason == "reading"
@@ -184,13 +185,12 @@ def test_read_order(sched):
     assert sched._may_read_before(
         long, [(req(sched, "d", 5000, priority="background"), 0)]
     )
-    # A later prompt of similar length waits its turn.
+    # A later prompt of similar length waits its turn, a short one does not.
+    sched._fair_share.clock = 200
     similar = req(sched, "e", 800)
-    assert sorted([long, similar], key=sched._read_order) == [long, similar]
+    assert sorted([similar, long], key=sched._read_order) == [long, similar]
     assert not sched._may_read_before(similar, [(long, 0)])
     assert sched._may_read_before(req(sched, "f", 400), [(long, 0)])
-    long._read_passed_tokens = 1800
-    assert sched._read_order(long) == (False, 0)
 
 
 def test_shared_opening_is_read_once(sched, bg):
@@ -285,9 +285,9 @@ def test_dispatch_sizes_the_next_chunk_and_holds_what_cannot_fit(sched, bg):
     bg.read(1, 1000, 100)
     assert sched._dispatch_prefill_step() == STEP
     bg._generation_batch = [object()]
-    sched._decode_owed_s = 0.1
+    sched._fair_share.owed_s = 0.1
     assert sched._dispatch_prefill_step() == 0
-    sched._decode_owed_s = 0.0
+    sched._fair_share.owed_s = 0.0
     room[0] = 50
     sched._dispatch_prefill_step()
     assert sched._prefill_held_for_memory

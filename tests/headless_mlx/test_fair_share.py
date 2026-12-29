@@ -1,0 +1,143 @@
+"""The sharing rules, simulated over fast and slow Macs, models and arrivals.
+
+Only the clock is simulated: every decision comes from ``FairShare``.
+"""
+
+from dataclasses import dataclass, field
+from itertools import product
+
+import pytest
+
+from rapid_mlx.fair_share import FairShare, decode_share
+
+TARGET_S = 0.25
+
+
+@dataclass
+class Session:
+    arrives: float
+    prompt: int
+    writes: int = 400
+    start: float | None = None
+    done: int = 0
+    tokens: list = field(default_factory=list)
+
+
+def serve(sessions, *, round_s, token_s):
+    """Run ``sessions``; returns [(decode?, seconds, writing, reading)]."""
+    fair, now, log = FairShare(), 0.0, []
+    while any(len(s.tokens) < s.writes for s in sessions):
+        for s in sessions:
+            if s.start is None and s.arrives <= now:
+                s.start = fair.clock
+        here = [s for s in sessions if s.start is not None]
+        reading = [s for s in here if s.done < s.prompt]
+        writing = [s for s in here if s.done >= s.prompt and len(s.tokens) < s.writes]
+        if not reading and not writing:
+            now = min(s.arrives for s in sessions if s.start is None)
+            continue
+        if not reading or not writing:
+            fair.settle()
+        if writing:
+            # A bigger batch costs more per round, but far less than its size.
+            spent = round_s * (1 + 0.3 * (len(writing) - 1))
+            now += spent
+            for s in writing:
+                s.tokens.append(now)
+            held = bool(reading) and fair.owed_s > 0
+            log.append((True, spent, len(writing), len(reading)))
+            if held:
+                fair.wrote(spent)
+            if held or not reading:
+                continue
+        s = min(reading, key=lambda s: fair.finish(s.start, s.prompt))
+        limit = max(64, int(TARGET_S / token_s)) if writing else 2048
+        chunk = min(limit, s.prompt - s.done)
+        now += chunk * token_s
+        s.done += chunk
+        share = decode_share(len(writing), len(reading)) if writing else 0.0
+        fair.read(chunk, chunk * token_s, share, len(reading))
+        log.append((False, chunk * token_s, len(writing), len(reading)))
+    return log
+
+
+# From a small model on a large Mac to a large model on a small one.
+SPEEDS = list(product((0.004, 0.012, 0.04, 0.1), (0.0002, 0.001, 0.004)))
+
+
+@pytest.mark.parametrize(("round_s", "token_s"), SPEEDS)
+@pytest.mark.parametrize("count", [2, 3, 4, 8])
+@pytest.mark.parametrize("apart", [0.0, 1.5])
+def test_every_session_keeps_moving_at_the_same_speed(round_s, token_s, count, apart):
+    sessions = [Session(i * apart, 6000 + 150 * i) for i in range(count)]
+    log = serve(sessions, round_s=round_s, token_s=token_s)
+
+    # No writer ever waits longer than one chunk and the rounds around it.
+    longest_round = round_s * (1 + 0.3 * (count - 1))
+    pause = max(b - a for s in sessions for a, b in zip(s.tokens, s.tokens[1:]))
+    assert pause <= max(TARGET_S, 64 * token_s) + 2 * longest_round
+
+    # Sessions that write at the same time write the same number of tokens.
+    for a, b in product(sessions, sessions):
+        since, until = max(a.tokens[0], b.tokens[0]), min(a.tokens[-1], b.tokens[-1])
+        written = [sum(since < t <= until for t in s.tokens) for s in (a, b)]
+        assert written[0] == written[1]
+
+    # Writers get one part of the time each, over the whole contended stretch.
+    owed = sum(t * min(4, max(1 / 4, w / r)) for d, t, w, r in log if not d and w)
+    spent = sum(t for d, t, w, r in log if d and r)
+    slack = 2 * longest_round * count + 4 * TARGET_S
+    chunks = sum(1 for d, _, w, _ in log if not d and w)
+    assert owed - slack <= spent <= owed + slack + chunks * longest_round
+
+
+@pytest.mark.parametrize("count", [2, 3, 4, 8])
+@pytest.mark.parametrize("seed", range(20))
+def test_no_prompt_is_read_later_than_side_by_side(count, seed):
+    """Fair queueing's bound: at worst one chunk after equal-speed reading."""
+    import random
+
+    rng = random.Random(seed)
+    sessions = [
+        Session(rng.uniform(0, 4), rng.choice((60, 900, 7000, 20000)), writes=1)
+        for _ in range(count)
+    ]
+    first = {}
+    serve(sessions, round_s=0.0, token_s=0.0005)
+    for i, s in enumerate(sessions):
+        first[i] = s.tokens[0]
+
+    left, now, tick = [float(s.prompt) for s in sessions], 0.0, 0.001
+    side_by_side = {}
+    while len(side_by_side) < count:
+        active = [i for i, s in enumerate(sessions) if s.arrives <= now and left[i] > 0]
+        now += tick
+        for i in active:
+            left[i] -= tick / 0.0005 / len(active)
+            if left[i] <= 0:
+                side_by_side[i] = now
+    one_chunk = 2048 * 0.0005
+    for i in range(count):
+        assert first[i] <= side_by_side[i] + 2 * one_chunk
+
+
+def test_a_stream_of_short_prompts_cannot_hold_a_long_one_back():
+    fair = FairShare()
+    long = fair.finish(fair.clock, 5000)
+    passed = 0
+    while fair.finish(fair.clock, 100) < long and passed <= 3 * 5000:
+        fair.read(100, 0.1, 1.0, 2)
+        passed += 100
+    assert passed <= 2 * 5000
+
+
+def test_balance_is_carried_and_can_be_dropped():
+    fair = FairShare()
+    fair.read(100, 0.1, 1.0, 1)
+    fair.wrote(0.13)
+    assert fair.owed_s == pytest.approx(-0.03)
+    fair.wrote(1.0)  # held for another reason: not charged
+    fair.read(100, 0.1, 1.0, 1)
+    assert fair.owed_s == pytest.approx(0.07)
+    fair.settle()
+    assert fair.owed_s == 0

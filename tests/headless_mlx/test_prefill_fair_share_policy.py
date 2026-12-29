@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from rapid_mlx import scheduler as scheduler_module
+from rapid_mlx.fair_share import FairShare
 from rapid_mlx.scheduler import Scheduler
 
 
@@ -15,7 +16,8 @@ def _stub(target_ms=250, **changes):
     scheduler = Scheduler.__new__(Scheduler)
     scheduler.config = SimpleNamespace(decode_stall_target_ms=target_ms)
     scheduler.running, scheduler.waiting = {}, []
-    scheduler._decode_owed_s = 0.02
+    scheduler._fair_share = FairShare()
+    scheduler._fair_share.owed_s = 0.02
     bg = SimpleNamespace(
         _generation_batch=[1],
         _currently_processing=[[[[1, 2]], 0, 2]],
@@ -39,7 +41,7 @@ def _stub(target_ms=250, **changes):
 def test_hold_ends_when_there_is_nothing_to_protect(changes):
     scheduler, bg = _stub(**changes)
     assert scheduler._defer_prefill_for_decode(bg) is False
-    assert scheduler._decode_owed_s == 0
+    assert scheduler._fair_share.owed_s == 0
 
 
 @pytest.mark.parametrize(
@@ -51,7 +53,7 @@ def test_writers_get_one_equal_share_of_time_each(
     monkeypatch, writing, reading, rounds
 ):
     scheduler, bg = _stub(_generation_batch=[1] * writing)
-    scheduler._decode_owed_s = 0
+    scheduler._fair_share.settle()
     scheduler.waiting = [object()] * reading
     clock, chunks = [0.0], []
     monkeypatch.setattr(

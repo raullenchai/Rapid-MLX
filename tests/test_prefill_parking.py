@@ -126,9 +126,10 @@ def test_long_reads_run_one_after_the_other_shortest_first(model):
 
 def test_similar_reads_keep_arrival_order(model):
     scheduler = _scheduler(model)
-    for name, chunks in (("first", 9), ("second", 8), ("third", 8)):
+    for name, chunks in (("first", 9), ("second", 9), ("third", 8)):
         _add(scheduler, name, _tokens(STEP * chunks, chunks))
-    scheduler.step()
+        scheduler.step()  # the clock moves while the one before is read
+        scheduler.step()
     assert _run(scheduler)[0] == ["first", "second", "third"]
 
 
@@ -149,16 +150,20 @@ def test_background_never_passes_an_interactive_read(model):
     assert _run(scheduler)[0] == ["fg", "bg"]
 
 
-def test_a_read_is_passed_only_so_often(model):
+def test_prompts_that_keep_coming_cannot_starve_a_long_one(model):
     scheduler = _scheduler(model)
     _add(scheduler, "long", _tokens(STEP * 10))
     scheduler.step()
     done = []
-    for i in range(12):
-        _add(scheduler, f"s{i}", _tokens(STEP * 4, i + 1), out=2)
-    done = _run(scheduler)[0]
-    # Four-chunk prompts may take the long prompt's own ten chunks.
-    assert done.index("long") == 2
+    for i in range(60):
+        if len(scheduler.waiting) < 2:
+            _add(scheduler, f"s{i}", _tokens(STEP * 4, i + 1), out=2)
+        for item in scheduler.step().outputs:
+            if item.request_id not in done:
+                done.append(item.request_id)
+    # Read side by side with two or three others at a time it would have been
+    # done after its ten chunks and at most that many of each of theirs.
+    assert 0 < done.index("long") <= 8
 
 
 def test_short_prompts_keep_arrival_order_and_read_together(model):
