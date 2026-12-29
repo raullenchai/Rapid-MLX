@@ -1083,6 +1083,11 @@ class SharedTextModel(MLLMModelWrapper):
         return caches
 
 
+# These place every row of a batch at the longest row's position, so shorter
+# sessions would answer differently than on their own.
+_ONE_POSITION_FOR_ALL_ROWS = frozenset({"mllama", "hunyuan_vl"})
+
+
 def _can_share_with_text_scheduler(language_model: Any) -> bool:
     """Whether this module can serve text apart from the vision model.
 
@@ -1091,6 +1096,8 @@ def _can_share_with_text_scheduler(language_model: Any) -> bool:
     Falcon Perception, for one, keeps all requests on the vision scheduler.
     """
     if getattr(language_model, "_parent_model_ref", None) is not None:
+        return False
+    if _ONE_POSITION_FOR_ALL_ROWS & set(type(language_model).__module__.split(".")):
         return False
     try:
         SharedTextModel(language_model).make_cache()

@@ -263,6 +263,18 @@ def test_language_module_tied_to_its_vision_model_is_not_shared():
     assert not _can_share_with_text_scheduler(model)
 
 
+@pytest.mark.parametrize("family", ["mllama", "hunyuan_vl"])
+def test_family_without_row_positions_is_not_shared(family):
+    from importlib import import_module
+
+    language = import_module(f"mlx_vlm.models.{family}.language").LanguageModel
+    model = _LanguageModel()
+    model.__class__ = type(
+        "Model", (_LanguageModel,), {"__module__": language.__module__}
+    )
+    assert not _can_share_with_text_scheduler(model)
+
+
 def test_wrapper_gives_every_text_forward_its_own_zero_mrope_deltas():
     """From the first forward on, which may continue a restored conversation."""
     import mlx.core as mx

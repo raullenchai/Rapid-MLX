@@ -20,9 +20,10 @@ position and cache state.
 This applies to every model whose language part keeps its state in plain,
 sliding-window or recurrent caches; the server checks the caches the loaded
 model builds, not its name. A model with another cache layout keeps all
-requests on the vision scheduler, and so does explicit speculative decoding. To
-keep them there for comparison or rollback, pass
-`--mllm --no-hybrid --no-spec-decode`.
+requests on the vision scheduler, and so do explicit speculative decoding and
+the few models whose language part cannot run apart from the vision part or
+cannot place sessions of unequal length. To keep text requests there for
+comparison or rollback, pass `--mllm --no-hybrid --no-spec-decode`.
 
 See the [27B qualification](../engineering/performance/2026-10-10-hybrid-vision-text-batching.md)
 for reproducible measurements and qualification of the routing policy.
