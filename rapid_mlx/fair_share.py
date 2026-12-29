@@ -19,9 +19,9 @@ length only, so nothing here depends on the Mac or the model:
 
 from __future__ import annotations
 
-# Part of the time that writing sessions get while a prompt is read. A quarter
-# keeps text coming, and makes a long prompt take a third longer than alone.
-WRITING_PART = 0.25
+# Part of the time that writing sessions get while a prompt is read. A fifth
+# keeps text coming, and makes a long prompt take a quarter longer than alone.
+WRITING_PART = 0.20
 # Decode time owed per second of reading.
 DECODE_SHARE = WRITING_PART / (1 - WRITING_PART)
 # Least a prompt counts for, in tokens. Reading one token takes a whole pass

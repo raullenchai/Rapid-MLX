@@ -862,13 +862,13 @@ def _add_serve_parser(
     serve_parser.add_argument(
         "--decode-stall-target-ms",
         type=float,
-        default=400.0,
+        default=500.0,
         metavar="MS",
         help=(
             "While a request is decoding, size prompt chunks of a concurrent "
             "prefill so the decoder waits about this long between tokens, and "
-            "give decoding a quarter of the time until the prompt is read "
-            "(default: 400). 0 disables both."
+            "give decoding a fifth of the time until the prompt is read "
+            "(default: 500). 0 disables both."
         ),
     )
     serve_parser.add_argument(

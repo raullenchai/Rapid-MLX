@@ -6141,9 +6141,9 @@
        "class": "argparse._StoreAction",
        "completer": null,
        "const": null,
-       "default": 400.0,
+       "default": 500.0,
        "dest": "decode_stall_target_ms",
-       "help": "While a request is decoding, size prompt chunks of a concurrent prefill so the decoder waits about this long between tokens, and give decoding a quarter of the time until the prompt is read (default: 400). 0 disables both.",
+       "help": "While a request is decoding, size prompt chunks of a concurrent prefill so the decoder waits about this long between tokens, and give decoding a fifth of the time until the prompt is read (default: 500). 0 disables both.",
        "metavar": "MS",
        "nargs": null,
        "option_strings": [

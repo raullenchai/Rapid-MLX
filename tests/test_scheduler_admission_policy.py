@@ -450,10 +450,11 @@ def test_decode_stall_bound_is_idle_without_a_decoding_row():
     assert scheduler._decode_stall_bounded_chunks == 0
 
 
-def test_decode_stall_bound_sizes_chunk_from_slowest_recent_cost():
+def test_decode_stall_bound_sizes_chunk_from_the_median_recent_cost():
     # 500 ms at 3.6 ms per row-token is 138 tokens: four whole 32-row tiles.
+    # One slow chunk among them changes nothing.
     scheduler = _contended(
-        _prefill_scheduler(prompt_tokens=16_000), samples=(0.003, 0.0036)
+        _prefill_scheduler(prompt_tokens=16_000), samples=(0.0036, 0.009, 0.0036)
     )
     scheduler.config.decode_stall_target_ms = 500
     assert scheduler._apply_adaptive_prefill_size() == 128

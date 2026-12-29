@@ -16,6 +16,7 @@ import inspect
 import logging
 import math
 import os
+import statistics
 import threading
 import time
 from collections import OrderedDict, deque
@@ -784,12 +785,12 @@ class SchedulerConfig:
     # decode step and then one prompt chunk per ``BatchGenerator.next()``, so
     # a decoding request waits a whole chunk between tokens while a long
     # prompt prefills next to it. While at least one row is decoding, the
-    # chunk is capped so its predicted time stays near this target, and decode
-    # runs alone after it until the writing sessions have had a quarter of
-    # the time; an uncontended prefill keeps the configured chunk. ``0`` disables
-    # both.
+    # chunk is capped so its predicted time stays within this target, and
+    # decode runs alone after it until the writing sessions have had a fifth
+    # of the time; an uncontended prefill keeps the configured chunk. ``0``
+    # disables both.
     # Appended for positional callers.
-    decode_stall_target_ms: float = 400.0
+    decode_stall_target_ms: float = 500.0
     # Smallest chunk the cost estimate may select (per prefilling row). The
     # last chunk before a grid position can still be shorter.
     decode_stall_min_chunk_size: int = 64
@@ -7562,7 +7563,7 @@ class Scheduler:
 
         ``selected`` is the chunk the memory policy would dispatch. While a
         row is decoding, the chunk is sized so that its predicted time, at the
-        slowest recently observed per-row-token cost, stays near
+        median recent per-row-token cost, stays within
         ``decode_stall_target_ms``. Each sample amortizes the fixed
         per-forward cost over its chunk, so the bound settles at the chunk
         whose whole forward meets the target rather than collapsing. Chunks
@@ -7594,7 +7595,10 @@ class Scheduler:
             # A short prompt or a prompt's end pays the fixed cost over few
             # tokens, which says little about a chunk of full size.
             largest = max(tokens for tokens, _ in samples)
-            cost = max(cost for tokens, cost in samples if 2 * tokens >= largest)
+            # The median: one slow chunk must not shrink the ones after it.
+            cost = statistics.median(
+                cost for tokens, cost in samples if 2 * tokens >= largest
+            )
             row_tokens = (target_ms / 1000.0) / cost
         else:
             row_tokens = _PREFILL_COST_COLD_ROW_TOKENS

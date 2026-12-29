@@ -11,7 +11,7 @@ import pytest
 
 from rapid_mlx.fair_share import DECODE_SHARE, FairShare
 
-TARGET_S = 0.4
+TARGET_S = 0.5
 
 
 @dataclass
@@ -85,8 +85,8 @@ def test_every_session_keeps_moving_at_the_same_speed(round_s, token_s, count, a
         written = [sum(since < t <= until for t in s.tokens) for s in (a, b)]
         assert written[0] == written[1]
 
-    # Writers get a quarter of the time between them while any prompt is read.
-    owed = sum(t / 3 for d, t, w, _ in log if not d and w)
+    # Writers get a fifth of the time between them while any prompt is read.
+    owed = sum(t * DECODE_SHARE for d, t, w, _ in log if not d and w)
     spent = sum(t for d, t, w, r in log if d and r)
     slack = 2 * longest_round * count + 4 * TARGET_S
     chunks = sum(1 for d, _, w, _ in log if not d and w)
@@ -96,7 +96,7 @@ def test_every_session_keeps_moving_at_the_same_speed(round_s, token_s, count, a
 @pytest.mark.parametrize("writers", [1, 3, 8])
 @pytest.mark.parametrize(("round_s", "token_s"), SPEEDS)
 def test_a_long_prompt_is_read_almost_as_fast_as_alone(round_s, token_s, writers):
-    """However many sessions write, reading beside them costs a third more."""
+    """However many sessions write, reading beside them costs a quarter more."""
     sessions = [Session(0, 60, writes=20000) for _ in range(writers)]
     reader = Session(5, 16000, writes=1)
     serve([*sessions, reader], round_s=round_s, token_s=token_s)
@@ -104,7 +104,7 @@ def test_a_long_prompt_is_read_almost_as_fast_as_alone(round_s, token_s, writers
     one_round = round_s * (1 + 0.3 * writers)
     chunks = reader.prompt / max(64, int(TARGET_S / token_s)) + 1
     # A round is never cut short, so a slow Mac pays at least one per chunk.
-    limit = alone + max(alone / 3, chunks * one_round) + 3 * one_round
+    limit = alone + max(alone / 4, chunks * one_round) + 3 * one_round
     assert reader.tokens[0] - reader.arrives <= limit
 
 
