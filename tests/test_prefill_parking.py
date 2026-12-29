@@ -210,10 +210,15 @@ def test_every_lane_frees_a_paused_read_on_abort(lane, model, request):
     _add(scheduler, "short", _tokens(20, 1), out=20)
     scheduler.step()
     assert parked_rows(scheduler.batch_generator)
+    # Speculative decoding keeps a reference to this batch, so dropping it from
+    # the list is not enough to give its memory back.
+    ((paused, _),) = scheduler.batch_generator._parked_prefills
+    assert paused.prompt_cache
     scheduler.abort_request("long")
     order, _ = _run(scheduler)
     assert order == ["short"]
     assert not parked_rows(scheduler.batch_generator)
+    assert not paused.prompt_cache
 
 
 def test_mtp_stays_off_while_a_read_is_paused(mtp_model):
