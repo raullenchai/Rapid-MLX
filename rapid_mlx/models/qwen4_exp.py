@@ -1111,10 +1111,11 @@ class GatedDeltaNet(nn.Module):
                 record_fastpath("gdn_projection", True)
                 record_fastpath("gdn_recurrence", True, "installed")
                 return oq(output)
-        if (inputs.shape != (1, 1, self.hidden_size) or inputs.dtype != mx.bfloat16
-                or c0.shape != (1, self.conv_kernel_size - 1, self.conv_dim)
+        rows = inputs.shape[0]
+        if (inputs.shape != (rows, 1, self.hidden_size) or inputs.dtype != mx.bfloat16
+                or c0.shape != (rows, self.conv_kernel_size - 1, self.conv_dim)
                 or c0.dtype != mx.bfloat16
-                or c1.shape != (1, self.num_v_heads, self.head_v_dim, self.head_k_dim)
+                or c1.shape != (rows, self.num_v_heads, self.head_v_dim, self.head_k_dim)
                 or c1.dtype != mx.float32
                 or self.conv1d.weight.dtype != mx.bfloat16
                 or self.dt_bias.dtype != mx.bfloat16 or self.norm.weight.dtype != mx.bfloat16
@@ -1124,7 +1125,9 @@ class GatedDeltaNet(nn.Module):
         try:
             if hasattr(self, "in_proj_fused") and not env_falsey("RAPID_MLX_GDN_IN_PROJ_FUSION"):
                 if in_qmv is not None and in_qmv.matches(self.in_proj_fused):
-                    mixed, z, beta, alpha = in_qmv(inputs), None, None, None
+                    # The direct launch reads one row; a batch takes the same packed layout from MLX.
+                    mixed = in_qmv(inputs) if rows == 1 else self.in_proj_fused(inputs)
+                    z = beta = alpha = None
                     record_fastpath("gdn_projection", True)
                 else:
                     from ..gdn_in_proj_fusion import _fused_projections
@@ -1145,6 +1148,8 @@ class GatedDeltaNet(nn.Module):
         cache.advance(1)
         self.fused_gdn_decode_calls += 1
         record_fastpath("gdn_recurrence", True, "installed")
+        if rows > 1:
+            return self.out_proj(output)
         if (z is None and in_qmv is not None and out_qmv is not None
                 and out_qmv.matches(self.out_proj) and fused_gdn_decode is _FUSED_GDN_DECODE):
             spec = _launch_spec(mx.bfloat16, self.num_k_heads, self.num_v_heads,

@@ -653,11 +653,11 @@ def test_probe_exception_preserves_cache():
 # ---------------------------------------------------------------------------
 
 _BETA_GATE_LINE = re.compile(
-    r"^\s*shr\[3\] = float\(mlx_sigmoid_(\w+)\(beta\[hv\]\)\);\s*$", re.MULTILINE
+    r"^\s*shr\[3\] = float\(mlx_sigmoid_(\w+)\(beta\[cell\]\)\);\s*$", re.MULTILINE
 )
 _OUTPUT_GATE_LINE = re.compile(
     r"^\s*float x = float\(normalized\) \* "
-    r"mlx_sigmoid_(\w+)<float>\(float\(z\[hv \* DV \+ d\]\)\);\s*$",
+    r"mlx_sigmoid_(\w+)<float>\(float\(z\[cell \* DV \+ d\]\)\);\s*$",
     re.MULTILINE,
 )
 _CONV_SILU_LINE = re.compile(

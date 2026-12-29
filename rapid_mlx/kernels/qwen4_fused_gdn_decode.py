@@ -194,7 +194,10 @@ inline U mlx_softplus_fast(U x) {
 
 def _source(*, packed: bool):
     source = r"""
-  const uint hv = threadgroup_position_in_grid.z;
+  // Rows of a batch are independent: each one owns HV consecutive threadgroups.
+  const uint cell = threadgroup_position_in_grid.z;
+  const uint row = cell / HV;
+  const uint hv = cell % HV;
   const uint hk = hv / RATIO;
   const uint lane = thread_position_in_threadgroup.x;
   const uint ty = thread_position_in_threadgroup.y;
@@ -205,6 +208,8 @@ def _source(*, packed: bool):
   constexpr uint KD = (uint)(HK * DK);
   constexpr uint VD = (uint)(HV * DV);
   constexpr uint CD = 2u * KD + VD;
+  constexpr uint PD = CD + VD + 2u * HV;
+  const size_t taps = (size_t)row * (K - 1) * CD;
 
   threadgroup float sq[DK];
   threadgroup float sk[DK];
@@ -212,8 +217,8 @@ def _source(*, packed: bool):
   threadgroup float sy[DV];
   threadgroup float shr[4];
 
-  device const float4* si4 = reinterpret_cast<device const float4*>(recurrent_state + (size_t)hv * DV * DK) + lane;
-  device float4* so4 = reinterpret_cast<device float4*>(recurrent_state_out + (size_t)hv * DV * DK) + lane;
+  device const float4* si4 = reinterpret_cast<device const float4*>(recurrent_state + (size_t)cell * DV * DK) + lane;
+  device float4* so4 = reinterpret_cast<device float4*>(recurrent_state_out + (size_t)cell * DV * DK) + lane;
   float4 st4[NDV];
   for (int j = 0; j < NDV; ++j) {
     uint dv = ty + (uint)TY * (uint)j;
@@ -229,8 +234,8 @@ def _source(*, packed: bool):
     device const T* wc = conv_weight + (size_t)c * K;
     float acc = 0.0f;
     for (uint tap = 0; tap + 1 < (uint)K; ++tap)
-      acc += float(conv_state[(size_t)tap * CD + c]) * float(wc[tap]);
-    acc += float(qkv[c]) * float(wc[K - 1]);
+      acc += float(conv_state[taps + (size_t)tap * CD + c]) * float(wc[tap]);
+    acc += float(qkv[row * CD + c]) * float(wc[K - 1]);
     T xb = static_cast<T>(acc);
     // Qwen3.5 qualifies the convolution SiLU against the installed MLX.
     // Qwen4 retains its original fast law and separate admission gate.
@@ -240,9 +245,9 @@ def _source(*, packed: bool):
     if (part == 2u) sv[d] = float(sl);
     if (part == 2u || (hv % RATIO) == 0u) {
       for (uint tap = 0; tap + 2 < (uint)K; ++tap)
-        conv_state_out[(size_t)tap * CD + c] =
-            conv_state[(size_t)(tap + 1) * CD + c];
-      conv_state_out[(size_t)(K - 2) * CD + c] = qkv[c];
+        conv_state_out[taps + (size_t)tap * CD + c] =
+            conv_state[taps + (size_t)(tap + 1) * CD + c];
+      conv_state_out[taps + (size_t)(K - 2) * CD + c] = qkv[row * CD + c];
     }
   }
 
@@ -280,13 +285,13 @@ def _source(*, packed: bool):
   }
 
   if (sg == 3u && lane == 0u) {
-    T av = alpha[hv] + dt_bias[hv];
+    T av = alpha[cell] + dt_bias[hv];
     T sp = mlx_softplus_fast(av);
     shr[2] = metal::precise::exp(
         -metal::precise::exp(float(A_log[hv])) * float(sp));
     // Exhaustive bf16 sweep: mlx_sigmoid_precise<T> equals mx.sigmoid on
     // every finite bf16 input; the fast form differs on one (x ~ -6.85).
-    shr[3] = float(mlx_sigmoid_precise(beta[hv]));
+    shr[3] = float(mlx_sigmoid_precise(beta[cell]));
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   float4 qv = reinterpret_cast<threadgroup float4*>(sq)[lane];
@@ -337,23 +342,23 @@ def _source(*, packed: bool):
       if constexpr (Q35) {
         // Match _precise_swiglu's operation order: form the float32 SiLU
         // gate first, then multiply it by the normalized value.
-        float zg = float(z[hv * DV + d]);
+        float zg = float(z[cell * DV + d]);
         float gate = zg * mlx_sigmoid_precise<float>(zg);
         float x = gate * float(normalized);
-        output[hv * DV + d] = static_cast<T>(x);
+        output[cell * DV + d] = static_cast<T>(x);
       } else {
-        float x = float(normalized) * mlx_sigmoid_precise<float>(float(z[hv * DV + d]));
-        output[hv * DV + d] = static_cast<T>(x);
+        float x = float(normalized) * mlx_sigmoid_precise<float>(float(z[cell * DV + d]));
+        output[cell * DV + d] = static_cast<T>(x);
       }
     }
   }
 """
     if packed:
         for old, new in (
-            ("qkv[c]", "proj[c]"),
-            ("z[hv * DV + d]", "proj[CD + hv * DV + d]"),
-            ("beta[hv]", "proj[CD + VD + hv]"),
-            ("alpha[hv]", "proj[CD + VD + HV + hv]"),
+            ("qkv[row * CD + c]", "proj[row * PD + c]"),
+            ("z[cell * DV + d]", "proj[row * PD + CD + hv * DV + d]"),
+            ("beta[cell]", "proj[row * PD + CD + VD + hv]"),
+            ("alpha[cell]", "proj[row * PD + CD + VD + HV + hv]"),
         ):
             source = source.replace(old, new)
     return source
@@ -443,6 +448,7 @@ def fused_gdn_decode(
         precise,
         packed,
         _kernel,
+        rows=qkv.shape[0],
     )
     head_inputs = [qkv] if packed else [qkv, z, beta, alpha]
     outputs = kernel(
@@ -466,7 +472,9 @@ def fused_gdn_decode(
 
 
 @cache
-def _launch_spec(dtype, hk, hv, dk, dv, ck, ty, q35, precise, packed, factory):
+def _launch_spec(
+    dtype, hk, hv, dk, dv, ck, ty, q35, precise, packed, factory, *, rows=1
+):
     cd, vd = 2 * hk * dk + hv * dv, hv * dv
     return (
         factory(packed),
@@ -482,9 +490,9 @@ def _launch_spec(dtype, hk, hv, dk, dv, ck, ty, q35, precise, packed, factory):
             ("Q35", q35),
             ("CONV_PRECISE", precise),
         ],
-        (32, ty, hv),
+        (32, ty, hv * rows),
         (32, ty, 1),
-        [(1, 1, vd), (1, ck - 1, cd), (1, hv, dv, dk)],
+        [(rows, 1, vd), (rows, ck - 1, cd), (rows, hv, dv, dk)],
         [dtype, dtype, mx.float32],
     )
 
