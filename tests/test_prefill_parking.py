@@ -116,12 +116,20 @@ def test_short_request_does_not_wait_for_a_long_read(model):
 
 def test_long_reads_run_one_after_the_other_shortest_first(model):
     scheduler = _scheduler(model)
-    for name, chunks in (("c", 12), ("b", 8), ("a", 4)):
+    for name, chunks in (("c", 24), ("b", 8), ("a", 2)):
         _add(scheduler, name, _tokens(STEP * chunks, chunks))
     scheduler.step()
     waiting = {r["request_id"]: r for r in scheduler.get_running_requests_info()}
     assert waiting["b"]["wait_reason"] == "reading"
     assert _run(scheduler)[0] == ["a", "b", "c"]
+
+
+def test_similar_reads_keep_arrival_order(model):
+    scheduler = _scheduler(model)
+    for name, chunks in (("first", 9), ("second", 8), ("third", 8)):
+        _add(scheduler, name, _tokens(STEP * chunks, chunks))
+    scheduler.step()
+    assert _run(scheduler)[0] == ["first", "second", "third"]
 
 
 def test_interactive_read_goes_before_a_shorter_background_one(model):
@@ -143,13 +151,13 @@ def test_background_never_passes_an_interactive_read(model):
 
 def test_a_read_is_passed_only_so_often(model):
     scheduler = _scheduler(model)
-    _add(scheduler, "long", _tokens(STEP * 6))
+    _add(scheduler, "long", _tokens(STEP * 10))
     scheduler.step()
     done = []
     for i in range(12):
-        _add(scheduler, f"s{i}", _tokens(STEP * 3, i + 1), out=2)
+        _add(scheduler, f"s{i}", _tokens(STEP * 4, i + 1), out=2)
     done = _run(scheduler)[0]
-    # Three-chunk prompts may take the long prompt's own six chunks.
+    # Four-chunk prompts may take the long prompt's own ten chunks.
     assert done.index("long") == 2
 
 
