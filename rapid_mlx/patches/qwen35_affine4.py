@@ -419,6 +419,7 @@ def _build_folded_plan(block, x, gate_rows, down_rows, bank_views, bv_env, rg_en
     sg, su, sd = sh.gate_proj, sh.up_proj, sh.down_proj
     sw = block._rapid_affine4_shared_weight
     k, n, h = x.shape[2], gu.weight.shape[1] // 2, dp.weight.shape[1]
+    tokens = x.shape[0] * x.shape[1]
     ne, tk = block.num_experts, block.top_k
     rows = (2 if n % 4 == 0 else _GATE_ROWS) if gate_rows is None else gate_rows
     use_bv = _folded_bank_views_enabled() if bank_views is None else bank_views
@@ -456,17 +457,17 @@ def _build_folded_plan(block, x, gate_rows, down_rows, bank_views, bv_env, rg_en
     gate_fn = functools.partial(
         _FOLDED_GATE_FAST,
         template=gate_tpl,
-        grid=(32, (1 + (tk + 1) * (n // (2 * rows))) * 2, 1),
+        grid=(32, (1 + (tk + 1) * (n // (2 * rows))) * 2, tokens),
         threadgroup=(32, 2, 1),
-        output_shapes=[(tk + 1, n), (tk,), (tk,), (1,)],
+        output_shapes=[(tokens, tk + 1, n), (tokens, tk), (tokens, tk), (tokens,)],
         output_dtypes=[x.dtype, mx.uint32, x.dtype, x.dtype],
     )
     down_fn = functools.partial(
         down,
         template=down_tpl,
-        grid=(32, (h // down_rows) * (tk + 1), 1),
+        grid=(32, (h // down_rows) * (tk + 1), tokens),
         threadgroup=(32, tk + 1, 1),
-        output_shapes=[(1, 1, h)],
+        output_shapes=[(*x.shape[:-1], h)],
         output_dtypes=[x.dtype],
     )
     rg = (
@@ -793,8 +794,9 @@ def _patch_class(cls):
             and (not kwargs or (qwen4 and kwargs == {"target_verify": False}))
             and not getattr(self, "training", False)
             and x.ndim == 3
-            and x.shape[0] == 1
-            and 1 <= x.shape[1] <= getattr(self, "_rapid_affine4_max_width", _MAX_WIDTH)
+            and 1
+            <= x.shape[0] * x.shape[1]
+            <= getattr(self, "_rapid_affine4_max_width", _MAX_WIDTH)
             and x.shape[2] == 2048
             and x.dtype == mx.bfloat16
         ):
@@ -802,6 +804,9 @@ def _patch_class(cls):
                 record("affine4", True)
             if x.shape[1] == 1 and getattr(self, "_rapid_affine4_shared_folded", False):
                 return forward_folded(self, x)
+            if x.shape[0] > 1:
+                # Experts see tokens, not sequences: a batch is one wider row.
+                return forward(self, x.reshape(1, -1, 2048)).reshape(x.shape)
             return forward(self, x)
         if qwen4:
             record(
