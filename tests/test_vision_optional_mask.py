@@ -3,47 +3,64 @@
 
 import importlib
 import inspect
-import pkgutil
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 mx = pytest.importorskip("mlx.core", exc_type=ImportError)
-vlm_models = pytest.importorskip("mlx_vlm.models", exc_type=ImportError)
+pytest.importorskip("mlx_vlm.models", exc_type=ImportError)
 pytestmark = pytest.mark.requires_mlx
 
 from rapid_mlx.patches.vision_optional_mask import make_mask_optional  # noqa: E402
 
+# Runs in its own process: importing every family needs the real libraries, and
+# other tests replace them with stubs.
+_CHECK_EVERY_FAMILY = """
+import importlib, inspect, json, pkgutil
+import mlx_vlm.models
+from rapid_mlx.patches.vision_optional_mask import make_mask_optional
 
-def _chat_models():
-    """Model classes that generate from token ids, keyed by family."""
-    found = {}
-    for info in pkgutil.iter_modules(vlm_models.__path__):
-        try:
-            module = importlib.import_module(f"mlx_vlm.models.{info.name}")
-        except ImportError:  # a family with an optional dependency
-            continue
-        model = getattr(module, "Model", None)
-        if model is None:
-            continue
-        parameters = list(inspect.signature(model.__call__).parameters)
-        if parameters[1:2] == ["input_ids"] and "cache" in parameters:
-            found[info.name] = model
-    return found
+checked, refused = [], []
+for info in pkgutil.iter_modules(mlx_vlm.models.__path__):
+    try:
+        module = importlib.import_module(f"mlx_vlm.models.{info.name}")
+    except ImportError:  # a family with an optional dependency
+        continue
+    model = getattr(module, "Model", None)
+    parameters = list(inspect.signature(model.__call__).parameters) if model else []
+    # Only models that generate from token ids; the rest detect or segment.
+    if parameters[1:2] != ["input_ids"] or "cache" not in parameters:
+        continue
+    checked.append(info.name)
+    make_mask_optional(dict.__new__(model))  # no weights needed
+    try:
+        inspect.signature(model.__call__).bind(
+            None, "ids", cache=None, pixel_values=None
+        )
+    except TypeError as error:
+        refused.append(f"{info.name}: {error}")
+print(json.dumps([checked, refused]))
+"""
 
 
 def test_every_chat_family_accepts_a_call_without_a_mask():
-    families = _chat_models()
-    assert {"mistral3", "lfm2_vl", "llava", "qwen3_vl"} <= set(families)
-    refused = []
-    for name, model in families.items():
-        make_mask_optional(dict.__new__(model))  # no weights needed
-        try:
-            inspect.signature(model.__call__).bind(
-                None, "ids", cache=None, pixel_values=None
-            )
-        except TypeError as error:
-            refused.append(f"{name}: {error}")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-c", _CHECK_EVERY_FAMILY],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root)},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr
+    checked, refused = json.loads(result.stdout.splitlines()[-1])
+    assert {"mistral3", "lfm2_vl", "llava", "qwen3_vl"} <= set(checked)
     assert refused == []
 
 
