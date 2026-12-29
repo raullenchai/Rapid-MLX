@@ -1122,7 +1122,6 @@ _ROWS_ARE_INDEPENDENT = frozenset(
         "multi_modality",
         "muse_glimmer",
         "paddleocr_vl",
-        "paligemma",
         "phi4_siglip",
         "pixtral",
         "qwen2_5_vl",
@@ -1141,6 +1140,10 @@ _ONE_POSITION_FOR_ALL_ROWS = frozenset({"ministral3", "mistral4"})
 
 def _rows_are_independent(language_model: Any) -> bool:
     if getattr(language_model, "model_type", None) in _ONE_POSITION_FOR_ALL_ROWS:
+        return False
+    # LongRoPE picks one set of frequencies for the batch, from its longest row.
+    parts = language_model.modules() if hasattr(language_model, "modules") else ()
+    if any(type(part).__name__ == "SuScaledRoPE" for part in parts):
         return False
     for cls in type(language_model).__mro__:
         # A patch may have put a subclass of its own in front.

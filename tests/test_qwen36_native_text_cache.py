@@ -298,6 +298,8 @@ def _of_family(family, **attributes):
         ("jina_vlm", "jina_vlm", False),
         ("mllama", "mllama", False),
         ("hunyuan_vl", "hunyuan_vl", False),
+        # Reads its prompt without a mask, so padding would count as text.
+        ("paligemma", "gemma", False),
         # Not checked yet.
         ("a_new_family", "a_new_family", False),
     ],
@@ -311,6 +313,30 @@ def test_only_families_with_independent_rows_are_shared(family, model_type, shar
         "Patched", (type(model),), {"__module__": "rapid_mlx.patches.some_patch"}
     )
     assert _can_share_with_text_scheduler(model) is shared
+
+
+def test_long_rope_is_not_shared():
+    from mlx_vlm.models.rope_utils import initialize_rope
+
+    def rope(scaling):
+        return initialize_rope(
+            4,
+            base=10000.0,
+            traditional=False,
+            scaling_config=scaling,
+            max_position_embeddings=8192,
+        )
+
+    longrope = {
+        "type": "longrope",
+        "short_factor": [1.0, 1.0],
+        "long_factor": [8.0, 8.0],
+        "original_max_position_embeddings": 4096,
+    }
+    for scaling, shared in ((None, True), (longrope, False)):
+        parts = [rope(scaling)]
+        model = _of_family("molmo_point", modules=lambda self, parts=parts: parts)
+        assert _can_share_with_text_scheduler(model) is shared
 
 
 def test_every_shared_family_exists():
