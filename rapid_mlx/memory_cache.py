@@ -774,6 +774,22 @@ def _free_disk_bytes(directory: str) -> int | None:
         return None
 
 
+def _first_write_bytes_per_sec(
+    directory: str, floor: float, min_free_disk: int
+) -> float:
+    """Write rate to predict a budgeted save's first entry with.
+
+    ``floor`` still wins on a disk slower than it. The probe is a real write,
+    so it is skipped when it would itself cross the free-disk reserve.
+    """
+    if min_free_disk > 0:
+        free = _free_disk_bytes(directory)
+        if free is not None and free - _THROUGHPUT_PROBE_BYTES < min_free_disk:
+            return floor
+    measured = _probe_write_bytes_per_sec(directory)
+    return max(floor, min(measured, _THROUGHPUT_PROBE_MAX_BYTES_PER_SEC))
+
+
 def _remove_entry_files(*paths: str) -> None:
     """Best-effort removal of one entry's (possibly partial) files."""
     for path in paths:
@@ -3772,25 +3788,11 @@ class MemoryAwarePrefixCache:
         # genuinely-too-large entries.
         _BOOTSTRAP_BYTES_PER_SEC: float = 150 * _BYTES_PER_MB
         min_free_disk = _resolve_persist_min_free_disk_bytes()
-        # The probe is a real write: skip it when it would itself cross the
-        # free-disk reserve (the fixed floor then stands in for it).
-        probe_fits = should_abort is not None
-        if probe_fits and min_free_disk > 0:
-            probe_free = _free_disk_bytes(new_dir)
-            probe_fits = (
-                probe_free is None
-                or probe_free - _THROUGHPUT_PROBE_BYTES >= min_free_disk
-            )
-        if probe_fits:
+        if should_abort is not None:
             # Budgeted (shutdown) save: calibrate the first prediction
-            # against the real disk instead of the fixed floor. The floor
-            # still wins on a disk slower than it (the historical contract).
-            _BOOTSTRAP_BYTES_PER_SEC = max(
-                _BOOTSTRAP_BYTES_PER_SEC,
-                min(
-                    _probe_write_bytes_per_sec(new_dir),
-                    _THROUGHPUT_PROBE_MAX_BYTES_PER_SEC,
-                ),
+            # against the real disk instead of the fixed floor.
+            _BOOTSTRAP_BYTES_PER_SEC = _first_write_bytes_per_sec(
+                new_dir, _BOOTSTRAP_BYTES_PER_SEC, min_free_disk
             )
         # Support BOTH zero-arg and one-arg ``should_abort`` predicates
         # at the per-entry layer. The new contract is
