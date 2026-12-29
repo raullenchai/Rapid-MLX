@@ -9,9 +9,9 @@ from itertools import product
 
 import pytest
 
-from rapid_mlx.fair_share import FairShare, decode_share
+from rapid_mlx.fair_share import DECODE_SHARE, FairShare
 
-TARGET_S = 0.25
+TARGET_S = 0.5
 
 
 @dataclass
@@ -39,6 +39,7 @@ def serve(sessions, *, round_s, token_s):
             continue
         if not reading or not writing:
             fair.settle()
+        spent = 0.0
         if writing:
             # A bigger batch costs more per round, but far less than its size.
             spent = round_s * (1 + 0.3 * (len(writing) - 1))
@@ -56,8 +57,8 @@ def serve(sessions, *, round_s, token_s):
         chunk = min(limit, s.prompt - s.done)
         now += chunk * token_s
         s.done += chunk
-        share = decode_share(len(writing), len(reading)) if writing else 0.0
-        fair.read(chunk, chunk * token_s, share, s.done >= s.prompt)
+        share = DECODE_SHARE if writing else 0.0
+        fair.read(chunk, chunk * token_s, share, s.done >= s.prompt, spent)
         log.append((False, chunk * token_s, len(writing), len(reading)))
     return log
 
@@ -84,12 +85,27 @@ def test_every_session_keeps_moving_at_the_same_speed(round_s, token_s, count, a
         written = [sum(since < t <= until for t in s.tokens) for s in (a, b)]
         assert written[0] == written[1]
 
-    # Writers get one part of the time each, over the whole contended stretch.
-    owed = sum(t * min(4, max(1 / 4, w / r)) for d, t, w, r in log if not d and w)
+    # Writers get a fifth of the time between them while any prompt is read.
+    owed = sum(t * DECODE_SHARE for d, t, w, _ in log if not d and w)
     spent = sum(t for d, t, w, r in log if d and r)
     slack = 2 * longest_round * count + 4 * TARGET_S
     chunks = sum(1 for d, _, w, _ in log if not d and w)
     assert owed - slack <= spent <= owed + slack + chunks * longest_round
+
+
+@pytest.mark.parametrize("writers", [1, 3, 8])
+@pytest.mark.parametrize(("round_s", "token_s"), SPEEDS)
+def test_a_long_prompt_is_read_almost_as_fast_as_alone(round_s, token_s, writers):
+    """However many sessions write, reading beside them costs a quarter more."""
+    sessions = [Session(0, 60, writes=20000) for _ in range(writers)]
+    reader = Session(5, 16000, writes=1)
+    serve([*sessions, reader], round_s=round_s, token_s=token_s)
+    alone = reader.prompt * token_s
+    one_round = round_s * (1 + 0.3 * writers)
+    chunks = reader.prompt / max(64, int(TARGET_S / token_s)) + 1
+    # A round is never cut short, so a slow Mac pays at least one per chunk.
+    limit = alone + max(alone / 4, chunks * one_round) + 3 * one_round
+    assert reader.tokens[0] - reader.arrives <= limit
 
 
 def _arrivals(seed, count, spread):
@@ -151,13 +167,36 @@ def test_a_session_that_gave_up_no_longer_slows_the_clock():
     assert fair.clock == 50 + 100
 
 
+def test_the_round_before_a_chunk_is_charged_and_does_not_pile_up():
+    fair = FairShare()
+    fair.read(100, 0.4, 0.25, wrote_s=0.03)
+    assert fair.owed_s == pytest.approx(0.07)
+    fair.settle()
+    for _ in range(50):  # a round that costs more than the chunk's credit
+        fair.read(100, 0.4, 0.25, wrote_s=0.3)
+        assert -0.5 <= fair.owed_s + 1e-9 < 0
+    fair.read(100, 0.4, 0.25, wrote_s=0.01)
+    assert fair.owed_s == pytest.approx(0.08)
+
+
+def test_a_round_longer_than_the_one_beside_the_chunk_is_paid_back():
+    fair, read, wrote = FairShare(), 0.0, 0.0
+    for _ in range(200):
+        fair.read(100, 0.4, 0.25, wrote_s=0.01)
+        read, wrote = read + 0.4, wrote + 0.01
+        while fair.owed_s > 0:
+            fair.wrote(0.2)
+            wrote += 0.2
+    assert wrote / (read + wrote) == pytest.approx(0.2, abs=0.01)
+
+
 def test_balance_is_carried_and_can_be_dropped():
     fair = FairShare()
     fair.read(100, 0.1, 1.0)
     fair.wrote(0.13)
     assert fair.owed_s == pytest.approx(-0.03)
     fair.wrote(1.0)  # held for another reason: not charged
-    fair.read(100, 0.1, 1.0)
-    assert fair.owed_s == pytest.approx(0.07)
+    fair.read(100, 0.1, 1.0, wrote_s=0.05)
+    assert fair.owed_s == pytest.approx(0.02)
     fair.settle()
     assert fair.owed_s == 0

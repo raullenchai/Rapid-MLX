@@ -47,7 +47,7 @@ def _run(model, target_ms, monkeypatch, steps=80, share=None):
     """Per step: did a chunk run, and which rows produced a token."""
     scheduler = _scheduler(model, target_ms)
     if share is not None:
-        monkeypatch.setattr(scheduler_module, "decode_share", lambda *_: share)
+        monkeypatch.setattr(scheduler_module, "DECODE_SHARE", share)
     bg = scheduler.batch_generator
     (writer,) = bg.insert([[1, 2, 3]])
     while not len(bg._generation_batch):
@@ -68,11 +68,11 @@ def test_writer_decodes_alone_until_it_had_its_share(model, monkeypatch):
     _, log, _, writer, reader = _run(model, 250, monkeypatch, share=1e9)
     assert sum(chunk for chunk, _ in log) == 1
     assert all(writer in uids for _, uids in log)
-    # A tiny share: one round pays for more than one chunk, and that is carried.
+    # A tiny share: the round that runs with each chunk pays for it.
     _, log, _, writer, reader = _run(model, 250, monkeypatch, share=1e-9)
     chunks = [i for i, (chunk, _) in enumerate(log) if chunk]
     assert len(chunks) == 5  # 40 prompt tokens before the last, 8 per chunk
-    assert [b - a for a, b in zip(chunks, chunks[1:])] == [2, 1, 1, 1]
+    assert [b - a for a, b in zip(chunks, chunks[1:])] == [1, 1, 1, 1]
     # The reader's last chunk is followed at once by its first token.
     first = next(i for i, (_, uids) in enumerate(log) if reader in uids)
     assert first - chunks[-1] <= 2

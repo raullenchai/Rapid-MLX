@@ -16,6 +16,7 @@ import inspect
 import logging
 import math
 import os
+import statistics
 import threading
 import time
 from collections import OrderedDict, deque
@@ -151,7 +152,7 @@ def _read_kv_dims(model):
     return None
 
 
-from .fair_share import FairShare, decode_share
+from .fair_share import DECODE_SHARE, FairShare
 from .gdn_prefill import install as install_gdn_prefill_kernel
 from .hybrid_state_checkpoints import (  # noqa: E402
     attach_checkpoints as _attach_state_checkpoints,
@@ -784,12 +785,12 @@ class SchedulerConfig:
     # decode step and then one prompt chunk per ``BatchGenerator.next()``, so
     # a decoding request waits a whole chunk between tokens while a long
     # prompt prefills next to it. While at least one row is decoding, the
-    # chunk is capped so its predicted time stays near this target, and decode
-    # runs alone after it until the writing sessions have had their share of
-    # time; an uncontended prefill keeps the configured chunk. ``0`` disables
-    # both.
+    # chunk is capped so its predicted time stays within this target, and
+    # decode runs alone after it until the writing sessions have had a fifth
+    # of the time; an uncontended prefill keeps the configured chunk. ``0``
+    # disables both.
     # Appended for positional callers.
-    decode_stall_target_ms: float = 250.0
+    decode_stall_target_ms: float = 500.0
     # Smallest chunk the cost estimate may select (per prefilling row). The
     # last chunk before a grid position can still be shorter.
     decode_stall_min_chunk_size: int = 64
@@ -5040,7 +5041,9 @@ class Scheduler:
         # Recent prefill cost samples (seconds per row-token) feeding the
         # decode-stall bound; kept for the scheduler's lifetime so a
         # contended prefill rarely starts without one.
-        self._prefill_cost_samples: deque[float] = deque(maxlen=_PREFILL_COST_SAMPLES)
+        self._prefill_cost_samples: deque[tuple[int, float]] = deque(
+            maxlen=_PREFILL_COST_SAMPLES
+        )
         self._decode_stall_chunk_size: int | None = None
         self._decode_stall_bounded_chunks = 0
         self._fair_share = FairShare()
@@ -7415,7 +7418,7 @@ class Scheduler:
             return
         samples = getattr(self, "_prefill_cost_samples", None)
         if samples is not None:
-            samples.append(elapsed / tokens)
+            samples.append((tokens, elapsed / tokens))
         self._prefill_hold_sample = (
             elapsed / tokens,
             int(getattr(self, "_prefill_hold_context", 0)),
@@ -7446,7 +7449,9 @@ class Scheduler:
                 if bg.completion_batch_size == 0:
                     bg.completion_batch_size = capacity
         before = self._prefill_cost_probe()
+        started = time.perf_counter()
         result = bg.next()
+        elapsed = time.perf_counter() - started
         after = self._prefill_cost_probe()
         if before is None or after is None:
             return result
@@ -7457,22 +7462,15 @@ class Scheduler:
         )
         tokens = after[0] - before[0] + ended
         if tokens > 0:
-            writing, reading = self._writing_and_reading(bg)
+            read_s = after[1] - before[1] if after[0] > before[0] else 0.0
             self._fair_share.read(
                 tokens,
-                after[1] - before[1] if after[0] > before[0] else 0.0,
-                decode_share(writing, reading) if fair else 0.0,
+                read_s,
+                DECODE_SHARE if fair else 0.0,
                 ended,
+                max(0.0, elapsed - read_s),
             )
         return result
-
-    def _writing_and_reading(self, bg: Any) -> tuple[int, int]:
-        """How many sessions are decoding, and how many have prompt left."""
-        return len(getattr(bg, "_generation_batch", ()) or ()), (
-            len(self._prefill_memory_rows())
-            + len(self._parked_prefill_rows())
-            + len(self.waiting)
-        )
 
     def _defer_prefill_for_decode(self, bg: Any) -> bool:
         """Whether this call owes its time to the rows already decoding."""
@@ -7565,7 +7563,7 @@ class Scheduler:
 
         ``selected`` is the chunk the memory policy would dispatch. While a
         row is decoding, the chunk is sized so that its predicted time, at the
-        slowest recently observed per-row-token cost, stays near
+        median recent per-row-token cost, stays within
         ``decode_stall_target_ms``. Each sample amortizes the fixed
         per-forward cost over its chunk, so the bound settles at the chunk
         whose whole forward meets the target rather than collapsing. Chunks
@@ -7594,7 +7592,14 @@ class Scheduler:
             return selected
         samples = getattr(self, "_prefill_cost_samples", None)
         if samples:
-            row_tokens = (target_ms / 1000.0) / max(samples)
+            # A short prompt or a prompt's end pays the fixed cost over few
+            # tokens, which says little about a chunk of full size.
+            largest = max(tokens for tokens, _ in samples)
+            # The median: one slow chunk must not shrink the ones after it.
+            cost = statistics.median(
+                cost for tokens, cost in samples if 2 * tokens >= largest
+            )
+            row_tokens = (target_ms / 1000.0) / cost
         else:
             row_tokens = _PREFILL_COST_COLD_ROW_TOKENS
         floor = max(1, int(getattr(self.config, "decode_stall_min_chunk_size", 64)))
@@ -7612,7 +7617,10 @@ class Scheduler:
                 to_grid = selected - int(item[1]) % selected
             except (IndexError, TypeError, ValueError):
                 continue
-            bounded = min(bounded, to_grid)
+            # Equal chunks up to there, not full ones and a costly remainder.
+            even = -(-to_grid // -(-to_grid // bounded))
+            even += -even % _PREFILL_TILE_ROWS
+            bounded = min(bounded, even, to_grid)
         if bounded < selected:
             self._decode_stall_bounded_chunks = (
                 getattr(self, "_decode_stall_bounded_chunks", 0) + 1
