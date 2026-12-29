@@ -101,6 +101,17 @@ def session_floor_bytes(metal_cap_bytes: int, resident_bytes: int) -> int:
 _REPLACE_STAGING_PHYS_HEADROOM_FRACTION = 0.75
 
 
+# Cache classes built at runtime. They can only be restored in a process that
+# runs the engine which builds them.
+_RUNTIME_CACHE_CLASSES: dict[str, type] = {}
+
+
+def register_cache_class(cls: type) -> type:
+    """Let a saved prompt cache of this class be restored by name."""
+    _RUNTIME_CACHE_CLASSES[cls.__name__] = cls
+    return cls
+
+
 def _vendored_cache_registry() -> dict[str, type]:
     """Return cache classes owned by Rapid rather than ``mlx_lm``.
 
@@ -124,7 +135,7 @@ def _vendored_cache_registry() -> dict[str, type]:
         QSAIndexCache,
         Qwen4ExpStateCache,
     )
-    return {cls.__name__: cls for cls in classes}
+    return {cls.__name__: cls for cls in classes} | _RUNTIME_CACHE_CLASSES
 
 
 # ---------------------------------------------------------------------------

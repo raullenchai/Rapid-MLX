@@ -809,21 +809,85 @@ async def test_dual_lane_stop_drains_both_before_shared_executor_shutdown():
     assert engine._mllm_native_text_engine is False
 
 
-def test_dual_lane_does_not_enable_mllm_cache_persistence():
-    class _Text:
-        def save_cache_to_disk(self, *_args, **_kwargs):
-            raise AssertionError("MLLM persistence contract must stay disabled")
+@pytest.mark.parametrize("vision_has_chats", [True, False])
+@pytest.mark.parametrize("text_has_chats", [True, False])
+def test_both_lanes_keep_their_chats_across_a_restart(text_has_chats, vision_has_chats):
+    calls = []
+    deadline = object()
 
-        def load_cache_from_disk(self, *_args, **_kwargs):
-            raise AssertionError("MLLM persistence contract must stay disabled")
+    class _Text:
+        def save_cache_to_disk(self, cache_dir, should_abort=None):
+            calls.append(("save text", cache_dir, should_abort))
+            return text_has_chats
+
+        def load_cache_from_disk(self, cache_dir, replace, protected_import):
+            calls.append(("load text", cache_dir, replace, protected_import))
+            return 2 * text_has_chats
+
+    class _Vision:
+        def save_prefix_cache_to_disk(self, cache_dir, should_abort):
+            calls.append(("save vision", cache_dir, should_abort))
+            return vision_has_chats
+
+        def load_prefix_cache_from_disk(self, cache_dir):
+            calls.append(("load vision", cache_dir))
+            return 3 * vision_has_chats
 
     engine = BatchedEngine.__new__(BatchedEngine)
     engine._is_mllm = True
     engine._loaded = True
     engine._engine = _Text()
+    engine._mllm_scheduler = _Vision()
 
-    assert engine.save_cache_to_disk("unused") is False
-    assert engine.load_cache_from_disk("unused") == 0
+    saved = engine.save_cache_to_disk("cache", should_abort=deadline)
+    loaded = engine.load_cache_from_disk("cache", protected_import=False)
+
+    assert saved is (text_has_chats or vision_has_chats)
+    assert loaded == 2 * text_has_chats + 3 * vision_has_chats
+    assert calls == [
+        ("save text", "cache.mllm-text", deadline),
+        ("save vision", "cache.mllm-exact", deadline),
+        ("load text", "cache.mllm-text", False, False),
+        ("load vision", "cache.mllm-exact"),
+    ]
+
+
+def test_text_only_engine_keeps_its_snapshot_folder():
+    engine = BatchedEngine.__new__(BatchedEngine)
+    engine._is_mllm = False
+    assert engine._text_snapshot_dir("cache") == "cache"
+
+
+def test_saved_native_cache_is_restored_as_its_own_class(tmp_path):
+    import mlx.core as mx
+
+    from rapid_mlx.memory_cache import (
+        _load_prompt_cache_compat,
+        _save_prompt_cache_compat,
+    )
+
+    cache_type = _qwen36_text_arrays_cache_type()
+    cache = cache_type(size=2)
+    cache.cache = [mx.ones((1, 3, 4)), mx.full((1, 2, 2), 2.0)]
+    path = str(tmp_path / "entry.safetensors")
+    _save_prompt_cache_compat(path, [cache], {"num_tokens": "3"})
+
+    (restored,) = _load_prompt_cache_compat(path)
+
+    # The vision language module calls ``update_window`` on it right away.
+    assert type(restored) is cache_type
+    assert restored.lengths is None and restored.left_padding is None
+    for before, after in zip(cache.cache, restored.cache):
+        assert mx.array_equal(before, after)
+    restored.update_window(0, mx.zeros((1, 5, 4)), 3)
+    assert restored[0].shape == (1, 3, 4)
+
+
+def test_dual_lane_cache_export_stays_unsupported():
+    engine = BatchedEngine.__new__(BatchedEngine)
+    engine._is_mllm = True
+    engine._loaded = True
+    engine._engine = object()
 
     from rapid_mlx.cache.protocol import CachePersistenceUnsupportedError
 
