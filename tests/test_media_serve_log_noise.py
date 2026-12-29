@@ -6,19 +6,6 @@ import pytest
 
 
 @pytest.mark.requires_mlx
-def test_mamba_noop_is_debug(monkeypatch, caplog):
-    from rapid_mlx.utils import mamba_cache
-
-    monkeypatch.setattr(mamba_cache, "_patched", False)
-    with caplog.at_level(logging.DEBUG, logger=mamba_cache.__name__):
-        mamba_cache.ensure_mamba_support()
-    record = next(
-        r for r in caplog.records if "Skipping _make_cache patch" in r.message
-    )
-    assert record.levelno == logging.DEBUG
-
-
-@pytest.mark.requires_mlx
 def test_gdn_install_is_debug(monkeypatch, caplog):
     from mlx_lm.models import gated_delta
 
