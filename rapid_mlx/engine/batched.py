@@ -1012,14 +1012,10 @@ class SharedTextModel(MLLMModelWrapper):
     def __call__(self, *args, **kwargs):
         # mlx-vlm keeps MRoPE bookkeeping on the language module rather than in
         # the request cache. Media requests own those values, so each text
-        # forward gets its own and puts theirs back. No positions are kept from
-        # one text forward to the next: the next one can be another prompt, and
-        # the cache offset already says where it continues. Both schedulers run
-        # on one single-thread executor, so the swap is atomic.
-        own = {
-            "_position_ids": None,
-            "_rope_deltas": self._text_rope_deltas(args, kwargs),
-        }
+        # forward gets its own and puts theirs back. Nothing is kept from one
+        # text forward to the next, which can be another prompt. Both
+        # schedulers run on one single-thread executor, so the swap is atomic.
+        own = self._text_positions(args, kwargs)
         missing = object()
         previous = {name: getattr(self._model, name, missing) for name in own}
         for name, value in own.items():
@@ -1034,21 +1030,29 @@ class SharedTextModel(MLLMModelWrapper):
                     setattr(self._model, name, value)
 
     @staticmethod
-    def _text_rope_deltas(args, kwargs):
-        """Zero MRoPE deltas, one row per batch row.
+    def _text_positions(args, kwargs) -> dict[str, Any]:
+        """The MRoPE state of a text forward, one row per batch row.
 
-        The language module derives the deltas in its first forward and keeps
-        them. That goes wrong when the batch later grows, and when the first
-        forward continues a conversation restored from disk: without deltas
-        it counts positions from zero again. Text has no deltas to derive.
+        ``_position_ids`` serves a forward that starts a prompt and counts from
+        zero, on all three axes alike. Any later one adds ``_rope_deltas`` to
+        its cache offsets, and text has none. Left to itself the language module
+        derives both in its first forward and keeps them, which goes wrong when
+        the batch later grows, when the next prompt is longer, and when the
+        first forward continues a conversation restored from disk.
         """
         inputs = args[0] if args else kwargs.get("inputs")
         shape = getattr(inputs, "shape", None)
         if not shape or len(shape) < 2:
-            return None
+            return {"_position_ids": None, "_rope_deltas": None}
         import mlx.core as mx
 
-        return mx.zeros((shape[0], 1), dtype=mx.int32)
+        rows, length = shape[:2]
+        return {
+            "_position_ids": mx.broadcast_to(
+                mx.arange(length, dtype=mx.int32), (3, rows, length)
+            ),
+            "_rope_deltas": mx.zeros((rows, 1), dtype=mx.int32),
+        }
 
     def make_cache(self):
         from mlx_lm.models.cache import make_prompt_cache

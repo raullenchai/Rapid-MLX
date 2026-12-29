@@ -348,6 +348,13 @@ def test_real_masks_and_attention(lengths, metal_runtime):
                 ao = mx.fast.scaled_dot_product_attention(q, k, v, scale=0.5, mask=am)
                 bo = mx.fast.scaled_dot_product_attention(q, k, v, scale=0.5, mask=bm)
                 assert mx.allclose(ao, bo, atol=1e-5).item()
+    if len(set(lengths)) == 1:
+        # Large heads have no one-token kernel, so they get an explicit mask.
+        keys, b.keys = b.keys, mx.zeros((len(lengths), 1, max(lengths), 512))
+        mask = b.make_mask(1, return_array=False, window_size=None)
+        assert mask.shape == (1, 1, 1, max(lengths) + 1) and mask.all().item()
+        assert b.make_mask(3, return_array=False, window_size=None) == "causal"
+        b.keys = keys
     moved = fast.split(list(range(len(lengths))))
     baseline = stock.split(list(range(len(lengths))))
     assert not fast.prompt_cache and not stock.prompt_cache

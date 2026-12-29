@@ -51,6 +51,21 @@ def _host_zero(padding):
     )
 
 
+# MLX has one-token attention kernels for heads up to this size. Larger heads
+# (Gemma 4 26B's 512) take a generic path, which is several times slower on a
+# long context when it gets no mask at all.
+_LARGEST_KERNEL_HEAD = 256
+
+
+def one_token_mask(keys: Any, length: int) -> Any | None:
+    """The mask for one new token that may attend to all ``length`` keys."""
+    if keys is None or keys.shape[-1] <= _LARGEST_KERNEL_HEAD:
+        return None
+    import mlx.core as mx
+
+    return mx.ones((1, 1, 1, length), dtype=mx.bool_)
+
+
 class _UnpaddedCache:
     """Mixin used only on exact, freshly merged BatchKVCache objects."""
 
@@ -63,9 +78,12 @@ class _UnpaddedCache:
 
     def make_mask(self, N, return_array=False, **kwargs):  # noqa: N803 - upstream keyword API
         if self._unpadded and not (kwargs.keys() - {"window_size"}):
-            return self._plain_mask(
+            mask = self._plain_mask(
                 N, self._idx, return_array, kwargs.get("window_size")
             )
+            if mask is None:
+                return one_token_mask(self.keys, self._idx + N)
+            return mask
         return super().make_mask(N, return_array=return_array, **kwargs)
 
     def prepare(self, *, left_padding=None, lengths=None, right_padding=None):
