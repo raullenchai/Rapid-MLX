@@ -20,8 +20,9 @@ AXApplication title="Rapid-MLX"
           AXButton id="Sidebar.Launch" desc="Agent" enabled=true
           AXButton id="Sidebar.CommunityBenchmark" desc="Benchmark" enabled=true
           AXScrollArea
-            AXHeading desc="<relative-day>" enabled=true
-            AXButton id="Sidebar.Conversation.<uuid>" desc="golden restore marker" enabled=true
+            AXOpaqueProviderGroup subrole=AXOpaqueProviderList enabled=true
+              AXHeading desc="<relative-day>" enabled=true
+              AXButton id="Sidebar.Conversation.<uuid>" desc="golden restore marker" enabled=true
           AXStaticText id="Sidebar.Residency" value=text enabled=true
           AXProgressIndicator id="Sidebar.Residency.Memory" desc="Model memory" value=number enabled=true
           AXButton id="Sidebar.Residency.Unload" desc="Unload model and free <size>" help="Unload model and free <size>" enabled=true
