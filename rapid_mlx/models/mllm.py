@@ -1898,6 +1898,10 @@ class MLXMultimodalLM:
                 else:
                     fuse_gate_up(self.model)
 
+            from ..patches.vision_optional_mask import make_mask_optional
+
+            make_mask_optional(self.model)
+
             if config_model_type == "gemma4":
                 from ..patches.gemma4_affine4 import install_gemma4_affine4
 
