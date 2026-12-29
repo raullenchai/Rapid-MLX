@@ -76,6 +76,34 @@ def test_real_load_path_eight_carried_steps(monkeypatch):
     assert fused.fused_gdn_decode_calls == 8
 
 
+@pytest.mark.parametrize("batch", [2, 3, 8])
+@pytest.mark.parametrize("fuse_input", [True, False])
+def test_batch_matches_stock_and_each_row_alone(monkeypatch, batch, fuse_input):
+    """Every session of a batch keeps its own state, bit for bit."""
+    monkeypatch.delenv("RAPID_MLX_QWEN4_FUSED_GDN_DECODE", raising=False)
+    stock = make_layer()
+    fused = copy.deepcopy(stock)
+    if fuse_input:
+        assert projection.fuse_gdn_in_proj(fused) == 1
+    assert decode.install_qwen4_fused_gdn_decode(fused) == 1
+    together = [make_cache(layer, batch) for layer in (stock, fused)]
+    alone = [make_cache(stock) for _ in range(batch)]
+    for step in range(4):
+        x = mx.random.normal((batch, 1, 512), key=mx.random.key(step))
+        x = x.astype(mx.bfloat16)
+        actual = fused(x, cache=together[1])
+        equal(stock(x, cache=together[0]), actual)
+        for slot in (0, 1):
+            equal(together[0][slot], together[1][slot])
+        if batch == 8:  # MLX itself projects eight rows with another kernel.
+            continue
+        rows = [stock(x[i : i + 1], cache=alone[i]) for i in range(batch)]
+        equal(mx.concatenate(rows), actual)
+        for slot in (0, 1):
+            equal(mx.concatenate([c[slot] for c in alone]), together[1][slot])
+    assert fused.fused_gdn_decode_calls == 4
+
+
 @pytest.mark.parametrize("fuse_input", [True, False])
 def test_fused_decode_without_input_qmv(monkeypatch, fuse_input):
     monkeypatch.delenv("RAPID_MLX_QWEN4_FUSED_GDN_DECODE", raising=False)
@@ -97,16 +125,13 @@ def test_fused_decode_without_input_qmv(monkeypatch, fuse_input):
 
 
 @pytest.mark.parametrize(
-    "case", ["prefill", "batch", "mask", "rollback", "lengths", "padding", "stock"]
+    "case", ["prefill", "mask", "rollback", "lengths", "padding", "stock"]
 )
 def test_runtime_bypasses_are_exact(case):
     stock = make_layer()
     fused = copy.deepcopy(stock)
     enroll(fused)
-    batch, length = (
-        (2 if case == "batch" else 1),
-        (4 if case in ("prefill", "rollback") else 1),
-    )
+    batch, length = 1, (4 if case in ("prefill", "rollback") else 1)
     caches = [make_cache(layer, batch) for layer in (stock, fused)]
     if case == "stock":
         assert model.set_qwen4_fused_gdn_mode(fused, "stock") == 1

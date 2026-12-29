@@ -386,7 +386,8 @@ def _eligible(self: Any, inputs: mx.array, mask: Any, cache: Any) -> bool:
         _, _, conv_dim = _geometry_dims(geometry)
         return bool(
             getattr(self, _TAG, False)
-            and inputs.shape == (1, 1, self.hidden_size)
+            and inputs.ndim == 3
+            and inputs.shape[1:] == (1, self.hidden_size)
             and dtype in (mx.bfloat16, mx.float32)
             and inputs.dtype == dtype
             and mask is None
@@ -398,9 +399,9 @@ def _eligible(self: Any, inputs: mx.array, mask: Any, cache: Any) -> bool:
             and getattr(self, "sharding_group", None) is None
             and not self.training
             and (hasattr(self, "in_proj_fused") or _has_split_projections(self))
-            and _shape(cache[0]) == (1, ck - 1, conv_dim)
+            and _shape(cache[0]) == (inputs.shape[0], ck - 1, conv_dim)
             and cache[0].dtype == dtype
-            and _shape(cache[1]) == (1, hv, dv, dk)
+            and _shape(cache[1]) == (inputs.shape[0], hv, dv, dk)
             and cache[1].dtype == mx.float32
         )
     except Exception:
@@ -455,11 +456,12 @@ def _projected_eligible(
         return False
     hk, hv, dk, dv, ck = geometry
     _, value_dim, conv_dim = _geometry_dims(geometry)
+    rows = qkv.shape[0]
     expected = (
-        (qkv, (1, 1, conv_dim)),
-        (z, (1, 1, value_dim)),
-        (beta, (1, 1, hv)),
-        (alpha, (1, 1, hv)),
+        (qkv, (rows, 1, conv_dim)),
+        (z, (rows, 1, value_dim)),
+        (beta, (rows, 1, hv)),
+        (alpha, (rows, 1, hv)),
     )
     try:
         dtype = getattr(layer, _DTYPE_ATTR, mx.bfloat16)
@@ -471,8 +473,8 @@ def _projected_eligible(
             and layer.dt_bias.dtype == dtype
             and layer.norm.weight.dtype == dtype
             and layer.A_log.dtype in (dtype, mx.float32)
-            and _shape(cache[0]) == (1, ck - 1, conv_dim)
-            and _shape(cache[1]) == (1, hv, dv, dk)
+            and _shape(cache[0]) == (rows, ck - 1, conv_dim)
+            and _shape(cache[1]) == (rows, hv, dv, dk)
             and cache[0].dtype == dtype
             and cache[1].dtype == mx.float32
         )
