@@ -179,6 +179,17 @@ def test_the_round_before_a_chunk_is_charged_and_does_not_pile_up():
     assert fair.owed_s == pytest.approx(0.08)
 
 
+def test_a_round_longer_than_the_one_beside_the_chunk_is_paid_back():
+    fair, read, wrote = FairShare(), 0.0, 0.0
+    for _ in range(200):
+        fair.read(100, 0.4, 0.25, wrote_s=0.01)
+        read, wrote = read + 0.4, wrote + 0.01
+        while fair.owed_s > 0:
+            fair.wrote(0.2)
+            wrote += 0.2
+    assert wrote / (read + wrote) == pytest.approx(0.2, abs=0.01)
+
+
 def test_balance_is_carried_and_can_be_dropped():
     fair = FairShare()
     fair.read(100, 0.1, 1.0)

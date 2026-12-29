@@ -34,6 +34,8 @@ class FairShare:
 
     def __init__(self) -> None:
         self.owed_s = 0.0
+        # The last decode-only round: the most that can be run over.
+        self._round_s = 0.0
         self.clock = 0.0
         # Sessions that side-by-side reading would not have finished yet. One
         # whose prompt was in fact read earlier stays until its time comes.
@@ -61,9 +63,10 @@ class FairShare:
         ``wrote_s`` is the decode round that ran just before it.
         """
         # What the last round ran over is carried, so shares hold over time. No
-        # more than that is: where one round is worth more than a chunk's
+        # more than one round is: where a round is worth more than a chunk's
         # credit, the difference would pile up.
-        self.owed_s = max(self.owed_s, -wrote_s) - wrote_s + seconds * share
+        over = max(self._round_s, wrote_s)
+        self.owed_s = max(self.owed_s, -over) - wrote_s + seconds * share
         left = float(max(tokens, LEAST_COST * ended))
         for session, due in sorted(self._due.copy().items(), key=lambda i: i[1]):
             step = max(0.0, due - self.clock)
@@ -78,7 +81,8 @@ class FairShare:
         """Account for one decode round that kept a prompt chunk waiting."""
         if self.owed_s > 0:
             self.owed_s -= seconds
+            self._round_s = seconds
 
     def settle(self) -> None:
         """Forget the balance: one of the two sides has nothing to do."""
-        self.owed_s = 0.0
+        self.owed_s = self._round_s = 0.0
