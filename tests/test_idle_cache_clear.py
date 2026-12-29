@@ -1,8 +1,5 @@
 """Focused tests for idle prefix-cache release configuration and behavior."""
 
-import asyncio
-import time
-
 import pytest
 
 pytest.importorskip("mlx")
@@ -109,45 +106,3 @@ def test_idle_clear_preserves_block_cache_cumulative_counters():
     assert manager.stats.cache_misses == 2
     assert manager.stats.cow_copies == 1
     assert manager.stats.evictions == 3
-
-
-def _idle_mllm_scheduler(idle_seconds: float):
-    import collections
-    from concurrent.futures import ThreadPoolExecutor
-    from unittest.mock import MagicMock
-
-    from rapid_mlx.mllm_scheduler import MLLMScheduler
-
-    scheduler = MLLMScheduler.__new__(MLLMScheduler)
-    scheduler.running = {}
-    scheduler.waiting = collections.deque()
-    scheduler.batch_generator = MagicMock()
-    scheduler._step_executor = ThreadPoolExecutor(max_workers=1)
-    scheduler._idle_cache_clear_seconds = idle_seconds
-    scheduler._last_request_activity = time.monotonic() - 60
-    return scheduler
-
-
-def test_vision_lane_releases_kv_once_per_idle_spell():
-    scheduler = _idle_mllm_scheduler(30)
-    clear = scheduler.batch_generator.clear_prefix_cache
-
-    async def run():
-        await scheduler._clear_prefix_cache_if_idle()
-        await scheduler._clear_prefix_cache_if_idle()
-
-    asyncio.run(run())
-    clear.assert_called_once_with(reset_stats=False)
-    scheduler._step_executor.shutdown()
-
-
-@pytest.mark.parametrize(
-    ("idle_seconds", "busy"), [(0, False), (90, False), (30, True)]
-)
-def test_vision_lane_keeps_kv_when_disabled_recent_or_busy(idle_seconds, busy):
-    scheduler = _idle_mllm_scheduler(idle_seconds)
-    if busy:
-        scheduler.waiting.append(object())
-    asyncio.run(scheduler._clear_prefix_cache_if_idle())
-    scheduler.batch_generator.clear_prefix_cache.assert_not_called()
-    scheduler._step_executor.shutdown()

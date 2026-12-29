@@ -177,15 +177,14 @@ def test_abort_preserves_previous_and_partial_prefers_mru(tmp_path):
     assert oldest != newest
 
 
-def _save_with(gen, monkeypatch, path, size, disk_rate, free=None):
-    """Save under a 3.1 s budget with fixed entry sizes and disk speed."""
+def _save_with(gen, monkeypatch, path, size, disk_rate, free=1 << 40):
+    """Save under a 3.1 s budget with fixed entry sizes, disk speed and space."""
     from rapid_mlx import memory_cache
 
     monkeypatch.setattr(
         memory_cache, "_probe_write_bytes_per_sec", lambda _dir: disk_rate
     )
-    if free is not None:
-        monkeypatch.setattr(memory_cache, "_free_disk_bytes", lambda _dir: free)
+    monkeypatch.setattr(memory_cache, "_free_disk_bytes", lambda _dir: free)
     monkeypatch.setattr(gen, "_exact_entry_bytes", size)
     return gen.save_exact_prefix_cache_to_disk(path, lambda seconds: seconds >= 3.1)
 
