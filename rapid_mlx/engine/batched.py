@@ -1084,7 +1084,14 @@ class SharedTextModel(MLLMModelWrapper):
 
 
 def _can_share_with_text_scheduler(language_model: Any) -> bool:
-    """Whether every cache this model builds has a text scheduler container."""
+    """Whether this module can serve text apart from the vision model.
+
+    Every cache it builds needs a text scheduler container. A module that holds
+    its vision model writes to it in a forward and takes its mask from it, so
+    Falcon Perception, for one, keeps all requests on the vision scheduler.
+    """
+    if getattr(language_model, "_parent_model_ref", None) is not None:
+        return False
     try:
         SharedTextModel(language_model).make_cache()
     except Exception:

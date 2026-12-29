@@ -256,6 +256,13 @@ def test_text_forward_never_sees_other_media_state():
     assert model._frequencies is frequencies
 
 
+def test_language_module_tied_to_its_vision_model_is_not_shared():
+    model = _LanguageModel()
+    assert _can_share_with_text_scheduler(model)
+    model._parent_model_ref = SimpleNamespace()
+    assert not _can_share_with_text_scheduler(model)
+
+
 def test_wrapper_gives_every_text_forward_its_own_zero_mrope_deltas():
     """From the first forward on, which may continue a restored conversation."""
     import mlx.core as mx
