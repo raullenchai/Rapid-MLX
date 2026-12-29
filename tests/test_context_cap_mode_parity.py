@@ -481,6 +481,7 @@ def test_native_start_wires_mllm_guard(
             __package__="rapid_mlx.engine",
             BaseEngine=object,
             Qwen36NativeCacheTextWrapper=lambda model: model,
+            _qwen36_text_arrays_cache_type=lambda: None,
             logger=logging.getLogger(__name__),
         ),
     )
