@@ -224,6 +224,38 @@ struct ImageGenerationResolutionTests {
         #expect(viewModel.selectableModels.map(\.alias) == ["flux2-klein-4b"])
     }
 
+    @Test("Make another reruns the image's own prompt, model and size")
+    @MainActor
+    func makeAnotherRequest() throws {
+        let viewModel = ImageGenViewModel(server: ServerManager())
+        func model(_ alias: String, cached: Bool) -> ModelEntry {
+            ModelEntry(alias: alias, hfRepo: "example/\(alias)", sizeOnDisk: nil, cached: cached,
+                       kind: .image, imageCapability: .generation)
+        }
+        viewModel.imageModels = [model("here", cached: true), model("deleted", cached: false)]
+        viewModel.selectedAlias = "here"
+        viewModel.prompt = "half-typed"
+        func image(_ alias: String, prompt: String = "a fox", isEdit: Bool = false) -> GeneratedImage {
+            GeneratedImage(pngData: Data([1]), prompt: prompt, isEdit: isEdit,
+                           modelAlias: alias, size: "768x1024", seed: 7)
+        }
+        let made = image("here"), edited = image("here", isEdit: true)
+        let deleted = image("deleted"), unknown = image(""), blank = image("here", prompt: " ")
+        viewModel.results = [made, edited, deleted, unknown, blank]
+
+        let request = try #require(viewModel.anotherRequest(for: made))
+        #expect(request.prompt == "a fox")
+        #expect(request.size == "768x1024")
+        #expect(request.target.alias == "here")
+        #expect(viewModel.prompt == "half-typed")
+        for other in [edited, deleted, unknown, blank, image("here")] {
+            #expect(viewModel.anotherRequest(for: other) == nil)
+        }
+
+        viewModel.beginEdit(made)
+        #expect(viewModel.anotherRequest(for: made) == nil)
+    }
+
     @Test("Dual-capability models appear in both pickers")
     @MainActor
     func dualCapabilityModelSelection() {
