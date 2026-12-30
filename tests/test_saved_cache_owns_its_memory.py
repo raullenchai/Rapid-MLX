@@ -17,6 +17,7 @@ from mlx_lm.models.cache import (  # noqa: E402
 from rapid_mlx.memory_cache import (  # noqa: E402
     MemoryAwarePrefixCache,
     MemoryCacheConfig,
+    _settle_cache,
 )
 
 pytestmark = pytest.mark.requires_mlx
@@ -94,3 +95,16 @@ def test_saved_entry_is_still_the_same_cache():
     assert remaining == [7]
     assert isinstance(cached[0], KVCache)
     assert mx.array_equal(cached[0].keys[:, :, :TOKENS], expected)
+
+
+def test_a_layer_without_readable_state_is_skipped():
+    class Unfilled:
+        @property
+        def state(self):
+            raise TypeError("nothing stored yet")
+
+    lazy = KVCache()
+    lazy.update_and_fetch(mx.ones((1, 1, 4, 8)), mx.ones((1, 1, 4, 8)))
+    _settle_cache([Unfilled(), lazy])
+    _settle_cache([Unfilled()])
+    assert lazy.offset == 4
