@@ -103,6 +103,7 @@ struct VoiceConversationLifecycle: ViewModifier {
 struct VoiceConversationButton: View {
     let conversation: VoiceConversation
     let level: Float
+    let hasDraft: Bool
     let start: () -> Void
     let end: () -> Void
 
@@ -132,6 +133,8 @@ struct VoiceConversationButton: View {
         .buttonStyle(.plain)
         .help(conversation.isOn
             ? String(localized: "End the voice conversation")
+            : hasDraft
+            ? String(localized: "Send or clear your message to start a voice conversation")
             : String(localized: "Talk with the model: it answers out loud and listens again"))
         .accessibilityLabel(conversation.isOn
             ? String(localized: "End the voice conversation") : String(localized: "Voice conversation"))

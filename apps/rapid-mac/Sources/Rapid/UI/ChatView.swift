@@ -1294,10 +1294,13 @@ struct ChatView: View {
                     VoiceConversationButton(
                         conversation: talk,
                         level: voice.level,
+                        // Words typed before would be sent with the first
+                        // spoken ones, before the user pressed Send.
+                        hasDraft: !draft.isEmpty,
                         start: startVoiceConversation,
                         end: endVoiceConversation
                     )
-                    .disabled(!talk.isOn && (!readiness.sendAllowed || viewModel.isStreaming))
+                    .disabled(!talk.isOn && (!readiness.sendAllowed || viewModel.isStreaming || !draft.isEmpty))
                     .fixedSize()
                 }
             }
@@ -1326,7 +1329,9 @@ struct ChatView: View {
             lastSent: { viewModel.messages.last { $0.role == .user }?.id },
             isReplying: { viewModel.isStreaming },
             read: {
-                guard viewModel.activeConversationID == conversationID, let reply = viewModel.messages.last,
+                // Sources may follow the answer as rows of their own.
+                let latest = viewModel.messages.last { $0.role == .assistant || $0.role == .user }
+                guard viewModel.activeConversationID == conversationID, let reply = latest,
                       reply.role == .assistant, reply.status == .complete else { return false }
                 speaker.toggle(reply.id, text: SelectTextSheet.selectableText(for: reply.content))
                 return true

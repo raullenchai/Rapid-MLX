@@ -32,6 +32,16 @@
         }
       }
     },
+    "Send or clear your message to start a voice conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先发送或清空输入框，再开始语音对话"
+          }
+        }
+      }
+    },
     "Stop reading" : {
       "localizations" : {
         "zh-Hans" : {
