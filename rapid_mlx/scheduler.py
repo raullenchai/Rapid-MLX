@@ -11070,6 +11070,40 @@ class Scheduler:
             0, self._estimate_request_kv_bytes(request, model_prompt=True) - resident
         )
 
+    def _shared_block_padding_bytes(self, request: Request | None = None) -> int:
+        """Padding that running prompts, and ``request``, have yet to allocate.
+
+        Rows that decode together share one key/value block, so each of them
+        takes as much room as the longest. A short question beside a long
+        conversation costs almost as much memory as the conversation, however
+        little of either is left to read.
+        """
+        requests = {r.request_id: r for r in self.running.values()}
+        if request is not None:
+            requests[request.request_id] = request
+        if len(requests) < 2:
+            return 0
+        per_tok = self._resolve_kv_bytes_per_token()
+
+        def padding(rows: list[Request]) -> int:
+            sizes = [
+                per_tok * tokens
+                + self._kv_sliding_slot_bytes
+                * rotating_cache_slots(self._kv_sliding_window, tokens)
+                for tokens in (_prompt_len(r) + r.num_output_tokens for r in rows)
+            ]
+            return max(sizes, default=0) * len(sizes) - sum(sizes)
+
+        decoding = getattr(
+            getattr(self.batch_generator, "_generation_batch", None), "uids", ()
+        )
+        resident = [
+            r
+            for r in requests.values()
+            if r.request_id in self.running and r.batch_uid in decoding
+        ]
+        return max(0, padding(list(requests.values())) - padding(resident))
+
     def _prefill_cohort_fits(self, request: Request) -> bool:
         """Whether ``request`` may start reading now, within the memory cap."""
         bg = self.batch_generator
@@ -11132,6 +11166,7 @@ class Scheduler:
             for r in self.running.values()
             if r.request_id not in prefilling
         )
+        need += self._shared_block_padding_bytes(request)
         if len(selected) == 1 and can_park_prefills(
             getattr(self, "batch_generator", None)
         ):
@@ -11297,6 +11332,7 @@ class Scheduler:
             self._prefill_unmaterialized_bytes(r, processed.get(r.request_id, 0))
             for r in self.running.values()
         )
+        kv_need += self._shared_block_padding_bytes()
         step, _ = self._solo_prefill_step(request, done, kv_need)
         if decoding:
             left = max(1, _prompt_len(request) - request.cached_tokens - done)

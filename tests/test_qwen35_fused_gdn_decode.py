@@ -1231,7 +1231,7 @@ def test_batch_launch_is_each_row_alone(batch):
             state,
             weights[3],
             1e-6,
-            threadgroup_y=32,
+            threadgroup_y=8,  # 32 is above the limit of some GPUs
             num_key_heads=hk,
             num_value_heads=hv,
             key_head_dim=dk,

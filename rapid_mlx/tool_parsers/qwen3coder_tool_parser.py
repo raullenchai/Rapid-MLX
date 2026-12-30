@@ -28,7 +28,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any, NamedTuple, cast
 
@@ -49,6 +49,20 @@ _INTEGER_LITERAL_RE = re.compile(r"[+-]?[0-9]+")
 # Integral decimals past the float range (for example ``1e999``) stay strings,
 # as they did before exact decimal parsing, rather than becoming huge ints.
 _MAX_INTEGER_EXPONENT = 308
+
+_STREAM_TOOL_MARKERS = ("<tool_call>", "<function=")
+# Include every unfinished opener, even a lone '<', before the XML state
+# machine can claim it. Complete markers may appear anywhere in the delta.
+_STREAM_TOOL_CANDIDATE_RE = re.compile(
+    "|".join(re.escape(marker) for marker in _STREAM_TOOL_MARKERS)
+    + "|(?:"
+    + "|".join(
+        re.escape(marker[:length])
+        for marker in _STREAM_TOOL_MARKERS
+        for length in range(1, len(marker))
+    )
+    + r")\Z"
+)
 
 # Longest call block to an undeclared tool that is dropped (#4038). Streaming
 # must hold the block back until it closes; a longer one is released as
@@ -98,6 +112,18 @@ _StepResult = dict[str, Any] | _Continue | None
 
 
 _MARKDOWN_FENCE_RE = re.compile(r"[ ]{0,3}(`{3,}|~{3,})")
+_MARKDOWN_LINE_END_RE = re.compile(r"\r\n?|\n")
+_MARKDOWN_PARAGRAPH_END_RE = re.compile(
+    r"(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)"
+)
+_MARKDOWN_QUOTE_RE = re.compile(r"(?: {0,3}>[ \t]?)*")
+
+
+def _markdown_fence_opener(line: str) -> str | None:
+    match = _MARKDOWN_FENCE_RE.match(line)
+    if match and (match.group(1)[0] == "~" or "`" not in line[match.end() :]):
+        return match.group(1)
+    return None
 
 
 class _MarkdownCodeTracker:
@@ -114,6 +140,116 @@ class _MarkdownCodeTracker:
 
     _OPEN = "<tool_call>"
     _CLOSE = "</tool_call>"
+
+    @staticmethod
+    def code_ranges(
+        text: str, protocol_end: Callable[[int], int], *, pending: bool = False
+    ) -> list[tuple[int, int]]:
+        """Locate complete inline spans and fences, including blockquotes.
+
+        Recognized call arguments are opaque outside code. In particular a
+        backtick in a real call's arguments cannot close a stray prose opener.
+        Streaming may also request unmatched inline tails, whose interpretation
+        must wait for the rest of the response.
+        """
+        ranges: list[tuple[int, int]] = []
+        if "`" not in text and "~" not in text:
+            return ranges
+        fence: str | None = None
+        fence_start = 0
+        quote_depth = 0
+        cursor = 0
+        line_start = True
+        while cursor < len(text):
+            if line_start:
+                newline = _MARKDOWN_LINE_END_RE.search(text, cursor)
+                end = newline.end() if newline else len(text)
+                line = text[cursor:end]
+                quote = _MARKDOWN_QUOTE_RE.match(line)
+                assert quote is not None
+                depth = quote.group().count(">")
+                if fence is not None and depth < quote_depth:
+                    ranges.append((fence_start, cursor))
+                    fence = None
+                body = line[quote.end() :]
+                match = _MARKDOWN_FENCE_RE.match(body)
+                if fence is not None:
+                    if (
+                        depth == quote_depth
+                        and match
+                        and match.group(1)[0] == fence[0]
+                        and len(match.group(1)) >= len(fence)
+                        and not body[match.end() :].strip()
+                    ):
+                        ranges.append((fence_start, end))
+                        fence = None
+                    cursor = end
+                    continue
+                opener = _markdown_fence_opener(body)
+                if opener is not None:
+                    fence = opener
+                    quote_depth = depth
+                    fence_start = cursor
+                    cursor = end
+                    continue
+                line_start = False
+            end = protocol_end(cursor)
+            if end > cursor:
+                cursor = end
+                continue
+            if text[cursor] == "`":
+                run_end = cursor + 1
+                while run_end < len(text) and text[run_end] == "`":
+                    run_end += 1
+                back = cursor
+                while back > 0 and text[back - 1] == "\\":
+                    back -= 1
+                if (cursor - back) % 2:
+                    cursor = run_end
+                    continue
+                boundary = _MARKDOWN_PARAGRAPH_END_RE.search(text, run_end)
+                limit = boundary.start() if boundary else len(text)
+                look = run_end
+                close = -1
+                while look < limit:
+                    if text[look - 1] in "\r\n" and text[look] in " >`~":
+                        # A fenced block starts a new Markdown block. An
+                        # unmatched inline delimiter above it cannot borrow a
+                        # closing backtick from inside that block.
+                        next_line = _MARKDOWN_LINE_END_RE.search(text, look)
+                        line_end = next_line.start() if next_line else len(text)
+                        quote = _MARKDOWN_QUOTE_RE.match(text, look, line_end)
+                        assert quote is not None
+                        if _markdown_fence_opener(text[quote.end() : line_end]):
+                            limit = look
+                            break
+                    end = protocol_end(look)
+                    if end > look:
+                        look = end
+                        continue
+                    if text[look] != "`":
+                        look += 1
+                        continue
+                    end = look + 1
+                    while end < limit and text[end] == "`":
+                        end += 1
+                    if end - look == run_end - cursor:
+                        close = end
+                        break
+                    look = end
+                if close >= 0:
+                    ranges.append((cursor, close))
+                    cursor = close
+                    continue
+                if pending:
+                    ranges.append((cursor, limit))
+                cursor = run_end
+                continue
+            line_start = text[cursor] in "\r\n"
+            cursor += 1
+        if fence is not None:
+            ranges.append((fence_start, len(text)))
+        return ranges
 
     def __init__(self) -> None:
         self._committed = 0
@@ -814,6 +950,7 @@ class Qwen3CoderToolParser(ToolParser):
         self.param_count = 0
         self.in_param = False
         self.in_function = False
+        self._active_function_start: int | None = None
         self.accumulated_text = ""
         self.json_started = False
         self.json_closed = False
@@ -824,6 +961,7 @@ class Qwen3CoderToolParser(ToolParser):
         self._pending_partial_opener = False
         self.prev_tool_call_arr = []
         self.in_param_emitted_chars = 0
+        self._in_param_json_offset = 1
         self.in_param_opened = False
         self.in_param_name: str | None = None
         self._legacy_raw_stream = False
@@ -855,6 +993,9 @@ class Qwen3CoderToolParser(ToolParser):
         # opener outside dropped blocks) (#4038).
         self._undeclared_blocked = False
         self._code_tracker = _MarkdownCodeTracker()
+        self._markdown_held_start: int | None = None
+        self._markdown_held_candidate: int | None = None
+        self._markdown_held_end: int | None = None
 
     def reset(self) -> None:
         """Reset for a new request, including the per-response #4038 state
@@ -888,17 +1029,18 @@ class Qwen3CoderToolParser(ToolParser):
 
     @staticmethod
     def _decoded_json_string_prefix(
-        value_text: str, *, with_end: bool = False
+        value_text: str, *, with_end: bool = False, start: int = 1
     ) -> str | tuple[str, int]:
         """Decode the complete portion of an in-flight JSON string.
 
         Token boundaries may split an escape (including ``\\uXXXX``), so only
-        the prefix consisting of complete JSON characters is returned.
+        complete JSON characters are returned. Streaming resumes from the
+        last safe encoded offset; EOF recovery decodes from the opening quote.
         """
         text = value_text.lstrip()
         if not text.startswith('"'):
-            return ""
-        i = 1
+            return ("", start) if with_end else ""
+        i = start
         safe_end = i
         while i < len(text):
             char = text[i]
@@ -942,22 +1084,26 @@ class Qwen3CoderToolParser(ToolParser):
             else:
                 break
             safe_end = i
-        encoded = text[1:safe_end]
+        encoded = text[start:safe_end]
         try:
             decoded = json.loads(f'"{encoded}"')
             return (decoded, safe_end) if with_end else decoded
         except json.JSONDecodeError:
-            return ("", 1) if with_end else ""
+            return ("", start) if with_end else ""
 
-    def _emit_decoded_string_increment(
-        self, param_name: str, decoded_value: str
-    ) -> str:
+    def _emit_decoded_string_increment(self, param_name: str, value_text: str) -> str:
         """Emit newly decoded characters from an in-flight JSON string."""
-        if len(decoded_value) <= self.in_param_emitted_chars:
+        decoded, end = cast(
+            tuple[str, int],
+            self._decoded_json_string_prefix(
+                value_text, with_end=True, start=self._in_param_json_offset
+            ),
+        )
+        if not decoded:
             return ""
-        safe = decoded_value[self.in_param_emitted_chars :]
-        inner = json.dumps(safe, ensure_ascii=False)[1:-1]
-        self.in_param_emitted_chars = len(decoded_value)
+        inner = json.dumps(decoded, ensure_ascii=False)[1:-1]
+        self._in_param_json_offset = end
+        self.in_param_emitted_chars += len(decoded)
         if not self.in_param_opened:
             self.in_param_opened = True
             prefix = "" if self.param_count == 0 else ", "
@@ -1094,14 +1240,104 @@ class Qwen3CoderToolParser(ToolParser):
         self, model_output: str, request: dict[str, Any] | None = None
     ) -> dict | None:
         """Return un-emitted JSON after ambiguous raw or incomplete quoted XML."""
+        if (
+            self._markdown_held_start is None
+            and not self._legacy_raw_stream
+            and not (self.in_function and not self.json_closed)
+        ):
+            return None
+
+        if self._markdown_held_start is not None:
+            start = self._markdown_held_start
+            self._markdown_held_start = None
+            # A held delta can begin after a wrapper token but before the
+            # function body that completes it. If that cutoff falls inside a
+            # structurally complete candidate, move to its original source
+            # boundary before comparing visible prefix content. The scanner
+            # already excludes Markdown examples and parameter-value data.
+            for _, span_start, span_end, _ in self._function_call_candidates(
+                model_output
+            ):
+                if not span_start < start < span_end:
+                    continue
+                function_start = model_output.find(
+                    self.tool_call_prefix, span_start, span_end
+                )
+                if (
+                    function_start >= 0
+                    and self._top_level_function_close(model_output, function_start)
+                    >= 0
+                ):
+                    start = span_start
+                    break
+
+            delivered_count = len(self.prev_tool_call_arr)
+            pending_header = self._legacy_raw_stream or (
+                self.in_function and not self.json_closed
+            )
+            # Counting already-emitted content/calls is speculative: extraction
+            # mutates response flags and undeclared-drop counters. Keep all of
+            # that state isolated from the authoritative full-response parse.
+            prefix_result: ExtractedToolCallInformation = type(self)(
+                self.model_tokenizer
+            ).extract_tool_calls(model_output[:start], request=request)
+            rejected_before_parse = self._ambiguous_parameter_rejected
+            result = (
+                type(self)(self.model_tokenizer).extract_tool_calls(
+                    model_output, request=request
+                )
+                if rejected_before_parse
+                else self.extract_tool_calls(model_output, request=request)
+            )
+            rejected = rejected_before_parse or self._ambiguous_parameter_rejected
+            unsafe_rejection = rejected and pending_header
+            pending_calls = (
+                None if unsafe_rejection else self._finalize_pending_call(result)
+            )
+            if pending_calls is not None:
+                tool_calls = pending_calls
+            elif unsafe_rejection:
+                tool_calls = []
+            else:
+                fresh_start = delivered_count
+                tool_calls = [
+                    {
+                        "index": index,
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }
+                    for index, call in enumerate(
+                        result.tool_calls[fresh_start:],
+                        start=fresh_start,
+                    )
+                ]
+            full_content = result.content or ""
+            prefix_content = prefix_result.content or ""
+            # The cutoff is aligned to source structure above, so the prefix
+            # parse describes the exact visible content already emitted before
+            # the held suffix. Do not infer that boundary from a character
+            # common prefix: prose beginning with '<' can resemble protocol.
+            content_delta = full_content[len(prefix_content) :]
+            return {"content": content_delta, "tool_calls": tool_calls}
+        result = self.extract_tool_calls(model_output, request=request)
+        pending_calls = self._finalize_pending_call(result)
+        if pending_calls is None:
+            return None
+        return {"tool_calls": pending_calls}
+
+    def _finalize_pending_call(
+        self, result: ExtractedToolCallInformation
+    ) -> list[dict[str, Any]] | None:
+        """Complete an already-started call and append parsed siblings at EOF."""
         pending_quote = self.in_function and not self.json_closed
         if not self._legacy_raw_stream and not pending_quote:
             return None
-        result = self.extract_tool_calls(model_output, request=request)
         if self._ambiguous_parameter_rejected:
-            # A header may already be on the wire. Do not close that pending
-            # call with arguments from a later accepted sibling: the filtered
-            # result's indices no longer identify the original raw calls.
+            # Never attach a later accepted sibling to a rejected wire header.
             return None
         if not result.tools_called or not result.tool_calls:
             return None
@@ -1130,7 +1366,8 @@ class Qwen3CoderToolParser(ToolParser):
             prefix = ", " if emitted and remaining else ""
             suffix = ""
         suffix += prefix + ", ".join(
-            f"{json.dumps(name, ensure_ascii=False)}: {json.dumps(_restore_json_value(value), ensure_ascii=False)}"
+            f"{json.dumps(name, ensure_ascii=False)}: "
+            f"{json.dumps(_restore_json_value(value), ensure_ascii=False)}"
             for name, value in remaining
         )
         suffix += "}"
@@ -1158,7 +1395,7 @@ class Qwen3CoderToolParser(ToolParser):
                     },
                 }
             )
-        return {"tool_calls": tool_calls}
+        return tool_calls
 
     def _parse_xml_function_call(
         self, function_call_str: str, tools: list[Any] | None
@@ -1890,17 +2127,15 @@ class Qwen3CoderToolParser(ToolParser):
             i += 1
         if i >= len(text) or text[i] != '"':
             return text.find(self.parameter_end_token, i)
-        i += 1
-        escaped = False
-        while i < len(text):
-            char = text[i]
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                return text.find(self.parameter_end_token, i + 1)
-            i += 1
+        value_start = i + 1
+        quote = text.find('"', value_start)
+        while quote >= 0:
+            escape = quote
+            while escape > value_start and text[escape - 1] == "\\":
+                escape -= 1
+            if (quote - escape) % 2 == 0:
+                return text.find(self.parameter_end_token, quote + 1)
+            quote = text.find('"', quote + 1)
         return -1
 
     def _top_level_function_close_count(
@@ -1946,6 +2181,8 @@ class Qwen3CoderToolParser(ToolParser):
         param_open_len = len(self.parameter_prefix)
         param_close_len = len(self.parameter_end_token)
         code = _MarkdownCodeTracker()
+        code_ranges = iter(self._markdown_code_ranges(text))
+        code_range = next(code_ranges, None)
         next_func = text.find(self.tool_call_prefix)
         next_param = text.find(self.parameter_prefix)
         while i < n:
@@ -1953,6 +2190,13 @@ class Qwen3CoderToolParser(ToolParser):
             if not candidates:
                 return positions
             next_marker = min(candidates)
+            while code_range is not None and code_range[1] <= next_marker:
+                code_range = next(code_ranges, None)
+            if code_range is not None and code_range[0] <= next_marker < code_range[1]:
+                i = next_marker + 1
+                next_func = text.find(self.tool_call_prefix, i)
+                next_param = text.find(self.parameter_prefix, i)
+                continue
             if code.inside_fence(text, next_marker):
                 i = next_marker + 1
                 if next_marker == next_func:
@@ -1983,33 +2227,167 @@ class Qwen3CoderToolParser(ToolParser):
             next_func = text.find(self.tool_call_prefix, i)
         return positions
 
-    @staticmethod
-    def mask_markdown_fenced_regions(text: str) -> str:
-        """Mask fenced examples before cross-format recovery."""
-        masked: list[str] = []
-        fence: str | None = None
-        for line in text.splitlines(keepends=True):
-            match = _MARKDOWN_FENCE_RE.match(line)
-            in_fence = fence is not None
-            if fence is None and match:
-                marker = match.group(1)
-                info = line[match.end() :]
-                if marker[0] == "~" or "`" not in info:
-                    fence = marker
-                    in_fence = True
-            elif (
-                fence is not None
-                and match
-                and match.group(1)[0] == fence[0]
-                and len(match.group(1)) >= len(fence)
-                and not line[match.end() :].strip()
-            ):
-                fence = None
-            if in_fence:
-                masked.append("".join(char if char in "\r\n" else " " for char in line))
-            else:
-                masked.append(line)
+    def _inside_parameter_value(self, text: str, position: int) -> bool:
+        """Whether a candidate lies in a structurally open parameter value.
+
+        Markdown markers in tool arguments are data. Use the same top-level
+        function and JSON-string-aware parameter scanners as normal parsing so
+        the Markdown guard cannot claim an opener embedded in a real argument.
+        """
+        for function_start in self._function_start_positions(text):
+            if function_start >= position:
+                break
+            header_end = text.find(">", function_start + len(self.tool_call_prefix))
+            if header_end < 0:
+                continue
+            function_close = self._top_level_function_close(text, function_start)
+            function_end = function_close if function_close >= 0 else len(text)
+            cursor = header_end + 1
+            while cursor < function_end:
+                parameter_start = text.find(self.parameter_prefix, cursor, function_end)
+                if parameter_start < 0 or parameter_start >= position:
+                    break
+                parameter_header_end = text.find(">", parameter_start)
+                if parameter_header_end < 0 or parameter_header_end >= position:
+                    break
+                value_start = parameter_header_end + 1
+                parameter_close = self._find_parameter_close(text, value_start)
+                if parameter_close < 0 or parameter_close >= position:
+                    return value_start <= position
+                cursor = parameter_close + len(self.parameter_end_token)
+        return False
+
+    def _markdown_code_ranges(
+        self, text: str, *, pending: bool = False
+    ) -> list[tuple[int, int]]:
+        def protocol_end(start: int) -> int:
+            if text.startswith(self.tool_call_prefix, start):
+                close = self._top_level_function_close(text, start)
+                return close + len(self.function_end_token) if close >= 0 else start
+            payload = start
+            framed = False
+            if text.startswith(self.tool_call_start_token, start):
+                payload = start + len(self.tool_call_start_token)
+                framed = True
+                while payload < len(text) and text[payload].isspace():
+                    payload += 1
+            elif text.startswith("Calling tool:", start):
+                header = re.match(r"Calling tool:\s*[\w.-]+\s*\(\s*", text[start:])
+                if header:
+                    payload = start + header.end()
+                    framed = True
+            if payload < len(text) and text[payload] == "{":
+                try:
+                    value, length = json.JSONDecoder().raw_decode(text[payload:])
+                    if framed or (
+                        isinstance(value, dict)
+                        and isinstance(value.get("name"), str)
+                        and ("arguments" in value or "parameters" in value)
+                    ):
+                        return payload + length
+                except ValueError:
+                    pass
+            return start
+
+        return _MarkdownCodeTracker.code_ranges(text, protocol_end, pending=pending)
+
+    @classmethod
+    def mask_markdown_fenced_regions(cls, text: str) -> str:
+        """Mask Markdown code examples before cross-format recovery."""
+        masked = list(text)
+        for start, end in cls(None)._markdown_code_ranges(text):
+            masked[start:end] = [
+                char if char in "\r\n" else " " for char in text[start:end]
+            ]
         return "".join(masked)
+
+    def _closed_markdown_end(self, text: str, position: int) -> int | None:
+        # A boundary at the end of the buffer is provisional: the next delta
+        # can still extend the closing run of backticks.
+        return next(
+            (
+                end
+                for start, end in self._markdown_code_ranges(text)
+                if start <= position < end < len(text)
+            ),
+            None,
+        )
+
+    def _resume_after_markdown(
+        self,
+        previous_text: str,
+        current_text: str,
+        delta_text: str,
+        request: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        candidate = self._markdown_held_candidate
+        if (
+            candidate is None
+            or self.is_tool_call_started
+            or self.prev_tool_call_arr
+            or self._undeclared_offset
+            or self._undeclared_blocked
+        ):
+            # Keep the EOF reconciliation for examples mixed with calls that
+            # have already changed the streaming state.
+            return None
+        if self._markdown_held_end is None and (
+            "`" in delta_text or previous_text.endswith("`")
+        ):
+            self._markdown_held_end = self._closed_markdown_end(current_text, candidate)
+        end = self._markdown_held_end
+        if end is None:
+            return None
+        function = current_text.find(self.tool_call_prefix, candidate, end)
+        if function >= 0:
+            close = self._top_level_function_close(current_text, function)
+            closed = close >= 0 and close + len(self.function_end_token) <= end
+        else:
+            closed = current_text.find(self.tool_call_end_token, candidate, end) >= 0
+        if not closed:
+            # The backtick could still be in an unfinished call's argument.
+            return None
+        pending_markup = current_text.find("<", end)
+        prefix_end = len(current_text) if pending_markup < 0 else pending_markup
+        if not any(char.isalnum() for char in current_text[end:prefix_end]):
+            # A following markup candidate may need EOF recovery in another
+            # wire format. Only release when actual prose follows the span.
+            return None
+        held_start = self._markdown_held_start
+        assert held_start is not None
+        prefix = current_text[:prefix_end]
+        if _STREAM_TOOL_CANDIDATE_RE.search(current_text, held_start, candidate):
+            # A single delta can include a genuine call and the next quoted
+            # example. Only resume when all preceding calls are complete and
+            # their structural and admitted indices agree.
+            before_example = current_text[:candidate]
+            starts = self._function_start_positions(before_example)
+            if any(
+                self._top_level_function_close(before_example, start) < 0
+                for start in starts
+            ) or len(
+                type(self)(self.model_tokenizer)
+                .extract_tool_calls(prefix, request=request)
+                .tool_calls
+            ) != len(starts):
+                return None
+        settled = self.finalize_legacy_raw_stream(prefix, request=request)
+        assert settled is not None
+        calls = settled.get("tool_calls", [])
+        self.prev_tool_call_arr.extend(call["function"] for call in calls)
+        self.current_tool_index = len(self.prev_tool_call_arr)
+        if pending_markup < 0:
+            return settled
+        tail = _merge_content(
+            settled.get("content", ""),
+            self.extract_tool_calls_streaming(
+                prefix, current_text, current_text[prefix_end:], request=request
+            ),
+        )
+        if calls:
+            tail = tail or {}
+            tail["tool_calls"] = calls + tail.get("tool_calls", [])
+        return tail
 
     def extract_tool_calls_streaming(
         self,
@@ -2038,6 +2416,81 @@ class Qwen3CoderToolParser(ToolParser):
             # No executable tool exists for this request. Bypass the XML state
             # machine entirely so protocol examples stream byte-for-byte.
             return {"content": delta_text}
+
+        if self._markdown_held_start is not None:
+            return self._resume_after_markdown(
+                previous_text, current_text, delta_text, request
+            )
+        ongoing_function = (
+            self.in_function
+            and self._active_function_start is not None
+            and current_text.find(
+                self.function_end_token,
+                max(0, len(previous_text) - len(self.function_end_token) + 1),
+            )
+            < 0
+        )
+        if ongoing_function:
+            # Until a possible function close reaches the wire, Markdown
+            # delimiters and apparent tool openers belong to the active call.
+            # Do not re-scan the accumulated argument on each delta.
+            return self._streaming_step(
+                previous_text[self._undeclared_offset :],
+                current_text[self._undeclared_offset :],
+                delta_text,
+                delta_token_ids,
+                request,
+                declared,
+            )
+        # Check candidates even while a previous function is active. A coarse
+        # delta can contain a complete real call followed by an unclosed
+        # Markdown example; checking only the parser's prior state lets that
+        # example's opener win before its closing backtick arrives.
+        # Revisit enough of the previous delta to include a partial opener
+        # whose spelling crossed the chunk boundary.
+        candidates = list(
+            _STREAM_TOOL_CANDIDATE_RE.finditer(
+                current_text,
+                max(
+                    0,
+                    len(previous_text) - max(map(len, _STREAM_TOOL_MARKERS)) + 1,
+                ),
+            )
+        )
+        ranges = (
+            self._markdown_code_ranges(current_text, pending=True) if candidates else []
+        )
+        for match in candidates:
+            pos = match.start()
+            if (
+                any(start <= pos < end for start, end in ranges)
+                and not self._code_tracker.inside_fence(current_text, pos)
+                and not self._inside_parameter_value(current_text, pos)
+            ):
+                # The complete candidate lives in Markdown. Hold this delta
+                # from its beginning so finalized extraction can preserve the
+                # example as content without exposing a quoted call. The held
+                # finalizer separately tracks which call headers reached the
+                # stream and completes only their missing argument suffixes.
+                held_start = min(len(previous_text), pos)
+                if (
+                    self._pending_tool_start is not None
+                    and self._pending_tool_wrapped
+                    and not self.header_sent
+                    and not self.prev_tool_call_arr
+                    and not self._ambiguous_parameter_rejected
+                ):
+                    # Earlier deltas may have withheld wrapper-like prose
+                    # before the Markdown example resolved the ambiguity.
+                    held_start = min(
+                        held_start, self._undeclared_offset + self._pending_tool_start
+                    )
+                self._markdown_held_start = held_start
+                self._markdown_held_candidate = pos
+                self._markdown_held_end = None
+                return self._resume_after_markdown(
+                    previous_text, current_text, delta_text, request
+                )
 
         # Drain a chunk that closes the active function and contains another
         # complete function. The single-call state machine returns after the
@@ -2308,8 +2761,12 @@ class Qwen3CoderToolParser(ToolParser):
         # ends use the parameter-aware scanners so a user-visible
         # ``<function=…>`` OR ``</function>`` embedded in a parameter
         # value can't corrupt the slice.
-        function_starts = self._function_start_positions(current_text)
-        if self.current_tool_index >= len(function_starts):
+        tool_start_idx = self._active_function_start if self.in_function else None
+        if tool_start_idx is None:
+            function_starts = self._function_start_positions(current_text)
+            if self.current_tool_index < len(function_starts):
+                tool_start_idx = function_starts[self.current_tool_index]
+        if tool_start_idx is None:
             if self._pending_partial_opener and self._pending_tool_start is not None:
                 held = current_text[self._pending_tool_start :]
                 if not self.tool_call_prefix.startswith(held):
@@ -2323,7 +2780,6 @@ class Qwen3CoderToolParser(ToolParser):
             return None
         self._pending_partial_opener = False
 
-        tool_start_idx = function_starts[self.current_tool_index]
         func_close_idx = self._top_level_function_close(current_text, tool_start_idx)
         if func_close_idx == -1:
             tool_text = current_text[tool_start_idx:]
@@ -2412,6 +2868,7 @@ class Qwen3CoderToolParser(ToolParser):
                     self._current_tool_id = _generate_tool_id()
                     self.header_sent = True
                     self.in_function = True
+                    self._active_function_start = tool_start_idx
 
                     # If the function body is already complete, emit the full
                     # tool call in one chunk to prevent header-only output
@@ -2612,12 +3069,12 @@ class Qwen3CoderToolParser(ToolParser):
                         self.in_param = False
                         self.in_param_name = None
                         self.in_param_emitted_chars = 0
+                        self._in_param_json_offset = 1
                         self.in_param_opened = False
                     else:
                         frag = (
                             self._emit_decoded_string_increment(
-                                self.in_param_name,
-                                cast(str, self._decoded_json_string_prefix(value_text)),
+                                self.in_param_name, value_text
                             )
                             if json_string_pending
                             else self._emit_string_increment(
@@ -2710,8 +3167,7 @@ class Qwen3CoderToolParser(ToolParser):
                 if param_end_idx == -1 and json_string_pending:
                     if _is_string_param(current_param_name, param_config):
                         frag = self._emit_decoded_string_increment(
-                            current_param_name,
-                            cast(str, self._decoded_json_string_prefix(value_text)),
+                            current_param_name, value_text
                         )
                         if frag:
                             json_fragments.append(frag)
