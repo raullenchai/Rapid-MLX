@@ -973,6 +973,11 @@ def test_merged_name_that_is_itself_registered_is_never_redirected():
     assert calls == [("bash.command", {"command": "ls"})]
 
 
+def test_malformed_first_opener_is_not_a_merged_value():
+    text = _merged("echo.text", '<atem:parameter name="">x')
+    assert _parse(text, False, None) == ([], text)
+
+
 def test_merged_shapes_scan_in_linear_time():
     invoke = '<atem:invoke name="echo.text">{}</atem:invoke>'
     many_closers = _merged("echo.text", "x</atem:parameter>x" * 40_000)

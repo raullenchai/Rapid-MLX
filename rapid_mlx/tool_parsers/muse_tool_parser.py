@@ -143,10 +143,8 @@ def _starts_bare_value(
     """Whether ``pos`` starts a merged first parameter's value (see ``_walk_invoke``)."""
     if params or "." not in opener.group("name"):
         return False
-    if text.startswith(_INVOKE_CLOSE, pos):
+    if text.startswith((_INVOKE_CLOSE, _PARAM_OPEN_LITERAL), pos):
         return False
-    if text.startswith(_PARAM_OPEN_LITERAL, pos):
-        return not _tail_could_grow_into_opener(text[pos:], _PARAM_OPEN_LITERAL)
     # Slice only a short tail that may still grow into one of the two tags.
     if len(text) - pos >= len(_PARAM_OPEN_LITERAL):
         return True
