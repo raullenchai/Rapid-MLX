@@ -2,6 +2,26 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "End" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结束"
+          }
+        }
+      }
+    },
+    "End the voice conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结束语音对话"
+          }
+        }
+      }
+    },
     "Read aloud" : {
       "localizations" : {
         "zh-Hans" : {
@@ -18,6 +38,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止朗读"
+          }
+        }
+      }
+    },
+    "Talk with the model: it answers out loud and listens again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "和模型对话：它会读出回复，然后继续听你说"
           }
         }
       }
@@ -148,6 +178,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这条回复没有可以朗读的内容。"
+          }
+        }
+      }
+    },
+    "Voice conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音对话"
           }
         }
       }
