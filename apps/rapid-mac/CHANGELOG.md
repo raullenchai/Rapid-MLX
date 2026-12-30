@@ -27,6 +27,22 @@ can actually understand.
 
 
 
+
+## [1.2.7] — 2026-12-29
+
+The bundled engine is 1.2.7, the same as 1.2.6 apart from the version number. This release adds voice input to the app.
+
+### Added
+
+- **Speak into the chat box, with nothing to set up.** Press the microphone and talk: the words appear while you speak. Return sends, Esc stops and keeps the text. The speech engine and its Chinese and English models come with the app, and your voice stays on your Mac.
+- **Fourteen languages, found from your voice.** The other twelve download one file of about 40 MB the first time you speak them.
+
+### Changed
+
+- **Hotkey dictation works from the first press.** TinyASR is the recommended dictation model and the default for new users. If you already dictate, your model stays as it is.
+- The download is larger than 1.2.6, because the speech engine is included.
+
+
 ## [1.2.6] — 2026-12-29
 
 The bundled engine is 1.2.6. A short question is answered in about a second while your Mac is busy with a long document or another session.
@@ -4943,7 +4959,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.6...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.7...HEAD
+[1.2.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.6...rapid-mac-v1.2.7
 [1.2.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.5...rapid-mac-v1.2.6
 [1.2.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.4...rapid-mac-v1.2.5
 [1.2.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...rapid-mac-v1.2.4
