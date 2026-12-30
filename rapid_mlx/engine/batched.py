@@ -3804,6 +3804,7 @@ class BatchedEngine(BaseEngine):
                 output.output_token_ids,
                 fallback_text=clean_output_text(
                     mllm_full_text,
+                    muse_wire=self._muse_wire_model(),
                     reasoning_parser=clean_reasoning_parser,
                     enable_thinking=clean_enable_thinking,
                     prompt_thinking_active=clean_prompt_active,
