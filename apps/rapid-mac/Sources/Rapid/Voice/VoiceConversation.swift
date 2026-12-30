@@ -5,13 +5,30 @@ import SwiftUI
 /// the reply aloud, and listens again until the user ends it or stays silent.
 ///
 /// It only decides what comes next. ``VoiceInputSession`` listens,
-/// ``ReplySpeaker`` speaks and the chat sends, all as they do without it, and
-/// this follows what they are doing. The microphone is never open while a
-/// reply is read, so the app does not answer itself.
+/// ``ReplySpeaker`` speaks and the chat sends, all as they do without it. The
+/// microphone is never open while a reply is read, so the app does not answer
+/// itself.
 @MainActor
 @Observable
 final class VoiceConversation {
     enum Phase: Equatable { case off, listening, waiting, speaking }
+
+    /// What the conversation needs from the chat window.
+    struct Chat {
+        /// Opens the microphone, and sends after a pause.
+        var listen: @MainActor () -> Void
+        var isListening: @MainActor () -> Bool
+        var stopListening: @MainActor () -> Void
+        /// Identifies the user's latest message in this chat; it changes when
+        /// one is sent.
+        var lastSent: @MainActor () -> UUID?
+        var isReplying: @MainActor () -> Bool
+        /// Starts reading the finished reply; false when there is none.
+        var read: @MainActor () -> Bool
+        var isReading: @MainActor () -> Bool
+        /// The user wrote something themselves, or left for another chat.
+        var isTakenOver: @MainActor () -> Bool
+    }
 
     /// How long without a new word ends a turn. Recognized words arrive in
     /// steps of about 0.3 s and lag after silence, so a pause for thought of
@@ -20,75 +37,65 @@ final class VoiceConversation {
 
     private(set) var phase: Phase = .off
     var isOn: Bool { phase != .off }
+    @ObservationIgnored private var task: Task<Void, Never>?
 
-    @ObservationIgnored private var listen: @MainActor () -> Void = {}
-
-    /// - Parameter listen: opens the microphone and sends after a pause.
-    func start(listen: @escaping @MainActor () -> Void) {
+    func start(_ chat: Chat) {
         guard !isOn else { return }
-        self.listen = listen
         phase = .listening
-        listen()
+        task = Task { [weak self] in
+            await self?.run(chat)
+            // A stopped conversation may already have been followed by another.
+            if !Task.isCancelled { self?.phase = .off }
+        }
     }
 
     func stop() {
+        task?.cancel()
+        task = nil
         phase = .off
-        listen = {}
     }
 
-    /// The microphone closed: either what was said is on its way, or nothing
-    /// was said, the user typed, or listening failed.
-    func listeningEnded(sent: Bool) {
-        guard phase == .listening else { return }
-        if sent { phase = .waiting } else { stop() }
+    /// Asks for the current state at each step instead of waiting to be told
+    /// of a change, so a microphone that fails at once or a very short turn
+    /// cannot be missed and leave the conversation hanging.
+    private func run(_ chat: Chat) async {
+        while !Task.isCancelled {
+            phase = .listening
+            let before = chat.lastSent()
+            chat.listen()
+            // A reply that starts meanwhile is a Retry, not this conversation.
+            guard await wait(while: { chat.isListening() && !chat.isReplying() }) else { return }
+            guard !chat.isListening() else { return chat.stopListening() }
+            guard chat.lastSent() != before else { return }
+            phase = .waiting
+            guard await wait(while: chat.isReplying), chat.read() else { return }
+            phase = .speaking
+            // Also ends when the user cuts the reading short to answer.
+            guard await wait(while: chat.isReading), !chat.isTakenOver() else { return }
+        }
     }
 
-    /// The turn ended. `read` starts reading; without it there is no reply
-    /// worth going on from.
-    func turnEnded(read: (@MainActor () -> Void)?) {
-        guard phase == .waiting else { return }
-        guard let read else { return stop() }
-        phase = .speaking
-        read()
-    }
-
-    /// The reply was read, or the user cut it short to answer.
-    func readingEnded() {
-        guard phase == .speaking else { return }
-        phase = .listening
-        listen()
+    /// False once the conversation was stopped.
+    private func wait(while condition: @MainActor () -> Bool) async -> Bool {
+        while !Task.isCancelled, condition() { try? await Task.sleep(for: .milliseconds(50)) }
+        return !Task.isCancelled
     }
 }
 
-/// Tells the conversation what the chat, the microphone and the voice are doing.
+/// Another chat, another model, a model that stopped, or leaving the chat ends
+/// the conversation: it was started for what was on screen then.
 struct VoiceConversationLifecycle: ViewModifier {
-    let conversation: VoiceConversation
-    let voice: VoiceInputSession
-    let speaker: ReplySpeaker
-    let chat: ChatViewModel
+    let conversationID: UUID
+    let alias: String
+    let canSend: Bool
+    let end: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: voice.isActive) { _, active in
-                if !active { conversation.listeningEnded(sent: chat.isStreaming) }
-            }
-            .onChange(of: chat.isStreaming) { _, streaming in
-                if !streaming { turnEnded() }
-            }
-            .onChange(of: speaker.messageID) { _, id in
-                if id == nil { conversation.readingEnded() }
-            }
-            .onChange(of: chat.activeConversationID) { _, _ in conversation.stop() }
-            .onDisappear { conversation.stop() }
-    }
-
-    private func turnEnded() {
-        guard let reply = chat.messages.last, reply.role == .assistant, reply.status == .complete else {
-            return conversation.turnEnded(read: nil)
-        }
-        conversation.turnEnded {
-            speaker.toggle(reply.id, text: SelectTextSheet.selectableText(for: reply.content))
-        }
+            .onChange(of: conversationID) { _, _ in end() }
+            .onChange(of: alias) { _, _ in end() }
+            .onChange(of: canSend) { _, canSend in if !canSend { end() } }
+            .onDisappear(perform: end)
     }
 }
 

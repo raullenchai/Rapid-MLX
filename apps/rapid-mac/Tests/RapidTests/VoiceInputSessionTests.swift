@@ -134,6 +134,15 @@ struct VoiceInputSessionTests {
         try await f.hear(.finished("What is the time?"))
         #expect(sent == ["What is the time?"])
 
+        // Cancelling after the pause keeps the words and sends nothing.
+        f.draft = ""
+        try await f.listen(pause: (.milliseconds(100), { sent.append(f.draft) }))
+        try await f.hear(.text("not this"))
+        try await f.until { f.session.phase == .finishing }
+        f.session.cancel()
+        try await f.hear(.finished("not this"))
+        #expect(sent.count == 1 && f.draft == "not this")
+
         // The next plain recording does not inherit it.
         try await f.listen()
         try await f.hear(.text("more"))

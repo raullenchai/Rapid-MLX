@@ -506,7 +506,10 @@ struct ChatView: View {
             isReplyShown: speaker.messageID.map { id in viewModel.messages.contains { $0.id == id } } ?? true,
             isListening: voice.isActive
         ))
-        .modifier(VoiceConversationLifecycle(conversation: talk, voice: voice, speaker: speaker, chat: viewModel))
+        .modifier(VoiceConversationLifecycle(
+            conversationID: viewModel.activeConversationID, alias: alias,
+            canSend: readiness.sendAllowed, end: endVoiceConversation
+        ))
     }
 
     // MARK: - Transcript
@@ -1074,7 +1077,7 @@ struct ChatView: View {
                         ? String(localized: "Resume the download to chat…") : readiness.composerPlaceholder,
                     onSubmit: send,
                     onCancel: {
-                        if talk.isOn { endVoiceConversation() }
+                        endVoiceConversation()
                         if voice.isActive { voice.finish() } else { viewModel.stop() }
                     },
                     onPasteAttachments: pasteAttachmentsFromClipboard,
@@ -1291,10 +1294,7 @@ struct ChatView: View {
                     VoiceConversationButton(
                         conversation: talk,
                         level: voice.level,
-                        start: {
-                            speaker.stop()
-                            talk.start { startVoiceInput(pause: (VoiceConversation.pause, { send() })) }
-                        },
+                        start: startVoiceConversation,
                         end: endVoiceConversation
                     )
                     .disabled(!talk.isOn && (!readiness.sendAllowed || viewModel.isStreaming))
@@ -1316,11 +1316,32 @@ struct ChatView: View {
         )
     }
 
-    /// Goes quiet at once. What was said stays in the draft, and a reply that
-    /// is still being written goes on.
+    private func startVoiceConversation() {
+        speaker.stop()
+        let conversationID = viewModel.activeConversationID
+        talk.start(.init(
+            listen: { startVoiceInput(pause: (VoiceConversation.pause, { send() })) },
+            isListening: { voice.isActive },
+            stopListening: { voice.cancel() },
+            lastSent: { viewModel.messages.last { $0.role == .user }?.id },
+            isReplying: { viewModel.isStreaming },
+            read: {
+                guard viewModel.activeConversationID == conversationID, let reply = viewModel.messages.last,
+                      reply.role == .assistant, reply.status == .complete else { return false }
+                speaker.toggle(reply.id, text: SelectTextSheet.selectableText(for: reply.content))
+                return true
+            },
+            isReading: { speaker.messageID != nil },
+            isTakenOver: { viewModel.activeConversationID != conversationID || !viewModel.composerDraft.isEmpty }
+        ))
+    }
+
+    /// Goes quiet at once and sends nothing more. What was said so far stays
+    /// in the draft, and a reply that is still being written goes on.
     private func endVoiceConversation() {
+        guard talk.isOn else { return }
         talk.stop()
-        voice.finish()
+        voice.cancel()
         speaker.stop()
     }
 
@@ -1451,7 +1472,7 @@ struct ChatView: View {
     private var sendOrStopButton: some View {
         if viewModel.isStreaming {
             Button(action: {
-                talk.stop()
+                endVoiceConversation()
                 viewModel.stop()
             }) {
                 Image(systemName: "stop.fill")
