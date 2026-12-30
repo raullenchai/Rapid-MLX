@@ -93,7 +93,8 @@ struct EngineProcessEnvironmentTests {
 
         // Every low-level spawn in Sources is classified. These are the only
         // non-engine sites: PortSweep's netstat/ps probes, re-onboarding's
-        // /bin/sh cleanup, the `gh` star prompt, sandbox-exec, and the
+        // /bin/sh cleanup, the `gh` star prompt, sandbox-exec, the voice-input
+        // helper (no telemetry, empty environment), and the
         // DownloadManager test-only completion helper.
         let allowedNonEngineSites: [String: Int] = [
             "Server/PortSweep.swift": 2,
@@ -102,6 +103,7 @@ struct EngineProcessEnvironmentTests {
             "UI/PromptScheduler.swift": 1,
             "UI/ConnectToolsView.swift": 1,
             "Server/DownloadManager.swift": 1,
+            "Voice/VoiceTranscriber.swift": 1,
         ]
         let auditedEngineLowLevelSites: [String: Int] = [
             "Server/ServerManager.swift": 1,
@@ -123,6 +125,7 @@ struct EngineProcessEnvironmentTests {
             "UI/PromptScheduler.swift": "GitHubStarChild.spawn(",
             "UI/ConnectToolsView.swift": "/usr/bin/open",
             "Server/DownloadManager.swift": "internal func _testingFinish(",
+            "Voice/VoiceTranscriber.swift": "Helpers/rapid-voice-input",
         ]
         for (relativePath, anchor) in allowlistAnchors {
             let source = try String(

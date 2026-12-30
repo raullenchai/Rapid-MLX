@@ -338,8 +338,14 @@ struct DictationView: View {
         return ""
     }
 
+    /// The included engine leads the list; the catalog follows.
+    private var pickerModels: [ModelEntry] {
+        (controller.hasBuiltInEngine ? [DictationController.builtInEntry] : []) + viewModel.transcriptionModels
+    }
+
     private var selectedModelEntry: ModelEntry? {
-        viewModel.audioModels.first {
+        if controller.usesBuiltInEngine { return DictationController.builtInEntry }
+        return viewModel.audioModels.first {
             $0.alias == controller.modelAlias
                 && $0.audioCapability?.supportsTranscription == true
         }
@@ -361,7 +367,7 @@ struct DictationView: View {
 
         return .resolve(.init(
             alias: alias,
-            catalogLoaded: viewModel.catalogLoaded,
+            catalogLoaded: viewModel.catalogLoaded || controller.usesBuiltInEngine,
             cached: selectedModelEntry?.cached,
             sizeText: selectedModelEntry?.displayedModelSize?.displayText,
             download: AudioReadinessState.downloadSnapshot(
@@ -402,13 +408,16 @@ struct DictationView: View {
     private var transcriptionModelPicker: some View {
         ScrollView {
             LazyVStack(spacing: RapidTheme.Space.xs) {
-                ForEach(viewModel.transcriptionModels, id: \.alias) { entry in
+                ForEach(pickerModels, id: \.alias) { entry in
                     TranscriptionModelOptionRow(
                         entry: entry,
                         details: AudioViewModel.transcriptionDetails(
                             alias: entry.alias,
                             family: entry.audioFamily
                         ),
+                        isRecommended: controller.hasBuiltInEngine
+                            ? entry.alias == DictationController.builtInAlias
+                            : AudioViewModel.transcriptionDetails(alias: entry.alias, family: entry.audioFamily).isRecommended,
                         isSelected: isSelectedModel(entry),
                         downloadState: .resolve(cached: entry.cached, jobStatus: downloads.job(for: entry.alias)?.status,
                                                 fraction: downloads.job(for: entry.alias)?.progress.progressFraction),
@@ -427,7 +436,7 @@ struct DictationView: View {
     }
 
     private var transcriptionModelPopoverHeight: CGFloat {
-        min(max(CGFloat(viewModel.transcriptionModels.count) * 76 + 16, 92), 460)
+        min(max(CGFloat(pickerModels.count) * 76 + 16, 92), 460)
     }
 
     /// Alias + job status folded into one value so `.task(id:)` re-fires on
@@ -484,6 +493,9 @@ struct DictationView: View {
                 return String(localized: "Downloading — dictation can turn on when it finishes.")
             }
             return selectedModelDetails?.summary ?? ModelDisplayName.name(for: entry.alias)
+        }
+        if controller.usesBuiltInEngine {
+            return String(localized: "Included with Rapid. Nothing to download.")
         }
         var detail = String(localized: "Ready on disk.")
         if let serving = server.servingAlias, !serving.isEmpty, serving != controller.modelAlias {
@@ -810,6 +822,7 @@ enum TranscriptionDownloadControlState: Equatable {
 private struct TranscriptionModelOptionRow: View {
     let entry: ModelEntry
     let details: AudioViewModel.TranscriptionModelDetails
+    let isRecommended: Bool
     let isSelected: Bool
     let downloadState: TranscriptionDownloadControlState
     let onDownload: () -> Void
@@ -833,7 +846,7 @@ private struct TranscriptionModelOptionRow: View {
                             FlowLayout(spacing: RapidTheme.Space.xs) {
                                 Text(details.displayName).font(RapidFont.body)
                                 pickerBadge(details.badge)
-                                if details.isRecommended {
+                                if isRecommended {
                                     pickerBadge(String(localized: "recommended"), emphasized: true)
                                 }
                             }
@@ -931,7 +944,7 @@ private struct TranscriptionModelOptionRow: View {
 
     private var accessibilityLabel: String {
         var parts = [details.displayName, details.badge]
-        if details.isRecommended { parts.append(String(localized: "Recommended")) }
+        if isRecommended { parts.append(String(localized: "Recommended")) }
         if case .downloading(let fraction) = downloadState {
             if let fraction {
                 parts.append(String(localized: "Downloading, \(Int((fraction * 100).rounded())) percent"))

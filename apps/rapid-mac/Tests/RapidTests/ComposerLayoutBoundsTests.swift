@@ -34,7 +34,8 @@ struct ComposerLayoutBoundsTests {
     private func stage(
         _ readiness: ModelReadiness,
         progress: ModelReadiness.ProgressSnapshot?,
-        width: CGFloat
+        width: CGFloat,
+        voice: VoiceInputSession = VoiceInputSessionTests.Fixture().session
     ) -> GoldenStage {
         let server = ServerManager(testingState: .starting(alias: Self.longAlias))
         let size = CGSize(width: width, height: 560)
@@ -51,7 +52,8 @@ struct ComposerLayoutBoundsTests {
                 server: server,
                 alias: .constant(Self.longAlias),
                 readiness: readiness,
-                loadProgress: progress
+                loadProgress: progress,
+                voice: voice
             )
             .environment(server)
             .environment(downloads)
@@ -71,13 +73,16 @@ struct ComposerLayoutBoundsTests {
     )
     func controlsStayInBounds(width: CGFloat) async throws {
         for (name, readiness, progress) in Self.states {
-            let stage = stage(readiness, progress: progress, width: width)
+            let voice = VoiceInputSessionTests.Fixture()
+            if name == "ready" { try await voice.listen() }
+            let stage = stage(readiness, progress: progress, width: width, voice: voice.session)
             try await stage.waitForIdentifier("ChatView.SendOrStopButton")
             let window = stage.windowFrame
             let ids = [
                 "ChatView.AddAttachments",
                 "ModelPickerBar.ModelMenu",
                 "ModelPickerBar.ModelInfo",
+                "ChatView.VoiceInput",
                 "ChatView.SendOrStopButton",
             ]
             var frames: [CGRect] = []
