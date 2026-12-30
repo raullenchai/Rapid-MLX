@@ -24,9 +24,10 @@ Design choices
   works against both open and ``--api-key``-gated servers.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -40,14 +41,19 @@ router = APIRouter()
 _DASHBOARD_REGISTRATION_SENTINEL = "_rapid_mlx_dashboard_routes_registered"
 
 
-def register_dashboard_router(app) -> bool:
+def register_dashboard_router(app, enabled: Callable[[], bool]) -> bool:
     """Idempotently attach the dashboard router to ``app``.
+
+    ``enabled`` is asked on every request. The server passes it in because
+    ``python -m rapid_mlx.server`` runs that module as ``__main__``: importing
+    ``rapid_mlx.server`` from here would read a second copy of its flag.
 
     Returns True if the router was attached on this call, False if it
     was already attached.
     """
     if getattr(app, _DASHBOARD_REGISTRATION_SENTINEL, False):
         return False
+    app.state.dashboard_enabled = enabled
     app.include_router(router)
     setattr(app, _DASHBOARD_REGISTRATION_SENTINEL, True)
     return True
@@ -58,7 +64,7 @@ def _read_static(name: str) -> str:
 
 
 @router.get("/admin", include_in_schema=False)
-async def dashboard_index() -> HTMLResponse:
+async def dashboard_index(request: Request) -> HTMLResponse:
     """Serve the dashboard shell.
 
     A single self-contained page: its styles and script are inline, so
@@ -68,10 +74,6 @@ async def dashboard_index() -> HTMLResponse:
     router registration: once the router is attached it stays on the
     shared app, so a second serve without the flag must still answer 404.
     """
-    # Lazy import: keeps this module engine-free at import time and
-    # avoids a circular import (server imports this module lazily).
-    from rapid_mlx import server as _server
-
-    if not _server._dashboard_enabled:
+    if not request.app.state.dashboard_enabled():
         raise HTTPException(status_code=404)
     return HTMLResponse(_read_static("index.html"))

@@ -11,22 +11,17 @@ in the engine.
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from rapid_mlx.web.dashboard import register_dashboard_router, router
+from rapid_mlx.web.dashboard import register_dashboard_router
 
 
-def _make_client(monkeypatch=None) -> TestClient:
-    if monkeypatch is not None:
-        # The handler gates on server._dashboard_enabled at request time.
-        import rapid_mlx.server as server
-
-        monkeypatch.setattr(server, "_dashboard_enabled", True)
+def _make_client() -> TestClient:
     app = FastAPI()
-    app.include_router(router)
+    register_dashboard_router(app, lambda: True)
     return TestClient(app)
 
 
-def test_admin_serves_self_contained_page(monkeypatch):
-    client = _make_client(monkeypatch)
+def test_admin_serves_self_contained_page():
+    client = _make_client()
     r = client.get("/admin")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/html")
@@ -43,8 +38,8 @@ def test_admin_serves_self_contained_page(monkeypatch):
     assert 'data-tab="config"' not in r.text
 
 
-def test_admin_page_polls_management_endpoints(monkeypatch):
-    client = _make_client(monkeypatch)
+def test_admin_page_polls_management_endpoints():
+    client = _make_client()
     r = client.get("/admin")
     # Same-origin endpoint (no /api proxy prefix) — the browser reads the
     # server's own management API directly.
@@ -55,28 +50,23 @@ def test_admin_page_polls_management_endpoints(monkeypatch):
     assert "/v1/runtime/config" not in r.text
 
 
-def test_dashboard_router_registers_idempotently(monkeypatch):
-    import rapid_mlx.server as server
-
-    monkeypatch.setattr(server, "_dashboard_enabled", True)
+def test_dashboard_router_registers_idempotently():
     app = FastAPI()
-    assert register_dashboard_router(app) is True
-    assert register_dashboard_router(app) is False
+    assert register_dashboard_router(app, lambda: True) is True
+    assert register_dashboard_router(app, lambda: True) is False
     assert TestClient(app).get("/admin").status_code == 200
 
 
-def test_admin_follows_flag_on_off_on(monkeypatch):
-    import rapid_mlx.server as server
-
+def test_admin_follows_flag_on_off_on():
     app = FastAPI()
-    assert register_dashboard_router(app) is True
+    flag = {"on": True}
+    assert register_dashboard_router(app, lambda: flag["on"]) is True
     client = TestClient(app)
     # The router stays attached; the handler must follow the flag.
-    monkeypatch.setattr(server, "_dashboard_enabled", True)
     assert client.get("/admin").status_code == 200
-    monkeypatch.setattr(server, "_dashboard_enabled", False)
+    flag["on"] = False
     assert client.get("/admin").status_code == 404
-    monkeypatch.setattr(server, "_dashboard_enabled", True)
+    flag["on"] = True
     assert client.get("/admin").status_code == 200
 
 
@@ -93,3 +83,14 @@ def test_dashboard_flag_enables_registration(monkeypatch):
     monkeypatch.setattr(server, "_dashboard_enabled", True)
     assert server.register_dashboard_router_if_enabled() is True
     assert TestClient(server.app).get("/admin").status_code == 200
+
+
+def test_flag_is_read_from_the_module_that_registered(monkeypatch):
+    """``python -m rapid_mlx.server`` sets the flag on ``__main__``, not on an
+    imported ``rapid_mlx.server``, so the page must not look there."""
+    import rapid_mlx.server as server
+
+    monkeypatch.setattr(server, "_dashboard_enabled", False)
+    app = FastAPI()
+    register_dashboard_router(app, lambda: True)
+    assert TestClient(app).get("/admin").status_code == 200

@@ -4234,7 +4234,7 @@ def register_dashboard_router_if_enabled() -> bool:
         return False
     from .web.dashboard import register_dashboard_router
 
-    return register_dashboard_router(app)
+    return register_dashboard_router(app, lambda: _dashboard_enabled)
 
 
 def register_audio_routes_if_enabled() -> bool:
