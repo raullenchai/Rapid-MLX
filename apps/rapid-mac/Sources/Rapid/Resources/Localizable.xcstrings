@@ -2,12 +2,12 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
-    "I ran “%@” and it failed with this error: %@" : {
+    "I ran “%@” and it failed with this error: %@." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "我运行了“%1$@”，出现了这个错误：%2$@"
+            "value" : "我运行了“%1$@”，出现了这个错误：%2$@。"
           }
         }
       }

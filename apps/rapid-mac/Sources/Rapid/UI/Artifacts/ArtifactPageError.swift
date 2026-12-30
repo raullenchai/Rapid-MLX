@@ -38,7 +38,7 @@ struct ArtifactPageError: Equatable, Sendable {
     /// The message that asks the model for a corrected page. The reader sees
     /// it in the chat like anything else they send.
     func repairPrompt(title: String) -> String {
-        var parts = [String(localized: "I ran “\(title)” and it failed with this error: \(summary)")]
+        var parts = [String(localized: "I ran “\(title)” and it failed with this error: \(summary).")]
         if blockedResource {
             parts.append(String(localized:
                 "The page also loads a file from the internet, which isn't available here."))

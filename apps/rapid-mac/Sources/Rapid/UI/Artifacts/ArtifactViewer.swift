@@ -193,7 +193,7 @@ struct ArtifactHTMLPreview: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, RapidTheme.Space.md)
                     .padding(.vertical, RapidTheme.Space.xs)
-                    .background(RapidTheme.surfaceBand)
+                    .background(RapidTheme.surfaceCode)
                     .accessibilityIdentifier("Artifact.Panel.BlockedNotice")
             }
             if let error = controller.pageError {
@@ -224,7 +224,7 @@ struct ArtifactHTMLPreview: View {
         }
         .padding(.horizontal, RapidTheme.Space.md)
         .padding(.vertical, RapidTheme.Space.xs)
-        .background(RapidTheme.surfaceBand)
+        .background(RapidTheme.surfaceCode)
     }
 
     @ViewBuilder
