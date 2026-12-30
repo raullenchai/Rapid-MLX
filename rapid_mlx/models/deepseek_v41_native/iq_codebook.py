@@ -321,6 +321,21 @@ def _reference_routes(type_name, weight, inputs, indices, grid, signs):
     return output
 
 
+def iq_tables_match(type_name: str, grid, signs) -> bool:
+    """Whether the MLX grid and sign table are the ones a route format needs."""
+    import mlx.core as mx
+
+    grid_shape = _ROUTE_FORMATS[type_name][1]
+    uses_sign_table = type_name in ("IQ2_XXS", "IQ2_XS", "IQ3_XXS")
+    grid_dtype = mx.int8 if type_name == "IQ1_S" else mx.uint8
+    return (
+        (grid is None) == (grid_shape is None)
+        and (grid is None or (grid.dtype == grid_dtype and grid.shape == grid_shape))
+        and (signs is not None) == uses_sign_table
+        and (signs is None or (signs.dtype == mx.uint8 and signs.shape == (128,)))
+    )
+
+
 def iq_route_qmv(
     type_name: str,
     weight: mx.array,
@@ -342,7 +357,6 @@ def iq_route_qmv(
     import mlx.core as mx
 
     block_bytes, grid_shape, _ = _ROUTE_FORMATS[type_name]
-    uses_sign_table = type_name in ("IQ2_XXS", "IQ2_XS", "IQ3_XXS")
     if weight.ndim != 3 or inputs.ndim != 2 or indices.ndim != 2:
         raise ValueError("expected rank-three weights and rank-two inputs and indices")
     experts, out, row_bytes = weight.shape
@@ -350,16 +364,7 @@ def iq_route_qmv(
     topk = indices.shape[1]
     if not (
         weight.dtype == mx.uint8
-        and (grid is None) == (grid_shape is None)
-        and (
-            grid is None
-            or (
-                grid.dtype == (mx.int8 if type_name == "IQ1_S" else mx.uint8)
-                and grid.shape == grid_shape
-            )
-        )
-        and (signs is not None) == uses_sign_table
-        and (signs is None or (signs.dtype == mx.uint8 and signs.shape == (128,)))
+        and iq_tables_match(type_name, grid, signs)
         and inputs.dtype == mx.float32
         and indices.dtype in (mx.uint32, mx.int32)
         and min(experts, out, tokens, topk, width) > 0

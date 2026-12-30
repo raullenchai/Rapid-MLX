@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
+import os
 import shutil
 import sys
 from dataclasses import replace
@@ -494,3 +496,48 @@ def test_hashed_once_stays_info_for_small_files(tmp_path, caplog):
     assert ok is False
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("Verifying" in r.getMessage() for r in caplog.records)
+
+
+def test_link_loop_counts_as_missing(warm_cache):
+    inventory, roots, _ = warm_cache
+    target = inventory.target
+    shard = target.files[0]
+    path = roots[target.repo, target.revision] / shard.name
+    path.unlink()
+    path.symlink_to(path)
+    assert artifacts_1214.flash_1214_cache_status().missing_bytes == shard.size
+
+
+def test_file_errors_other_than_missing_are_reported(tmp_path, monkeypatch):
+    def denied(_path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(artifacts_1214.Path, "stat", denied)
+    with pytest.raises(PermissionError):
+        artifacts_1214._file_size(tmp_path / "file")
+
+
+def test_read_only_cache_is_hashed_once(warm_cache, tmp_path, monkeypatch):
+    _, roots, _ = warm_cache
+    monkeypatch.setattr(artifacts_1214.Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(
+        _mirror,
+        "pinned_snapshot_download",
+        lambda repo, revision, **kwargs: roots[repo, revision],
+    )
+    cache = _mirror._hf_cache_root()
+    can_access = os.access
+    monkeypatch.setattr(
+        os,
+        "access",
+        lambda path, mode: (
+            not (mode == os.W_OK and Path(path).is_relative_to(cache))
+            and can_access(path, mode)
+        ),
+    )
+    first = artifacts_1214.resolve_flash_1214_paths()
+    assert not list(Path(cache).rglob(".rapid-mlx-verified*"))
+    monkeypatch.setattr(
+        artifacts, "_sha256", lambda _: pytest.fail("hashed again on the next start")
+    )
+    assert artifacts_1214.resolve_flash_1214_paths() == first

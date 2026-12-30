@@ -171,7 +171,12 @@ class Model(nn.Module):
         self._break_sharing = False
 
     def set_token_map(self, token_map):
-        self.engram_hasher = EngramHasher(self.args, token_map)
+        hasher = EngramHasher(self.args, token_map)
+        if self.engram_hasher is not None:
+            # A checkpoint that stores every layer in one table shifts the row
+            # offsets when it loads. A new token map must not undo that.
+            hasher.offsets = self.engram_hasher.offsets
+        self.engram_hasher = hasher
 
     def make_cache(
         self, bsz: int = 1, max_seq_len: int | None = None, dtype=mx.float32
