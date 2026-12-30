@@ -1548,8 +1548,8 @@ async def test_dynamic_resident_uses_its_own_parser_for_native_tool_format(
 @pytest.mark.parametrize(
     "model_ref",
     [
-        "muse-glimmer-1.5-30b-4bit",
-        "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit",
+        "bonsai-27b-2bit",
+        "prism-ml/Ternary-Bonsai-27B-mlx-2bit",
     ],
 )
 def test_explicit_force_mllm_overrides_alias_is_text_only(monkeypatch, model_ref):
@@ -1592,7 +1592,7 @@ def test_is_text_only_alias_defaults_to_text_lane_without_force_mllm(monkeypatch
     from rapid_mlx.model_aliases import resolve_profile
     from rapid_mlx.models import mllm
 
-    model_ref = "muse-glimmer-1.5-30b-4bit"
+    model_ref = "bonsai-27b-2bit"
     assert resolve_profile(model_ref).is_text_only is True
 
     _stub_routing_globals(monkeypatch, server)
@@ -1622,7 +1622,7 @@ def test_explicit_force_mllm_and_force_text_still_rejected_on_is_text_only_alias
 
     with pytest.raises(ValueError, match="mutually exclusive"):
         server.load_model(
-            "muse-glimmer-1.5-30b-4bit",
+            "bonsai-27b-2bit",
             force_mllm=True,
             force_text=True,
         )
@@ -1649,12 +1649,12 @@ def test_server_main_preflight_honors_explicit_mllm_on_is_text_only_alias(monkey
     monkeypatch.setattr(_cli, "_port_preflight_or_die", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         "sys.argv",
-        ["rapid_mlx.server", "--model", "muse-glimmer-1.5-30b-4bit", "--mllm"],
+        ["rapid_mlx.server", "--model", "bonsai-27b-2bit", "--mllm"],
     )
 
     with pytest.raises(_StopAfterPreflightError):
         server.main()
 
-    assert captured["model_name"] == "muse-glimmer-1.5-30b-4bit"
+    assert captured["model_name"] == "bonsai-27b-2bit"
     assert captured["force_mllm"] is True
     assert captured["force_text"] is False
