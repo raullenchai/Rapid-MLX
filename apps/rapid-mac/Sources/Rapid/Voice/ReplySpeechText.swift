@@ -22,12 +22,42 @@ enum ReplySpeechText {
         var walker = BlockCollector()
         walker.visit(Document(parsing: markdown, options: MarkdownCompiler.parseOptions))
         let texts = walker.blocks.map(cleaned).filter { $0.contains { $0.isLetter || $0.isNumber } }
-        // A short line says little about its language, so it follows the whole
-        // reply. An English voice skips Chinese, so blocks may still differ.
+        // A short line says little about its language, so it follows the whole reply.
         let overall = language(of: texts.joined(separator: "\n"), atLeast: 0)
-        return texts.map { text in
-            Passage(text: text, language: language(of: text, atLeast: 0.9) ?? overall)
+        return texts.flatMap { text in
+            let main = language(of: text, atLeast: 0.9) ?? overall
+            guard !isEastAsian(main) else { return [Passage(text: text, language: main)] }
+            // An English voice skips Chinese words, while a Chinese voice
+            // reads English ones, so only this direction needs a second voice.
+            return splitEastAsian(text).map { run, eastAsian in
+                Passage(text: run, language: eastAsian ? language(of: run, atLeast: 0) : main)
+            }
         }
+    }
+
+    private static func isEastAsian(_ language: String?) -> Bool {
+        guard let language else { return false }
+        return ["zh", "ja", "ko"].contains { language.hasPrefix($0) }
+    }
+
+    private static func splitEastAsian(_ text: String) -> [(String, Bool)] {
+        var runs: [(String, Bool)] = []
+        for character in text {
+            // Spaces and punctuation stay with the words before them.
+            let eastAsian = character.isLetter
+                ? character.unicodeScalars.contains {
+                    (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value)
+                        || (0xAC00...0xD7A3).contains($0.value)
+                }
+                : runs.last?.1 ?? false
+            if let last = runs.indices.last, runs[last].1 == eastAsian {
+                runs[last].0.append(character)
+            } else {
+                runs.append((String(character), eastAsian))
+            }
+        }
+        return runs.map { ($0.0.trimmingCharacters(in: .whitespaces), $0.1) }
+            .filter { $0.0.contains { $0.isLetter || $0.isNumber } }
     }
 
     private static func language(of text: String, atLeast confidence: Double) -> String? {
@@ -37,6 +67,13 @@ enum ReplySpeechText {
               best.value >= confidence else { return nil }
         // Latin letters in a short line are often a name, not a language.
         if confidence > 0, text.count < 25, text.allSatisfy({ $0.isASCII || !$0.isLetter }) { return nil }
+        // Words written the same in both scripts are a coin toss there; the
+        // user's own script decides which accent they hear.
+        if best.key == .simplifiedChinese || best.key == .traditionalChinese,
+           text.applyingTransform(StringTransform("Hant-Hans"), reverse: false) == text,
+           text.applyingTransform(StringTransform("Hans-Hant"), reverse: false) == text {
+            return VoiceEngineInstallation.languageHint() == "zh-Hant" ? "zh-Hant" : "zh-Hans"
+        }
         return best.key.rawValue
     }
 

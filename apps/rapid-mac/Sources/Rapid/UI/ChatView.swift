@@ -715,7 +715,11 @@ struct ChatView: View {
                             _ = viewModel.stepBranch(from: message.id, by: delta)
                         },
                         isBeingRead: speaker.messageID == message.id,
-                        onReadAloud: { speaker.toggle(message.id, text: $0) },
+                        onReadAloud: {
+                            // Or the microphone would write the reply into the draft.
+                            voice.finish()
+                            speaker.toggle(message.id, text: $0)
+                        },
                         // Deleting removes content the model already produced,
                         // so like the branch switcher it stays available with
                         // the model stopped.

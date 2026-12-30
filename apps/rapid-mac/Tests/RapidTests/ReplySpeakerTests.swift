@@ -58,6 +58,10 @@ struct ReplySpeakerTests {
         // A name on its own line follows the rest of the reply.
         let mixed = ReplySpeechText.passages(from: "推荐你先试试下面这个模型，它的速度很快。\n\nQwen 3.5")
         #expect(mixed.map(\.language) == ["zh-Hans", "zh-Hans"])
+        // A quoted phrase gets a voice that can say it.
+        let quoted = ReplySpeechText.passages(from: "In Chinese, people say 早上好 when they meet before noon.")
+        #expect(quoted.map(\.text) == ["In Chinese, people say", "早上好", "when they meet before noon."])
+        #expect(quoted.map(\.language) == ["en", "zh-Hans", "en"])
     }
 
     @Test("The same button stops, another reply takes over, and the end resets it")

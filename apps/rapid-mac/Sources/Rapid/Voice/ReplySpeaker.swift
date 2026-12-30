@@ -80,7 +80,9 @@ private final class SystemSpeechEngine: NSObject, ReplySpeaker.Engine, AVSpeechS
         let code = switch language {
         case "zh-Hans": "zh-CN"
         case "zh-Hant": "zh-TW"
-        default: Locale.preferredLanguages.first { $0.hasPrefix(language + "-") } ?? language
+        default: Locale.preferredLanguages.first { $0.hasPrefix(language + "-") }
+            // The system answers plain "fr" with the Canadian voice.
+            ?? (language == "fr" ? "fr-FR" : language)
         }
         guard let standard = AVSpeechSynthesisVoice(language: code) else { return nil }
         return AVSpeechSynthesisVoice.speechVoices()
