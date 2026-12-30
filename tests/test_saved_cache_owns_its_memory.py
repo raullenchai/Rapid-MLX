@@ -19,6 +19,8 @@ from rapid_mlx.memory_cache import (  # noqa: E402
     MemoryCacheConfig,
 )
 
+pytestmark = pytest.mark.requires_mlx
+
 ROWS, TOKENS = 8, 512
 
 
