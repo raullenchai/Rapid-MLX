@@ -211,6 +211,8 @@ class BaseThinkingReasoningParser(ReasoningParser):
         # prefix. Used to flush them on the next delta when the prefix
         # turned out NOT to be a tag.
         self._held_tag_suffix_len = 0
+        # Raw text seen so far, so ``finish_stream`` can release that suffix.
+        self._stream_text = ""
         # Tool-call promotion state (port of waybarrios#433 / #344).
         # When the model emits ``<tool_call>`` INSIDE a ``<think>`` block,
         # the bytes must be promoted from the reasoning channel into the
@@ -249,6 +251,7 @@ class BaseThinkingReasoningParser(ReasoningParser):
         super().reset_state()
         self._saw_any_tag = False
         self._held_tag_suffix_len = 0
+        self._stream_text = ""
         self._streaming_phase = None
         self._in_tool_call = False
         self._tool_call_buffer = ""
@@ -423,6 +426,19 @@ class BaseThinkingReasoningParser(ReasoningParser):
         )
         return self._apply_tool_call_promotion(msg)
 
+    def finish_stream(self) -> DeltaMessage | None:
+        """Release an answer's last characters if they never became a tag.
+
+        ``if a <`` ends in what could still have been ``<think>``. Only text
+        after a finished thought is released: before that, ``finalize_streaming``
+        decides which channel the reply belongs to.
+        """
+        text, self._stream_text = self._stream_text, ""
+        held = self._held_partial_tag_len(text)
+        if not held or self._streaming_phase != "content":
+            return None
+        return DeltaMessage(content=text[-held:])
+
     def _extract_reasoning_streaming_inner(
         self,
         previous_text: str,
@@ -443,6 +459,7 @@ class BaseThinkingReasoningParser(ReasoningParser):
         Returns:
             DeltaMessage with reasoning/content, or None to skip.
         """
+        self._stream_text = current_text
         # Skip if delta is just the special tokens themselves.
         # Codex r3 BLOCKING follow-up on PR #722: when the multi-block
         # router has already taken over phase tracking
