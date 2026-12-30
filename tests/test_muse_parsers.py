@@ -830,3 +830,34 @@ def test_clean_output_text_extracts_muse_channels():
         clean_output_text(prose2, muse_wire=True)
         == "Historically assistant marked a header."
     )
+
+
+@pytest.mark.requires_mlx
+@pytest.mark.asyncio
+async def test_image_mode_keeps_muse_control_text_out_of_the_answer():
+    """Image mode must demux the Muse wire like text mode does.
+
+    The multimodal branch of ``BatchedEngine.generate`` cleaned output
+    without the model-identity flag, so a tool call left ``to=self`` and
+    the reasoning in the visible answer.
+    """
+    pytest.importorskip("mlx")
+    from .test_lane_parity_contract import _engine
+
+    engine, scheduler = _engine(is_mllm=True)
+    engine._is_muse_wire = True
+    raw = (
+        " to=self<|message|>need weather<|eom|>"
+        "<|start|>assistant to=user<|message|>Checking now.<|eot|>"
+    )
+    original = scheduler.generate
+
+    async def generate(**kwargs):
+        output = await original(**kwargs)
+        output.output_text = raw
+        return output
+
+    scheduler.generate = generate
+    output = await engine.generate("prompt", max_tokens=8)
+
+    assert output.text == "Checking now."
