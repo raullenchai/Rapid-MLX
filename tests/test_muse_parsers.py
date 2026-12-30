@@ -17,6 +17,7 @@ where prefix-leak bugs (#444/#480) live.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -963,3 +964,19 @@ def test_quoted_dotted_opener_does_not_swallow_a_later_call(streaming):
     calls, content = _parse(quoted + real, streaming, None)
     assert calls == [("glob", {"pattern": "*"})]
     assert content == quoted
+
+
+def test_merged_name_that_is_itself_registered_is_never_redirected():
+    request = _request("bash", {"command": {"type": "string"}})
+    request["tools"] += _request("bash.command", {"command": {}})["tools"]
+    calls, _ = _parse(_merged("bash.command", "ls"), False, request)
+    assert calls == [("bash.command", {"command": "ls"})]
+
+
+def test_merged_value_scans_block_tags_once():
+    # Each rejected closer used to rescan the value from its start.
+    value = "x</atem:parameter>x" * 40_000
+    started = time.perf_counter()
+    calls, _ = _parse(_merged("echo.text", value), False, None)
+    assert calls == [("echo.text", {"text": value})]
+    assert time.perf_counter() - started < 5

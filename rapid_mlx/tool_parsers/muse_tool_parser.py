@@ -191,13 +191,12 @@ def _walk_invoke(
         bare = pm is None and _starts_bare_value(text, j, opener, params)
         if pm is not None or bare:
             value_start = pm.end() if pm is not None else cursor
+            block_tag = _BLOCK_TAG_RE.search(text, value_start) if bare else None
             pos = value_start
             closed = False
             while True:
                 idx = text.find(_PARAM_CLOSE, pos)
-                if bare and _BLOCK_TAG_RE.search(
-                    text, value_start, idx if idx >= 0 else len(text)
-                ):
+                if block_tag is not None and (idx < 0 or block_tag.start() < idx):
                     return _MALFORMED
                 if idx < 0:
                     # No boundary-valid closer yet; one may still arrive.
@@ -371,8 +370,9 @@ def _split_merged_name(name: str, request: dict[str, Any] | None) -> tuple[str, 
     unknown tool instead of running a guess.
     """
     prefix, parameter = name.rsplit(".", 1)
-    tool = _registered_name(prefix, _registered_tool_names(request))
-    if parameter in _schema_properties(tool, request):
+    known = _registered_tool_names(request)
+    tool = _registered_name(prefix, known)
+    if name not in known and parameter in _schema_properties(tool, request):
         return tool, parameter
     return name, parameter
 
