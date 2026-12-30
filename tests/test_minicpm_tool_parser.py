@@ -258,6 +258,27 @@ def test_many_cdata_sections_scan_in_linear_time() -> None:
     assert time.perf_counter() - started < 5
 
 
+def test_literals_json_cannot_hold_stay_strings() -> None:
+    for items in ("[b'x']", "[{1, 2}]", "[1j]", "['a', 1e999]", "{(1, 2): 3}"):
+        result = MiniCPMToolParser().extract_tool_calls(
+            _echo_call("items", items), _ECHO_REQUEST
+        )
+        assert _arguments(result.tool_calls[0]) == {"items": items}
+
+
+def test_cut_off_call_does_not_swallow_the_next_one() -> None:
+    inner = '<function name="weather"><param name="city">Paris</param></function>'
+    for cut_off in ("", "a ", "<![CDATA[a]]> ", "a <![CDATA[b]]>"):
+        outer = f'<function name="outer"><param name="x">{cut_off}'
+        result = MiniCPMToolParser().extract_tool_calls(outer + inner)
+        assert [call["name"] for call in result.tool_calls] == ["weather"]
+        assert _arguments(result.tool_calls[0]) == {"city": "Paris"}
+        assert result.content == outer
+    quoted = f'<function name="outer"><param name="x">{inner} <![CDATA[b]]></param>'
+    result = MiniCPMToolParser().extract_tool_calls(quoted + "</function>")
+    assert [call["name"] for call in result.tool_calls] == ["weather"]
+
+
 def test_invalid_self_closed_function_does_not_hide_next_tool_call() -> None:
     result = MiniCPMToolParser().extract_tool_calls(
         '<function/><function name="weather"><param name="city">Paris</param>'

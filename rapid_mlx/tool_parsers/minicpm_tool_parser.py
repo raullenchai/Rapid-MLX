@@ -14,6 +14,7 @@ whitespace as written, as ElementTree did.
 from __future__ import annotations
 
 import ast
+import json
 import re
 import uuid
 from collections.abc import Iterator, Sequence
@@ -72,6 +73,8 @@ def _structured_value(raw: str, schema: Any) -> Any:
         return decoded
     try:
         literal = ast.literal_eval(raw.strip())
+        # A literal JSON cannot hold (bytes, set, infinity) stays the raw string.
+        json.dumps(literal, allow_nan=False)
     except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
         return raw
     return literal if isinstance(literal, list | dict) else raw
@@ -109,7 +112,8 @@ def _read_value(block: str, pos: int) -> tuple[str, int] | None:
     Text is data up to ``</param>`` (``</param >`` too); a ``<![CDATA[...]]>`` section
     inside it is exact (no decoding) and may hold ``</param>``. Plain text outside
     CDATA has its character references decoded (``_unescape``). Whitespace is kept
-    as written, as ElementTree did. ``None`` if the value never ends.
+    as written, as ElementTree did. ``None`` if the value never ends, or if its plain
+    text opens another call: then this call was cut off and the next one is real.
     """
     parts: list[str] = []
     close = _PARAM_END.search(block, pos)
@@ -119,6 +123,8 @@ def _read_value(block: str, pos: int) -> tuple[str, int] | None:
         limit = close.start() if close is not None else len(block)
         cdata = block.find(_CDATA_OPEN, pos, limit)
         if cdata >= 0:
+            if _FUNCTION_OPEN.search(block, pos, cdata):
+                return None
             parts.append(_unescape(block[pos:cdata]))
             end = block.find(_CDATA_CLOSE, cdata + len(_CDATA_OPEN))
             if end < 0:
@@ -127,6 +133,8 @@ def _read_value(block: str, pos: int) -> tuple[str, int] | None:
             pos = end + len(_CDATA_CLOSE)
             continue
         if close is None:
+            return None
+        if _FUNCTION_OPEN.search(block, pos, close.start()):
             return None
         parts.append(_unescape(block[pos : close.start()]))
         return "".join(parts), close.end()
