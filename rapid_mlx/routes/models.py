@@ -502,20 +502,22 @@ def _reported_modality(
         return _reported_modality_for_embedding()
     if profile_modality != "text":
         return profile_modality
-    if is_text_only:
-        # Operator pinned the text lane for a vision-config checkpoint —
-        # authoritative, do not consult is_mllm_model.
-        return "text"
     served = _served_engine_is_mllm(model_id)
     if served is not None:
         # The LIVE engine is the post-load SSOT for the served model and wins
-        # over a config/index re-detect, BOTH ways: is_mllm=False captures the
-        # text-only auto-degrade (#1187) and --no-mllm (vision unavailable →
-        # text), and is_mllm=True captures an explicit --mllm that loaded a
-        # vision tower the static detector missed (vision available → image).
+        # over both static detection and an alias's default ``is_text_only``
+        # pin, BOTH ways: is_mllm=False captures the text-only auto-degrade
+        # (#1187) and --no-mllm (vision unavailable → text), and is_mllm=True
+        # captures an explicit --mllm that loaded a vision tower the static
+        # detector missed or overrode an is_text_only alias (#6327).
         # ``_served_engine_is_mllm`` is scoped to the served model, so a
         # registry entry for a different alias never contaminates this verdict.
         return "image" if served else "text"
+    if is_text_only:
+        # Operator pinned the text lane for a vision-config checkpoint —
+        # authoritative when no live engine overrode it, do not consult
+        # is_mllm_model.
+        return "text"
     try:
         if is_mllm_model(model_id):
             return "image"
@@ -651,18 +653,20 @@ def _is_vlm(
         # below, but the capability tag is decided independently.
         if profile_modality == "image":
             return True
-    if is_text_only:
-        # Operator pinned the text lane for a vision-config checkpoint —
-        # authoritative, do not advertise the vision capability.
-        return False
     served = _served_engine_is_mllm(model_id)
     if served is not None:
         # Live engine is authoritative for the served model, BOTH ways (see
         # _reported_modality): a text-only degrade / --no-mllm reports no
-        # vision (False); an explicit --mllm that loaded a vision tower the
-        # static detector missed reports vision (True). Scoped to the served
-        # model, so a different alias's engine can't contaminate this.
+        # vision (False); an explicit --mllm that loaded a vision tower
+        # (including overriding an is_text_only alias, #6327) reports vision
+        # (True). Scoped to the served model, so a different alias's engine
+        # can't contaminate this.
         return served
+    if is_text_only:
+        # Operator pinned the text lane for a vision-config checkpoint —
+        # authoritative when no live engine overrode it, do not advertise the
+        # vision capability.
+        return False
     try:
         return bool(is_mllm_model(model_id))
     except Exception:  # noqa: BLE001

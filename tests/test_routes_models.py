@@ -275,6 +275,41 @@ def test_reported_modality_engine_authority_is_symmetric(monkeypatch):
         restore()
 
 
+def test_reported_modality_live_mllm_engine_overrides_is_text_only_pin(monkeypatch):
+    """When an explicit ``--mllm`` overrides an alias's ``is_text_only=True``
+    default (#6327), the live MLLM engine wins on ``/v1/models`` while an
+    unserved ``is_text_only`` entry still advertises text-only."""
+    from rapid_mlx.routes import models as models_route
+
+    restore = _stub_single_serve(
+        monkeypatch, model_id="muse-glimmer-1.5-30b-4bit", engine_is_mllm=True
+    )
+    monkeypatch.setattr(models_route, "is_mllm_model", lambda _m: False)
+    try:
+        assert (
+            models_route._reported_modality(
+                "muse-glimmer-1.5-30b-4bit", "text", is_text_only=True
+            )
+            == "image"
+        )
+        assert (
+            models_route._is_vlm("muse-glimmer-1.5-30b-4bit", "text", is_text_only=True)
+            is True
+        )
+        assert (
+            models_route._reported_modality(
+                "other/unserved-text-only", "text", is_text_only=True
+            )
+            == "text"
+        )
+        assert (
+            models_route._is_vlm("other/unserved-text-only", "text", is_text_only=True)
+            is False
+        )
+    finally:
+        restore()
+
+
 def test_served_engine_authority_only_for_served_model(monkeypatch):
     """A registry-only / unserved id has no live engine ⇒ the helper returns
     None and the static detector remains the decider (no over-reach)."""

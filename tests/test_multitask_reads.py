@@ -287,6 +287,47 @@ def test_admission_leaves_room_for_the_last_chunk(sched, bg):
     assert sched._prefill_cohort_memory_fits(req(sched, "short", 50), [(parked, 100)])
 
 
+def test_short_questions_are_priced_at_the_length_of_the_row_beside_them(sched, bg):
+    sched._resolve_kv_bytes_per_token = lambda: 1
+    padding = sched._shared_block_padding_bytes
+    short = req(sched, "short", 20)
+    assert padding(short) == 0
+    long = req(sched, "long", 5000, uid=1)
+    long.cached_tokens = 4999
+    assert padding(short) == 4980
+    # Same length, same block: nothing extra.
+    assert padding(req(sched, "alike", 5000)) == 0
+    # Rows already decoding together have their padding in active memory.
+    joined = req(sched, "joined", 100, uid=2)
+    assert padding(short) == 4980 + 4900
+    bg._generation_batch = Batch([1, 2])
+    assert padding(short) == 4980
+    assert padding() == 0
+    # A longer prompt joining stretches every row that is there.
+    assert padding(req(sched, "longer", 6000)) == 2 * 1000
+    joined.output_token_ids = [0] * 50
+    assert padding(short) == 4980
+
+
+def test_a_cached_long_conversation_limits_how_many_short_ones_join(sched, bg):
+    room = [12_000]
+    evicted = _tight(sched, room)
+    sched._resolve_kv_bytes_per_token = lambda: 1
+    req(sched, "long", 5000, uid=1).cached_tokens = 4999
+    bg._generation_batch = Batch([1])
+    admitted = 0
+    while sched._prefill_cohort_memory_fits(r := req(sched, f"s{admitted}", 20)):
+        admitted += 1
+        sched.running[r.request_id] = r
+        r.batch_uid = 10 + admitted
+    assert admitted == 2
+    assert r._wait_reason == "memory"
+    assert evicted
+    # Without the long row the same questions all fit.
+    del sched.running["long"]
+    assert sched._prefill_cohort_memory_fits(r)
+
+
 def test_dispatch_sizes_the_next_chunk_and_holds_what_cannot_fit(sched, bg):
     assert sched._dispatch_prefill_step() == 0  # no cap
     room = [5000]

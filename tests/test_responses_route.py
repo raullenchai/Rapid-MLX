@@ -189,6 +189,7 @@ def responses_client(monkeypatch):
     from rapid_mlx.middleware.auth import rate_limiter
     from rapid_mlx.middleware.exception_handlers import install_exception_handlers
     from rapid_mlx.routes import responses as responses_route
+    from rapid_mlx.service import helpers as service_helpers
 
     # The route tests deliberately run without MLX. Admission is covered by
     # its own contracts and otherwise imports the MLX scheduler lazily on the
@@ -203,6 +204,10 @@ def responses_client(monkeypatch):
 
     monkeypatch.setattr(
         responses_route, "_wait_with_disconnect", _await_without_scheduler
+    )
+    # Streaming preflight waits through the helpers module, not the route.
+    monkeypatch.setattr(
+        service_helpers, "_wait_with_disconnect", _await_without_scheduler
     )
 
     cfg = reset_config()
