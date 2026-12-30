@@ -30,6 +30,8 @@ final class ArtifactPreviewController: NSObject {
     }
 
     private(set) var state: State = .idle
+    /// The first error the page has thrown since it loaded.
+    private(set) var pageError: ArtifactPageError?
 
     @ObservationIgnored let hostView = NSView()
     @ObservationIgnored private(set) var webView: WKWebView?
@@ -66,6 +68,7 @@ final class ArtifactPreviewController: NSObject {
     func start() {
         guard startTask == nil, webView == nil else { return }
         state = .loading
+        pageError = nil
         generation += 1
         let current = generation
         startTask = Task { [weak self] in
@@ -137,8 +140,27 @@ final class ArtifactPreviewController: NSObject {
             guard let self, self.webView === view, self.state == .loading else { return }
             if isolation.isConfirmed(by: result) {
                 self.state = .ready
+                self.watchForErrors(in: view)
             } else {
                 self.fail(.sandboxUnavailable)
+            }
+        }
+    }
+
+    /// Read the monitor's note until it has something: a page can also break
+    /// later, when it is clicked. The next read waits for the last one, so a
+    /// busy page never has more than one queued.
+    private func watchForErrors(in view: WKWebView) {
+        guard webView === view, state == .ready, pageError == nil else { return }
+        view.evaluateJavaScript(
+            ArtifactSandbox.monitorCheck, in: nil, in: ArtifactSandbox.monitorWorld
+        ) { [weak self, weak view] result in
+            guard let self, let view, self.webView === view, self.state == .ready else { return }
+            self.pageError = ArtifactPageError(report: try? result.get())
+            Task { [weak self, weak view] in
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, let view else { return }
+                self.watchForErrors(in: view)
             }
         }
     }

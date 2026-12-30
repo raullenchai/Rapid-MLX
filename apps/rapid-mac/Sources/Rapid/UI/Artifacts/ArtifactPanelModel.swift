@@ -50,6 +50,8 @@ final class ArtifactPanelModel {
     /// The panel fills the chat area and the transcript is hidden.
     private(set) var isFullScreen = false
 
+    /// Pages already listed when a corrected one was asked for.
+    @ObservationIgnored private var pagesBeforeRepair: Set<String>?
     @ObservationIgnored private var messages: [ChatMessage] = []
     @ObservationIgnored private var isStale = true
     @ObservationIgnored private var cache: [UUID: (content: String, items: [ArtifactItem])] = [:]
@@ -64,6 +66,7 @@ final class ArtifactPanelModel {
 
     func open(_ item: ArtifactItem) {
         isOpen = true
+        pagesBeforeRepair = nil
         refreshIfNeeded()
         if let match = items.first(where: { $0.kind == item.kind && $0.source == item.source }) {
             detached = nil
@@ -78,6 +81,7 @@ final class ArtifactPanelModel {
     func close() {
         isOpen = false
         isFullScreen = false
+        pagesBeforeRepair = nil
     }
 
     func toggleFullScreen() { isFullScreen.toggle() }
@@ -86,7 +90,12 @@ final class ArtifactPanelModel {
         guard items.contains(where: { $0.id == id }) else { return }
         detached = nil
         selectedID = id
+        pagesBeforeRepair = nil
     }
+
+    /// A corrected page was asked for: show it once its reply is complete,
+    /// unless the reader picks something else first.
+    func showNextPage() { pagesBeforeRepair = Set(items.map(\.id)) }
 
     /// The transcript changed. Cheap while closed: the work waits for the
     /// panel to open.
@@ -127,6 +136,12 @@ final class ArtifactPanelModel {
             } else if !isStreaming {
                 self.detached = nil
             }
+        }
+        if let known = pagesBeforeRepair,
+           let next = items.last(where: { $0.kind == .html && !known.contains($0.id) }) {
+            pagesBeforeRepair = nil
+            detached = nil
+            selectedID = next.id
         }
         if selected == nil {
             selectedID = items.first?.id
