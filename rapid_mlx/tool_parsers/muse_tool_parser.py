@@ -80,6 +80,12 @@ _INVOKE_OPEN_LITERAL = '<atem:invoke name="'
 _PARAM_OPEN_LITERAL = '<atem:parameter name="'
 _WS_RE = re.compile(r"[ \t\r\n]*")
 
+# Parameter name ``_walk_invoke`` records for a value written without its
+# opener. The wire cannot produce it: an opener's name is never empty.
+_BARE_PARAM = ""
+
+_BLOCK_TAG_RE = re.compile(r"</?atem:function_calls>")
+
 # Scan-state sentinels (see ``_walk_invoke`` / ``_scan_text``).
 _INCOMPLETE = "incomplete"
 _MALFORMED = "malformed"
@@ -131,6 +137,20 @@ def _generate_tool_id() -> str:
     return f"call_{uuid.uuid4().hex[:8]}"
 
 
+def _starts_bare_value(
+    text: str, pos: int, opener: re.Match[str], params: list[tuple[str, str]]
+) -> bool:
+    """Whether ``pos`` starts a merged first parameter's value (see ``_walk_invoke``)."""
+    if params or "." not in opener.group("name"):
+        return False
+    tail = text[pos:]
+    return not (
+        tail.startswith(_INVOKE_CLOSE)
+        or _INVOKE_CLOSE.startswith(tail)
+        or _tail_could_grow_into_opener(tail, _PARAM_OPEN_LITERAL)
+    )
+
+
 def _walk_invoke(
     text: str, opener: re.Match[str]
 ) -> tuple[str, list[tuple[str, str]], int] | str:
@@ -150,6 +170,16 @@ def _walk_invoke(
     (codex r4 #3 / r5 #1–#3), and a parameter that never closes makes
     the whole invoke unparseable rather than an executable call with a
     truncated value.
+
+    One divergence is recovered. Quantized Muse builds merge the first
+    parameter into the invoke tag and keep only its closer::
+
+        <atem:invoke name="bash.command">ls -la</atem:parameter>
+
+    A bare value directly after a DOTTED invoke name is read with the same
+    boundary rule as any other value and recorded as ``_BARE_PARAM``;
+    ``_split_merged_name`` maps it back. A block tag before its closer means
+    the opener was only quoted, so later real calls are not swallowed.
     """
     params: list[tuple[str, str]] = []
     cursor = opener.end()
@@ -158,12 +188,17 @@ def _walk_invoke(
         if j >= len(text):
             return _INCOMPLETE
         pm = _PARAM_OPEN_RE.match(text, j)
-        if pm is not None:
-            value_start = pm.end()
+        bare = pm is None and _starts_bare_value(text, j, opener, params)
+        if pm is not None or bare:
+            value_start = pm.end() if pm is not None else cursor
             pos = value_start
             closed = False
             while True:
                 idx = text.find(_PARAM_CLOSE, pos)
+                if bare and _BLOCK_TAG_RE.search(
+                    text, value_start, idx if idx >= 0 else len(text)
+                ):
+                    return _MALFORMED
                 if idx < 0:
                     # No boundary-valid closer yet; one may still arrive.
                     return _INCOMPLETE
@@ -174,7 +209,8 @@ def _walk_invoke(
                     or _PARAM_OPEN_RE.match(text, k) is not None
                     or text.startswith(_INVOKE_CLOSE, k)
                 ):
-                    params.append((pm.group("name"), text[value_start:idx]))
+                    param_name = pm.group("name") if pm is not None else _BARE_PARAM
+                    params.append((param_name, text[value_start:idx]))
                     cursor = after
                     closed = True
                     break
@@ -294,6 +330,51 @@ def _declared_type(cfg: Any) -> str | None:
             if len(types) == 1:
                 return next(iter(types))
     return None
+
+
+def _registered_tool_names(request: dict[str, Any] | None) -> set[str]:
+    """Tool names declared in the request, or an empty set."""
+    if not isinstance(request, dict):
+        return set()
+    functions = (
+        tool.get("function")
+        for tool in request.get("tools") or []
+        if isinstance(tool, dict)
+    )
+    return {
+        fn["name"]
+        for fn in functions
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str)
+    }
+
+
+def _registered_name(name: str, known: set[str]) -> str:
+    """Map a namespaced emitted name back to the tool the client registered.
+
+    The Muse chat template lists every tool under a dot namespace, so the
+    model may write ``glob.glob`` for ``glob``. Only an unregistered name is
+    rewritten, and only to a registered one: its suffix, else its prefix.
+    """
+    if name in known:
+        return name
+    for candidate in (name.rsplit(".", 1)[-1], name.split(".", 1)[0]):
+        if candidate in known:
+            return candidate
+    return name
+
+
+def _split_merged_name(name: str, request: dict[str, Any] | None) -> tuple[str, str]:
+    """``(tool, parameter)`` for an invoke whose first parameter was merged in.
+
+    ``bash.command`` is ``bash`` only when that tool is registered and takes
+    ``command``. Otherwise the name stays as emitted, so the client reports an
+    unknown tool instead of running a guess.
+    """
+    prefix, parameter = name.rsplit(".", 1)
+    tool = _registered_name(prefix, _registered_tool_names(request))
+    if parameter in _schema_properties(tool, request):
+        return tool, parameter
+    return name, parameter
 
 
 def _schema_properties(tool_name: str, request: dict[str, Any] | None) -> dict:
@@ -419,11 +500,20 @@ class MuseToolParser(ToolParser):
         """
         calls: list[dict[str, str]] = []
         for name, params in invokes:
+            merged = bool(params) and params[0][0] == _BARE_PARAM
+            if merged:
+                name, first = _split_merged_name(name, request)
+                params = [(first, params[0][1]), *params[1:]]
+            else:
+                name = _registered_name(name, _registered_tool_names(request))
             props = _schema_properties(name, request)
             declared = declared_parameter_names(name, request)
             arguments: dict[str, Any] = {}
-            for pname, raw in params:
-                if declared is not None and pname not in declared:
+            for index, (pname, raw) in enumerate(params):
+                # An unresolved merged value stays, so the client's schema
+                # check rejects the call instead of running it without it.
+                kept = merged and index == 0
+                if declared is not None and pname not in declared and not kept:
                     continue
                 if pname in arguments:
                     continue
