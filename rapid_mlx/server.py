@@ -164,7 +164,6 @@ from .service.helpers import (  # noqa: F401 — re-export for backward compat
     _disconnect_guard,
     _extract_token_logprob,
     _inject_json_instruction,
-    _maybe_pin_system_prompt,
     _parse_tool_calls_with_parser,
     _resolve_frequency_penalty,
     _resolve_max_tokens,
@@ -385,7 +384,6 @@ _relocate_mid_conversation_system: bool = False
 
 # Pinned prefix cache (Tier 0 optimization)
 _pin_system_prompt: bool = False  # Auto-pin system prompt prefix cache blocks
-_pinned_system_prompt_hash: str | None = None  # Hash of pinned system prompt
 
 
 from . import disk_caches
@@ -3958,7 +3956,6 @@ def _sync_config() -> None:
     cfg.relocate_mid_conversation_system = _relocate_mid_conversation_system
     cfg.thinking_token_budget = _thinking_token_budget
     cfg.pin_system_prompt = _pin_system_prompt
-    cfg.pinned_system_prompt_hash = _pinned_system_prompt_hash
     cfg.mcp_executor = _mcp_executor
     cfg.mcp_init_error = _mcp_init_error
     cfg.mcp_rejected = _mcp_rejected

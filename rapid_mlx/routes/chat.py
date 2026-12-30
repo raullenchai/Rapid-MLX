@@ -116,7 +116,6 @@ from ..service.helpers import (
     _inject_json_instruction,
     _is_preheader_admission_error,
     _is_structured_output_requested,
-    _maybe_pin_system_prompt,
     _OwnedStreamingResponse,
     _parse_tool_calls_with_parser,
     _preflight_stream,
@@ -5172,10 +5171,6 @@ async def _create_chat_completion_impl(
         else:
             system_msg = {"role": "system", "content": _inject_suffix.strip()}
             messages = [system_msg] + list(messages)
-
-    # Auto-pin system prompt prefix cache blocks
-    if cfg.pin_system_prompt:
-        _maybe_pin_system_prompt(messages)
 
     response_format = request.response_format
 
