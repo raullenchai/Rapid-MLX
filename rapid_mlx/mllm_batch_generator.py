@@ -1847,7 +1847,7 @@ class MLLMBatchGenerator:
         ``len(expanded_ids) - marker_width``. Anything unexpected returns
         None and the request stays on the cold path.
         """
-        if request.prefix_boundary <= 0 or not request.prompt:
+        if request.prefix_boundary <= 0 or not isinstance(request.prompt, str):
             return None
         tok = self._media_resolve_tokenizer()
         if tok is None:
