@@ -227,6 +227,14 @@ def typed_mlx_load_boundaries(*, strict_weights_only: bool = False) -> Iterator[
         _MLX_LOAD_BOUNDARY_MODE.reset(token)
 
 
+def _uses_native_dory2(config: dict[str, Any]) -> bool:
+    return (
+        config.get("model_type") == "dory2"
+        and config.get("model_file") is None
+        and not config.get("trellis")
+    )
+
+
 def load_model_checked(
     loader: Callable[..., tuple[Any, dict[str, Any]]],
     model_path: str | Path,
@@ -239,6 +247,10 @@ def load_model_checked(
     if config is None and not Path(model_path).is_dir():
         raise ValueError("Cannot inspect model configuration before loading")
     effective_config = {**(config or {}), **(kwargs.get("model_config") or {})}
+    if _uses_native_dory2(effective_config) and "get_model_classes" not in kwargs:
+        from .models.dory2_native import get_model_classes
+
+        kwargs["get_model_classes"] = get_model_classes
     if (
         effective_config.get("model_type") == "nemotron_h"
         and effective_config.get("rapid_mlx_nemotron_h") is True
@@ -261,7 +273,12 @@ def load_model_checked(
     with typed_mlx_load_boundaries():
         from .startup_progress import load_with_progress
 
-        return load_with_progress(loader, model_path, **kwargs)
+        model, loaded_config = load_with_progress(loader, model_path, **kwargs)
+    if effective_config.get("model_type") == "dory2":
+        from .models.dory2 import configure_trellis_decode
+
+        configure_trellis_decode(model, effective_config)
+    return model, loaded_config
 
 
 def load_mlx_lm_checked(
@@ -285,6 +302,12 @@ def load_mlx_lm_checked(
         model_config=model_config,
         trust_remote_code=(tokenizer_config or {}).get("trust_remote_code"),
     )
+    if _uses_native_dory2(config):
+        from transformers import PreTrainedConfig
+
+        # The tokenizer is self-contained. Avoid asking Transformers to
+        # interpret Dory2's decoder-specific layer types as a model config.
+        tokenizer_config.setdefault("config", PreTrainedConfig())
     tokenizer = load_tokenizer_checked(
         load_tokenizer,
         model_path,
