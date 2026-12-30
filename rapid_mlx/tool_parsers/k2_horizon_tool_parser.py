@@ -52,6 +52,7 @@ class K2HorizonToolParser(ToolParser):
 
     def reset(self) -> None:
         super().reset()
+        self._stream_started = False
         self._content_upto = 0
         self._next_tool_index = 0
         self._tool_group_seen = False
@@ -472,6 +473,11 @@ class K2HorizonToolParser(ToolParser):
         delta_token_ids: Sequence[int] | None = None,
         request: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
+        if not self._stream_started:
+            self._stream_started = True
+            if self._input_reasoning_sanitized:
+                # The caller has already sent plain text that came earlier.
+                self._content_upto = len(previous_text)
         del (
             previous_text,
             previous_token_ids,

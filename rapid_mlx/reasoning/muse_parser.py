@@ -113,6 +113,10 @@ class MuseReasoningParser(ReasoningParser):
     # 30B weights, 2026-08-10 mini smoke, non-streaming surface).
     raw_parse_content_authoritative = True
 
+    # Raw text the streaming path has seen, so ``finish_stream`` can release
+    # what is still held.
+    _stream_text = ""
+
     def extract_reasoning(
         self,
         model_output: str,
@@ -153,6 +157,7 @@ class MuseReasoningParser(ReasoningParser):
         current_text: str,
         delta_text: str,
     ) -> DeltaMessage | None:
+        self._stream_text = current_text
         prev_reasoning, prev_content = self._visible(previous_text)
         curr_reasoning, curr_content = self._visible(current_text)
 
@@ -164,6 +169,15 @@ class MuseReasoningParser(ReasoningParser):
             reasoning=new_reasoning or None,
             content=new_content or None,
         )
+
+    def reset_state(self, *args, **kwargs) -> None:
+        super().reset_state(*args, **kwargs)
+        self._stream_text = ""
+
+    def finish_stream(self) -> DeltaMessage | None:
+        """Release the held tail once, for callers without the full text."""
+        text, self._stream_text = self._stream_text, ""
+        return self.finalize_streaming(text)
 
     def finalize_streaming(
         self,
