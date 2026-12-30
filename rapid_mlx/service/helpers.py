@@ -3897,7 +3897,7 @@ def _maybe_pin_system_prompt(messages: list) -> None:
 
 
 def _dual_lane_disconnect_schedulers(engine) -> tuple[object, ...]:
-    """Return both schedulers for the qualified MLLM/text dual lane."""
+    """Return both schedulers for the MLLM/text dual lane."""
     if not getattr(engine, "_mllm_native_text_engine", False):
         return ()
 
@@ -3938,7 +3938,7 @@ def _resolve_sync_scheduler_for_abort(engine):
     ``_engine.scheduler`` would enqueue the abort into the wrong
     pending set and leave the real request running. The
     ``_is_mllm`` flag is the canonical active-path signal for ordinary
-    single-lane engines. The qualified Qwen3.6 dual lane is the exception:
+    single-lane engines. The MLLM/text dual lane is the exception:
     ``_mllm_native_text_engine`` means either scheduler may own the request,
     so both receive the ID and reject it when they are not the owner.
 
@@ -3964,7 +3964,7 @@ def _resolve_sync_scheduler_for_abort(engine):
     ``engine.abort_request`` as a last resort with documented
     fire-and-forget semantics).
     """
-    # The qualified Qwen3.6 MLLM path can own a media request in the MLLM
+    # The dual-lane MLLM path can own a media request in the MLLM
     # scheduler or a text-only request in the native-cache scheduler. Request
     # IDs are the only ownership signal available to the disconnect guard, so
     # give both synchronous schedulers the ID; the non-owner rejects it.

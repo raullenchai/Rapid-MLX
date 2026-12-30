@@ -6,10 +6,9 @@ This engine wraps AsyncEngineCore to provide continuous batching
 for better throughput when serving multiple concurrent requests.
 
 For MLLM models, multimodal requests are routed through MLLMScheduler, which
-handles vision encoding and batched generation via MLLMBatchGenerator. A
-strictly qualified hybrid language backbone may additionally share its loaded
-weights with the standard text scheduler so text-only requests use its native
-cache ABI without loading a second model.
+handles vision encoding and batched generation via MLLMBatchGenerator. Their
+language weights are additionally shared with the standard text scheduler, which
+serves text-only requests without loading a second model.
 """
 
 import asyncio
@@ -973,177 +972,203 @@ def _qwen36_text_arrays_cache_type() -> type:
     return register_cache_class(Qwen36TextArraysCache)
 
 
-class Qwen36NativeCacheTextWrapper(MLLMModelWrapper):
-    """Expose MLX-LM caches for qualified Qwen hybrid text-only scheduling.
+def _text_scheduler_cache(cache: Any) -> Any | None:
+    """The text scheduler's own container for one vision-runtime cache.
 
-    The vision runtime's language module and the text runtime share the same
-    cache semantics, but their cache container classes take materially
-    different singleton decode paths. This wrapper changes only cache
-    construction; forward calls still use the already-loaded vision language
-    module and therefore the exact same weights and model operations.
+    Vision language modules keep their state in the caches they are given, and
+    nearly all use the same three layouts as the text runtime; only the
+    container classes differ. None means the layout is not one of them.
+    """
+    from mlx_lm.models import cache as text
+
+    from ..models.mlx_vlm_vendored import cache as vendored
+
+    namespaces: list[Any] = [text, vendored]
+    try:
+        from mlx_vlm.models import cache as upstream
+    except ImportError:
+        pass
+    else:
+        namespaces.append(upstream)
+    # Exact types only: a subclass may keep state these do not carry over.
+    for namespace in namespaces:
+        if type(cache) is namespace.KVCache:
+            return text.KVCache()
+        # A window with pinned tokens (``keep``) cannot be batched.
+        if type(cache) is namespace.RotatingKVCache and not cache.keep:
+            return text.RotatingKVCache(max_size=cache.max_size)
+        if type(cache) is namespace.ArraysCache:
+            return _qwen36_text_arrays_cache_type()(size=len(cache.cache))
+    return None
+
+
+class SharedTextModel(MLLMModelWrapper):
+    """A loaded vision model's language module, for the text scheduler.
+
+    Only cache construction changes. Forward calls use the already-loaded
+    language module and therefore the exact same weights and operations.
     """
 
     def __init__(self, model):
         super().__init__(model)
-        self._native_position_ids = None
+        import mlx.nn as nn
+
+        # The private values of a model no request has used yet. nn.Module keeps
+        # arrays and containers as items, everything else as attributes.
+        values = dict(model) if isinstance(model, dict) else {}
+        values.update(getattr(model, "__dict__", {}))
+        self._unused_state = {
+            name: value
+            for name, value in values.items()
+            if name.startswith("_") and not isinstance(value, nn.Module)
+        }
 
     def __call__(self, *args, **kwargs):
-        # mlx-vlm retains MRoPE bookkeeping on the language module rather than
-        # in the request cache. Two schedulers share the weights but must not
-        # share these lane-local values. Both calls execute on the same
-        # single-thread executor, so swapping them around the complete forward
-        # is atomic with respect to model execution.
+        # Language modules keep some request state on themselves rather than in
+        # the request cache: positions, and for some models a mask. Media
+        # requests own those values, so a text forward runs with those of an
+        # unused model and its own positions, and then puts theirs back.
+        # Nothing is kept from one text forward to the next, which can be
+        # another prompt. Both schedulers run on one single-thread executor, so
+        # the swap is atomic.
+        own = {**self._unused_state, **self._text_positions(args, kwargs)}
         missing = object()
-        previous_position_ids = getattr(self._model, "_position_ids", missing)
-        previous_rope_deltas = getattr(self._model, "_rope_deltas", missing)
-        self._model._position_ids = self._native_position_ids
-        self._model._rope_deltas = self._text_rope_deltas(args, kwargs)
+        previous = {name: getattr(self._model, name, missing) for name in own}
+        self._set_state(own)
         try:
             return super().__call__(*args, **kwargs)
         finally:
-            self._native_position_ids = getattr(self._model, "_position_ids", None)
-            if previous_position_ids is missing:
-                del self._model._position_ids
-            else:
-                self._model._position_ids = previous_position_ids
-            if previous_rope_deltas is missing:
-                del self._model._rope_deltas
-            else:
-                self._model._rope_deltas = previous_rope_deltas
+            self._set_state({n: v for n, v in previous.items() if v is not missing})
+            for name, value in previous.items():
+                if value is missing:
+                    delattr(self._model, name)
+
+    def _set_state(self, values: dict[str, Any]) -> None:
+        missing = object()
+        for name, value in values.items():
+            if getattr(self._model, name, missing) is not value:
+                setattr(self._model, name, value)
 
     @staticmethod
-    def _text_rope_deltas(args, kwargs):
-        """Zero MRoPE deltas, one row per batch row.
+    def _text_positions(args, kwargs) -> dict[str, Any]:
+        """The MRoPE state of a text forward, one row per batch row.
 
-        The language module derives the deltas in its first forward and keeps
-        them. That goes wrong when the batch later grows, and when the first
-        forward continues a conversation restored from disk: without deltas
-        it counts positions from zero again. Text has no deltas to derive.
+        ``_position_ids`` serves a forward that starts a prompt and counts from
+        zero, on all three axes alike. Any later one adds ``_rope_deltas`` to
+        its cache offsets, and text has none. Left to itself the language module
+        derives both in its first forward and keeps them, which goes wrong when
+        the batch later grows, when the next prompt is longer, and when the
+        first forward continues a conversation restored from disk.
         """
         inputs = args[0] if args else kwargs.get("inputs")
         shape = getattr(inputs, "shape", None)
         if not shape or len(shape) < 2:
-            return None
+            return {"_position_ids": None, "_rope_deltas": None}
         import mlx.core as mx
 
-        return mx.zeros((shape[0], 1), dtype=mx.int32)
+        rows, length = shape[:2]
+        return {
+            "_position_ids": mx.broadcast_to(
+                mx.arange(length, dtype=mx.int32), (3, rows, length)
+            ),
+            "_rope_deltas": mx.zeros((rows, 1), dtype=mx.int32),
+        }
 
     def make_cache(self):
-        from mlx_lm.models.cache import KVCache
+        from mlx_lm.models.cache import make_prompt_cache
 
-        arrays_cache_type = _qwen36_text_arrays_cache_type()
-        return [
-            arrays_cache_type(size=2) if layer.is_linear else KVCache()
-            for layer in self.layers
-        ]
+        caches = [_text_scheduler_cache(c) for c in make_prompt_cache(self._model)]
+        if not caches or any(cache is None for cache in caches):
+            raise TypeError("the text scheduler has no container for this cache")
+        return caches
 
 
-def _supports_qwen36_native_text_cache(language_model: Any) -> bool:
-    """Fail closed to the real-model geometry qualified on Apple Silicon."""
-
-    args = getattr(language_model, "args", None)
-    expected = {
-        "model_type": "qwen3_5_moe_text",
-        "hidden_size": 2048,
-        "num_hidden_layers": 40,
-        "num_experts": 256,
-        "num_experts_per_tok": 8,
-        "full_attention_interval": 4,
-        "linear_num_value_heads": 32,
-        "linear_num_key_heads": 16,
-        "linear_key_head_dim": 128,
-        "linear_value_head_dim": 128,
+# Families whose sessions answer the same beside a much longer one as alone,
+# checked with a tiny model per family. Others take one position for the whole
+# batch, from its first or longest row, so a model that has not been checked
+# keeps its text on the vision scheduler. Names are those of the module that
+# defines the language model.
+_ROWS_ARE_INDEPENDENT = frozenset(
+    {
+        "aya_vision",
+        "cohere_compass",
+        "deepseek_vl_v2",
+        "deepseekocr",
+        "fastvlm",
+        "gemma3",
+        "gemma3n",
+        "gemma4",
+        "glm4v",
+        "glm_ocr",
+        "granite4_vision",
+        "granite_vision",
+        "idefics2",
+        "idefics3",
+        "internvl_chat",
+        "kimi_k25",
+        "kimi_vl",
+        "lfm2_vl",
+        "llava",
+        "llava_bunny",
+        "llava_next",
+        "llava_onevision",
+        "llmjpvl",
+        "locateanything",
+        "minicpmv4_6",
+        "minicpmv4_7",
+        "minimax_m3_vl",
+        "mistral3",
+        "molmo_point",
+        "multi_modality",
+        "muse_glimmer",
+        "paddleocr_vl",
+        "phi4_siglip",
+        "pixtral",
+        "qwen2_5_vl",
+        "qwen2_vl",
+        "qwen3",
+        "qwen3_5",
+        "qwen3_5_moe",
+        "qwen3_omni_moe",
+        "qwen3_vl",
+        "qwen3_vl_moe",
     }
-    try:
-        if any(getattr(args, key, None) != value for key, value in expected.items()):
-            return False
-        layers = list(language_model.layers)
-        return len(layers) == 40 and all(
-            bool(layer.is_linear) == ((index + 1) % 4 != 0)
-            for index, layer in enumerate(layers)
-        )
-    except (AttributeError, TypeError):
+)
+# The newer Mistral text models scale attention by the first row's position.
+_ONE_POSITION_FOR_ALL_ROWS = frozenset({"ministral3", "mistral4"})
+
+
+def _rows_are_independent(language_model: Any) -> bool:
+    if getattr(language_model, "model_type", None) in _ONE_POSITION_FOR_ALL_ROWS:
         return False
+    # LongRoPE picks one set of frequencies for the batch, from its longest row.
+    parts = language_model.modules() if hasattr(language_model, "modules") else ()
+    if any(type(part).__name__ == "SuScaledRoPE" for part in parts):
+        return False
+    for cls in type(language_model).__mro__:
+        # A patch may have put a subclass of its own in front.
+        if cls.__module__.startswith(("mlx_vlm.models.", "rapid_mlx.models.")):
+            return not _ROWS_ARE_INDEPENDENT.isdisjoint(cls.__module__.split("."))
+    return False
 
 
-def _should_start_qwen36_native_text_cache(
-    language_model: Any,
-    *,
-    config_model_type: str | None,
-    arrays_cache_compat: bool,
-    spec_decode: str,
-    no_hybrid: bool = False,
-) -> bool:
-    return bool(
-        arrays_cache_compat
-        and not no_hybrid
-        and spec_decode == "none"
-        and (
-            config_model_type == "qwen3_5_moe"
-            and _supports_qwen36_native_text_cache(language_model)
-            or config_model_type == "qwen3_5"
-            and _supports_qwen38_dense_native_text_cache(language_model)
-        )
-    )
+def _can_share_with_text_scheduler(language_model: Any) -> bool:
+    """Whether this module can serve text apart from the vision model.
 
-
-def _supports_qwen38_dense_native_text_cache(language_model: Any) -> bool:
-    """Qualify known dense Qwen3.5 geometries without enabling unknown models.
-
-    Reuse the shared-weight/cache-namespace bridge already qualified for the
-    MoE backbone. Media retains the serialized vision scheduler and its cache
-    snapshots; only text uses native batching. Marketing versions share this
-    architecture, so eligibility depends on loaded geometry, not repo names.
+    Every cache it builds needs a text scheduler container. A module that holds
+    its vision model writes to it in a forward and takes its mask from it, so
+    Falcon Perception, for one, keeps all requests on the vision scheduler.
     """
-    expected_27b = {
-        "model_type": "qwen3_5_text",
-        "hidden_size": 5120,
-        "intermediate_size": 17408,
-        "num_hidden_layers": 64,
-        "num_attention_heads": 24,
-        "num_key_value_heads": 4,
-        "head_dim": 256,
-        "full_attention_interval": 4,
-        "linear_conv_kernel_dim": 4,
-        "linear_num_value_heads": 48,
-        "linear_num_key_heads": 16,
-        "linear_key_head_dim": 128,
-        "linear_value_head_dim": 128,
-    }
-    expected_9b = {
-        **expected_27b,
-        "hidden_size": 4096,
-        "intermediate_size": 12288,
-        "num_hidden_layers": 32,
-        "num_attention_heads": 16,
-        "linear_num_value_heads": 32,
-    }
-    expected_4b = {
-        **expected_9b,
-        "hidden_size": 2560,
-        "intermediate_size": 9216,
-    }
-    try:
-        args = language_model.args
-        geometry = next(
-            (
-                expected
-                for expected in (expected_27b, expected_9b, expected_4b)
-                if all(
-                    getattr(args, key, None) == value for key, value in expected.items()
-                )
-            ),
-            None,
-        )
-        if geometry is None:
-            return False
-        layers = list(language_model.layers)
-        return len(layers) == geometry["num_hidden_layers"] and all(
-            layer.is_linear is ((index + 1) % 4 != 0)
-            for index, layer in enumerate(layers)
-        )
-    except (AttributeError, TypeError):
+    if getattr(language_model, "_parent_model_ref", None) is not None:
         return False
+    if not _rows_are_independent(language_model):
+        return False
+    try:
+        SharedTextModel(language_model).make_cache()
+    except Exception:
+        logger.debug("Text requests stay on the vision scheduler", exc_info=True)
+        return False
+    return True
 
 
 class BatchedEngine(BaseEngine):
@@ -2225,7 +2250,7 @@ class BatchedEngine(BaseEngine):
         if arrays_cache_compat:
             logger.info(
                 "Model '%s' uses ArraysCache; enabling serialized hybrid MLLM "
-                "compatibility (one active media request; qualified text requests "
+                "compatibility (one active media request; text requests "
                 "may use the shared-weight text scheduler).",
                 self._model_name,
             )
@@ -2310,11 +2335,6 @@ class BatchedEngine(BaseEngine):
         await self._mllm_scheduler.start()
 
         config = getattr(self._mllm_instance, "config", None)
-        config_model_type = (
-            config.get("model_type")
-            if isinstance(config, dict)
-            else getattr(config, "model_type", None)
-        )
         spec_decode = getattr(self._scheduler_config, "spec_decode", "none")
         if logger.isEnabledFor(logging.DEBUG) and isinstance(config, dict):
             import mlx.core as mx
@@ -2327,14 +2347,12 @@ class BatchedEngine(BaseEngine):
                 mode="plain" if spec_decode == "none" else spec_decode,
             )
             logger.debug("Resolved lattice: %s", lattice.dump(self._lattice_context))
-        if _should_start_qwen36_native_text_cache(
-            language_model,
-            config_model_type=config_model_type,
-            arrays_cache_compat=arrays_cache_compat,
-            spec_decode=spec_decode,
-            no_hybrid=getattr(self, "_no_hybrid", False),
+        if (
+            spec_decode == "none"
+            and not getattr(self, "_no_hybrid", False)
+            and _can_share_with_text_scheduler(language_model)
         ):
-            await self._start_qwen36_native_text_engine(language_model)
+            await self._start_shared_text_engine(language_model)
             if self._mllm_native_text_engine:
                 # Both schedulers use the model-loading thread. A media
                 # request must return between prefill chunks so text requests
@@ -2352,8 +2370,8 @@ class BatchedEngine(BaseEngine):
             f"{vision_max_pixels or 'model-default'}"
         )
 
-    async def _start_qwen36_native_text_engine(self, language_model: Any) -> None:
-        """Share qualified Qwen hybrid weights with a native-cache text scheduler.
+    async def _start_shared_text_engine(self, language_model: Any) -> None:
+        """Share the loaded language weights with the text scheduler.
 
         This is an optional optimization. Any dependency or scheduler drift
         leaves the already-started MLLM scheduler authoritative for every
@@ -2387,7 +2405,7 @@ class BatchedEngine(BaseEngine):
             # Registers the class before saved conversations are loaded.
             _qwen36_text_arrays_cache_type()
             candidate = AsyncEngineCore(
-                model=Qwen36NativeCacheTextWrapper(language_model),
+                model=SharedTextModel(language_model),
                 tokenizer=self.tokenizer,
                 config=engine_config,
                 executor=self._model_load_executor,
@@ -2399,7 +2417,7 @@ class BatchedEngine(BaseEngine):
             await candidate.engine.start(executor=self._model_load_executor)
         except Exception:
             logger.warning(
-                "Qwen hybrid native-cache text lane unavailable; "
+                "Shared text scheduler unavailable; "
                 "keeping all requests on the MLLM scheduler",
                 exc_info=True,
             )
@@ -2408,14 +2426,14 @@ class BatchedEngine(BaseEngine):
                     await candidate.stop()
                 except Exception:
                     logger.debug(
-                        "Failed to stop rejected Qwen3.6 text candidate",
+                        "Failed to stop rejected text candidate",
                         exc_info=True,
                     )
                 try:
                     candidate.engine.close()
                 except Exception:
                     logger.debug(
-                        "Failed to close rejected Qwen3.6 text candidate",
+                        "Failed to close rejected text candidate",
                         exc_info=True,
                     )
             return
@@ -2432,7 +2450,7 @@ class BatchedEngine(BaseEngine):
         self._mllm_native_text_engine = True
         self._engine_started = True
         logger.info(
-            "Qwen hybrid text-only requests will use native caches with "
+            "Text-only requests will use the text scheduler with "
             "the already-loaded MLLM language weights"
         )
 
@@ -3714,9 +3732,8 @@ class BatchedEngine(BaseEngine):
         if self._uses_mllm_request_path(images, videos):
             mllm_scheduler = self._mllm_scheduler
             assert mllm_scheduler is not None
-            # Media requests always use the MLLM scheduler. Qualified hybrid
-            # Qwen checkpoints additionally expose a zero-copy native-cache
-            # text engine; every other MLLM keeps this branch for all requests.
+            # Media requests always use the MLLM scheduler; text requests reach
+            # it only when the text scheduler could not share the weights.
             #
             # ``_assistant_text_prefix`` — see the text-engine branch
             # below for the rationale. The MLLM branch pops the same
@@ -4065,8 +4082,8 @@ class BatchedEngine(BaseEngine):
         if self._uses_mllm_request_path(images, videos):
             mllm_scheduler = self._mllm_scheduler
             assert mllm_scheduler is not None
-            # Media always stays on MLLMScheduler; only qualified text-only
-            # requests may use the shared-weight native-cache engine.
+            # Media always stays on MLLMScheduler; text-only requests use the
+            # shared-weight text scheduler whenever it is available.
             # OpenAI-spec penalty and exact-length benchmark passthrough — see
             # ``generate()`` MLLM branch above for the rationale.
             _mllm_sampling_kwargs = {
@@ -4343,8 +4360,8 @@ class BatchedEngine(BaseEngine):
         Chat completion (non-streaming).
 
         For MLLM models, media requests are routed through MLLMScheduler for
-        vision-aware batched generation. Strictly qualified hybrid backbones
-        may route text-only requests through a shared-weight text scheduler.
+        vision-aware batched generation, and text-only requests through a
+        shared-weight text scheduler.
         For non-MLLM models, uses the LLM engine with BatchGenerator.
 
         Args:
@@ -5387,9 +5404,8 @@ class BatchedEngine(BaseEngine):
         """
         Stream chat completion token by token.
 
-        For MLLM models, media requests stream through MLLMScheduler. Strictly
-        qualified hybrid backbones may stream text-only requests through a
-        shared-weight text scheduler with native caches.
+        For MLLM models, media requests stream through MLLMScheduler and
+        text-only requests through a shared-weight text scheduler.
         For non-MLLM models, uses the LLM engine with BatchGenerator.
 
         Args:

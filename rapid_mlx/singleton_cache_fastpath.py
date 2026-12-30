@@ -75,6 +75,8 @@ _mlx_compat.install()
 import mlx.core as mx  # noqa: E402
 from mlx_lm.models.cache import KVCache, RotatingKVCache  # noqa: E402
 
+from .batchgen_fastpath import one_token_mask
+
 logger = logging.getLogger(__name__)
 
 # Exact types only — subclasses (e.g. the quantized _QuantizableKVCache)
@@ -186,7 +188,14 @@ def _singleton_filter(self, batch_indices):
     )
 
 
-_SURFACE_NAMES = ("filter", "extract", "extend")
+_SURFACE_NAMES = ("filter", "extract", "extend", "make_mask")
+
+
+def _singleton_make_mask(self, N, *args, **kwargs):  # noqa: N803 - upstream name
+    mask = type(self).make_mask(self, N, *args, **kwargs)
+    if mask is None and N == 1:
+        return one_token_mask(self.keys, self.offset + 1)
+    return mask
 
 
 def _copy_exact_layer(cache_obj: Any, *, headroom: int = 0) -> Any:
@@ -398,6 +407,8 @@ def _bind_singleton_surface(cache_obj: Any) -> None:
             # Weakly bound: a bound method in the instance dict would make
             # the cache a reference cycle that outlives its request (#4108).
             setattr(cache_obj, name, _WeakBoundSurface(fn, cache_obj))
+    if type(cache_obj) is KVCache:
+        cache_obj.make_mask = _WeakBoundSurface(_singleton_make_mask, cache_obj)
 
 
 _install_lock = threading.Lock()

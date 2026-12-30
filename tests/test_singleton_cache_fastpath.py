@@ -732,3 +732,36 @@ def test_standalone_surface_deepcopy_owns_its_cache():
     assert reset_copy.__self__ is not c
     assert reset_copy.__self__.keys is None
     assert c.keys is not None and c.offset == 4
+
+
+@pytest.mark.parametrize("head_dim,masked", [(8, False), (256, False), (512, True)])
+def test_admitted_cache_masks_one_token_only_for_large_heads(head_dim, masked):
+    """Heads without an MLX kernel get an explicit all-true mask."""
+    layer = _passthrough(_filled_kv(head_dim=head_dim))
+    mask = layer.make_mask(1, return_array=False, window_size=None)
+    if masked:
+        assert mask.shape == (1, 1, 1, 5)
+        assert mask.dtype == mx.bool_ and mask.all().item()
+    else:
+        assert mask is None
+    assert layer.make_mask(3, return_array=False, window_size=None) == "causal"
+    # The copy follows its own length, not the source's.
+    copied = copy.deepcopy(layer)
+    copied.trim(2)
+    mask = copied.make_mask(1, return_array=False, window_size=None)
+    assert (mask.shape[-1] == 3) if masked else (mask is None)
+
+
+def test_large_head_mask_does_not_change_attention():
+    mx.random.seed(0)
+    q, k, v = (mx.random.normal((1, 2, n, 512)) for n in (1, 40, 40))
+    plain = mx.fast.scaled_dot_product_attention(q, k, v, scale=1.0)
+    layer = _passthrough(_filled_kv(n_tokens=39, head_dim=512))
+    masked = mx.fast.scaled_dot_product_attention(
+        q,
+        k,
+        v,
+        scale=1.0,
+        mask=layer.make_mask(1, return_array=False, window_size=None),
+    )
+    assert mx.allclose(plain, masked, atol=1e-4).item()
