@@ -3010,7 +3010,7 @@ def load_model(
 
     # Alias-declared ``is_text_only`` → the registered ``force_text``
     # routing kwarg. When an alias profile pins ``is_text_only=True``
-    # (e.g. Ternary-Bonsai-27B or Muse-Glimmer-1.5: a multimodal-config
+    # (e.g. Ternary-Bonsai-27B: a multimodal-config
     # checkpoint served through mlx-lm by default), fold that into the
     # effective ``force_text`` so the text-only mlx-lm lane is chosen with
     # no CLI flag. This is NOT a new routing surface: ``is_text_only`` is a
