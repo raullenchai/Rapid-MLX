@@ -59,6 +59,13 @@ def stream(
     text: str, request: dict | None, size: int
 ) -> tuple[list[tuple[str, str]], str]:
     """Run ``text`` through ``StreamingPostProcessor`` (chunks + finalize)."""
+    return stream_chunks(text, request, deltas(text, size))
+
+
+def stream_chunks(
+    text: str, request: dict | None, pieces: list[str]
+) -> tuple[list[tuple[str, str]], str]:
+    """Run an explicit token-delta sequence through streaming + finalize."""
     cfg = MagicMock()
     cfg.engine = None
     cfg.reasoning_parser = None
@@ -69,7 +76,6 @@ def stream(
     pp = StreamingPostProcessor(cfg, request=request)
     pp.reset()
     events = []
-    pieces = deltas(text, size)
     for i, piece in enumerate(pieces):
         events.extend(pp.process_chunk(_output(piece, i == len(pieces) - 1)))
     events.extend(pp.finalize())
