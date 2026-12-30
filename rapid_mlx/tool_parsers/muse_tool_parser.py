@@ -84,7 +84,7 @@ _WS_RE = re.compile(r"[ \t\r\n]*")
 # opener. The wire cannot produce it: an opener's name is never empty.
 _BARE_PARAM = ""
 
-_BLOCK_TAG_RE = re.compile(r"</?atem:function_calls>")
+_BARE_VALUE_STOP_RE = re.compile(r"</atem:parameter>|</?atem:function_calls>")
 
 # Scan-state sentinels (see ``_walk_invoke`` / ``_scan_text``).
 _INCOMPLETE = "incomplete"
@@ -143,12 +143,15 @@ def _starts_bare_value(
     """Whether ``pos`` starts a merged first parameter's value (see ``_walk_invoke``)."""
     if params or "." not in opener.group("name"):
         return False
+    if text.startswith(_INVOKE_CLOSE, pos):
+        return False
+    if text.startswith(_PARAM_OPEN_LITERAL, pos):
+        return not _tail_could_grow_into_opener(text[pos:], _PARAM_OPEN_LITERAL)
+    # Slice only a short tail that may still grow into one of the two tags.
+    if len(text) - pos >= len(_PARAM_OPEN_LITERAL):
+        return True
     tail = text[pos:]
-    return not (
-        tail.startswith(_INVOKE_CLOSE)
-        or _INVOKE_CLOSE.startswith(tail)
-        or _tail_could_grow_into_opener(tail, _PARAM_OPEN_LITERAL)
-    )
+    return not (_INVOKE_CLOSE.startswith(tail) or _PARAM_OPEN_LITERAL.startswith(tail))
 
 
 def _walk_invoke(
@@ -191,13 +194,17 @@ def _walk_invoke(
         bare = pm is None and _starts_bare_value(text, j, opener, params)
         if pm is not None or bare:
             value_start = pm.end() if pm is not None else cursor
-            block_tag = _BLOCK_TAG_RE.search(text, value_start) if bare else None
             pos = value_start
             closed = False
             while True:
-                idx = text.find(_PARAM_CLOSE, pos)
-                if block_tag is not None and (idx < 0 or block_tag.start() < idx):
-                    return _MALFORMED
+                if bare:
+                    # One pass that stops at whichever tag comes first.
+                    stop = _BARE_VALUE_STOP_RE.search(text, pos)
+                    if stop is not None and stop.group() != _PARAM_CLOSE:
+                        return _MALFORMED
+                    idx = stop.start() if stop is not None else -1
+                else:
+                    idx = text.find(_PARAM_CLOSE, pos)
                 if idx < 0:
                     # No boundary-valid closer yet; one may still arrive.
                     return _INCOMPLETE

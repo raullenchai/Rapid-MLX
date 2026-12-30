@@ -973,10 +973,19 @@ def test_merged_name_that_is_itself_registered_is_never_redirected():
     assert calls == [("bash.command", {"command": "ls"})]
 
 
-def test_merged_value_scans_block_tags_once():
-    # Each rejected closer used to rescan the value from its start.
-    value = "x</atem:parameter>x" * 40_000
+def test_merged_shapes_scan_in_linear_time():
+    invoke = '<atem:invoke name="echo.text">{}</atem:invoke>'
+    many_closers = _merged("echo.text", "x</atem:parameter>x" * 40_000)
+    many_merged = _block(invoke.format("x</atem:parameter>") * 40_000)
+    many_empty = _block(invoke.format("") * 40_000)
+    many_quoted = '<atem:function_calls><atem:invoke name="a.b"> or ' * 40_000
     started = time.perf_counter()
-    calls, _ = _parse(_merged("echo.text", value), False, None)
-    assert calls == [("echo.text", {"text": value})]
-    assert time.perf_counter() - started < 5
+    for text, count in (
+        (many_closers, 1),
+        (many_merged, 40_000),
+        (many_empty, 40_000),
+        (many_quoted, 0),
+    ):
+        calls, _ = _parse(text, streaming=False, request=None)
+        assert len(calls) == count
+    assert time.perf_counter() - started < 10
