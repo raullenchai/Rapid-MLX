@@ -26,6 +26,7 @@ def _add(cache, tokens, size=128, non_trimmable=False):
     )
     cache._entries[entry.tokens] = entry
     cache._sorted_keys = sorted(cache._entries)
+    cache._note_stored_locked(entry.tokens)
     cache._ledger_add(entry)
     return entry.tokens
 
@@ -71,7 +72,41 @@ def test_recurrent_entry_holds_only_what_its_checkpoints_restore(monkeypatch):
     assert set(cache._entries) == {pinned, newest}
 
     monkeypatch.setattr(memory_cache, "_snap_position", lambda *args: 0)
+    cache._pin_holder.clear()
     assert cache._pin_holders_locked() == set()
+
+
+def test_a_store_moves_the_pin_to_a_better_entry():
+    cache = _cache()
+    cache.pin_prefix(list(SYSTEM))
+    assert cache._pin_holders_locked() == set()
+    chat = _add(cache, (*SYSTEM, 1, 2, 3), size=4096)
+    assert cache._pin_holders_locked() == {chat}
+    _add(cache, (7, 8))
+    assert cache._pin_holders_locked() == {chat}
+    system = _add(cache, SYSTEM)
+    assert cache._pin_holders_locked() == {system}
+    # The same key stored again, then a holder that is gone.
+    _add(cache, SYSTEM, size=8192)
+    assert cache._pin_holders_locked() == {chat}
+    cache._evict_entry_locked(chat, reason="test")
+    assert cache._pin_holders_locked() == {system}
+
+
+def test_evicting_does_not_search_the_cache_again(monkeypatch):
+    cache = _cache()
+    for index in range(200):
+        _add(cache, (*SYSTEM, index))
+    cache.pin_prefix(list(SYSTEM))
+    cache._evict_lru()
+
+    def searched(*args):
+        raise AssertionError("an eviction compared entries again")
+
+    monkeypatch.setattr(cache, "_covered_length", searched)
+    for _ in range(198):
+        cache._evict_lru()
+    assert len(cache._entries) == 1
 
 
 @pytest.mark.parametrize("pin", [False, True])

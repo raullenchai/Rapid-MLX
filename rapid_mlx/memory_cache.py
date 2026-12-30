@@ -2441,6 +2441,9 @@ class MemoryAwarePrefixCache:
         # ``--pin-system-prompt``: recently used system prompts, newest last.
         # One entry able to serve each of them is evicted only as a last resort.
         self._pins: OrderedDict[tuple[int, ...], None] = OrderedDict()
+        # The entry chosen for each pin (None: no entry covers it). Kept up to
+        # date on store, so an eviction never has to look through the cache.
+        self._pin_holder: dict[tuple[int, ...], tuple[int, ...] | None] = {}
 
         # Guards _entries / _sorted_keys mutations against concurrent
         # fetch/store/evict from multiple threads (asyncio loop + mlx-step).
@@ -3266,6 +3269,7 @@ class MemoryAwarePrefixCache:
                 self._message_boundary_sequence += 1
                 entry.message_boundary_sequence = self._message_boundary_sequence
             self._entries[tokens_key] = entry
+            self._note_stored_locked(tokens_key)
             self._ledger_add(entry)
             bisect.insort(self._sorted_keys, tokens_key)
             self._stats.entry_count = len(self._entries)
@@ -3372,23 +3376,51 @@ class MemoryAwarePrefixCache:
             self._pins[key] = None
             self._pins.move_to_end(key)
             while len(self._pins) > _MAX_PINNED_PREFIXES:
-                self._pins.popitem(last=False)
+                dropped, _ = self._pins.popitem(last=False)
+                self._pin_holder.pop(dropped, None)
 
     def _pin_holders_locked(self) -> set[tuple[int, ...]]:
         """The entry to keep for each pinned prefix: the one that restores most
         of it, and the smallest among equals. Caller must hold ``self._lock``."""
         holders = set()
         for pin in self._pins:
-            best, best_rank = None, (0, 0)
-            for key, entry in self._entries.items():
-                covered = self._covered_length(key, entry, pin)
-                rank = (covered, -entry.memory_bytes)
-                # Sharing only a template header is not holding the prompt.
-                if covered * 2 >= len(pin) and (best is None or rank > best_rank):
-                    best, best_rank = key, rank
-            if best is not None:
-                holders.add(best)
+            holder = self._pin_holder.get(pin)
+            if pin not in self._pin_holder or (
+                holder is not None and holder not in self._entries
+            ):
+                holder = None
+                for key in self._entries:
+                    holder = self._better_holder_locked(pin, holder, key)
+                self._pin_holder[pin] = holder
+            if holder is not None:
+                holders.add(holder)
         return holders
+
+    def _note_stored_locked(self, key: tuple[int, ...]) -> None:
+        """Let a newly stored entry take over the pins it serves better."""
+        for pin, holder in list(self._pin_holder.items()):
+            if holder is not None and (holder == key or holder not in self._entries):
+                del self._pin_holder[pin]  # replaced or gone: choose again
+            else:
+                self._pin_holder[pin] = self._better_holder_locked(pin, holder, key)
+
+    def _better_holder_locked(
+        self,
+        pin: tuple[int, ...],
+        holder: tuple[int, ...] | None,
+        key: tuple[int, ...],
+    ) -> tuple[int, ...] | None:
+        entry = self._entries[key]
+        covered = self._covered_length(key, entry, pin)
+        # Sharing only a template header is not holding the prompt.
+        if covered * 2 < len(pin):
+            return holder
+        if holder is None:
+            return key
+        held = self._entries[holder]
+        held_covered = self._covered_length(holder, held, pin)
+        better = (covered, -entry.memory_bytes) > (held_covered, -held.memory_bytes)
+        return key if better else holder
 
     @staticmethod
     def _covered_length(
@@ -5048,6 +5080,7 @@ class MemoryAwarePrefixCache:
                             pass
 
                 self._entries[tokens_key] = entry
+                self._note_stored_locked(tokens_key)
                 self._ledger_add(entry)
                 bisect.insort(self._sorted_keys, tokens_key)
                 # #1100 codex round 4 (#3): keep the radix lookup index in sync
