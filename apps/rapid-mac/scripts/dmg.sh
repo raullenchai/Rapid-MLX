@@ -60,14 +60,29 @@ rm -f "$UDRW" "$DMG"
 # Finder can only persist icon positions and the background picture on a
 # writable volume. Build UDRW first, apply the presentation, then convert to
 # the same zlib-compressed UDZO shipping format used previously.
-hdiutil create \
-    -volname "$VOL_NAME" \
-    -srcfolder "$STAGING" \
-    -ov \
-    -fs HFS+ \
-    -format UDRW \
-    "$UDRW" \
-    >/dev/null
+create_layout_image() {
+    hdiutil create \
+        -volname "$VOL_NAME" \
+        -srcfolder "$STAGING" \
+        -ov \
+        -fs HFS+ \
+        -format UDRW \
+        "$UDRW" \
+        >/dev/null
+}
+# On CI Macs hdiutil sometimes fails once with "Resource busy" while another
+# process still has the temporary volume open. Try three times, then fail.
+attempt=1
+until create_layout_image; do
+    if (( attempt >= 3 )); then
+        echo "hdiutil create failed $attempt times" >&2
+        exit 1
+    fi
+    echo "==> hdiutil create failed (try $attempt of 3), retrying" >&2
+    rm -f "$UDRW"
+    sleep "$(( attempt * ${DMG_RETRY_DELAY_SECONDS:-10} ))"
+    attempt=$(( attempt + 1 ))
+done
 
 MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/rapid-dmg-layout-XXXXXX")"
 hdiutil attach "$UDRW" -nobrowse -mountpoint "$MOUNT" -quiet
