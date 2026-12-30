@@ -329,6 +329,8 @@ struct ChatView: View {
     /// can use an informational treatment and disappear as soon as the user
     /// continues with text, another conversation, or another model.
     @State private var photoCapabilityNotice = PhotoCapabilityNotice()
+    /// Speaking into the draft. The button is absent in a build without the engine.
+    @State var voice = VoiceInputSession.live()
     @State private var isAttachmentDropTarget = false
     @State private var composeFocusToken: Int = 0
     /// Incremented every time the user tries to send while gated. Drives
@@ -492,6 +494,9 @@ struct ChatView: View {
             photoCapabilityNotice.reconcile(with: availability)
         }
         .onChange(of: draft) { _, _ in photoCapabilityNotice.dismiss() }
+        .modifier(VoiceInputLifecycle(
+            session: voice, draft: draft, conversationID: viewModel.activeConversationID
+        ))
     }
 
     // MARK: - Transcript
@@ -918,6 +923,9 @@ struct ChatView: View {
             if !viewModel.ownerDeletions.intents.isEmpty || viewModel.ownerDeletions.persistenceUnavailable {
                 ownerDeletionNotice.frame(maxWidth: contentMaxWidth).frame(maxWidth: .infinity)
             }
+            if voice.notice != nil {
+                VoiceInputNotice(session: voice).frame(maxWidth: contentMaxWidth).frame(maxWidth: .infinity)
+            }
             // Exactly one notice slot. While the model is not ready the
             // readiness banner owns it — it already folds the failure
             // message in, so rendering the raw error underneath would be
@@ -1044,13 +1052,15 @@ struct ChatView: View {
                     text: draftBinding,
                     conversationIdentity: viewModel.activeConversationID,
                     focusToken: composeFocusToken,
-                    isStreaming: viewModel.isStreaming,
-                    placeholder: loadStatus?.phase == .stopped
+                    isStreaming: viewModel.isStreaming || voice.isActive,
+                    placeholder: voice.phase == .listening
+                        ? String(localized: "Speak now…") : loadStatus?.phase == .stopped
                         ? String(localized: "Resume the download to chat…") : readiness.composerPlaceholder,
                     onSubmit: send,
-                    onCancel: { viewModel.stop() },
+                    onCancel: { if voice.isActive { voice.finish() } else { viewModel.stop() } },
                     onPasteAttachments: pasteAttachmentsFromClipboard,
                     onDropAttachments: addAttachmentURLs,
+                    onComposingBegan: { voice.cancel() },
                     onRecallLastUser: {
                         messages.last(where: { $0.role == .user })?.content
                     }
@@ -1253,6 +1263,17 @@ struct ChatView: View {
                 composerResidentUnloadButton(snapshot: server.residency)
                     .fixedSize()
             }
+            if voice.isAvailable {
+                VoiceInputButton(session: voice) {
+                    composeFocusToken &+= 1
+                    let conversationID = viewModel.activeConversationID
+                    voice.start(
+                        read: { viewModel.activeConversationID == conversationID ? viewModel.composerDraft : nil },
+                        write: { viewModel.composerDraft = $0 }
+                    )
+                }
+                .fixedSize()
+            }
             sendOrStopButton
                 .fixedSize()
         }
@@ -1454,6 +1475,11 @@ struct ChatView: View {
     }
 
     private func send() {
+        // Sending mid-sentence waits for the last words, then sends them too.
+        if voice.isActive {
+            voice.finish { send() }
+            return
+        }
         guard viewModel.startAndSendIntent.pending == nil else { return }
         if let target = readiness.startAndSendAlias {
             guard sendEnabled, !viewModel.isStreaming else { return }
@@ -3029,6 +3055,8 @@ struct ComposeField: View {
     var onCancel: () -> Void
     var onPasteAttachments: () -> Bool = { false }
     var onDropAttachments: (([URL]) -> Bool)?
+    /// An input method started pre-edit text, which ``text`` does not show yet.
+    var onComposingBegan: () -> Void = {}
     /// Resolves the text of the last user message in the active
     /// session, or ``nil`` when there's nothing to recall. Bound to
     /// the Up-arrow-in-empty-compose recall affordance (Claude /
@@ -3084,7 +3112,10 @@ struct ComposeField: View {
                 axIdentifier: axIdentifier,
                 axLabel: axLabel,
                 axRoleDescription: axRoleDescription,
-                onComposingChange: { isComposing = $0 },
+                onComposingChange: {
+                    isComposing = $0
+                    if $0 { onComposingBegan() }
+                },
                 onMeasuredHeight: { measured in
                     let clamped = min(max(measured, minHeight), maxHeight)
                     if abs(clamped - contentHeight) > 0.5 {

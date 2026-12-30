@@ -361,6 +361,13 @@ jobs:
       - uses: ./.github/actions/select-release-xcode
       - name: Compile release configuration
         run: swift build -c release
+      # The GUI jobs build the app without this separate program (RAPID_VOICE_INPUT=0),
+      # so both kinds of build are covered on every run.
+      - name: Build and test voice input
+        run: |
+          cargo test --release --locked --manifest-path VoiceInputHelper/Cargo.toml
+          ./scripts/build-voice-input.sh "$RUNNER_TEMP/voice-input"
+          ./scripts/smoke-voice-input.sh "$RUNNER_TEMP/voice-input"
 
   # Build the release-shaped, sidecar-free app exactly once for every full
   # Desktop gate. GUI consumers must use this commit-bound artifact instead of
@@ -392,6 +399,7 @@ jobs:
       - name: Build release-shaped GUI app
         env:
           SKIP_SIDECAR: "1"
+          RAPID_VOICE_INPUT: "0"
           RAPID_BUILD_CONFIG: release
           RAPID_MLX_TELEMETRY: "0"
           DO_NOT_TRACK: "1"
