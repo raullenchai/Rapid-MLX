@@ -132,9 +132,6 @@ def test_second_envelope_waits_for_its_own_close(tool_parser):
 @pytest.mark.parametrize(
     "wire",
     [
-        WIRE.replace('string="false">2', 'string="false">invalid', 1),
-        WIRE.replace('string="false">2', 'string="false">NaN', 1),
-        WIRE.replace('string="false">2', 'string="false">-Infinity', 1),
         WIRE.replace('name="count"', 'name="items"', 1),
         WIRE.replace("</｜DSML｜ invoke>\n</｜DSML｜ calls>", "</｜DSML｜ calls>"),
     ],
@@ -143,6 +140,24 @@ def test_rejects_malformed_envelope_without_emitting_first_call(tool_parser, wir
     assert not tool_parser.extract_tool_calls(wire).tools_called
     delta = tool_parser.extract_tool_calls_streaming("", wire, wire)
     assert not (delta or {}).get("tool_calls")
+
+
+@pytest.mark.parametrize("raw", ["src/main.py", "NaN", "-Infinity", "{oops", ""])
+def test_a_value_mislabelled_as_json_keeps_its_text(tool_parser, raw):
+    """One unquoted value used to turn the whole envelope into plain text."""
+    wire = WIRE.replace('string="false">2', f'string="false">{raw}', 1)
+    calls = tool_parser.extract_tool_calls(wire).tool_calls
+    intact = tool_parser.extract_tool_calls(WIRE).tool_calls
+    assert [c["name"] for c in calls] == [c["name"] for c in intact]
+    assert calls[0]["arguments"] == intact[0]["arguments"]
+    assert json.loads(calls[1]["arguments"]) == {
+        **json.loads(intact[1]["arguments"]),
+        "count": raw,
+    }
+    streamed = tool_parser.extract_tool_calls_streaming("", wire, wire)
+    assert [c["function"]["arguments"] for c in streamed["tool_calls"]] == [
+        c["arguments"] for c in calls
+    ]
 
 
 def test_plain_text_and_partial_opener_flush(tool_parser):
@@ -172,21 +187,20 @@ def _invoke(name, parameter):
     return f'<｜DSML｜ invoke name="{name}">\n{parameter}\n</｜DSML｜ invoke>\n'
 
 
-_BAD_JSON = '<｜DSML｜ parameter name="n" string="false">{oops</｜DSML｜ parameter>'
+_BAD = '<｜DSML｜ parameter name="n">1</｜DSML｜ parameter>'
 _GOOD = '<｜DSML｜ parameter name="n" string="false">1</｜DSML｜ parameter>'
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        f"Sure. {_OPEN}\n{_invoke('echo', _BAD_JSON)}{_CLOSE}",
-        f"{_OPEN}\n{_invoke('echo', _GOOD)}{_invoke('echo', _BAD_JSON)}{_CLOSE}",
-        f"{_OPEN}\n{_invoke('echo', '<｜DSML｜ parameter name="n">1</｜DSML｜ parameter>')}{_CLOSE}",
+        f"Sure. {_OPEN}\n{_invoke('echo', _BAD)}{_CLOSE}",
+        f"{_OPEN}\n{_invoke('echo', _GOOD)}{_invoke('echo', _BAD)}{_CLOSE}",
         f"{_OPEN}\n{_invoke('echo', _GOOD)[:40]}",
         f"To call a tool write {_OPEN} and then the invokes. That is all.",
         f"Sure. {_OPEN[:6]}",
     ],
-    ids=["bad-json", "bad-sibling", "no-string-attr", "truncated", "prose", "partial"],
+    ids=["no-string-attr", "bad-sibling", "truncated", "prose", "partial"],
 )
 def test_stream_without_a_call_ends_with_the_non_stream_content(tool_parser, text):
     expected = tool_parser.extract_tool_calls(text)
