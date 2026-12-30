@@ -599,6 +599,23 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                 num_prompt_tokens=_comp_tok_count,
                 is_completions=True,
             )
+            _mk_comp_prep = mongrel_kv_kwargs.get("mongrel_kv")
+            if _mk_comp_prep is not None and _comp_tok_count is not None:
+                from ..mongrelkv import prepared_mongrel_kv_injected_tokens
+                from ..service.helpers import enforce_context_length
+
+                _mk_comp_inj = prepared_mongrel_kv_injected_tokens(_mk_comp_prep)
+                if _mk_comp_inj > 0:
+                    _clamped_comp = enforce_context_length(
+                        engine,
+                        _comp_tok_count + _mk_comp_inj,
+                        max_tokens=request.max_tokens,
+                        telemetry_model=_served_telemetry_id,
+                        caller_agent=_caller_agent,
+                        caller_client=_caller_client,
+                    )
+                    if _clamped_comp is not None:
+                        request.max_tokens = _clamped_comp
 
         if request.stream:
             # C-01 force-abort: holder list the engine populates with

@@ -7895,6 +7895,21 @@ def serve_command(args):
     # This lets an explicit --mllm suppress an alias-owned MTP default while
     # rejecting an explicit MLLM/speculative conflict before optional-runtime
     # checks or model downloads can obscure the actionable error.
+    if getattr(args, "enable_mongrel_kv_dir", None) is not None:
+        if (
+            getattr(args, "enable_dflash", False)
+            or getattr(args, "enable_ddtree", False)
+            or getattr(args, "force_spec_decode", False)
+            or (getattr(args, "spec_decode", "none") or "none") != "none"
+            or getattr(args, "speculative_config", None) is not None
+            or getattr(args, "enable_suffix_decoding", False)
+        ):
+            print(
+                "error: --enable-mongrel-kv-dir cannot be combined with speculative decoding",
+                file=sys.stderr,
+            )
+            _serve_usage_exit()
+        args.no_spec_decode = True
     _spec_before = dict(vars(args))
     _normalize_speculative_config_or_exit(args)
     _spec_after = _speculative_changes(args, _spec_before)

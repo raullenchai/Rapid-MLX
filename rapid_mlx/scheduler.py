@@ -8014,6 +8014,10 @@ class Scheduler:
                         prompt_tokens = len(raw)
                 elif isinstance(raw, (list, tuple, bytes, bytearray)):
                     prompt_tokens = len(raw)
+        if request.mongrel_kv is not None:
+            from .mongrelkv import prepared_mongrel_kv_injected_tokens
+
+            prompt_tokens += prepared_mongrel_kv_injected_tokens(request.mongrel_kv)
         max_tokens = int(
             getattr(getattr(request, "sampling_params", None), "max_tokens", 0) or 0
         )
@@ -8217,6 +8221,7 @@ class Scheduler:
             return False
         if (
             self.has_requests()
+            or request.mongrel_kv is not None
             or request.sampling_params.prompt_logprobs is not None
             or self.config.pflash_config.mode != "off"
         ):
@@ -11536,6 +11541,10 @@ class Scheduler:
             # Resolve invalid-prefix fallback before pricing the cohort. A
             # cold retry needs the whole prompt, not the stale hit's suffix.
             # Do this before exact-hit kickoff can trim a cache in place.
+            if request.mongrel_kv is not None and request.prompt_cache is None:
+                raise RuntimeError(
+                    f"Request {request.request_id}: MongrelKV request is missing hydrated prompt_cache"
+                )
             if request.prompt_cache is not None and not self._validate_cache(
                 request.prompt_cache
             ):
@@ -13044,8 +13053,18 @@ class Scheduler:
 
     def _reschedule_running_requests(self) -> None:
         """Move running requests back to waiting queue for retry."""
-        count = len(self.running)
+        count = 0
         for request_id, request in list(self.running.items()):
+            if request.mongrel_kv is not None:
+                # Never requeue a MongrelKV request with prompt_cache=None; doing
+                # so would disarm hydration and silently prefill only the suffix.
+                request.set_finished(RequestStatus.FINISHED_ABORTED)
+                request.batch_uid = None
+                request.prompt_cache = None
+                request._prompt_scoring_state = None
+                del self.running[request_id]
+                self.requests.pop(request_id, None)
+                continue
             # Reset request state
             request.status = RequestStatus.WAITING
             request.batch_uid = None
@@ -13057,6 +13076,7 @@ class Scheduler:
             # Move to waiting queue (at front for priority)
             self.waiting.appendleft(request)
             del self.running[request_id]
+            count += 1
 
         if count > 0:
             logger.info(f"Rescheduled {count} requests for retry")
@@ -13333,6 +13353,9 @@ class Scheduler:
                     output = self.fail_step(e)
                     break
                 if self._is_cache_corruption_error(e):
+                    if any(r.mongrel_kv is not None for r in self.running.values()):
+                        output = self.fail_step(e)
+                        break
                     if attempt < max_retries:
                         logger.warning(
                             f"Cache corruption detected (attempt {attempt + 1}), "

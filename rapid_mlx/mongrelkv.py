@@ -19,10 +19,21 @@ from pathlib import Path
 import stat
 from typing import Any
 
-import mlx.core as mx
 import numpy as np
 from fastapi import HTTPException
-from mlx_lm.models.cache import ArraysCache, CacheList, KVCache, RotatingKVCache
+
+try:
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache, CacheList, KVCache, RotatingKVCache
+
+    HAS_MLX = True
+except ImportError:
+    mx = None  # type: ignore[assignment]
+    ArraysCache = None  # type: ignore[assignment,misc]
+    CacheList = None  # type: ignore[assignment,misc]
+    KVCache = None  # type: ignore[assignment,misc]
+    RotatingKVCache = None  # type: ignore[assignment,misc]
+    HAS_MLX = False
 
 from .api.models import MongrelKVRequestOptions
 
@@ -77,13 +88,25 @@ try:
         verify_effective_system_prompt,
         verify_local_model_base_fingerprint,
     )
-    from mongrelkv_mlx.hydrate import (
-        MongrelKVHydrationResult,
-        _infer_layer_rope_params,
-        prepare_and_hydrate_prompt_cache,
-    )
-
-    HAS_MONGRELKV = True
+    if HAS_MLX:
+        try:
+            from mongrelkv_mlx.hydrate import (
+                MongrelKVHydrationResult,
+                _infer_layer_rope_params,
+                prepare_and_hydrate_prompt_cache,
+            )
+        except ImportError:
+            from mongrelkv_mlx import (
+                MongrelKVHydrationResult,
+                prepare_and_hydrate_prompt_cache,
+            )
+            _infer_layer_rope_params = None
+        HAS_MONGRELKV = True
+    else:
+        MongrelKVHydrationResult = Any
+        _infer_layer_rope_params = None
+        prepare_and_hydrate_prompt_cache = None
+        HAS_MONGRELKV = False
 except ImportError:
     HAS_MONGRELKV = False
     CHSP_MAGIC = b"CHSP"
@@ -279,6 +302,27 @@ class PreparedMongrelKVInjection:
     @property
     def page_sha256(self) -> str:
         return str(self.loaded.sha256)
+
+    @property
+    def injected_tokens(self) -> int:
+        return prepared_mongrel_kv_injected_tokens(self)
+
+
+def prepared_mongrel_kv_injected_tokens(prepared: Any) -> int:
+    """Return the number of KV prefix tokens contributed by a prepared MongrelKV page."""
+    if prepared is None:
+        return 0
+    page = getattr(prepared, "page", None)
+    if page is None:
+        return 0
+    n_tokens = getattr(page, "n_tokens", None)
+    if isinstance(n_tokens, int) and n_tokens > 0:
+        return n_tokens
+    env = getattr(page, "envelope", None)
+    n_pos = getattr(env, "n_pos", None)
+    if isinstance(n_pos, int) and n_pos > 0:
+        return n_pos
+    return 0
 
 
 def escape_untrusted_cache_salt(cache_salt: str | None) -> str | None:
@@ -1179,8 +1223,12 @@ def _rebase_mkkv_page_for_delta(
 def _classify_model_layer_for_mkkv(ml: Any) -> str:
     """Classify a model layer purely from Python attributes (no MLX ops)."""
     bt = getattr(ml, "block_type", None)
+    if isinstance(bt, str):
+        bt = bt.lower()
     if bt == "m":
         return "recurrent"
+    if bt in ("*", "a"):
+        return "full_attention"
     if bt in ("e", "-"):
         return "other"
     attn = getattr(ml, "self_attn", None)
@@ -1191,7 +1239,11 @@ def _classify_model_layer_for_mkkv(ml: Any) -> str:
         ):
             return "recurrent"
         mixer = getattr(ml, "mixer", None)
-        if mixer is not None and not hasattr(mixer, "n_kv_heads"):
+        if (
+            mixer is not None
+            and not hasattr(mixer, "n_kv_heads")
+            and not hasattr(mixer, "num_key_value_heads")
+        ):
             return "recurrent"
         if mixer is None:
             return "other"
@@ -1232,7 +1284,13 @@ def _is_looped_model(model: Any) -> bool:
 
 def _concrete_layer_count(model: Any, model_layers: Sequence[Any]) -> int:
     total = len(model_layers)
-    args = getattr(model, "args", None)
+    inner = getattr(model, "model", None)
+    first_shared = getattr(inner, "first_kv_shared_layer_idx", None)
+    if isinstance(first_shared, int) and 0 < first_shared < total:
+        return first_shared
+    args = getattr(model, "args", None) or getattr(model, "config", None)
+    if args is None and inner is not None:
+        args = getattr(inner, "args", None) or getattr(inner, "config", None)
     text_args = getattr(args, "text", None) or getattr(args, "text_config", None) or args
     shared = getattr(text_args, "num_kv_shared_layers", 0) if text_args is not None else 0
     if isinstance(shared, int) and 0 < shared < total:
@@ -1271,6 +1329,8 @@ def describe_rapid_mongrelkv_capabilities(model: Any) -> MongrelKVCapabilities:
     for i in range(concrete):
         ml = layers[i]
         bt = getattr(ml, "block_type", None)
+        if isinstance(bt, str):
+            bt = bt.lower()
         if bt == "m" or getattr(ml, "mamba", None) is not None:
             mamba_ids.append(i)
         elif getattr(ml, "layer_type", None) == "linear_attention" or getattr(ml, "linear_attn", None) is not None:
@@ -1703,6 +1763,8 @@ def validate_rapid_mongrelkv_compatibility(
             model_slots: list[str] = []
             for ml in model_layers:
                 bt = getattr(ml, "block_type", None)
+                if isinstance(bt, str):
+                    bt = bt.lower()
                 if bt == "m":
                     model_slots.append("M")
                 elif bt in ("*", "a"):
@@ -2481,6 +2543,8 @@ def extract_rapid_chsp_page(
         chars = []
         for ml in model_layers:
             bt = getattr(ml, "block_type", None)
+            if isinstance(bt, str):
+                bt = bt.lower()
             if bt == "m" or getattr(ml, "mamba", None) is not None:
                 chars.append("M")
             elif bt in ("*", "a") or _classify_model_layer_for_mkkv(ml) == "full_attention":

@@ -7694,6 +7694,51 @@
        "type": null
       },
       {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "enable_mongrel_kv_dir",
+       "help": "Allowlisted directory for opt-in MongrelKV binary memory pages (.mkkv, MHSP, CHSP). Disabled by default.",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--enable-mongrel-kv-dir"
+       ],
+       "required": false,
+       "type": "builtins.str"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "mongrel_kv_hmac_key",
+       "help": "Optional HMAC-SHA256 verification key for MongrelKV manifests (kept in memory only; never persisted to disk). Prefer --mongrel-kv-hmac-key-file.",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--mongrel-kv-hmac-key"
+       ],
+       "required": false,
+       "type": "builtins.str"
+      },
+      {
+       "class": "argparse._StoreAction",
+       "completer": null,
+       "const": null,
+       "default": null,
+       "dest": "mongrel_kv_hmac_key_file",
+       "help": "Optional path to an owner-only (0600) regular file holding the HMAC-SHA256 verification key for MongrelKV manifests (<= 4096 bytes).",
+       "metavar": null,
+       "nargs": null,
+       "option_strings": [
+        "--mongrel-kv-hmac-key-file"
+       ],
+       "required": false,
+       "type": "builtins.str"
+      },
+      {
        "class": "argparse._StoreTrueAction",
        "completer": null,
        "const": true,
@@ -8390,6 +8435,9 @@
         "gc_control",
         "no_gc_control",
         "pin_system_prompt",
+        "enable_mongrel_kv_dir",
+        "mongrel_kv_hmac_key",
+        "mongrel_kv_hmac_key_file",
         "relocate_mid_conversation_system",
         "mllm",
         "no_mllm",

@@ -399,6 +399,8 @@ _SERVER_SERVE_CONFIG_GLOBALS = (
     "_model_alias",
     "_model_name",
     "_model_path",
+    "_mongrel_kv_dir",
+    "_mongrel_kv_hmac_key",
     "_no_thinking",
     "_pin_system_prompt",
     "_primary_idle_unload_seconds",

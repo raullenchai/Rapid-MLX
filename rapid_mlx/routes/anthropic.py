@@ -830,6 +830,25 @@ async def create_anthropic_message(
                 openai_request.enable_thinking = False
                 openai_request.reasoning_effort = None
                 openai_request.reasoning_max_tokens = None
+                _mk_anth_prep = mongrel_kv_kwargs.get("mongrel_kv")
+                if _mk_anth_prep is not None and _ctx_prompt_tokens is not None:
+                    from ..mongrelkv import prepared_mongrel_kv_injected_tokens
+
+                    _mk_anth_inj = prepared_mongrel_kv_injected_tokens(_mk_anth_prep)
+                    if _mk_anth_inj > 0:
+                        _clamped_anth = enforce_context_length(
+                            engine,
+                            _ctx_prompt_tokens + _mk_anth_inj,
+                            max_tokens=_resolve_max_tokens(
+                                openai_request.max_tokens,
+                                False,
+                            ),
+                            telemetry_model=_served_telemetry_id,
+                            caller_agent=_caller_agent,
+                            caller_client=_caller_client,
+                        )
+                        if _clamped_anth is not None:
+                            openai_request.max_tokens = _clamped_anth
 
         if anthropic_request.stream:
             # C-01 force-abort: holder list the engine populates with

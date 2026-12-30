@@ -6164,6 +6164,27 @@ async def _create_chat_completion_impl(
             )
         )
         chat_kwargs.pop("reasoning_budget_logits_processor", None)
+        _mk_prepared = chat_kwargs.get("mongrel_kv")
+        if _mk_prepared is not None:
+            from ..mongrelkv import prepared_mongrel_kv_injected_tokens
+
+            _mk_injected = prepared_mongrel_kv_injected_tokens(_mk_prepared)
+            _mk_base_tokens = (
+                _mk_prompt_tokens
+                if _mk_prompt_tokens is not None
+                else _line1_prompt_tokens
+            )
+            if _mk_injected > 0 and _mk_base_tokens is not None:
+                _mk_clamped = enforce_context_length(
+                    engine,
+                    _mk_base_tokens + _mk_injected,
+                    max_tokens=chat_kwargs.get("max_tokens"),
+                    telemetry_model=served_telemetry_id,
+                    caller_agent=_caller_agent,
+                    caller_client=_caller_client,
+                )
+                if _mk_clamped is not None:
+                    chat_kwargs["max_tokens"] = _mk_clamped
     if request.stream and not _buffer_strict_tool_stream:
         # Validate chat template eagerly so template errors return 400
         if not engine.is_mllm:
@@ -6730,6 +6751,7 @@ async def _create_chat_completion_impl(
         repair_attempted = False
         if (
             not ok
+            and not _mk_active
             and repair_retry_enabled()
             and (not request.tools or engine.supports_guided_generation)
         ):

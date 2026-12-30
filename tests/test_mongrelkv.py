@@ -12,12 +12,26 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import mlx.core as mx
 import numpy as np
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from mlx_lm.models import gemma4_text, nemotron_h, qwen4_exp
-from mlx_lm.models.cache import ArraysCache, CacheList, KVCache, RotatingKVCache
+
+pytestmark = pytest.mark.requires_mlx
+
+mx = pytest.importorskip("mlx.core")
+_mlx_lm_models = pytest.importorskip("mlx_lm.models")
+gemma4_text = pytest.importorskip("mlx_lm.models.gemma4_text")
+nemotron_h = pytest.importorskip("mlx_lm.models.nemotron_h")
+qwen4_exp = pytest.importorskip("mlx_lm.models.qwen4_exp")
+_mlx_cache = pytest.importorskip("mlx_lm.models.cache")
+ArraysCache = _mlx_cache.ArraysCache
+CacheList = _mlx_cache.CacheList
+KVCache = _mlx_cache.KVCache
+RotatingKVCache = _mlx_cache.RotatingKVCache
+_mk = pytest.importorskip("mongrelkv")
+canonical_mlx_hydrate = pytest.importorskip("mongrelkv_mlx.hydrate")
+
 from mongrelkv import (
     BASE_FINGERPRINT_FILENAME,
     BASE_FINGERPRINT_SCHEMA_V2,
@@ -61,7 +75,6 @@ from mongrelkv import (
     run_conformance_suite,
     sign_manifest_hmac,
 )
-from mongrelkv_mlx import hydrate as canonical_mlx_hydrate
 
 import rapid_mlx.mongrelkv as rapid_mk
 from rapid_mlx.api.models import MongrelKVRequestOptions
@@ -2566,6 +2579,146 @@ class TestRapidMLXMongrelKV(unittest.TestCase):
                     hmac_key=b"mongrelkv-conformance-bundle-key",
                 )
                 self.assertEqual(prep_ok.page.n_tokens, 4)
+
+    def test_nemotron_uppercase_moe_gemma4_config_scheduler_recovery_and_n_pos_budget(
+        self,
+    ) -> None:
+        """Regression tests for:
+        1) Nemotron-H uppercase 'M'/'E'/'*' block_type classification.
+        2) Gemma 4 wrapper .config + first_kv_shared_layer_idx concrete layer count.
+        3) Scheduler cache-corruption reschedule aborts MongrelKV (never requeues prompt_cache=None),
+           _plan_prefix_takeover skips MongrelKV, and _estimate_request_kv_bytes includes n_pos.
+        4) prepared_mongrel_kv_injected_tokens reports MKKV/CHSP/MHSP prefix span."""
+        # 1) Nemotron-H uppercase 'E' MoE block_type classifies as 'other', not 'recurrent'
+        args = nemotron_h.ModelArgs(
+            model_type="nemotron_h",
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            max_position_embeddings=128,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            attention_bias=False,
+            mamba_num_heads=2,
+            mamba_head_dim=16,
+            mamba_proj_bias=False,
+            ssm_state_size=8,
+            conv_kernel=4,
+            n_groups=2,
+            mlp_bias=False,
+            layer_norm_epsilon=1e-5,
+            use_bias=False,
+            use_conv_bias=True,
+            moe_intermediate_size=32,
+            moe_shared_expert_intermediate_size=32,
+            n_routed_experts=4,
+            n_shared_experts=1,
+            num_experts_per_tok=2,
+            n_group=1,
+            topk_group=1,
+            norm_topk_prob=True,
+            routed_scaling_factor=1.0,
+            hybrid_override_pattern=["M", "E", "M", "*", "E"],
+        )
+        nh_model = nemotron_h.Model(args)
+        caps = rapid_mk.describe_rapid_mongrelkv_capabilities(nh_model)
+        self.assertTrue(caps.supports_chsp)
+        self.assertEqual(caps.mamba2_layers, (0, 2))
+        self.assertEqual(caps.global_layers, (3,))
+
+        cache = nh_model.make_cache()
+        _ = nh_model(mx.array([[1, 2, 3, 4]], dtype=mx.int32), cache=cache)
+        mx.eval([c.state for c in cache])
+        chsp_blob = rapid_mk.extract_rapid_chsp_page(nh_model, cache)
+        chsp_parsed = parse_chsp(chsp_blob)
+        self.assertEqual(chsp_parsed.header.n_mamba, 2)
+        self.assertEqual(chsp_parsed.header.n_attn, 1)
+        rapid_mk.validate_rapid_mongrelkv_compatibility(
+            nh_model, chsp_parsed, pos_offset=0
+        )
+
+        # 2) Gemma 4 wrapper with .config and model.first_kv_shared_layer_idx
+        dummy_layers = [
+            SimpleNamespace(
+                layer_type=(
+                    "full_attention" if i in (5, 11, 17, 23, 29, 35, 41) else "sliding_attention"
+                ),
+                self_attn=SimpleNamespace(n_kv_heads=2, head_dim=512 if i in (5, 11, 17, 23, 29, 35, 41) else 256),
+            )
+            for i in range(42)
+        ]
+        wrapper_config = SimpleNamespace(
+            model_type="gemma4_text",
+            config=SimpleNamespace(num_kv_shared_layers=18),
+            layers=dummy_layers,
+        )
+        self.assertEqual(
+            rapid_mk._concrete_layer_count(wrapper_config, dummy_layers), 24
+        )
+        wrapper_first_shared = SimpleNamespace(
+            model=SimpleNamespace(first_kv_shared_layer_idx=24, layers=dummy_layers),
+            layers=dummy_layers,
+        )
+        self.assertEqual(
+            rapid_mk._concrete_layer_count(wrapper_first_shared, dummy_layers), 24
+        )
+
+        # 3) Scheduler recovery, prefix takeover, and KV byte estimate
+        from collections import deque
+        from rapid_mlx.request import RequestStatus
+        from rapid_mlx.scheduler import Scheduler
+
+        mk_prep = rapid_mk.PreparedMongrelKVInjection(
+            loaded=SimpleNamespace(page=chsp_parsed, sha256="a" * 64),
+            pos_offset=0,
+            captured_token_origin=0,
+            cache_salt="mongrelkv:" + "a" * 64,
+            page_ref="p.chsp",
+        )
+        self.assertEqual(rapid_mk.prepared_mongrel_kv_injected_tokens(mk_prep), 4)
+        self.assertEqual(mk_prep.injected_tokens, 4)
+
+        sched = object.__new__(Scheduler)
+        sched.waiting = deque()
+        sched.running = {}
+        sched.requests = {}
+        req_mk = Request(
+            request_id="req-mk-rec",
+            prompt="hello",
+            prompt_token_ids=[1, 2, 3],
+            sampling_params=SamplingParams(max_tokens=16),
+            mongrel_kv=mk_prep,
+        )
+        req_mk.status = RequestStatus.RUNNING
+        sched.running[req_mk.request_id] = req_mk
+        sched.requests[req_mk.request_id] = req_mk
+        sched._reschedule_running_requests()
+        self.assertEqual(len(sched.waiting), 0)
+        self.assertEqual(req_mk.status, RequestStatus.FINISHED_ABORTED)
+        self.assertNotIn(req_mk.request_id, sched.running)
+
+        # _plan_prefix_takeover must return False for MongrelKV requests
+        sched.memory_aware_cache = SimpleNamespace(
+            probe=lambda _toks: (_ for _ in ()).throw(AssertionError("must not probe cache"))
+        )
+        sched.has_requests = lambda: False
+        sched.config = SimpleNamespace(pflash_config=SimpleNamespace(mode="off"))
+        self.assertFalse(sched._plan_prefix_takeover(req_mk, active=10, projected_kv=50, cap=100))
+
+        # _estimate_request_kv_bytes includes injected_tokens
+        sched._resolve_kv_bytes_per_token = lambda: 100
+        sched._resolve_kv_fixed_baseline_bytes = lambda: 0
+        sched._kv_sliding_slot_bytes = 0
+        sched._kv_sliding_window = 0
+        req_plain = Request(
+            request_id="req-plain",
+            prompt="hello",
+            prompt_token_ids=[1, 2, 3],
+            sampling_params=SamplingParams(max_tokens=16),
+        )
+        bytes_mk = sched._estimate_request_kv_bytes(req_mk)
+        bytes_plain = sched._estimate_request_kv_bytes(req_plain)
+        self.assertEqual(bytes_mk, bytes_plain + 4 * 100)
 
 
 if __name__ == "__main__":
