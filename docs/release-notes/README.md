@@ -76,6 +76,11 @@ Model these on how a reader decides whether to upgrade.
   Write the caveat in the same breath as the win, in the same paragraph or as a
   row in the same table.
 - **Anything genuinely breaking, first**, before the wins.
+- **Changed answers, called out.** If a change can alter a model's output at
+  temperature 0, even only through rounding, say so in its entry: name the
+  models, say whether accuracy was measured, and give the way to turn it off if
+  there is one. A speedup described only as a speedup leaves people to discover
+  the changed answers in production.
 - **Two audiences, two sections.** Put `## Engine & Agents` first and
   `## Desktop` second. The first is for developers: the engine, the CLI, the
   API, agent and SDK integrations, models, performance, telemetry, and the

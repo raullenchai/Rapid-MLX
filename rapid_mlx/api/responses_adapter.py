@@ -547,7 +547,8 @@ def responses_to_openai(
     - ``input[]`` items:
         - ``message`` → assistant or user message (joined text content)
         - ``function_call`` → assistant message with ``tool_calls``
-        - ``function_call_output`` → tool-role message with ``tool_call_id``
+        - ``function_call_output`` → tool-role message with ``tool_call_id``;
+          images in it follow in a user message after the run of tool replies
         - ``reasoning`` → dropped (encrypted blobs we can't replay)
     - ``tools`` (Responses-flat) → Chat-nested ``{type, function:{name, ...}}``
     - ``text.format`` (JSON-schema output) → ``response_format``
@@ -562,7 +563,16 @@ def responses_to_openai(
     if isinstance(request.input, str):
         messages.append(Message(role="user", content=request.input))
     else:
+        # Images returned by tools wait here until the run of tool replies
+        # ends, so parallel replies stay adjacent to their tool calls.
+        # System messages do not end the run: they are hoisted below.
+        tool_image_parts: list[dict] = []
         for item in request.input:
+            if item.type == "function_call_output":
+                tool_message, image_parts = _function_call_output_to_chat(item)
+                messages.append(tool_message)
+                tool_image_parts.extend(image_parts)
+                continue
             converted = _convert_input_item(
                 item,
                 preserve_developer_role=preserve_developer_role,
@@ -570,7 +580,12 @@ def responses_to_openai(
                 caller_agent=caller_agent,
                 caller_client=caller_client,
             )
+            if tool_image_parts and any(m.role != "system" for m in converted):
+                messages.append(Message(role="user", content=tool_image_parts))
+                tool_image_parts = []
             messages.extend(converted)
+        if tool_image_parts:
+            messages.append(Message(role="user", content=tool_image_parts))
 
     # Codex 0.136.0 sends BOTH `instructions` (the big system prompt)
     # AND `developer`-role items interleaved with the user turns.
@@ -1179,8 +1194,6 @@ def _convert_input_item(
         ]
     if item.type == "function_call":
         return [_function_call_to_chat(item)]
-    if item.type == "function_call_output":
-        return [_function_call_output_to_chat(item)]
     if item.type == "reasoning":
         # The encrypted_content payload is opaque to non-OpenAI backends;
         # dropping reasoning items is the documented fallback. Codex
@@ -1282,19 +1295,57 @@ def _function_call_to_chat(item: ResponsesInputItem) -> Message:
     )
 
 
-def _function_call_output_to_chat(item: ResponsesInputItem) -> Message:
-    """Replay a tool result. Coerce structured output to JSON string."""
+def _is_tool_output_content(parts: list) -> bool:
+    """Whether ``parts`` is a Responses content array of text and images.
+
+    Any other list is the tool's own JSON and must stay JSON.
+    """
+    return bool(parts) and all(
+        isinstance(part, dict)
+        and (
+            part.get("type") == "input_image"
+            or (part.get("type") == "input_text" and isinstance(part.get("text"), str))
+        )
+        for part in parts
+    )
+
+
+def _function_call_output_to_chat(
+    item: ResponsesInputItem,
+) -> tuple[Message, list[dict]]:
+    """Replay a tool result as a tool message plus any image content parts.
+
+    A tool message is text-only, so images are returned separately for the
+    caller to place in a user turn, labelled with the call they came from.
+    Text parts are repeated there to keep captions next to their images.
+    Other structured output is coerced to a JSON string.
+    """
     out = item.output
-    if isinstance(out, (dict, list)):
+    image_parts: list[dict] = []
+    if isinstance(out, list) and _is_tool_output_content(out):
+        text = "\n".join(part["text"] for part in out if part["type"] == "input_text")
+        if any(part["type"] == "input_image" for part in out):
+            image_parts.append(
+                {
+                    "type": "text",
+                    "text": f"Images from function_call_output {item.call_id or ''}:",
+                }
+            )
+            image_parts.extend(
+                # Empty text is valid tool output but not a valid message part.
+                normalize_responses_content_part(part)
+                for part in out
+                if part["type"] == "input_image" or part["text"]
+            )
+    elif isinstance(out, (dict, list)):
         text = json.dumps(out)
     elif out is None:
         text = ""
     else:
         text = str(out)
-    return Message(
-        role="tool",
-        content=text,
-        tool_call_id=item.call_id or "",
+    return (
+        Message(role="tool", content=text, tool_call_id=item.call_id or ""),
+        image_parts,
     )
 
 

@@ -866,8 +866,9 @@ def _add_serve_parser(
         metavar="MS",
         help=(
             "While a request is decoding, size prompt chunks of a concurrent "
-            "prefill so the decoder waits about this long between tokens "
-            "(default: 500). 0 disables the bound."
+            "prefill so the decoder waits about this long between tokens, and "
+            "give decoding a fifth of the time until the prompt is read "
+            "(default: 500). 0 disables both."
         ),
     )
     serve_parser.add_argument(
@@ -896,10 +897,14 @@ def _add_serve_parser(
     serve_parser.add_argument(
         "--prefix-cache-disk-gb",
         type=float,
-        default=0.0,
+        default=None,
         help=(
-            "Disk tier capacity in GiB for evicted text prefix-cache entries "
-            "(default: 0, disabled). Overruled by --disable-disk-caches."
+            "Disk space in GiB for conversations that no longer fit in memory, "
+            "so that returning to one does not read it again. Counts what "
+            "models that are not running left there (default: up to 20, at most "
+            "half of the free space; 0 turns it off). Text lane only: add "
+            "--no-mllm for a model with vision. "
+            "Overruled by --disable-disk-caches."
         ),
     )
     serve_parser.add_argument(

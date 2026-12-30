@@ -1543,3 +1543,118 @@ async def test_dynamic_resident_uses_its_own_parser_for_native_tool_format(
     entry = await server._load_dynamic_resident_model("publisher/model", None)
 
     assert entry.engine.preserve_native_tool_format is expected
+
+
+@pytest.mark.parametrize(
+    "model_ref",
+    [
+        "muse-glimmer-1.5-30b-4bit",
+        "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit",
+    ],
+)
+def test_explicit_force_mllm_overrides_alias_is_text_only(monkeypatch, model_ref):
+    """Explicit ``--mllm`` (``force_mllm=True``) overrides an alias profile's
+    ``is_text_only=True`` default (#6327) and routes to the MLLM lane while
+    still running the vision runtime preflight."""
+    from rapid_mlx import server
+    from rapid_mlx.model_aliases import resolve_profile
+    from rapid_mlx.models import mllm
+
+    assert resolve_profile(model_ref).is_text_only is True
+
+    _stub_routing_globals(monkeypatch, server)
+    monkeypatch.setattr(
+        "rapid_mlx.utils.tokenizer._resolve_subfolder_checkpoint", lambda name: name
+    )
+    monkeypatch.setattr(
+        "rapid_mlx.api.utils._prefetch_config_for_degrade_probe", lambda _name: False
+    )
+    vision_checks: list[str] = []
+    monkeypatch.setattr(
+        mllm,
+        "_require_mlx_vlm",
+        lambda model_name=None: vision_checks.append(model_name),
+    )
+
+    server.load_model(model_ref, force_mllm=True)
+
+    assert server._engine is not None
+    assert server._engine.kwargs["force_mllm"] is True
+    assert server._engine.kwargs["force_text"] is False
+    assert server._engine.kwargs["serving_lane_reason"] == "vision_lane_forced"
+    assert vision_checks, "vision runtime preflight must run for explicit --mllm"
+
+
+def test_is_text_only_alias_defaults_to_text_lane_without_force_mllm(monkeypatch):
+    """Without ``--mllm``, an ``is_text_only=True`` alias still defaults to the
+    text lane without requiring the vision runtime."""
+    from rapid_mlx import server
+    from rapid_mlx.model_aliases import resolve_profile
+    from rapid_mlx.models import mllm
+
+    model_ref = "muse-glimmer-1.5-30b-4bit"
+    assert resolve_profile(model_ref).is_text_only is True
+
+    _stub_routing_globals(monkeypatch, server)
+    monkeypatch.setattr(
+        "rapid_mlx.utils.tokenizer._resolve_subfolder_checkpoint", lambda name: name
+    )
+    monkeypatch.setattr(
+        mllm,
+        "_require_mlx_vlm",
+        lambda model_name=None: (_ for _ in ()).throw(
+            AssertionError("text-only alias default must not require mlx-vlm")
+        ),
+    )
+
+    server.load_model(model_ref)
+
+    assert server._engine is not None
+    assert server._engine.kwargs["force_mllm"] is False
+    assert server._engine.kwargs["force_text"] is True
+    assert server._engine.kwargs["serving_lane_reason"] == "text_lane_forced"
+
+
+def test_explicit_force_mllm_and_force_text_still_rejected_on_is_text_only_alias():
+    """Passing both ``force_mllm=True`` and ``force_text=True`` explicitly must
+    still raise the mutual-exclusion ValueError."""
+    from rapid_mlx import server
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        server.load_model(
+            "muse-glimmer-1.5-30b-4bit",
+            force_mllm=True,
+            force_text=True,
+        )
+
+
+def test_server_main_preflight_honors_explicit_mllm_on_is_text_only_alias(monkeypatch):
+    """Standalone ``python -m rapid_mlx.server --model <is_text_only> --mllm``
+    must not fold the alias's ``is_text_only`` pin into ``force_text=True``
+    before ``_preflight_vision_runtime`` runs."""
+    from rapid_mlx import cli as _cli
+    from rapid_mlx import server
+
+    captured: dict[str, object] = {}
+
+    class _StopAfterPreflightError(Exception):
+        pass
+
+    def _spy_preflight(model_name, **kwargs):
+        captured["model_name"] = model_name
+        captured.update(kwargs)
+        raise _StopAfterPreflightError()
+
+    monkeypatch.setattr(server, "_preflight_vision_runtime", _spy_preflight)
+    monkeypatch.setattr(_cli, "_port_preflight_or_die", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["rapid_mlx.server", "--model", "muse-glimmer-1.5-30b-4bit", "--mllm"],
+    )
+
+    with pytest.raises(_StopAfterPreflightError):
+        server.main()
+
+    assert captured["model_name"] == "muse-glimmer-1.5-30b-4bit"
+    assert captured["force_mllm"] is True
+    assert captured["force_text"] is False

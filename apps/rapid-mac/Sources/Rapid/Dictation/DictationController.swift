@@ -68,6 +68,8 @@ final class DictationController {
             guard isEnabled != oldValue else { return }
             defaults.set(isEnabled, forKey: Keys.enabled)
             if isEnabled {
+                // The default is only in memory until someone relies on it.
+                rememberEngine()
                 scheduleModelPreparation()
             } else {
                 disable()
@@ -86,7 +88,7 @@ final class DictationController {
     var modelAlias: String {
         didSet {
             guard modelAlias != oldValue else { return }
-            defaults.set(modelAlias, forKey: Keys.model)
+            rememberEngine()
             // `modelSelected` is part of readiness, so the snapshot the UI
             // renders from has to move with it — otherwise picking a model
             // leaves the Enable switch stuck until something else refreshes.
@@ -111,12 +113,32 @@ final class DictationController {
         }
     }
 
+    private func rememberEngine() {
+        defaults.set(modelAlias, forKey: Keys.model)
+        if makeBuiltIn != nil { defaults.set(true, forKey: Keys.engineChosen) }
+    }
+
     private enum Keys {
         static let enabled = "dictation.enabled"
         static let trigger = "dictation.trigger"
         static let model = "dictation.model"
         static let archiveAudio = "dictation.archiveAudio"
+        /// Set once the user picks an engine or turns dictation on; before that,
+        /// a stored model may just be the one the setup page used to fill in.
+        static let engineChosen = "dictation.engineChosen"
     }
+
+    /// The voice engine included with the app. It is listed like any other
+    /// model, but there is nothing to download or load, and no server involved.
+    static let builtInAlias = "tinyasr"
+    static let builtInEntry = ModelEntry(
+        alias: builtInAlias, hfRepo: nil, sizeOnDisk: nil, cached: true,
+        kind: .audio, audioCapability: .transcription, audioFamily: "tinyasr"
+    )
+    var hasBuiltInEngine: Bool { makeBuiltIn != nil }
+    var usesBuiltInEngine: Bool { hasBuiltInEngine && modelAlias == Self.builtInAlias }
+    private let makeBuiltIn: VoiceDictationRecording.Make?
+    private var builtInRecording: VoiceDictationRecording?
 
     private let defaults: UserDefaults
     private let server: ServerManager
@@ -255,11 +277,13 @@ final class DictationController {
         testingInitialModelPreparationDeferred: Bool? = nil,
         onProductValueDelivered: @escaping @MainActor (ProductValueKind) -> Void = { _ in },
         modelCacheRoot: URL? = nil,
+        builtInEngine: VoiceDictationRecording.Make? = VoiceDictationRecording.bundled(),
         audioCatalogLoader: @escaping @MainActor (URL) async -> [ModelEntry]? = {
             await ModelCatalog.audioEntriesIfAvailable(binary: $0)
         }
     ) {
         self.defaults = defaults
+        self.makeBuiltIn = builtInEngine
         self.modelCacheRoot = modelCacheRoot
         self.server = server
         self.client = client
@@ -287,7 +311,16 @@ final class DictationController {
         self.trigger = DictationHotkey.Trigger(
             rawValue: defaults.string(forKey: Keys.trigger) ?? ""
         ) ?? .rightCommand
-        let restoredModelAlias = testingModelAlias ?? defaults.string(forKey: Keys.model) ?? ""
+        var restoredModelAlias = testingModelAlias ?? defaults.string(forKey: Keys.model) ?? ""
+        if builtInEngine == nil {
+            if restoredModelAlias == Self.builtInAlias { restoredModelAlias = "" }
+        } else if testingModelAlias == nil, !defaults.bool(forKey: Keys.engineChosen),
+                  !restoredIsEnabled, self.history.entries.isEmpty,
+                  EffectiveUse(defaults: defaults).count(.dictationTranscript) == 0 {
+            // Someone who has dictated keeps the model they dictated with, even
+            // if they cleared their history since.
+            restoredModelAlias = Self.builtInAlias
+        }
         let initialPhase = testingPhase ?? .off
         self.modelAlias = restoredModelAlias
         self.phase = initialPhase
@@ -321,7 +354,7 @@ final class DictationController {
             microphone: permissions?.microphone ?? (DictationRecorder.microphoneAuthorization == .authorized),
             accessibility: permissions?.accessibility ?? DictationHotkey.hasAccessibilityPermission,
             modelSelected: !modelAlias.isEmpty,
-            modelOnDisk: catalogByAlias[modelAlias]?.cached == true
+            modelOnDisk: usesBuiltInEngine || catalogByAlias[modelAlias]?.cached == true
         )
     }
 
@@ -403,7 +436,7 @@ final class DictationController {
     /// Re-running the existing preparation flight is therefore idempotent for
     /// the latter and restores the former without inventing another lifecycle.
     func serverStateDidChange(_ newState: ServerState) {
-        guard isEnabled else { return }
+        guard isEnabled, !usesBuiltInEngine else { return }
         // Engine discovery can recover from `.missing` without starting chat.
         if waitingForCatalog, case .idle = newState {
             scheduleModelPreparation()
@@ -490,7 +523,7 @@ final class DictationController {
         // The on-disk bit comes from a catalog subprocess; fetch it before
         // judging readiness so a fresh launch doesn't refuse to arm a model
         // that is sitting right there in the cache.
-        let catalogAvailable = await refreshModelCacheState()
+        let catalogAvailable = usesBuiltInEngine ? true : await refreshModelCacheState()
         // The user can turn the switch off while the catalog subprocess is
         // running. Never let that stale enable continuation install a hotkey
         // after ``disable()`` has already torn the session down.
@@ -518,6 +551,12 @@ final class DictationController {
             // Keep the user's shortcut alive, but gate capture until a later
             // lifecycle hook can prove the model is cached and prepare it.
             _ = registerHotkey(phaseOnSuccess: .off)
+            enableRequestID = nil
+            return
+        }
+        if usesBuiltInEngine {
+            modelPreparationDeferred = false
+            _ = registerHotkey()
             enableRequestID = nil
             return
         }
@@ -626,6 +665,8 @@ final class DictationController {
         lifecycleTask = nil
         modelPreparationDeferred = false
         waitingForCatalog = false
+        builtInRecording?.cancel()
+        builtInRecording = nil
         stopTicking()
         recorderStorage?.shutdown()
         hud.hide()
@@ -655,6 +696,8 @@ final class DictationController {
             transcribeTask = nil
             transcribeRequestID = nil
         }
+        builtInRecording?.cancel()
+        builtInRecording = nil
         stopTicking()
         recordingStart = nil
         capturingApp = nil
@@ -708,7 +751,9 @@ final class DictationController {
         // Keep that repair separate from model residency: foregrounding Rapid
         // after Stop or a crash is not consent to launch an audio sidecar.
         if phase == .off {
-            if isHotkeyArmed {
+            if usesBuiltInEngine {
+                scheduleModelPreparation()
+            } else if isHotkeyArmed {
                 hotkey.reEnableIfDisabled()
             } else {
                 _ = registerHotkey(phaseOnSuccess: .off)
@@ -1043,7 +1088,7 @@ final class DictationController {
             lastError = "Dictation will be ready after your chat model finishes starting."
             return
         }
-        guard server.isVoiceLaneReady(for: requestedAlias) else {
+        guard usesBuiltInEngine || server.isVoiceLaneReady(for: requestedAlias) else {
             transition(to: .preparingModel, alias: requestedAlias)
             beginRecordingTask = nil
             beginRecordingRequestID = nil
@@ -1054,7 +1099,7 @@ final class DictationController {
         // controller. Stat the known snapshots on every hotkey press; trusting
         // the enable-time cached flag could pass a stale repo to ``serve`` and
         // silently redownload a model the user just deleted.
-        let modelOnDisk = modelIsOnDisk(requestedAlias)
+        let modelOnDisk = usesBuiltInEngine || modelIsOnDisk(requestedAlias)
         guard !Task.isCancelled,
               beginRecordingRequestID == requestID,
               isEnabled,
@@ -1071,12 +1116,23 @@ final class DictationController {
             return
         }
         do {
+            if usesBuiltInEngine, let makeBuiltIn {
+                let recording = try VoiceDictationRecording(
+                    terms: vocabulary.activeTerms.map(\.text), make: makeBuiltIn
+                )
+                builtInRecording = recording
+                if testingRecorderStart == nil { recorder.onSamples = recording.transcriber.append }
+            } else {
+                recorderStorage?.onSamples = nil
+            }
             if let testingRecorderStart {
                 try testingRecorderStart()
             } else {
                 try recorder.startCapture()
             }
         } catch {
+            builtInRecording?.cancel()
+            builtInRecording = nil
             lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             refreshReadiness()
             return
@@ -1089,7 +1145,7 @@ final class DictationController {
         transition(to: .starting, alias: requestedAlias)
         hud.show(.starting)
         startTicking()
-        startRecordStartWarmup()
+        if !usesBuiltInEngine { startRecordStartWarmup() }
     }
 
     /// No catalog loader, process, authentication, or directory enumeration
@@ -1125,8 +1181,11 @@ final class DictationController {
         let audio = recorderStorage?.stopCapture()
         let duration = recordingStart.map { Date().timeIntervalSince($0) } ?? 0
         recordingStart = nil
+        let recording = builtInRecording
+        builtInRecording = nil
 
         guard let audio else {
+            recording?.cancel()
             hud.hide()
             transition(to: .idle, alias: activeModelAlias)
             lastError = "No audio was captured."
@@ -1146,6 +1205,7 @@ final class DictationController {
                 duration: duration,
                 appName: app,
                 alias: alias,
+                recording: recording,
                 requestID: requestID
             )
         }
@@ -1156,6 +1216,7 @@ final class DictationController {
         duration: TimeInterval,
         appName: String?,
         alias: String,
+        recording: VoiceDictationRecording?,
         requestID: UUID
     ) async {
         defer {
@@ -1168,6 +1229,35 @@ final class DictationController {
         }
 
         let started = Date()
+        if let recording {
+            let outcome = await outcome(of: recording, audio: audio)
+            guard !Task.isCancelled, transcribeRequestID == requestID, modelAlias == alias else { return }
+            if case .unavailable(let language) = outcome {
+                let name = VoiceLanguagePacks.name(of: language)
+                lastError = String(localized: "Couldn't download \(name). Check your internet connection and try again.")
+                hud.update(.failed(message: String(localized: "\(name) isn't ready")))
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                return
+            }
+            let heard: String, complete: Bool
+            switch outcome {
+            case .complete(let text): (heard, complete) = (text, true)
+            case .partial(let text): (heard, complete) = (text, false)
+            case .unavailable: return
+            }
+            guard complete || !Self.tidy(heard).isEmpty else {
+                lastError = String(localized: "That recording couldn't be recognized. Try again.")
+                hud.update(.failed(message: String(localized: "Couldn't recognize that")))
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                return
+            }
+            deliver(
+                heard, audio: audio, duration: duration, appName: appName,
+                latency: Date().timeIntervalSince(started), latencyDetail: nil
+            )
+            if !complete { lastError = String(localized: "Part of that recording couldn't be recognized.") }
+            return
+        }
         // Phase timing: "how long was that" is unanswerable from one opaque
         // number when the cost can hide in catalog resolution, a cold
         // co-load of the STT engine, or inference. The split is surfaced in
@@ -1210,51 +1300,60 @@ final class DictationController {
                   transcribeRequestID == requestID,
                   modelAlias == alias else { return }
 
-            let text = Self.tidy(result.text)
-            guard !text.isEmpty else {
-                lastError = "Nothing was recognised in that recording."
-                return
-            }
-
-            let latency = Date().timeIntervalSince(started)
-            lastLatency = latency
             // Only worth spelling out when something besides inference took
             // real time — a warm run reads better as one number.
-            lastLatencyDetail = ensureSeconds >= 0.1
-                ? String(format: "model %.1f s · asr %.1f s", ensureSeconds, requestSeconds)
-                : nil
-            lastError = nil
-
-            // Suspend the tap across injection: synthesising ⌘V puts a Command
-            // flag change on the same event stream the hotkey listens to.
-            hotkey.isSuspended = true
-            // Say so when the text could only be copied. Silently landing it on
-            // the clipboard looks identical to the feature being broken.
-            let pasted = DictationInjector.canPaste
-            DictationInjector.deliver(text, paste: pasted)
-            if !pasted {
-                lastError = "Copied to the clipboard — Accessibility access is needed to type it into the app."
-            }
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(300))
-                self?.hotkey.isSuspended = false
-            }
-
-            history.record(
-                text: text,
-                audio: audio,
-                duration: duration,
-                latency: latency,
-                appName: appName,
-                archiveAudio: archiveAudio
+            deliver(
+                result.text, audio: audio, duration: duration, appName: appName,
+                latency: Date().timeIntervalSince(started),
+                latencyDetail: ensureSeconds >= 0.1
+                    ? String(format: "model %.1f s · asr %.1f s", ensureSeconds, requestSeconds)
+                    : nil
             )
-            onProductValueDelivered(.dictationTranscript)
         } catch {
             guard !Task.isCancelled,
                   transcribeRequestID == requestID,
                   modelAlias == alias else { return }
             lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
+    }
+
+    private func deliver(
+        _ raw: String, audio: Data, duration: TimeInterval, appName: String?,
+        latency: TimeInterval, latencyDetail: String?
+    ) {
+        let text = Self.tidy(raw)
+        guard !text.isEmpty else {
+            lastError = "Nothing was recognised in that recording."
+            return
+        }
+        lastLatency = latency
+        lastLatencyDetail = latencyDetail
+        lastError = nil
+
+        // Suspend the tap across injection: synthesising ⌘V puts a Command
+        // flag change on the same event stream the hotkey listens to.
+        hotkey.isSuspended = true
+        // Say so when the text could only be copied. Silently landing it on
+        // the clipboard looks identical to the feature being broken.
+        let pasted = DictationInjector.canPaste
+        DictationInjector.deliver(text, paste: pasted)
+        if !pasted {
+            lastError = "Copied to the clipboard — Accessibility access is needed to type it into the app."
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            self?.hotkey.isSuspended = false
+        }
+
+        history.record(
+            text: text,
+            audio: audio,
+            duration: duration,
+            latency: latency,
+            appName: appName,
+            archiveAudio: archiveAudio
+        )
+        onProductValueDelivered(.dictationTranscript)
     }
 
     // MARK: - Re-run (used by the Fix flow)
@@ -1265,6 +1364,10 @@ final class DictationController {
     /// unsafe default.
     func retranscribe(_ entry: DictationHistory.Entry) async -> String? {
         guard let audio = history.audioData(for: entry), !modelAlias.isEmpty else { return nil }
+        if usesBuiltInEngine {
+            guard case .complete(let text) = await recognize(audio, within: .seconds(60)) else { return nil }
+            return Self.tidy(text)
+        }
         let alias = modelAlias
         guard await ensureModelServing(alias: alias), modelAlias == alias else { return nil }
         let context = vocabulary.contextPrompt
@@ -1276,6 +1379,30 @@ final class DictationController {
             bearer: server.activeBearer
         ) else { return nil }
         return Self.tidy(result.text)
+    }
+
+    /// If the engine died or got stuck, the recording itself is still whole: a
+    /// fresh engine gets it before settling for what the first one had heard.
+    func outcome(of recording: VoiceDictationRecording, audio: Data) async -> VoiceDictationRecording.Outcome {
+        let first = await recording.finish { [weak self] language in
+            guard let self, phase == .transcribing else { return }
+            hud.update(language.map { .fetching(language: VoiceLanguagePacks.name(of: $0)) } ?? .transcribing)
+        }
+        guard case .partial(let heard) = first, !Task.isCancelled else { return first }
+        switch await recognize(audio, within: .seconds(20)) {
+        case .partial(let again) where again.count > heard.count: return .partial(again)
+        case .partial, .unavailable, nil: return first
+        case .complete(let text): return .complete(text)
+        }
+    }
+
+    /// A finished recording through a fresh copy of the built-in engine.
+    private func recognize(_ audio: Data, within limit: Duration) async -> VoiceDictationRecording.Outcome? {
+        guard let makeBuiltIn, let recording = try? VoiceDictationRecording(
+            terms: vocabulary.activeTerms.map(\.text), make: makeBuiltIn
+        ) else { return nil }
+        recording.transcriber.append(VoiceDictationRecording.samples(fromWAV: audio))
+        return await recording.finish(within: limit)
     }
 
     // MARK: - Ticking

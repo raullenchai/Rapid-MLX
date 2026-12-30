@@ -28,6 +28,8 @@ from .abstract_tool_parser import (
     ToolParser,
     ToolParserManager,
     declared_parameter_names,
+    keep_declared_string,
+    string_parameter_names,
 )
 
 logger = logging.getLogger(__name__)
@@ -622,12 +624,16 @@ class NemotronToolParser(ToolParser):
                 continue
             if params:
                 arguments = {}
+                string_names = string_parameter_names(func_name, request)
                 for param_name, param_value in params:
                     # Try to parse value as JSON (for nested objects)
                     try:
-                        arguments[param_name] = json.loads(param_value)
+                        decoded = json.loads(param_value)
                     except json.JSONDecodeError:
-                        arguments[param_name] = param_value
+                        decoded = param_value
+                    arguments[param_name] = keep_declared_string(
+                        param_value, decoded, param_name, string_names
+                    )
 
                 tool_calls.append(
                     {

@@ -1789,10 +1789,7 @@ def _serving_mllm_scheduler(engine):
     if (
         getattr(engine, "_is_mllm", False)
         and getattr(engine, "_mllm_scheduler", None) is not None
-        and (
-            getattr(engine, "_engine", None) is None
-            or getattr(engine, "_mllm_dense_singleton_fastpath", False)
-        )
+        and getattr(engine, "_engine", None) is None
     ):
         return engine._mllm_scheduler
     return None

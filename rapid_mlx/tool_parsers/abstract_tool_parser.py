@@ -62,6 +62,73 @@ def declared_parameter_names(
     return None
 
 
+def _accepts_only_strings(schema: Any) -> bool:
+    """Whether ``schema`` accepts strings and nothing else, ``null`` aside.
+
+    Covers ``{"type": "string"}``, ``{"type": ["string", "null"]}``, the
+    ``anyOf`` that Pydantic writes for ``Optional[str]``, and an untyped enum
+    of strings. A union with any other type, or a schema this cannot read
+    (``$ref``, ``allOf``), is False: there the guessed type may be right.
+    """
+
+    def declared_types(node: Any) -> set[str] | None:
+        if not isinstance(node, dict):
+            return None
+        declared = node.get("type")
+        if isinstance(declared, str):
+            return {declared}
+        if isinstance(declared, list):
+            return {item for item in declared if isinstance(item, str)}
+        options = node.get("anyOf") or node.get("oneOf")
+        if isinstance(options, list):
+            found: set[str] = set()
+            for option in options:
+                types = declared_types(option)
+                if types is None:
+                    return None
+                found |= types
+            return found
+        values = node.get("enum")
+        if isinstance(values, list) and all(isinstance(v, str) for v in values):
+            return {"string"}
+        return None
+
+    types = declared_types(schema)
+    return types is not None and types - {"null"} == {"string"}
+
+
+def string_parameter_names(
+    tool_name: str | None, request: dict[str, Any] | None
+) -> set[str]:
+    """Parameters of ``tool_name`` that the request declared as text only.
+
+    ``<parameter=id>4411</parameter>`` carries no type, so a parser has to
+    guess one. For these names a guess other than a string is always wrong.
+    """
+    if not tool_name or not isinstance(request, dict):
+        return set()
+    for tool in request.get("tools") or []:
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if isinstance(fn, dict) and fn.get("name") == tool_name:
+            props = (fn.get("parameters") or {}).get("properties")
+            if isinstance(props, dict):
+                return {name for name, s in props.items() if _accepts_only_strings(s)}
+    return set()
+
+
+def keep_declared_string(
+    raw: str, decoded: Any, name: str, string_names: set[str]
+) -> Any:
+    """``decoded``, or the model's own text when a string parameter was guessed
+    to be a number, boolean, list or object.
+
+    ``null`` keeps meaning "no value", as in the other parsers of this format.
+    """
+    if name in string_names and decoded is not None and not isinstance(decoded, str):
+        return raw
+    return decoded
+
+
 @dataclass
 class ExtractedToolCallInformation:
     """Information extracted from model output about tool calls."""

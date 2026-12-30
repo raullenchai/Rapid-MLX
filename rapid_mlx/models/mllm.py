@@ -1882,6 +1882,10 @@ class MLXMultimodalLM:
                 if isinstance(self.config, dict)
                 else getattr(self.config, "model_type", None)
             )
+            from ..patches.vision_batch_mask import install_vision_batch_mask
+
+            install_vision_batch_mask(config_model_type)
+
             if config_model_type in {"qwen3_5", "qwen3_5_moe"}:
                 from ..gdn_prefill import install as install_gdn_prefill_kernel
 
@@ -1897,6 +1901,10 @@ class MLXMultimodalLM:
                     fuse_gate_up(self.model, extended_call_contract=True)
                 else:
                     fuse_gate_up(self.model)
+
+            from ..patches.vision_optional_mask import make_mask_optional
+
+            make_mask_optional(self.model)
 
             if config_model_type == "gemma4":
                 from ..patches.gemma4_affine4 import install_gemma4_affine4

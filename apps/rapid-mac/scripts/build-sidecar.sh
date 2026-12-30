@@ -132,7 +132,10 @@ FFMPEG_BUILD_JOBS="${FFMPEG_BUILD_JOBS:-4}"
 # Re-locked at 229 on 2026-10-17: removed two build-only protoc executables.
 # These are Mach-Os we used to sign; no new signing surface is introduced.
 # Re-locked at 230: bundled ffprobe adds one executable.
-MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-230}"
+# Re-locked at 217 on 2026-12-28: PyTorch and torchvision are no longer bundled.
+# The 17 removed Mach-Os (234 measured before) were all theirs; nothing new is signed.
+# Re-locked at 206 on 2026-12-28: matplotlib's 11 extension modules are gone too.
+MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-206}"
 # Allow modest drift without blocking — wheel updates sometimes shift
 # 1-2 .so files. Bigger drift means a new dependency, needs review.
 # Kept at 5 across the 51 → 77 baseline rebase to give Pillow and
@@ -465,7 +468,7 @@ for wheel in \
     }
 done
 
-# The complete native stack (torch, OpenCV, ...) is resolved for the build
+# The complete native stack is resolved for the build
 # host. Fail closed if any platform wheel requires a macOS newer than the
 # app's macOS 14 minimum, so a newer builder can never ship a binary that
 # only loads on its own OS.
@@ -489,12 +492,9 @@ PY
 
 # ----- step 2.5: full vision / image / video runtimes ------------------
 #
-# mlx-vlm (+ torch, torchvision, OpenCV, Pillow), mflux and mlx-video arrive
-# with step 2's ordinary dependency resolution — the same runtimes a
-# ``pip install rapid-mlx`` user gets. Earlier Desktop releases bundled
-# reduced ``--no-deps`` copies and patched mflux to avoid torch; with the
-# complete runtimes present neither the reduced installs nor those patches
-# are needed. Video encoding is still routed through the first-party
+# mlx-vlm, Pillow, mflux and mlx-video arrive with step 2's ordinary
+# dependency resolution — the same runtimes a ``pip install rapid-mlx`` user
+# gets, minus PyTorch and OpenCV (removed below). Video encoding is still routed through the first-party
 # VideoToolbox bridge and the minimal LGPL FFmpeg built above (step 2.7
 # below; the shim exports FFMPEG_BINARY so the video lane resolves it first).
 #
@@ -516,6 +516,62 @@ rm -rf \
     "$STAGE/site-packages/cv2" \
     "$STAGE/site-packages/"opencv_python-*.dist-info \
     "$STAGE/site-packages/"opencv_python_headless-*.dist-info
+# PyTorch is excluded too: with its exclusive dependencies it is ~560 MB of the
+# installed app, and every model runs on MLX. The packages that declare it
+# (rapid-mlx, mflux) only import it to read pickle checkpoints (.pt/.bin),
+# which no model the Desktop offers uses; rapid_mlx.utils.torch_checkpoint
+# explains that case to the user. The pip/PyPI base install keeps it. The
+# step 6 smoke runs without these packages, so a dependency that starts
+# importing them at load time fails the build.
+rm -rf \
+    "$STAGE/site-packages/torch" \
+    "$STAGE/site-packages/"torch-*.dist-info \
+    "$STAGE/site-packages/torchgen" \
+    "$STAGE/site-packages/functorch" \
+    "$STAGE/site-packages/torchvision" \
+    "$STAGE/site-packages/"torchvision-*.dist-info \
+    "$STAGE/site-packages/sympy" \
+    "$STAGE/site-packages/isympy.py" \
+    "$STAGE/site-packages/"sympy-*.dist-info \
+    "$STAGE/site-packages/mpmath" \
+    "$STAGE/site-packages/"mpmath-*.dist-info \
+    "$STAGE/site-packages/networkx" \
+    "$STAGE/site-packages/"networkx-*.dist-info
+# mflux declares matplotlib (~27 MB with its exclusive dependencies) for a FLUX
+# attention heatmap the engine never calls; the only other use is a plotting
+# helper in mlx-vlm. fontTools stays: pypdf uses it to read some PDF fonts.
+rm -rf \
+    "$STAGE/site-packages/matplotlib" \
+    "$STAGE/site-packages/"matplotlib-*.dist-info \
+    "$STAGE/site-packages/mpl_toolkits" \
+    "$STAGE/site-packages/pylab.py" \
+    "$STAGE/site-packages/contourpy" \
+    "$STAGE/site-packages/"contourpy-*.dist-info \
+    "$STAGE/site-packages/kiwisolver" \
+    "$STAGE/site-packages/"kiwisolver-*.dist-info \
+    "$STAGE/site-packages/cycler" \
+    "$STAGE/site-packages/"cycler-*.dist-info
+# transformers decides that an image-processing module needs torchvision when
+# its source merely mentions "TorchvisionBackend". That also hides the
+# AutoImageProcessor entry point and the PIL-only SmolVLM / Idefics processors,
+# whose docstrings name it. Match modules that subclass it instead. Fail when
+# upstream changes the rule, so the patch is reviewed and not skipped.
+"$STAGE/python/bin/python3.12" - \
+    "$STAGE/site-packages/transformers/utils/import_utils.py" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+old = '"image_processing_" in name and "TorchvisionBackend" in content'
+new = '"image_processing_" in name and "(TorchvisionBackend)" in content'
+if source.count(old) != 1:
+    raise SystemExit(
+        "ERR: transformers' torchvision rule changed; re-check that "
+        "AutoImageProcessor loads without PyTorch"
+    )
+path.write_text(source.replace(old, new), encoding="utf-8")
+PY
 # Fail closed if any GPL FFmpeg component is still staged (OpenCV, PyAV or any
 # future wheel can carry one). The minimal FFmpeg built above is LGPL-only.
 GPL_FFMPEG_LIBS="$(find "$STAGE" \( -name 'libx264*' -o -name 'libx265*' \
@@ -715,10 +771,9 @@ find "$STAGE" -type d -name __pycache__ -prune -exec rm -rf {} +
 # Two safe drops:
 #   1. transformers/models/*/modeling_*.py — our inference path goes
 #      through mlx-lm's own model classes; we never instantiate
-#      transformers' AutoModel/PreTrainedModel (PyTorch is bundled for
-#      the vision/image runtimes, but no Rapid path loads a transformers
-#      PyTorch model class; the build smoke imports every advertised
-#      vision/image/video lane after this trim). We DO still need the
+#      transformers' AutoModel/PreTrainedModel (PyTorch is not bundled;
+#      the build smoke imports every advertised vision/image/video lane
+#      after this trim). We DO still need the
 #      tokenizer + config dispatch in transformers/models/auto/, so
 #      that path is pruned out of the find.
 #   2. image_processing_*.py + feature_extraction_*.py — historically
@@ -816,23 +871,6 @@ find "$STAGE/site-packages/numpy" -type d -name tests -prune -exec rm -rf {} + 2
 find "$STAGE/site-packages/scipy" -type d -name tests -prune -exec rm -rf {} + 2>/dev/null || true
 find "$STAGE/site-packages/mlx_audio" -type d -name tests -prune -exec rm -rf {} + 2>/dev/null || true
 
-# Torch headers, CMake configs and protobuf compilers are build-only payload.
-# The bundled runtime never compiles C++ extensions. Keep torch_shm_manager:
-# torch multiprocessing uses it at runtime.
-rm -rf \
-    "$STAGE/site-packages/torch/include" \
-    "$STAGE/site-packages/torch/share" \
-    "$STAGE/site-packages/torch/bin/protoc" \
-    "$STAGE/site-packages/torch/bin/protoc-"*
-# These packages never import their test suites at runtime. Scope the sweep
-# to them and match only tests/test, preserving runtime helpers such as
-# sympy/testing, matplotlib/testing, numpy/testing and torch/testing.
-for package in sympy networkx matplotlib mpmath mpl_toolkits; do
-    if [ -d "$STAGE/site-packages/$package" ]; then
-        find "$STAGE/site-packages/$package" -type d \( -name tests -o -name test \) -prune -exec rm -rf {} +
-    fi
-done
-
 # pyobjc-core wheels include their upstream extension test bundle and dSYM
 # companions. Neither is imported by ApplicationServices/Quartz at runtime;
 # leaving them would add more than a hundred debug/test Mach-Os to the signing
@@ -928,10 +966,6 @@ echo "==> pre-compiling .pyc cache (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH)"
 #     in theory, but keeping the source is ~negligible cost and avoids
 #     a class of namespace-package downgrade bugs in tools that probe
 #     __file__).
-#   * site-packages/torch/ and torchvision/ — torch reads its own source
-#     at import time (torch.utils._config_module calls inspect.getsource
-#     on every config module), so sourceless torch raises
-#     ``OSError: could not get source code`` on ``import torch``.
 #   * site-packages/cv2/ — OpenCV's loader exec()s its config*.py files
 #     by source path and refuses to import without them.
 #   * Anything under site-packages/transformers/models/ — transformers
@@ -981,8 +1015,6 @@ if [[ "${SKIP_SOURCE_DROP:-0}" != "1" ]]; then
         -not -path "*/site-packages/tensorfold/*" \
         -not -path "*/site-packages/ltx_core_mlx/*" \
         -not -path "*/site-packages/ltx_pipelines_mlx/*" \
-        -not -path "*/site-packages/torch/*" \
-        -not -path "*/site-packages/torchvision/*" \
         -not -path "*/site-packages/cv2/*" -print | \
     while read -r cachedir; do
         parent="$(dirname "$cachedir")"
@@ -1194,8 +1226,8 @@ else
     echo "    $CUA_IMPORT_OUT"
 
     # Vision + image runtime smoke. The bundle carries the complete base
-    # runtimes (step 2.5, OpenCV excluded): import every architecture family
-    # Desktop exposes, torch and the mflux loaders, so a trim or
+    # runtimes (step 2.5, PyTorch and OpenCV excluded): import every
+    # architecture family Desktop exposes and the mflux loaders, so a trim or
     # source-drop regression (steps 3-3.6) fails the build instead of the
     # user's first multimodal or image-generation start.
     VLM_OUT="$(env -i "${TELEMETRY_OFF_ENV[@]}" HOME="$SMOKE_HOME" PATH=/usr/bin:/bin \
@@ -1215,8 +1247,13 @@ from rapid_mlx.image.minimax_h3_image import MiniMaxH3Image
 from rapid_mlx.image.hidream_runtime import HiDreamO1
 from rapid_mlx.image.sd35_runtime import SD35Large
 from rapid_mlx.image.sdxl_runtime import SDXL
-import torch
-import torchvision
+assert importlib.util.find_spec("torch") is None, "PyTorch must stay out of the DMG (size)"
+assert importlib.util.find_spec("matplotlib") is None, "matplotlib must stay out of the DMG (size)"
+importlib.import_module("fontTools.ttLib")
+import transformers
+transformers.AutoImageProcessor.from_pretrained
+for family in ("Gemma3", "SmolVLM", "Idefics2", "Idefics3"):
+    getattr(transformers, family + "ImageProcessorPil")()
 assert importlib.util.find_spec("cv2") is None, "OpenCV must stay out of the DMG (GPL FFmpeg)"
 importlib.import_module("mflux.models.common.weights.loading.weight_loader")
 importlib.import_module("mflux.models.qwen.variants.txt2img.qwen_image")
@@ -1224,7 +1261,7 @@ importlib.import_module("mflux.models.qwen21.variants.txt2img.qwen_image_21")
 importlib.import_module("rapid_mlx.image.bonsai_runtime")
 from rapid_mlx.runtime.image_lane import image_runtime_issue
 assert image_runtime_issue("flux2-klein-4b") is None
-print("mlx_vlm", mlx_vlm.__version__, "torch", torch.__version__, "mflux", importlib.metadata.version("mflux"), "desktop vision/image runtimes OK (no OpenCV)")' 2>&1)" || {
+print("mlx_vlm", mlx_vlm.__version__, "mflux", importlib.metadata.version("mflux"), "desktop vision/image runtimes OK (no PyTorch, no OpenCV)")' 2>&1)" || {
         echo "ERR: bundled vision/image runtime smoke failed:" >&2
         echo "$VLM_OUT" >&2
         exit 3

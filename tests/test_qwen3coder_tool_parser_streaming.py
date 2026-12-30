@@ -21,6 +21,7 @@ The three tests below pin the new behavior:
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 
 import pytest
 
@@ -226,7 +227,7 @@ def test_json_surrogate_pair_split_between_chunks_streams_exactly():
     ],
 )
 def test_legacy_raw_closers_are_deferred_to_full_text_parser(value: str):
-    """#1515: raw XML is ambiguous online, so EOS parsing owns it."""
+    """#1515: text from the first closer on is ambiguous, so EOS parsing owns it."""
     parser = Qwen3CoderToolParser(tokenizer=None)
     request = _request_with_tool("write_file", {"content": {"type": "string"}})
     full_text = (
@@ -241,7 +242,8 @@ def test_legacy_raw_closers_are_deferred_to_full_text_parser(value: str):
 
     deltas = _feed(parser, chunks, request)
     fragments = _argument_fragments(deltas)
-    assert fragments == ["{"]
+    before_closer = value[: value.index("</")]
+    assert "".join(fragments) == '{"content": "' + before_closer
     assert "".join(delta.get("content", "") for delta in deltas) == ""
 
     final = parser.finalize_legacy_raw_stream(full_text, request=request)
@@ -269,6 +271,47 @@ def test_complete_legacy_raw_call_in_one_chunk_preserves_closer(value):
     assert json.loads(delta["tool_calls"][0]["function"]["arguments"]) == {
         "content": value
     }
+
+
+def test_finalize_skips_reparsing_completed_call_without_held_suffix(monkeypatch):
+    parser = Qwen3CoderToolParser(tokenizer=None)
+    request = _request_with_tool("weather", {"city": {"type": "string"}})
+    wire = (
+        "<tool_call>\n<function=weather>\n<parameter=city>Paris</parameter>"
+        "\n</function>\n</tool_call>"
+    )
+
+    _feed(parser, [wire], request)
+    state_before = (
+        parser.in_function,
+        parser.json_closed,
+        parser._legacy_raw_stream,
+        parser.current_tool_index,
+        deepcopy(parser.prev_tool_call_arr),
+        parser._markdown_held_start,
+        parser._stream_text,
+    )
+    extract_calls = 0
+    original_extract = parser.extract_tool_calls
+
+    def count_extract(*args, **kwargs):
+        nonlocal extract_calls
+        extract_calls += 1
+        return original_extract(*args, **kwargs)
+
+    monkeypatch.setattr(parser, "extract_tool_calls", count_extract)
+
+    assert parser.finalize_legacy_raw_stream(wire, request=request) is None
+    assert extract_calls == 0
+    assert state_before == (
+        parser.in_function,
+        parser.json_closed,
+        parser._legacy_raw_stream,
+        parser.current_tool_index,
+        parser.prev_tool_call_arr,
+        parser._markdown_held_start,
+        parser._stream_text,
+    )
 
 
 @pytest.mark.parametrize(
@@ -393,6 +436,28 @@ def test_streaming_json_matches_non_streaming():
         f"  streamed parsed = {streamed_args!r}\n"
         f"  expected        = {expected_args!r}"
     )
+
+
+def test_markdown_example_after_completed_tool_call_does_not_hide_later_call():
+    parser = Qwen3CoderToolParser(tokenizer=None)
+    request = _request_with_tool("weather", {"city": {"type": "string"}})
+    chunks = [
+        "<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>",
+        "\nUse `<tool_call>\n<function=weather>\n<parameter=city>\nExample\n</parameter>\n</function>\n</tool_call>",
+        "`<tool_call>\n<function=weather>\n<parameter=city>\nRome\n</parameter>\n</function>\n</tool_call>",
+    ]
+
+    deltas = _feed(parser, chunks, request)
+    final_delta = parser.finalize_legacy_raw_stream("".join(chunks), request=request)
+    if final_delta is not None:
+        deltas.append(final_delta)
+    calls = [tool_call for delta in deltas for tool_call in delta.get("tool_calls", [])]
+
+    assert len(calls) == 2
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [
+        {"city": "Paris"},
+        {"city": "Rome"},
+    ]
 
 
 def test_same_chunk_close_and_trailing_param_not_dropped():

@@ -285,7 +285,7 @@ def test_shared_kernel_keeps_qwen4_and_qwen35_compile_time_paths():
     assert "float x = gate * float(normalized);" in source
     assert (
         "float x = float(normalized) * "
-        "mlx_sigmoid_precise<float>(float(z[hv * DV + d]));"
+        "mlx_sigmoid_precise<float>(float(z[cell * DV + d]));"
     ) in source
 
 
@@ -1198,3 +1198,63 @@ def test_dtype_geometry_probe_preserves_bf16_seams(monkeypatch):
     assert probe(_DENSE_GEOMETRY, mx.float16) is None
     assert calls == [_DENSE_GEOMETRY]
     assert fused._FLOAT32_GEOMETRY_PROBES == {}
+
+
+@pytest.mark.parametrize("batch", [2, 5])
+def test_batch_launch_is_each_row_alone(batch):
+    """Rows share weights only: outputs and both states match separate launches."""
+    hk, hv, dk, dv, ck = 2, 4, 128, 128, 4
+    vd, cd = hv * dv, 2 * hk * dk + hv * dv
+
+    def draw(shape, key, dtype=mx.bfloat16):
+        return mx.random.normal(shape, key=mx.random.key(key)).astype(dtype)
+
+    per_row = [
+        draw((batch, 1, cd), 1),
+        draw((batch, 1, vd), 2),
+        draw((batch, 1, hv), 3),
+        draw((batch, 1, hv), 4),
+        draw((batch, ck - 1, cd), 5),
+        draw((batch, hv, dv, dk), 6, mx.float32),
+    ]
+    weights = [draw((cd, ck, 1), 7), draw((hv,), 8), draw((hv,), 9), draw((dv,), 10)]
+
+    def launch(values, *, packed):
+        qkv, z, beta, alpha, conv, state = values
+        head = (qkv, z, beta, alpha)
+        if packed:
+            head = (mx.concatenate(head, axis=-1), None, None, None)
+        return shared_kernel.fused_gdn_decode(
+            *head,
+            conv,
+            *weights[:3],
+            state,
+            weights[3],
+            1e-6,
+            threadgroup_y=8,  # 32 is above the limit of some GPUs
+            num_key_heads=hk,
+            num_value_heads=hv,
+            key_head_dim=dk,
+            value_head_dim=dv,
+            conv_kernel=ck,
+            qwen35_semantics=True,
+            conv_precise=True,
+        )
+
+    for packed in (False, True):
+        together = launch(per_row, packed=packed)
+        alone = [
+            launch([v[i : i + 1] for v in per_row], packed=packed) for i in range(batch)
+        ]
+        for actual, rows in zip(together, zip(*alone, strict=True), strict=True):
+            expected = mx.concatenate(list(rows))
+            assert actual.shape == expected.shape and actual.dtype == expected.dtype
+            assert mx.array_equal(actual, expected).item()
+
+
+def test_batch_admission_needs_one_state_per_row():
+    layer, cache = _layer(), _Cache()
+    x = mx.zeros((2, 1, 2048), dtype=mx.bfloat16)
+    assert not fused._eligible(layer, x, None, cache)
+    cache.cache = [mx.concatenate([c, c]) for c in cache.cache]
+    assert fused._eligible(layer, x, None, cache)

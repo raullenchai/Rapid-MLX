@@ -42,6 +42,7 @@ def install_headless_mlx_import_stubs() -> None:
     cache_module = sys.modules["mlx_lm.models.cache"]
     for class_name in ("MambaCache", "ArraysCache", "KVCache", "RotatingKVCache"):
         setattr(cache_module, class_name, type(class_name, (), {}))
+    cache_module.ArraysCache.prepare = lambda self, **kwargs: None
     sys.modules["mlx_lm.models"].deepseek_v32 = sys.modules[
         "mlx_lm.models.deepseek_v32"
     ]

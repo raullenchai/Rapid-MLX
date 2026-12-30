@@ -3,13 +3,13 @@
 const uint lane = thread_index_in_simdgroup;
 const int row0 = int(thread_position_in_grid.y) * ROWS;
 const uint token = thread_position_in_grid.z;
-constexpr int KW2 = I / 16;
+constexpr int KB = I * BITS / 8;  // bytes per packed row
 constexpr int KG = I / GS;
 float acc[ROWS] = {0.0f};
 for (int e = 0; e < TOPK; ++e) {
   float projected[ROWS] = {0.0f};
   const size_t row = size_t(inds[token * TOPK + e]) * H + row0;
-  const device uint2* dw = (const device uint2*)wd_q + row * KW2 + lane;
+  const device uchar* dw = (const device uchar*)wd_q + row * KB + lane * 2 * BITS;
   const float sc = float(scores[token * TOPK + e]);
   for (int k = 0; k < I; k += 512) {
     const int kk = k + int(lane) * 16;
@@ -20,7 +20,7 @@ for (int e = 0; e < TOPK; ++e) {
       const int gi = kk / GS;
       for (int r = 0; r < ROWS; ++r) {
         const size_t sg = (row + r) * KG + gi;
-        projected[r] += float(d_scales[sg]) * rapid_affine4_dot16(dw[r * KW2 + k / 16], xr) + float(d_biases[sg]) * xs;
+        projected[r] += float(d_scales[sg]) * rapid_affine_dot16<BITS>(dw + r * KB + k * BITS / 8, xr) + float(d_biases[sg]) * xs;
       }
     }
   }

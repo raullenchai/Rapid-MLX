@@ -500,27 +500,44 @@ def test_force_text_and_force_mllm_mutually_exclusive_in_load_model():
 
 
 @pytest.mark.usefixtures("isolated_server_model_state")
-def test_is_text_only_alias_plus_explicit_mllm_raises_loudly():
-    """An ``is_text_only`` alias pins ``force_text=True`` inside
-    ``load_model``. An operator who ALSO passes ``--mllm`` (force_mllm)
-    must get a loud ``mutually exclusive`` ValueError — NOT a silent flip
-    to the (known-broken) MLLM engine.
-
-    Regression for codex #1116 BLOCKING: the first implementation gated
-    the profile's force_text on ``not force_mllm``, which suppressed the
-    mutual-exclusion guard and silently selected the garbling MLLM path
-    for a text-only-pinned checkpoint. The profile's force_text must be
-    applied unconditionally so the conflict surfaces.
+def test_is_text_only_alias_plus_explicit_mllm_overrides_to_mllm(monkeypatch):
+    """An explicit ``--mllm`` (``force_mllm=True``) overrides an alias's
+    default ``is_text_only=True`` pin (#6327) instead of raising a
+    mutual-exclusion error, routing ``BatchedEngine`` onto the MLLM lane.
     """
+    import rapid_mlx.server as srv
     from rapid_mlx.model_aliases import resolve_profile
-    from rapid_mlx.server import load_model
+    from rapid_mlx.models import mllm
+
+    monkeypatch.setattr(
+        "rapid_mlx.utils.tokenizer._resolve_subfolder_checkpoint", lambda name: name
+    )
+    monkeypatch.setattr(
+        "rapid_mlx.api.utils._prefetch_config_for_degrade_probe", lambda _name: False
+    )
+    monkeypatch.setattr(mllm, "_require_mlx_vlm", lambda _model=None: None)
 
     # Precondition: the alias really pins is_text_only (else this test
     # would pass vacuously if the alias were renamed/dropped).
     assert resolve_profile("bonsai-27b-2bit").is_text_only is True
 
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        load_model("bonsai-27b-2bit", force_mllm=True)
+    captured = {}
+
+    class _SentinelError(Exception):
+        pass
+
+    def _spy_batched_engine(*args, **kwargs):
+        captured.update(kwargs)
+        raise _SentinelError()
+
+    monkeypatch.setattr(srv, "BatchedEngine", _spy_batched_engine)
+
+    with pytest.raises(_SentinelError):
+        srv.load_model("bonsai-27b-2bit", force_mllm=True)
+
+    assert captured.get("force_mllm") is True
+    assert captured.get("force_text") is False
+    assert captured.get("serving_lane_reason") == "vision_lane_forced"
 
 
 @pytest.mark.usefixtures("isolated_server_model_state")

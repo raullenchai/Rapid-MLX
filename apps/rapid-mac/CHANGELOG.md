@@ -24,6 +24,77 @@ can actually understand.
 
 
 
+
+
+
+
+## [1.2.7] — 2026-12-29
+
+The bundled engine is 1.2.7, the same as 1.2.6 apart from the version number. This release adds voice input to the app.
+
+### Added
+
+- **Speak into the chat box, with nothing to set up.** Press the microphone and talk: the words appear while you speak. Return sends, Esc stops and keeps the text. The speech engine and its Chinese and English models come with the app, and your voice stays on your Mac.
+- **Fourteen languages, found from your voice.** The other twelve download one file of about 40 MB the first time you speak them.
+
+### Changed
+
+- **Hotkey dictation works from the first press.** TinyASR is the recommended dictation model and the default for new users. If you already dictate, your model stays as it is.
+- The download is larger than 1.2.6, because the speech engine is included.
+
+
+## [1.2.6] — 2026-12-29
+
+The bundled engine is 1.2.6. A short question is answered in about a second while your Mac is busy with a long document or another session.
+
+### Changed
+
+- **A short question no longer waits for long work.** It is answered first while another chat or agent reads a long document or writes code. The long task takes somewhat longer, because it now shares the machine.
+- **Models that can see pictures share the engine too.** Text chats on Gemma 4 and similar models run side by side instead of one after the other. Devstral Small 2 and some others still take turns.
+
+### Fixed
+
+- Devstral Small 2 and LFM2.5-VL answer again. Every request failed in 1.2.4 and 1.2.5.
+- Chats of different length no longer change each other's answer on Qwen2-VL, Qwen2.5-VL, LLaVA and other vision models.
+
+
+## [1.2.5] — 2026-12-29
+
+The bundled engine is 1.2.5. The app is about half the size, frees memory when you leave it idle, and several conversations or agents on one Mac now write side by side.
+
+### Changed
+
+- **About half the size.** The bundled engine went from 1.18 GB to about 0.6 GB and starts in half the time. Old `.pt` and `.bin` checkpoints and Clef's joint-schema model need the command-line version.
+- **The model leaves memory after 30 idle minutes.** Your next message loads it again. If you already chose a value under "Unload model when idle", it stays, and you can set it to Never.
+- **Long chats** open on their latest messages and scroll smoothly, and the app uses much less memory for them. Earlier messages appear as you scroll up.
+- **Faster launch** when you have hundreds of saved chats.
+- **Several sessions share the engine equally.** One that is writing keeps writing while another sends a long prompt.
+- **Use your local model in your coding agent.** The chat shows one row that opens the Agent page when a reply contains code or a coding agent is installed. It appears once.
+
+### Fixed
+
+- The first message after you reopen the app in a long chat with a vision model no longer reads the whole chat again.
+- Qwen 3.5 models accept longer prompts on small Macs.
+- Prompts that are read at the same time no longer disturb each other on Qwen 3.5, Qwen 3.6, LFM and MiniCPM-V models.
+- Chats saved by models with vision can no longer be read by other accounts on the same Mac.
+
+
+## [1.2.4] — 2026-12-23
+
+The bundled engine is 1.2.4. Higher-precision Qwen 35B models answer faster, and web search is safer with your own provider key.
+
+### Changed
+
+- **Qwen 3.5, 3.6 and 4 35B** in 5-bit, 6-bit, 8-bit and mixed-precision builds reply 14–18% faster. 4-bit builds are unchanged.
+
+### Fixed
+
+- **Web search** no longer follows redirects, so your search provider key stays with the provider you selected.
+- **Tool calls** keep all-digit order numbers and similar text exactly as written.
+- The app detects when another program already uses its port on all network interfaces.
+- Apps built from source and signed on your own Mac can start their bundled engine.
+
+
 ## [1.2.3] — 2026-12-20
 
 The bundled engine is 1.2.3. It fixes Flash 1214 being closed by macOS while loading.
@@ -4888,7 +4959,11 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.7...HEAD
+[1.2.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.6...rapid-mac-v1.2.7
+[1.2.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.5...rapid-mac-v1.2.6
+[1.2.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.4...rapid-mac-v1.2.5
+[1.2.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...rapid-mac-v1.2.4
 [1.2.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.2...rapid-mac-v1.2.3
 [1.2.2]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.1...rapid-mac-v1.2.2
 [1.2.1]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.0...rapid-mac-v1.2.1

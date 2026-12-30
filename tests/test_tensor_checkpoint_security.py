@@ -30,6 +30,25 @@ def test_unpatched_torch_is_rejected_before_deserialization(monkeypatch, version
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    ("desktop", "error", "message"),
+    [
+        (True, RuntimeError, "safetensors version.*command-line"),
+        (False, ModuleNotFoundError, "torch"),
+    ],
+)
+def test_missing_torch_explains_alternatives_only_in_desktop(
+    monkeypatch, desktop, error, message
+):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(
+        "rapid_mlx.runtime.optional_runtime._running_in_desktop_sidecar",
+        lambda: desktop,
+    )
+    with pytest.raises(error, match=message):
+        load_tensor_checkpoint("tensor.ckpt")
+
+
 def test_restricted_pickle_is_explicit_even_with_unsafe_env(monkeypatch):
     calls = []
     monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")

@@ -2,6 +2,196 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Text appears as soon as you stop talking. Included with Rapid, nothing to download." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "说完立刻出字。Rapid 自带，无需下载。"
+          }
+        }
+      }
+    },
+    "Included with Rapid. Nothing to download." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid 自带，无需下载。"
+          }
+        }
+      }
+    },
+    "Couldn't download %@. Check your internet connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@没能下载。请检查网络后再试一次。"
+          }
+        }
+      }
+    },
+    "Downloading %@. This happens once; you can keep talking." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在下载%@，只需要这一次，可以继续说。"
+          }
+        }
+      }
+    },
+    "Adding %@\u2026" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在添加%@…"
+          }
+        }
+      }
+    },
+    "%@ isn't ready" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@还没准备好"
+          }
+        }
+      }
+    },
+    "Part of that recording couldn't be recognized." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这段录音有一部分没能识别。"
+          }
+        }
+      }
+    },
+    "That recording couldn't be recognized. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这段录音没能识别，请再试一次。"
+          }
+        }
+      }
+    },
+    "Couldn't recognize that" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能识别"
+          }
+        }
+      }
+    },
+    "Speak instead of typing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用说话代替打字"
+          }
+        }
+      }
+    },
+    "Stop and keep the text" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止并保留文字"
+          }
+        }
+      }
+    },
+    "Finish voice input" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结束语音输入"
+          }
+        }
+      }
+    },
+    "Voice input" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音输入"
+          }
+        }
+      }
+    },
+    "Listening" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在听"
+          }
+        }
+      }
+    },
+    "Voice input finished" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音输入已结束"
+          }
+        }
+      }
+    },
+    "Speak now…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请说话…"
+          }
+        }
+      }
+    },
+    "Rapid can't use the microphone yet. Turn it on for Rapid-MLX Desktop in System Settings." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid 还不能使用麦克风。请在“系统设置”中为 Rapid-MLX Desktop 打开麦克风权限。"
+          }
+        }
+      }
+    },
+    "Didn't hear anything. Check that the right microphone is selected, then try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有听到声音。请检查是否选对了麦克风，然后再试一次。"
+          }
+        }
+      }
+    },
+    "Voice input stopped unexpectedly. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音输入意外停止，请再试一次。"
+          }
+        }
+      }
+    },
     "In memory" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30,6 +220,30 @@
             "value" : "%@ 内存"
           }
         }
+      }
+    },
+    "Use this model in your coding agent" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Use this model in your coding agent" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在你的编程智能体里使用这个模型" } }
+      }
+    },
+    "Claude Code, OpenCode and other tools can run on it, on this Mac." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Claude Code, OpenCode and other tools can run on it, on this Mac." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Claude Code、OpenCode 等工具都可以在这台 Mac 上使用它。" } }
+      }
+    },
+    "Set up" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Set up" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置" } }
+      }
+    },
+    "Dismiss connection hint" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Dismiss connection hint" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭连接提示" } }
       }
     },
     "Powered by %@" : {

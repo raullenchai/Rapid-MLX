@@ -2,7 +2,9 @@
 """Exercise the text prefix disk tier with synthetic MLX cache layers."""
 
 import asyncio
+import fcntl
 import json
+import os
 import time
 import weakref
 from dataclasses import replace
@@ -13,6 +15,12 @@ from types import SimpleNamespace
 import pytest
 
 from rapid_mlx import disk_caches, memory_cache, prefix_cache_disk
+from rapid_mlx.fair_share import FairShare
+from rapid_mlx.hybrid_state_checkpoints import (
+    StateCheckpoints,
+    attach_checkpoints,
+    layer_checkpoints,
+)
 from rapid_mlx.memory_cache import MemoryAwarePrefixCache, MemoryCacheConfig
 
 mx = pytest.importorskip("mlx.core")
@@ -25,15 +33,16 @@ def make_cache(directory: Path, gb=0.01):
     )
 
 
-def store(cache, token, length=2048):
+def store(cache, token, length=2048, *, suffix=()):
+    tokens = [token] * length + list(suffix)
     # A lazy graph belonging to the producer stream cannot be evaluated for
     # the first time by the spill worker.
     with mx.stream(mx.new_thread_local_stream(mx.default_device())):
-        keys = mx.full((1, 1, length, 4), token, dtype=mx.float32)
+        keys = mx.full((1, 1, len(tokens), 4), token, dtype=mx.float32)
         values = keys + 1
         layer = KVCache()
         layer.update_and_fetch(keys, values)
-        assert cache.store([token] * length, [layer])
+        assert cache.store(tokens, [layer])
     return keys, values
 
 
@@ -62,6 +71,17 @@ def spilled_cache(disk_cache):
     drain(cache)
     (path,) = cache._disk_tier.directory.glob("*.entry")
     return cache, path
+
+
+@pytest.fixture
+def spilled_conversation(disk_cache):
+    cache = disk_cache()
+    store(cache, 1, suffix=(2, 3))
+    store(cache, 1, length=16)
+    drain(cache)
+    prefix = [1] * 2048
+    assert tuple(prefix + [2, 3]) in cache._disk_tier._index
+    return cache, prefix
 
 
 @pytest.fixture
@@ -596,7 +616,7 @@ def test_unadmittable_spill_does_not_block_takeover(disk_cache, monkeypatch):
     # over the resident match.
     tier = cache._disk_tier
     record = tier._index[(1,) * 2048]
-    tier._index[tuple(request)] = record._replace(size=2**60)
+    tier._index[tuple(request)] = record._replace(payload=2**60)
     assert cache.take(request) is not None
     assert cache.take([]) is None
 
@@ -888,6 +908,95 @@ def test_concurrent_fetches_restore_a_spill_once(spilled_cache):
     assert cache.get_stats()["disk_restores"] == 1
 
 
+@pytest.mark.parametrize("suffix", [[4, 5], []], ids=["diverged", "shorter"])
+def test_disk_restores_shared_prefix(spilled_conversation, suffix):
+    cache, prefix = spilled_conversation
+    tokens = prefix + suffix
+    assert cache.probe(tokens).matched_tokens == 16
+
+    loaded, remaining = cache.fetch(tokens)
+
+    assert remaining == suffix
+    assert loaded[0].offset == len(prefix)
+    assert cache.get_stats()["disk_restores"] == 1
+
+
+@pytest.mark.parametrize("ineligible", ["non_trimmable", "too_short", "no_gain"])
+def test_disk_skips_unusable_shared_prefix(
+    spilled_conversation, monkeypatch, ineligible
+):
+    cache, prefix = spilled_conversation
+    tier = cache._disk_tier
+    key = tuple(prefix + [2, 3])
+    monkeypatch.setattr(tier, "load", lambda *_: pytest.fail("spill was read"))
+    matched = 16
+    if ineligible == "non_trimmable":
+        tier._index[key] = tier._index[key]._replace(non_trimmable=True)
+    elif ineligible == "too_short":
+        prefix = prefix[:-1]
+    else:
+        store(cache, 1)
+        matched = len(prefix)
+    tokens = prefix + [4, 5]
+
+    loaded, remaining = cache.fetch(tokens)
+
+    assert remaining == tokens[matched:]
+    assert loaded[0].offset == matched
+    assert cache.get_stats()["disk_restores"] == 0
+
+
+def test_disk_prefers_longest_reuse_and_exact_prefix_on_tie(disk_cache):
+    cache = disk_cache()
+    store(cache, 1, suffix=(2, 3))
+    store(cache, 1)
+    store(cache, 2)
+    drain(cache)
+    tier = cache._disk_tier
+    prefix = (1,) * 2048
+    # Strict prefixes are reusable without trimming, even for hybrid caches.
+    tier._index[prefix] = tier._index[prefix]._replace(non_trimmable=True)
+    assert tier.match(prefix + (4,), 0, cache._max_memory)[0] == prefix
+    assert tier.match(prefix + (2, 4), 0, cache._max_memory)[0] == prefix + (2, 3)
+    assert tier.match(prefix, 0, cache._max_memory)[0] == prefix + (2, 3)
+
+
+def test_take_defers_to_longer_spilled_shared_prefix(spilled_conversation):
+    cache, prefix = spilled_conversation
+    tokens = prefix + [4, 5]
+    assert cache.probe(tokens).takeable
+    assert cache.take(tokens) is None
+    assert cache.probe(tokens).matched_tokens == 16
+    assert cache.get_stats()["disk_restores"] == 0
+
+
+def test_unsuccessful_disk_rewind_is_not_read_again(spilled_conversation, monkeypatch):
+    cache, prefix = spilled_conversation
+    cache._config = replace(cache._config, max_entries=2)
+    tier = cache._disk_tier
+    load, reads = tier.load, []
+
+    def count_read(key, record):
+        reads.append(key)
+        return load(key, record)
+
+    monkeypatch.setattr(tier, "load", count_read)
+    monkeypatch.setattr(memory_cache, "_rewind_feasible", lambda *_: False)
+    tokens = prefix + [4, 5]
+    key = tuple(prefix + [2, 3])
+    assert cache.fetch(tokens)[1] == tokens[16:]
+    assert reads == [key]
+
+    assert cache.fetch(tokens)[1] == tokens[16:]
+    assert reads == [key]
+    assert cache.take(tokens) is not None
+
+    cache.clear(reset_stats=False, clear_disk=False)
+    assert cache.fetch(tokens) == (None, tokens)
+    assert cache.fetch(list(key))[1] == []
+    assert reads == [key, key]
+
+
 def test_cancelled_spill_is_not_written(spilled_cache):
     cache, _ = spilled_cache
     tier = cache._disk_tier
@@ -938,3 +1047,521 @@ def test_oversized_spill_is_refused_before_conversion(spilled_cache, monkeypatch
     )
     monkeypatch.setattr(prefix_cache_disk, "_free_disk_bytes", lambda _: 1)
     assert not tier._write(entry)
+
+
+@pytest.mark.parametrize(
+    ("available", "working_set", "written"),
+    [(8 << 30, 8 << 30, True), (1 << 30, 8 << 30, False), (8 << 30, 1 << 30, False)],
+)
+def test_quantized_spill_needs_memory_for_its_expansion(
+    disk_cache, monkeypatch, available, working_set, written
+):
+    from mlx_lm.models.cache import QuantizedKVCache
+
+    cache = disk_cache()
+    keys = mx.random.normal((1, 1, 2048, 64))
+    layer = QuantizedKVCache(group_size=64, bits=4)
+    layer.update_and_fetch(keys, keys + 1)
+    mx.eval(layer.state)
+    entry = memory_cache._CacheEntry.create([1] * 2048, [layer])
+    tier = cache._disk_tier
+    tier._pending[entry.tokens] = entry
+    monkeypatch.setattr(prefix_cache_disk, "_get_available_memory", lambda: available)
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+    monkeypatch.setattr(
+        mx, "device_info", lambda: {"max_recommended_working_set_size": working_set}
+    )
+    assert tier._write(entry) is written
+    assert bool(tier._index) is written
+
+
+def test_unquantized_spill_does_not_need_expansion_memory(spilled_cache, monkeypatch):
+    cache, _ = spilled_cache
+    tier = cache._disk_tier
+    entry = cache._entries[(2,) * 2048]
+    tier._pending[entry.tokens] = entry
+    monkeypatch.setattr(prefix_cache_disk, "_get_available_memory", lambda: 0)
+    assert tier._write(entry)
+
+
+def test_headroom_without_a_working_set_limit(monkeypatch):
+    monkeypatch.setattr(prefix_cache_disk, "_get_available_memory", lambda: 3 << 30)
+    monkeypatch.setattr(mx, "device_info", dict)
+    assert prefix_cache_disk._expansion_headroom() == 2 << 30
+
+
+@pytest.mark.parametrize(
+    ("settings", "warns"),
+    [
+        ({}, False),
+        ({"enable_prefix_cache": False}, True),
+        ({"use_paged_cache": True}, True),
+        ({"use_memory_aware_cache": False}, True),
+        ({"use_paged_cache": True, "prefix_cache_disk_gb": 0.0}, False),
+        ({"use_paged_cache": True, "prefix_cache_disk_gb": None}, False),
+    ],
+)
+def test_text_lane_reports_inactive_disk_tier(caplog, settings, warns):
+    import logging
+
+    from rapid_mlx.engine.batched import BatchedEngine
+    from rapid_mlx.scheduler import SchedulerConfig
+
+    config = SchedulerConfig(**{"prefix_cache_disk_gb": 2.0, **settings})
+    engine = BatchedEngine("unit-test/text-model", scheduler_config=config)
+    engine._is_mllm = False
+    with caplog.at_level(logging.WARNING, logger="rapid_mlx.engine.batched"):
+        engine._warn_if_disk_tier_inactive()
+    assert ("--prefix-cache-disk-gb has no effect" in caplog.text) is warns
+
+
+@pytest.mark.parametrize(
+    ("disk_gb", "disabled", "falls_back_to_text", "warns"),
+    [
+        (2.0, False, False, True),
+        (0.0, False, False, False),
+        (None, False, False, False),
+        (2.0, True, False, False),
+        (2.0, False, True, False),
+    ],
+)
+def test_multimodal_lane_reports_inactive_disk_tier(
+    monkeypatch, caplog, disk_gb, disabled, falls_back_to_text, warns
+):
+    import logging
+
+    from rapid_mlx.engine.batched import BatchedEngine
+    from rapid_mlx.scheduler import SchedulerConfig
+
+    engine = BatchedEngine(
+        "unit-test/mllm-model",
+        force_mllm=True,
+        scheduler_config=SchedulerConfig(prefix_cache_disk_gb=disk_gb),
+    )
+
+    async def start_mllm():
+        engine._is_mllm = not falls_back_to_text
+
+    monkeypatch.setattr(engine, "_start_mllm", start_mllm)
+    monkeypatch.setattr(disk_caches, "disabled", lambda: disabled)
+
+    with caplog.at_level(logging.WARNING, logger="rapid_mlx.engine.batched"):
+        asyncio.run(engine._start_engine())
+
+    assert ("--prefix-cache-disk-gb has no effect" in caplog.text) is warns
+
+
+def test_flush_waits_for_writes_and_gives_up_on_a_stalled_disk(
+    open_engine, monkeypatch
+):
+    scheduler = open_engine().scheduler
+    cache = scheduler.memory_aware_cache
+    store(cache, 1)
+    scheduler._evict_one_prefix_cache_entry(spill=True)
+    scheduler._flush_prefix_cache_spills()
+    assert cache.get_stats()["disk_spills"] == 1
+
+    resume = Event()
+    write = prefix_cache_disk._write_persisted_entry
+
+    def stalled(*args):
+        assert resume.wait(timeout=10)
+        return write(*args)
+
+    monkeypatch.setattr(prefix_cache_disk, "_write_persisted_entry", stalled)
+    monkeypatch.setattr("rapid_mlx.scheduler._SPILL_FLUSH_SECONDS", 0.05)
+    try:
+        for n in (2, 3):
+            store(cache, n)
+            scheduler._evict_one_prefix_cache_entry(spill=True)
+        scheduler._flush_prefix_cache_spills()
+        assert not cache._disk_tier._queue
+    finally:
+        resume.set()
+        drain(cache)
+
+
+def store_turns(cache, lengths):
+    """Store one growing conversation, spilling each turn; return its arrays."""
+    from mlx_lm.models.cache import ArraysCache, CacheList
+
+    cache._config = replace(cache._config, hybrid_reuse_max_entries=1)
+    n = lengths[-1]
+    keys = mx.random.normal((1, 1, n, 4))
+    tokens = list(range(n))
+    for length in lengths:
+        layer, inner, state = KVCache(), KVCache(), ArraysCache(1)
+        layer.update_and_fetch(keys[..., :length, :], -keys[..., :length, :])
+        inner.update_and_fetch(keys[..., :length, :] + 1, keys[..., :length, :])
+        state[0] = mx.full((1, 4096), length)
+        layers = [layer, CacheList(inner, ArraysCache(1)), state]
+        layers[1].caches[1][0] = mx.full((1, 4), length)
+        # The oldest checkpoint is dropped at each turn and one is added.
+        held = [p for p in (100, 200, *lengths) if p <= length][-3:]
+        attach_checkpoints(
+            layers,
+            [
+                None,
+                None,
+                StateCheckpoints(
+                    [(p, (mx.full((1, 4096), p),)) for p in held],
+                    anchor_position=held[0],
+                ),
+            ],
+        )
+        mx.eval(layer.state, layers[1].state, state.state)
+        assert cache.store(tokens[:length], layers, evict_prefixes=False)
+        with cache._lock:
+            cache._evict_lru(spill=True)
+        drain(cache)
+    return tokens, keys
+
+
+def assert_restores(cache, tokens, keys, length, checkpoints):
+    restored, remaining = cache.fetch(tokens[:length] + [-1])
+    assert remaining == [-1]
+    plain, nested, state = restored
+    assert plain.offset == nested.caches[0].offset == length
+    assert mx.array_equal(plain.state[0], keys[..., :length, :])
+    assert mx.array_equal(plain.state[1], -keys[..., :length, :])
+    assert mx.array_equal(nested.caches[0].state[0], keys[..., :length, :] + 1)
+    assert nested.caches[1][0][0, 0].item() == state[0][0, 0].item() == length
+    holder = layer_checkpoints(state)
+    assert holder.positions == checkpoints
+    assert holder.anchor_position == checkpoints[0]
+    for p in checkpoints:
+        assert holder.arrays_at(p)[0][0, 0].item() == p
+
+
+def test_a_continued_conversation_writes_only_what_is_new(tmp_path):
+    cache = make_cache(tmp_path / "tier")
+    tokens, keys = store_turns(cache, [3000, 3100, 3200])
+    tier = cache._disk_tier
+    first, second, third = tier._index.values()
+    # 100 more positions of four (1, 1, n, 4) float32 arrays, and one state.
+    arrays = [(r.path / "entry_0.safetensors").stat().st_size for r in (first, third)]
+    assert arrays[0] > 3000 * 64
+    assert arrays[1] < 100 * 64 + 4096 * 4 + 4096
+    # One checkpoint is new.
+    assert (third.path / "entry_0_ckpt.safetensors").stat().st_size < 4096 * 4 + 1024
+    assert third.payload == first.size + second.size + third.size
+    assert_restores(cache, tokens, keys, 3200, (3000, 3100, 3200))
+    cache.close_disk_tier()
+
+    reopened = make_cache(tmp_path / "tier")
+    reopened._config = replace(reopened._config, hybrid_reuse_max_entries=1)
+    records = list(reopened._disk_tier._index.values())
+    assert [r.payload for r in records] == [
+        first.payload,
+        second.payload,
+        third.payload,
+    ]
+    assert_restores(reopened, tokens, keys, 3200, (3000, 3100, 3200))
+    assert reopened.get_stats()["disk_restore_failures"] == 0
+    reopened.close_disk_tier()
+
+
+def test_a_conversation_is_evicted_from_its_end(disk_cache):
+    cache = disk_cache()
+    tokens, keys = store_turns(cache, [3000, 3100, 3200])
+    tier = cache._disk_tier
+    assert tier._make_room(tier.cap - tier._bytes + 1)
+    assert [len(k) for k in tier._index] == [3000, 3100]
+    # The entry a write continues is not evicted to make room for it.
+    assert not tier._make_room(tier.cap, keep=tuple(tokens[:3100]))
+    assert [len(k) for k in tier._index] == [3000, 3100]
+    assert_restores(cache, tokens, keys, 3100, (200, 3000, 3100))
+
+
+def test_entries_go_with_the_one_they_continue(disk_cache, tmp_path):
+    cache = disk_cache()
+    tokens, _ = store_turns(cache, [3000, 3100, 3200])
+    tier = cache._disk_tier
+    paths = [r.path for r in tier._index.values()]
+    (paths[0] / "entry_0.safetensors").write_bytes(b"")
+    assert cache.fetch(tokens[:3200] + [-1])[0] is None
+    assert [len(k) for k in tier._index] == [3000, 3100]
+    assert cache.remove(tokens[:3000])
+    assert not tier._index
+    assert tier._bytes == 0
+    assert not any(path.exists() for path in paths)
+
+
+def test_startup_drops_an_entry_whose_base_is_gone(tmp_path):
+    cache = make_cache(tmp_path / "tier")
+    store_turns(cache, [3000, 3100, 3200])
+    tier = cache._disk_tier
+    base, _, last = [r.path for r in tier._index.values()]
+    cache.close_disk_tier()
+    tier.delete([base])
+    reopened = make_cache(tmp_path / "tier")
+    assert not reopened._disk_tier._index
+    assert not last.exists()
+    reopened.close_disk_tier()
+
+
+def test_a_write_is_dropped_when_its_base_leaves(disk_cache, monkeypatch):
+    cache = disk_cache()
+    write = prefix_cache_disk._write_persisted_entry
+
+    def forget_base(entry, tokens_path, layers, key, uuid):
+        if len(key) == 3100:
+            tier.delete(tier.forget(key[:3000]))
+        return write(entry, tokens_path, layers, key, uuid)
+
+    tier = cache._disk_tier
+    monkeypatch.setattr(prefix_cache_disk, "_write_persisted_entry", forget_base)
+    store_turns(cache, [3000, 3100])
+    assert not tier._index
+
+
+def test_a_write_stops_when_its_base_was_just_evicted(disk_cache, monkeypatch):
+    cache = disk_cache()
+    tier = cache._disk_tier
+    base_for = tier._base_for
+
+    def evicted(key, layers):
+        found = base_for(key, layers)
+        if len(key) == 3100:
+            tier.delete(tier.forget(key[:3000]))
+        return found
+
+    monkeypatch.setattr(tier, "_base_for", evicted)
+    store_turns(cache, [3000, 3100])
+    assert not tier._index
+
+
+def test_checkpoints_missing_from_a_base_are_left_out(disk_cache):
+    cache = disk_cache()
+    tokens, keys = store_turns(cache, [3000, 3100])
+    first = next(iter(cache._disk_tier._index.values()))
+    (first.path / "entry_0_ckpt.safetensors").unlink()
+    restored, _ = cache.fetch(tokens[:3100] + [-1])
+    assert layer_checkpoints(restored[2]).positions == (3100,)
+
+
+def test_a_cache_without_plain_layers_is_written_whole(disk_cache):
+    from mlx_lm.models.cache import RotatingKVCache
+
+    cache = disk_cache()
+    store(cache, 1)
+    drain(cache)
+    tier = cache._disk_tier
+    assert tier._base_for((1,) * 2100, [RotatingKVCache(64)]) == (None, [])
+
+
+def test_no_room_is_made_with_disk_caches_off(disk_cache, monkeypatch):
+    tier = disk_cache()._disk_tier
+    monkeypatch.setattr(disk_caches, "disabled", lambda: True)
+    assert not tier._make_room(tier.cap + 1)
+
+
+def test_segments_that_do_not_join_are_rejected(disk_cache, monkeypatch):
+    cache = disk_cache()
+    tokens, _ = store_turns(cache, [3000, 3100])
+    load = prefix_cache_disk._load_prompt_cache_compat
+
+    def short(path):
+        loaded = load(path)
+        loaded[0].state = tuple(a[..., 1:, :] for a in loaded[0].state)
+        return loaded
+
+    monkeypatch.setattr(prefix_cache_disk, "_load_prompt_cache_compat", short)
+    assert cache.fetch(tokens[:3100] + [-1])[0] is None
+    assert cache.get_stats()["disk_restore_failures"] == 1
+
+
+def write_tier(path, size, mtime):
+    entry = path / "old.entry"
+    entry.mkdir(parents=True)
+    (entry / "entry_0.safetensors").write_bytes(b"x" * size)
+    os.utime(path, (mtime, mtime))
+    return entry
+
+
+def test_serve_keeps_conversations_on_disk_by_default():
+    from rapid_mlx.cli import build_parser
+
+    args = build_parser().parse_args(["serve", "example"])
+    assert args.prefix_cache_disk_gb is None
+    assert disk_caches.overruled_settings(prefix_cache_disk_gb=None) == []
+
+
+@pytest.mark.parametrize(
+    ("free", "expected"),
+    [(None, 20 << 30), (100 << 30, 20 << 30), (10 << 30, (10 << 30) + 1000 >> 1)],
+)
+def test_default_capacity_follows_the_free_space(tmp_path, monkeypatch, free, expected):
+    monkeypatch.setattr(prefix_cache_disk, "_free_disk_bytes", lambda path: free)
+    write_tier(tmp_path / "other.tier-v2", 1000, 1)
+    cache = make_cache(tmp_path / "model.tier-v2", None)
+    assert cache._disk_tier.cap == expected
+    cache.close_disk_tier()
+
+
+def test_models_share_the_capacity(tmp_path):
+    cap = int(0.01 * (1 << 30))
+    oldest = write_tier(tmp_path / "a.tier-v2", cap // 2, 1)
+    used = write_tier(tmp_path / "b.tier-v2", cap // 2, 2)
+    newest = write_tier(tmp_path / "c.tier-v2", cap // 4, 3)
+    snapshot = write_tier(tmp_path / "a", cap, 1)
+    with (used.parent / ".owner").open("a") as owner:
+        os.utime(used.parent, (2, 2))
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cache = make_cache(tmp_path / "model.tier-v2")
+        # Over the capacity: the oldest goes, one that a server holds stays.
+        assert [p.exists() for p in (oldest, used, newest, snapshot)] == [
+            False,
+            True,
+            True,
+            True,
+        ]
+        store(cache, 1)
+        store(cache, 2)
+        drain(cache)
+        assert len(cache._disk_tier._index) == 1
+        assert newest.exists()
+        assert cache._disk_tier._make_room(cap // 4 + cap // 8)
+        assert used.exists() and not newest.exists()
+        cache.close_disk_tier()
+
+
+def test_servers_take_turns_to_write(disk_cache):
+    cache = disk_cache()
+    tier = cache._disk_tier
+    with (tier.directory.parent / ".tier.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        store(cache, 1)
+        store(cache, 2)
+        assert not tier.flush(0.2)
+        assert not tier._index
+    drain(cache)
+    assert len(tier._index) == 1
+
+
+def test_expanding_a_quantized_entry_counts_all_of_it(disk_cache, monkeypatch):
+    cache = disk_cache()
+    tier = cache._disk_tier
+    store(cache, 1)
+    with cache._lock:
+        cache._evict_lru(spill=True)
+    drain(cache)
+    monkeypatch.setattr(prefix_cache_disk, "_persistable_cache", list)
+    # Room for the 52 new positions, not for the whole entry.
+    monkeypatch.setattr(prefix_cache_disk, "_expansion_headroom", lambda: 2100 * 32 - 1)
+    store(cache, 1, length=2100)
+    with cache._lock:
+        cache._evict_lru(spill=True)
+    drain(cache)
+    assert [len(k) for k in tier._index] == [2048]
+
+
+def test_restore_bytes_counts_the_entries_it_continues(disk_cache, monkeypatch):
+    cache = disk_cache()
+    tokens, _ = store_turns(cache, [3000, 3100])
+    first, last = cache._disk_tier._index.values()
+    assert cache.restore_bytes(tokens + [-1]) == first.size + last.size
+    assert cache.restore_bytes([]) == cache.restore_bytes([-1] * 3000) == 0
+    monkeypatch.setattr(disk_caches, "disabled", lambda: True)
+    assert cache.restore_bytes(tokens + [-1]) == 0
+
+
+def _restoring_scheduler(payload, active, running):
+    from rapid_mlx.request import Request, SamplingParams
+    from rapid_mlx.scheduler import Scheduler
+
+    calls = []
+    scheduler = Scheduler.__new__(Scheduler)
+    scheduler._fair_share = FairShare()
+    scheduler.running = running
+    scheduler.waiting = []
+    scheduler._resolve_metal_cap_bytes = lambda: 10_000
+    scheduler._current_metal_active_bytes = lambda: active[0]
+    scheduler.memory_aware_cache = SimpleNamespace(
+        restore_bytes=lambda prompt: payload,
+        fetch=lambda prompt, restore=True: calls.append(restore) or (None, prompt),
+        _last_match_type="miss",
+        _entries={},
+    )
+    scheduler._reclaim_prefix_cache_for_prefill = lambda request, cohort_need=None: (
+        calls.append(cohort_need)
+    )
+    request = Request("r", [1, 2, 3], SamplingParams())
+    request.prompt_token_ids = [1, 2, 3]
+    return scheduler, request, calls
+
+
+@pytest.mark.parametrize("payload", [0, 5000])
+def test_room_is_made_before_a_restore(payload):
+    scheduler, request, calls = _restoring_scheduler(payload, [5000], {"other": 1})
+    scheduler._fetch_memory_aware_prefix(request)
+    assert calls == ([payload] if payload else []) + [True, None]
+    assert request._restore_needs_bytes == 0
+
+
+def test_a_restore_waits_for_memory_while_others_run():
+    active = [5001]
+    scheduler, request, calls = _restoring_scheduler(5000, active, {"other": 1})
+    scheduler._fetch_memory_aware_prefix(request)
+    assert calls == [5000, False, None] and request._restore_needs_bytes == 5000
+    scheduler._prefill_leader_for = lambda request: None
+    calls.clear()
+    scheduler.waiting = [request]
+    assert scheduler._pop_waiting_for_admission() is request and calls == []
+    active[0] = 5000
+    scheduler.waiting = [request]
+    scheduler._pop_waiting_for_admission()
+    assert calls == [5000, True, None] and request._restore_needs_bytes == 0
+    # Nothing running would ever free memory, so it is read instead.
+    active[0] = 9000
+    scheduler.running = {}
+    request._restore_needs_bytes = 5000
+    calls.clear()
+    scheduler.waiting = [request]
+    assert scheduler._pop_waiting_for_admission() is request
+    assert calls == [5000, False, None] and request._restore_needs_bytes == 0
+
+
+def test_an_entry_on_disk_is_loaded_only_when_allowed(disk_cache):
+    cache = disk_cache()
+    tokens, _ = store_turns(cache, [3000])
+    cache._entries.clear()
+    assert cache.fetch(tokens + [-1], restore=False)[0] is None
+    assert cache._disk_tier.restores == 0
+
+
+def test_space_held_by_a_running_server_counts(tmp_path):
+    cache = make_cache(tmp_path / "model.tier-v2")
+    tier = cache._disk_tier
+    store_turns(cache, [3000])
+    kept = dict(tier._index)
+    assert kept
+    other = tier.directory.with_name("other.tier-v2")
+    (other / "a.entry").mkdir(parents=True)
+    (other / "a.entry" / "x").write_bytes(b"0" * 5000)
+    with (other / ".owner").open("a") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        tier.cap = 5000 + 3999
+        # What it wrote after this server started leaves no room, and our own
+        # entries are not given up for nothing.
+        assert not tier._make_room(4000)
+        assert dict(tier._index) == kept and (other / "a.entry").exists()
+    tier.cap = tier._bytes + 3000
+    assert tier._make_room(3000)
+    assert dict(tier._index) == kept and not (other / "a.entry").exists()
+    cache.close_disk_tier()
+
+
+def test_joining_holds_the_pieces_of_one_layer_at_a_time(disk_cache, monkeypatch):
+    cache = disk_cache()
+    tokens, _ = store_turns(cache, [3000, 6000])
+    tier = cache._disk_tier
+    key, record = max(tier._index.items(), key=lambda item: len(item[0]))
+    assert record.base is not None
+    evaluated = []
+    real = mx.eval
+    monkeypatch.setattr(mx, "eval", lambda *a: evaluated.append(a) or real(*a))
+    restored, _ = tier.load(key, record)
+    pairs = [a[0] for a in evaluated if len(a) == 1 and isinstance(a[0], tuple)]
+    assert restored and len(pairs) == 2  # the recurrent layer has no pieces
+    assert all(keys.shape[2] == len(key) for keys, _ in pairs)

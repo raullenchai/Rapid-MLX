@@ -9,23 +9,22 @@ users and is always enabled.
 rapid-mlx serve qwen3.5-4b-4bit
 ```
 
-## Hybrid Vision Models
+## Vision Models
 
-Qualified Qwen hybrid checkpoints share their already-loaded language weights
-with a native-cache text scheduler. This includes the dense 27B backbone used
-by Qwen3.8-27B and the previously qualified 35B-A3B backbone. Concurrent text
-requests can batch while image and video requests retain the vision scheduler.
-For qualified dense models, a sole admitted text request with both schedulers
-idle retains the existing vision singleton fast path. If other requests are
-admitted, queued, running, or awaiting abort cleanup, text uses native batching.
-There is one copy of the model weights; both schedulers execute on the same
-model worker and isolate their position and cache state.
+A vision model's text requests use the text scheduler, with the language
+weights that are already loaded, so they batch and share time evenly. Image and
+video requests use the vision scheduler. There is one copy of the model
+weights; both schedulers execute on the same model worker and isolate their
+position and cache state.
 
-Qualification uses the loaded architecture and exact layer geometry, rather
-than the model name. Other hybrid backbones keep the serialized vision path.
-Explicit speculative decoding retains its existing routing behavior. To keep
-all requests on the serialized vision scheduler for comparison or rollback,
-pass `--mllm --no-hybrid --no-spec-decode`.
+This applies to the model families that were checked to answer the same beside a
+much longer session as alone. They include Gemma 3 and 4, Qwen 2 to 3.8 with
+vision, MiniCPM-V, LFM2.5-VL, LLaVA, InternVL and Mistral Small 3. Their language
+part has to keep its state in plain, sliding-window or recurrent caches. All
+other models keep every request on the vision scheduler, among them Devstral
+Small 2, Ministral 3 and Llama 3.2 Vision, and so does explicit speculative
+decoding. To keep text requests there for comparison or rollback, pass
+`--mllm --no-hybrid --no-spec-decode`.
 
 See the [27B qualification](../engineering/performance/2026-10-10-hybrid-vision-text-batching.md)
 for reproducible measurements and qualification of the routing policy.

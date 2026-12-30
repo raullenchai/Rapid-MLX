@@ -1776,7 +1776,7 @@ def test_prefill_cohort_reclaims_prefixes_before_deferring_without_pressure_disc
     sched.memory_aware_cache = SimpleNamespace(_entries={1: object()})
     sched._prefill_reclaim_footprint = lambda: None  # dense also reclaims for cohorts
 
-    def evict():
+    def evict(**_):
         active[0] -= 300
         return True
 
@@ -2241,10 +2241,12 @@ def test_review2_generation_batch_prompt_kv_already_resident(review2_generator):
     assert sched._prefill_unmaterialized_bytes(req, 0) == 10
     # Resident KV must not force cache eviction or defer a fitting candidate.
     sched._prefill_workspace_high_water = 0
-    sched._resolve_metal_cap_bytes = lambda: 500
+    # What it does add is its own row, padded to the 40 tokens beside it.
+    sched._resolve_metal_cap_bytes = lambda: 900
     sched._reclaim_prefix_cache_for_prefill = MagicMock()
     assert sched._prefill_cohort_fits(_make_request("candidate", 1))
-    assert sched._reclaim_prefix_cache_for_prefill.call_args.kwargs["cohort_need"] < 100
+    need = sched._reclaim_prefix_cache_for_prefill.call_args.kwargs["cohort_need"]
+    assert 390 < need < 450
 
 
 @pytest.mark.parametrize("dispatch", ["tiny", "large", "both", "none"])
@@ -2709,7 +2711,7 @@ def test_idle_floor_is_observed_only_after_pressure_reclamation(cache_kind):
     if cache_kind == "prefix":
         sched.memory_aware_cache = SimpleNamespace(_entries=entries)
 
-        def evict():
+        def evict(**_):
             entries.clear()
             return True
 

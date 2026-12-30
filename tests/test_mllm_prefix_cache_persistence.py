@@ -82,6 +82,8 @@ def test_round_trip(tmp_path):
         )
         for actual, expected in zip(hit[1].cache, tensors(tag)[1].cache):
             assert mx.array_equal(actual, expected)
+    # Conversations are private to the account, whatever the umask.
+    assert (tmp_path / "cache").stat().st_mode & 0o777 == 0o700
     # Reading must not change persisted LRU order.
     assert generator().load_exact_prefix_cache_from_disk(tmp_path / "cache") == 2
 
@@ -175,6 +177,46 @@ def test_abort_preserves_previous_and_partial_prefers_mru(tmp_path):
     assert gen.save_exact_prefix_cache_to_disk(path, lambda _: next(calls))
     assert json.loads((path / "index.json").read_text()) == [newest]
     assert oldest != newest
+
+
+def _save_with(gen, monkeypatch, path, size, disk_rate, free=1 << 40):
+    """Save under a 3.1 s budget with fixed entry sizes, disk speed and space."""
+    from rapid_mlx import memory_cache
+
+    monkeypatch.setattr(
+        memory_cache, "_probe_write_bytes_per_sec", lambda _dir: disk_rate
+    )
+    monkeypatch.setattr(memory_cache, "_free_disk_bytes", lambda _dir: free)
+    monkeypatch.setattr(gen, "_exact_entry_bytes", size)
+    return gen.save_exact_prefix_cache_to_disk(path, lambda seconds: seconds >= 3.1)
+
+
+def test_long_chat_is_saved_when_the_disk_is_fast_enough(tmp_path, monkeypatch):
+    gen = generator()
+    add(gen)
+    one_gb = lambda _cache: 1 << 30  # noqa: E731
+    assert not _save_with(gen, monkeypatch, tmp_path / "a", one_gb, 0.0)
+    assert _save_with(gen, monkeypatch, tmp_path / "b", one_gb, 2e9)
+
+
+def test_older_turn_is_saved_when_the_newest_does_not_fit(tmp_path, monkeypatch):
+    gen = generator()
+    older = add(gen, (1, 2, 3))
+    add(gen, (1, 2, 3, 4, 5, 6))
+    sizes = iter([4 << 30, 100 << 20])
+    path = tmp_path / "cache"
+    assert _save_with(gen, monkeypatch, path, lambda _c: next(sizes), 0.0)
+    assert json.loads((path / "index.json").read_text()) == [older]
+
+
+def test_save_leaves_the_free_disk_reserve(tmp_path, monkeypatch, caplog):
+    gen = generator()
+    add(gen)
+    caplog.set_level("INFO")
+    size = lambda _cache: 1 << 30  # noqa: E731
+    path = tmp_path / "cache"
+    assert not _save_with(gen, monkeypatch, path, size, 2e9, free=5 << 30)
+    assert "1 did not fit" in caplog.text
 
 
 def test_live_entries_capacity_and_byte_budget(tmp_path):

@@ -1090,10 +1090,9 @@ def test_effective_language_compute_dtype_and_digest():
     assert a["config_digest"] != b["config_digest"]
 
 
-@pytest.mark.parametrize("fastpath", [False, True])
 @pytest.mark.parametrize("baseline", [False, True])
 def test_mllm_serving_engine_run_records_mllm_lane_config(
-    monkeypatch, tmp_path, fastpath, baseline
+    monkeypatch, tmp_path, baseline
 ):
     import asyncio
     import subprocess
@@ -1129,8 +1128,7 @@ def test_mllm_serving_engine_run_records_mllm_lane_config(
         return SimpleNamespace(
             tokenizer=object(),
             _is_mllm=True,
-            _engine=object() if fastpath else None,
-            _mllm_dense_singleton_fastpath=fastpath,
+            _engine=None,
             _mllm_scheduler=SimpleNamespace(config=config),
             _model=model,
             stop=stop,
@@ -1179,8 +1177,7 @@ def test_mllm_language_records_effective_prefill_chunk(step_size, expected):
     assert language["prefill_chunk_size"] == expected
 
 
-@pytest.mark.parametrize("fastpath", [False, True])
-def test_mllm_lane_routing_with_headless_fake(monkeypatch, tmp_path, fastpath):
+def test_mllm_lane_routing_with_headless_fake(monkeypatch, tmp_path):
     import asyncio
     from types import SimpleNamespace
 
@@ -1195,8 +1192,7 @@ def test_mllm_lane_routing_with_headless_fake(monkeypatch, tmp_path, fastpath):
         return SimpleNamespace(
             tokenizer=object(),
             _is_mllm=True,
-            _engine=object() if fastpath else None,
-            _mllm_dense_singleton_fastpath=fastpath,
+            _engine=None,
             _mllm_scheduler=SimpleNamespace(config=config),
             _model=model,
             stop=stop,

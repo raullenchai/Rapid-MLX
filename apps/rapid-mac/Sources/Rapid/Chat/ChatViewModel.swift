@@ -16,6 +16,16 @@ import Observation
 @MainActor
 @Observable
 final class ChatViewModel {
+    /// Advances only for a completed, non-empty live reply, never restored history.
+    private(set) var successfulReplyCount = 0
+    /// Whether the reply that last advanced ``successfulReplyCount`` had code.
+    private(set) var lastSuccessfulReplyHasCode = false
+
+    private func noteSuccessfulReply(_ text: String) {
+        lastSuccessfulReplyHasCode = ChatNextStepHint.containsCode(text)
+        successfulReplyCount += 1
+    }
+
     /// The ACTIVE conversation's live message buffer. All streaming /
     /// append / update goes through here; ``persistActive()`` snapshots it
     /// into ``conversations`` + disk at each turn boundary (M3 history).
@@ -25,7 +35,37 @@ final class ChatViewModel {
     /// message by its index in this array, so keeping it linear left all of
     /// that untouched. The turns the user has branched away from live in
     /// ``branchedAway`` and are re-joined at persist time.
-    private(set) var messages: [ChatMessage] = []
+    ///
+    /// Observation is written by hand for one reason: a streamed token that
+    /// only lengthens the live answer must not invalidate everything that
+    /// lists messages. The whole transcript, the composer and the model picker
+    /// used to be rebuilt for every token, at a cost that grew with the length
+    /// of the conversation. ``updateMessage(at:with:)`` changes the row
+    /// without announcing it here and bumps ``liveTextRevision`` instead, which
+    /// only ``streamingBody`` and ``liveReasoning(for:)`` observe. The value
+    /// read from this property is always current; only the notification is
+    /// narrower.
+    private(set) var messages: [ChatMessage] {
+        get {
+            access(keyPath: \.messages)
+            return messageStorage
+        }
+        set {
+            withMutation(keyPath: \.messages) { messageStorage = newValue }
+        }
+        _modify {
+            access(keyPath: \.messages)
+            _$observationRegistrar.willSet(self, keyPath: \.messages)
+            defer { _$observationRegistrar.didSet(self, keyPath: \.messages) }
+            yield &messageStorage
+        }
+    }
+
+    @ObservationIgnored private var messageStorage: [ChatMessage] = []
+
+    /// Bumped when streamed text grew a row without changing anything else
+    /// about it. See ``messages``.
+    private var liveTextRevision = 0
 
     /// Nodes of the active conversation's tree that are NOT on the visible
     /// path — the answers a Regenerate replaced, the prompts an edit
@@ -278,10 +318,18 @@ final class ChatViewModel {
     /// view can observe the growing string, instead of every row observing
     /// the whole `messages` array. Nil once nothing is streaming.
     var streamingBody: StreamingBody? {
+        _ = liveTextRevision
         guard isStreaming,
               let m = messages.last(where: { $0.role == .assistant && $0.status == .streaming })
         else { return nil }
         return StreamingBody(id: m.id, text: m.content)
+    }
+
+    /// The live turn's thinking text, for the one view that shows it growing.
+    /// Nil once that message is no longer streaming.
+    func liveReasoning(for id: UUID) -> String? {
+        _ = liveTextRevision
+        return messages.last(where: { $0.id == id && $0.status == .streaming })?.reasoning
     }
 
     struct StreamingBody: Equatable {
@@ -1280,7 +1328,27 @@ final class ChatViewModel {
         if messages[index].id != message.id || messages[index].parentID != message.parentID {
             treeShapeVersion += 1
         }
-        messages[index] = message
+        if Self.onlyLiveTextGrew(from: messageStorage[index], to: message) {
+            messageStorage[index] = message
+            liveTextRevision &+= 1
+        } else {
+            messages[index] = message
+        }
+    }
+
+    /// Whether a write to a streaming answer changed nothing but the length of
+    /// its answer or thinking text. The first visible character of either is
+    /// NOT such a write: it swaps the typing indicator for the text's own row.
+    static func onlyLiveTextGrew(from old: ChatMessage, to new: ChatMessage) -> Bool {
+        guard old.role == .assistant, old.status == .streaming, new.status == .streaming,
+              old.content.isEmpty == new.content.isEmpty,
+              old.reasoning.contains(where: { !$0.isWhitespace })
+                == new.reasoning.contains(where: { !$0.isWhitespace })
+        else { return false }
+        var expected = old
+        expected.content = new.content
+        expected.reasoning = new.reasoning
+        return expected == new
     }
 
     /// Streaming write guarded on the sending conversation's epoch: a
@@ -1698,6 +1766,10 @@ final class ChatViewModel {
                 messages.replaceSubrange(index..<messages.count, with: rows)
                 treeShapeVersion += 1
                 if snapshot.state == .finished {
+                    if !Task.isCancelled,
+                       let reply = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                        noteSuccessfulReply(reply.content)
+                    }
                     if let row = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.isEmpty }),
                        let reader = await session.completedGenerationReader() { completedGeneration = (reader, row.id) }
                     break
@@ -2953,6 +3025,7 @@ final class ChatViewModel {
                    let delivered = currentMessage(index: currentPlaceholder),
                    delivered.status == .complete,
                    !delivered.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    noteSuccessfulReply(delivered.content)
                     if usedImageInput { onImageReplyDelivered() }
                     else { onProductValueDelivered(.chatReply) }
                 }

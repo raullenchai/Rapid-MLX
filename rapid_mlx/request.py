@@ -277,6 +277,8 @@ class Request:
     # prompt state this one is held for, and whether it already waited once.
     prefix_wait_leader: str | None = None
     prefix_wait_done: bool = False
+    # The leader stores its state where the shared part ends; stop waiting then.
+    prefix_wait_snapshot: bool = False
     # Admission decided this request takes its cached prefix entry over
     # instead of copying it; cleared when the hand-over is attempted.
     take_prefix_entry: bool = False
@@ -306,6 +308,11 @@ class Request:
     _admission_deferrals: int = field(default=0, init=False, repr=False)
     # Set while a prefill memory-calibration sample covers this request.
     _prefill_memory_sampled: bool = field(default=False, init=False, repr=False)
+    # Measured (chunk, context, bytes) prompt steps this request ran alone.
+    # Steps covered by a later one are folded into it.
+    _prefill_memory_shapes: list[tuple[int, int, int]] = field(
+        default_factory=list, init=False, repr=False
+    )
 
     # Monotonic twins of ``arrival_time``/``first_token_time`` for the
     # per-request timing snapshot, so a wall-clock step during generation
@@ -314,6 +321,16 @@ class Request:
     _arrival_monotonic: float = field(
         default_factory=time.monotonic, init=False, repr=False
     )
+    # Memory that loading this prompt's state from disk waits for.
+    _restore_needs_bytes: int = field(default=0, init=False, repr=False)
+    # Where the fair reading clock stood when this request joined the queue.
+    _read_start: float = field(default=0.0, init=False, repr=False)
+    # Where that clock will stand when its prompt should have been read.
+    _read_due: float = field(default=float("inf"), init=False, repr=False)
+    # Shown by the status route: tokens read, set aside, and why it waits.
+    _prompt_tokens_read: int = field(default=0, init=False, repr=False)
+    _read_paused: bool = field(default=False, init=False, repr=False)
+    _wait_reason: str | None = field(default=None, init=False, repr=False)
     _first_token_monotonic: float | None = field(default=None, init=False, repr=False)
     serve_priority: str = "interactive"
 

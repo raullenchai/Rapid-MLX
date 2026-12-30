@@ -196,6 +196,7 @@ def forward(block, x, inds, scores):
             ("GS", 64),
             ("TOPK", k),
             ("SHARED", 0),
+            ("BITS", 4),
         ],
         grid=(32, h, 1),
         threadgroup=(32, 2, 1),

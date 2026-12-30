@@ -329,6 +329,8 @@ struct ChatView: View {
     /// can use an informational treatment and disappear as soon as the user
     /// continues with text, another conversation, or another model.
     @State private var photoCapabilityNotice = PhotoCapabilityNotice()
+    /// Speaking into the draft. The button is absent in a build without the engine.
+    @State var voice = VoiceInputSession.live()
     @State private var isAttachmentDropTarget = false
     @State private var composeFocusToken: Int = 0
     /// Incremented every time the user tries to send while gated. Drives
@@ -361,7 +363,12 @@ struct ChatView: View {
     /// Measured from the live assistant row itself. Whole-document growth is
     /// not a safe proxy in a multi-turn transcript because older Markdown can
     /// finish layout after the next request starts.
-    @State private var streamingAnswerHeight: CGFloat = 0
+    /// Held in a reference that only ``LiveTranscriptDriver`` observes, so a
+    /// new line of text does not re-evaluate this whole view.
+    @State private var liveAnswer = LiveAnswerMetrics()
+    /// Which messages have rows; a long conversation opens on its latest ones.
+    @State private var transcriptWindow = TranscriptWindow()
+    @State private var transcriptRowMarks = TranscriptRowMarks()
     /// Incremented to ask the probe for an explicit scroll — see
     /// ``TranscriptScrollPositionProbe/scrollToBottomRequest``.
     @State private var scrollToBottomRequest = 0
@@ -392,14 +399,52 @@ struct ChatView: View {
         return .init(id: message.id, text: message.content)
     }
 
+    @State private var nextStepHint = ChatNextStepHint.shared
+
+    private var nextStepRow: some View {
+        HStack(spacing: RapidTheme.Space.sm) {
+            Image(systemName: "terminal")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Use this model in your coding agent").fontWeight(.medium)
+                Text("Claude Code, OpenCode and other tools can run on it, on this Mac.")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Set up") {
+                nextStepHint.dismiss()
+                onOpenAgentSetup()
+            }
+            .controlSize(.small)
+            .accessibilityIdentifier("Chat.NextStep.OpenLaunch")
+            QuietIconButton(symbol: "xmark", label: String(localized: "Dismiss connection hint")) {
+                nextStepHint.dismiss()
+            }
+            .accessibilityIdentifier("Chat.NextStep.Dismiss")
+        }
+        .font(RapidFont.caption)
+        .padding(.horizontal, RapidTheme.Space.md)
+        .padding(.vertical, RapidTheme.Space.sm)
+        .background(RapidTheme.surfaceRaised)
+        .overlay(alignment: .top) { Divider() }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             transcript
+            if nextStepHint.isVisible { nextStepRow }
             Divider()
             composeBar
         }
         .artifactPanel(model: artifactPanel, messages: messages)
         .background(RapidTheme.surfaceCanvas)
+        .onChange(of: viewModel.successfulReplyCount, initial: true) { _, count in
+            if count > 0 { nextStepHint.replySucceeded(containsCode: viewModel.lastSuccessfulReplyHasCode) }
+        }
+        .onChange(of: viewModel.isStreaming) { _, streaming in
+            if streaming { nextStepHint.nextTurnStarted() }
+        }
         // Drop a stale error banner once the server is provably ready.
         .onChange(of: server.state) { _, newState in
             if case .ready = newState { viewModel.clearStaleErrorBanner() }
@@ -449,6 +494,9 @@ struct ChatView: View {
             photoCapabilityNotice.reconcile(with: availability)
         }
         .onChange(of: draft) { _, _ in photoCapabilityNotice.dismiss() }
+        .modifier(VoiceInputLifecycle(
+            session: voice, draft: draft, conversationID: viewModel.activeConversationID
+        ))
     }
 
     // MARK: - Transcript
@@ -466,38 +514,6 @@ struct ChatView: View {
         } else {
             ScrollView {
                 transcriptRows
-                    .onChange(of: viewModel.streamingBody, initial: true) { previous, body in
-                        // The one place the raw accumulated string enters the
-                        // presentation buffer. The live row does not receive
-                        // this growing value; display frames release deltas to
-                        // its incremental Markdown document instead.
-                        if let body {
-                            if let previous, previous.id != body.id {
-                                streamingMarkdown.finish(
-                                    id: previous.id,
-                                    finalText: authoritativeContent(
-                                        for: previous.id,
-                                        fallback: previous.text
-                                    )
-                                )
-                            }
-                            if streamingMarkdown.documentMessageID != body.id {
-                                incrementalAssistantIDs.removeAll()
-                            }
-                            incrementalAssistantIDs.insert(body.id)
-                            streamingMarkdown.enqueue(id: body.id, text: body.text)
-                        } else if let previous {
-                            streamingMarkdown.finish(
-                                id: previous.id,
-                                finalText: authoritativeContent(
-                                    for: previous.id,
-                                    fallback: previous.text
-                                )
-                            )
-                        } else {
-                            streamingMarkdown.finish()
-                        }
-                    }
                     .onChange(of: retainedSettledAssistantBody) { _, body in
                         guard let body else { return }
                         streamingMarkdown.synchronizeCompleted(
@@ -506,6 +522,7 @@ struct ChatView: View {
                         )
                     }
                     .onChange(of: messages.map(\.id), initial: true) { _, ids in
+                        transcriptWindow.anchor(in: messages)
                         let visibleIDs = Set(ids)
                         incrementalAssistantIDs.formIntersection(visibleIDs)
                         if let owner = streamingMarkdown.documentMessageID,
@@ -514,29 +531,26 @@ struct ChatView: View {
                         }
                     }
                     .background(
-                        TranscriptScrollPositionProbe(
+                        LiveTranscriptDriver(
+                            viewModel: viewModel,
+                            streamingMarkdown: streamingMarkdown,
+                            liveAnswer: liveAnswer,
                             isPinnedToBottom: $isPinnedToBottom,
                             bottomResumeSlack: bottomResumeSlack,
-                            isStreaming: viewModel.isStreaming,
-                            streamingMessageID: viewModel.streamingBody?.id,
-                            streamingContentLength: viewModel.streamingBody?.text.utf8.count ?? 0,
-                            streamingAnswerHeight: streamingAnswerHeight,
-                            scrollToBottomRequest: scrollToBottomRequest
+                            scrollToBottomRequest: scrollToBottomRequest,
+                            earlierRows: earlierRows,
+                            incrementalAssistantIDs: $incrementalAssistantIDs
                         )
-                    )
-                    .background(
-                        StreamingPresentationDisplayLink(
-                            isActive: streamingMarkdown.isPresentationActive
-                        ) { duration in
-                            streamingMarkdown.advancePresentationFrame(duration: duration)
-                        }
                     )
             }
             // The probe is the single owner of transcript positioning.
             // A new message is deliberate navigation to the conversation
             // tip; streamed frame changes then keep following from there.
             .onAppear { isPinnedToBottom = true }
-            .onChange(of: messages.count) { _, _ in
+            .onChange(of: messages.count) { old, new in
+                if old < new, messages[old...].contains(where: { $0.role == .user }) {
+                    transcriptWindow.trim(in: messages)
+                }
                 isPinnedToBottom = true
                 // Re-pinning is only policy. If the previous long answer
                 // deliberately released following, the already-attached
@@ -557,6 +571,17 @@ struct ChatView: View {
                 streamingMarkdown.reset()
             }
             .overlay(alignment: .bottom) { jumpToBottomOverlay }
+        }
+    }
+
+    private var earlierRows: TranscriptScrollPositionProbe.EarlierRows {
+        let start = transcriptWindow.startIndex(in: messages)
+        return .init(
+            firstRowID: messages.indices.contains(start) ? messages[start].id : nil,
+            available: start > 0,
+            marks: transcriptRowMarks
+        ) {
+            transcriptWindow.extend(in: messages)
         }
     }
 
@@ -602,16 +627,17 @@ struct ChatView: View {
         // `NSCollectionView` with a persistent per-item height cache
         // (`ChatCollectionViewLayout.itemPlacements`), so a recycled row still
         // reports its real height. Reproducing that is a transcript rewrite;
-        // building every row is the same guarantee for a fraction of the work,
-        // and the cost is bounded by conversation length rather than
-        // transcript length. Settled rows are not recompiled on streamed
+        // building every row is the same guarantee for a fraction of the work.
+        // ``TranscriptWindow`` bounds that work: only recent messages have
+        // rows at first, and earlier ones join as the reader scrolls up. Every
+        // row that exists is still laid out for real. Settled rows are not recompiled on streamed
         // deltas — `ForEach` re-instantiates only the row whose identity
         // changed, and their markdown views read no per-delta state. The live
         // assistant receives a presentation snapshot whose growing prose is
         // blanked while streaming, so a token update does not rebuild row
         // chrome. Its Markdown child reads the incremental store directly.
         VStack(alignment: .leading, spacing: RapidTheme.Space.lg) {
-            ForEach(messages) { message in
+            ForEach(messages[transcriptWindow.startIndex(in: messages)...]) { message in
                 if message.role != .tool {
                     let usesIncrementalMarkdown = message.role == .assistant
                         && (
@@ -633,6 +659,9 @@ struct ChatView: View {
                             : nil,
                         streamingMarkdown: usesIncrementalMarkdown
                             ? streamingMarkdown
+                            : nil,
+                        liveReasoning: message.status == .streaming
+                            ? { viewModel.liveReasoning(for: message.id) }
                             : nil,
                         onEdit: { newContent in
                             // Edit and Retry re-enter ``send`` inside the view
@@ -688,6 +717,9 @@ struct ChatView: View {
                     )
                     .frame(maxWidth: contentMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .background(alignment: .top) {
+                        TranscriptRowMark(marks: transcriptRowMarks).frame(height: 1)
+                    }
                     .background {
                         if message.role == .assistant,
                            message.status == .streaming {
@@ -723,7 +755,7 @@ struct ChatView: View {
         .padding(.horizontal, RapidTheme.Space.xl)
         .padding(.vertical, RapidTheme.Space.xl)
         .onPreferenceChange(StreamingAnswerHeightKey.self) { height in
-            streamingAnswerHeight = height
+            liveAnswer.height = height
         }
     }
 
@@ -748,10 +780,6 @@ struct ChatView: View {
         var presentation = message
         presentation.content = ""
         return presentation
-    }
-
-    private func authoritativeContent(for id: UUID, fallback: String) -> String {
-        messages.first(where: { $0.id == id })?.content ?? fallback
     }
 
     /// What the composer's own status slot shows: download, load, or a
@@ -895,6 +923,9 @@ struct ChatView: View {
             if !viewModel.ownerDeletions.intents.isEmpty || viewModel.ownerDeletions.persistenceUnavailable {
                 ownerDeletionNotice.frame(maxWidth: contentMaxWidth).frame(maxWidth: .infinity)
             }
+            if voice.notice != nil {
+                VoiceInputNotice(session: voice).frame(maxWidth: contentMaxWidth).frame(maxWidth: .infinity)
+            }
             // Exactly one notice slot. While the model is not ready the
             // readiness banner owns it — it already folds the failure
             // message in, so rendering the raw error underneath would be
@@ -1021,13 +1052,15 @@ struct ChatView: View {
                     text: draftBinding,
                     conversationIdentity: viewModel.activeConversationID,
                     focusToken: composeFocusToken,
-                    isStreaming: viewModel.isStreaming,
-                    placeholder: loadStatus?.phase == .stopped
+                    isStreaming: viewModel.isStreaming || voice.isActive,
+                    placeholder: voice.phase == .listening
+                        ? String(localized: "Speak now…") : loadStatus?.phase == .stopped
                         ? String(localized: "Resume the download to chat…") : readiness.composerPlaceholder,
                     onSubmit: send,
-                    onCancel: { viewModel.stop() },
+                    onCancel: { if voice.isActive { voice.finish() } else { viewModel.stop() } },
                     onPasteAttachments: pasteAttachmentsFromClipboard,
                     onDropAttachments: addAttachmentURLs,
+                    onComposingBegan: { voice.cancel() },
                     onRecallLastUser: {
                         messages.last(where: { $0.role == .user })?.content
                     }
@@ -1230,6 +1263,17 @@ struct ChatView: View {
                 composerResidentUnloadButton(snapshot: server.residency)
                     .fixedSize()
             }
+            if voice.isAvailable {
+                VoiceInputButton(session: voice) {
+                    composeFocusToken &+= 1
+                    let conversationID = viewModel.activeConversationID
+                    voice.start(
+                        read: { viewModel.activeConversationID == conversationID ? viewModel.composerDraft : nil },
+                        write: { viewModel.composerDraft = $0 }
+                    )
+                }
+                .fixedSize()
+            }
             sendOrStopButton
                 .fixedSize()
         }
@@ -1431,6 +1475,11 @@ struct ChatView: View {
     }
 
     private func send() {
+        // Sending mid-sentence waits for the last words, then sends them too.
+        if voice.isActive {
+            voice.finish { send() }
+            return
+        }
         guard viewModel.startAndSendIntent.pending == nil else { return }
         if let target = readiness.startAndSendAlias {
             guard sendEnabled, !viewModel.isStreaming else { return }
@@ -1865,6 +1914,98 @@ struct ChatView: View {
     }
 }
 
+/// The thinking text. A view of its own so that, while it is expanded and
+/// growing, only this text is rebuilt.
+private struct ReasoningText: View {
+    let settled: String
+    let live: (() -> String?)?
+
+    var body: some View {
+        Text(live?() ?? settled)
+    }
+}
+
+/// Height of the answer being written, measured from its row.
+@MainActor
+@Observable
+final class LiveAnswerMetrics {
+    var height: CGFloat = 0
+}
+
+/// Everything in the transcript that has to run for each streamed token or
+/// display frame: feeding the Markdown store, following the scroll position and
+/// pacing the presentation.
+///
+/// It draws nothing. It exists so that these per-token reads belong to a leaf:
+/// when ``ChatView`` read them itself, every token rebuilt all message rows,
+/// the composer and the model picker.
+private struct LiveTranscriptDriver: View {
+    let viewModel: ChatViewModel
+    let streamingMarkdown: StreamingMarkdownStore
+    let liveAnswer: LiveAnswerMetrics
+    @Binding var isPinnedToBottom: Bool
+    let bottomResumeSlack: CGFloat
+    let scrollToBottomRequest: Int
+    let earlierRows: TranscriptScrollPositionProbe.EarlierRows
+    @Binding var incrementalAssistantIDs: Set<UUID>
+
+    var body: some View {
+        let live = viewModel.streamingBody
+        TranscriptScrollPositionProbe(
+            isPinnedToBottom: $isPinnedToBottom,
+            bottomResumeSlack: bottomResumeSlack,
+            isStreaming: viewModel.isStreaming,
+            streamingMessageID: live?.id,
+            streamingContentLength: live?.text.utf8.count ?? 0,
+            streamingAnswerHeight: liveAnswer.height,
+            scrollToBottomRequest: scrollToBottomRequest,
+            earlierRows: earlierRows
+        )
+        .background(PresentationClock(streamingMarkdown: streamingMarkdown))
+        .onChange(of: live, initial: true) { previous, body in
+            // The one place the raw accumulated string enters the
+            // presentation buffer. The live row does not receive
+            // this growing value; display frames release deltas to
+            // its incremental Markdown document instead.
+            if let body {
+                if let previous, previous.id != body.id {
+                    finish(previous)
+                }
+                if streamingMarkdown.documentMessageID != body.id {
+                    incrementalAssistantIDs = [body.id]
+                } else if !incrementalAssistantIDs.contains(body.id) {
+                    incrementalAssistantIDs.insert(body.id)
+                }
+                streamingMarkdown.enqueue(id: body.id, text: body.text)
+            } else if let previous {
+                finish(previous)
+            } else {
+                streamingMarkdown.finish()
+            }
+        }
+    }
+
+    private func finish(_ body: ChatViewModel.StreamingBody) {
+        streamingMarkdown.finish(
+            id: body.id,
+            finalText: viewModel.messages.first(where: { $0.id == body.id })?.content ?? body.text
+        )
+    }
+
+    /// Reads the presentation buffer, which changes on every display frame.
+    private struct PresentationClock: View {
+        let streamingMarkdown: StreamingMarkdownStore
+
+        var body: some View {
+            StreamingPresentationDisplayLink(
+                isActive: streamingMarkdown.isPresentationActive
+            ) { duration in
+                streamingMarkdown.advancePresentationFrame(duration: duration)
+            }
+        }
+    }
+}
+
 /// One transcript row — a user prompt bubble, an assistant answer
 /// (markdown + optional reasoning disclosure + stats/error captions),
 /// or a neutral system note.
@@ -1887,6 +2028,9 @@ private struct MessageRow: View {
     /// Present for assistant rows that originated from a live stream. Keeping
     /// it after completion preserves the same incremental Markdown renderer.
     var streamingMarkdown: StreamingMarkdownStore? = nil
+    /// Reads the thinking text while it is still being written.
+    /// `message.reasoning` is only as fresh as the row's last rebuild.
+    var liveReasoning: (() -> String?)? = nil
     var onEdit: (String) -> Bool = { _ in false }
     var onRetry: () -> Bool = { false }
     /// Whether Retry can actually start a turn right now. Mirrors the
@@ -2489,7 +2633,7 @@ private struct MessageRow: View {
 
     private var reasoningDisclosure: some View {
         DisclosureGroup(isExpanded: $reasoningExpanded) {
-            Text(message.reasoning)
+            ReasoningText(settled: message.reasoning, live: liveReasoning)
                 .font(.rapid(.callout))
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
@@ -2911,6 +3055,8 @@ struct ComposeField: View {
     var onCancel: () -> Void
     var onPasteAttachments: () -> Bool = { false }
     var onDropAttachments: (([URL]) -> Bool)?
+    /// An input method started pre-edit text, which ``text`` does not show yet.
+    var onComposingBegan: () -> Void = {}
     /// Resolves the text of the last user message in the active
     /// session, or ``nil`` when there's nothing to recall. Bound to
     /// the Up-arrow-in-empty-compose recall affordance (Claude /
@@ -2966,7 +3112,10 @@ struct ComposeField: View {
                 axIdentifier: axIdentifier,
                 axLabel: axLabel,
                 axRoleDescription: axRoleDescription,
-                onComposingChange: { isComposing = $0 },
+                onComposingChange: {
+                    isComposing = $0
+                    if $0 { onComposingBegan() }
+                },
                 onMeasuredHeight: { measured in
                     let clamped = min(max(measured, minHeight), maxHeight)
                     if abs(clamped - contentHeight) > 0.5 {

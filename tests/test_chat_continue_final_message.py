@@ -1645,7 +1645,7 @@ async def test_continuation_keeps_token_router(
     eng._ensure_generation_admission = lambda: (None, False)
     if mllm and not stream:
         eng._mllm_scheduler = SimpleNamespace(generate=generate)
-        monkeypatch.setattr(eng, "_select_mllm_request_path", lambda *a: True)
+        monkeypatch.setattr(eng, "_uses_mllm_request_path", lambda *a: True)
     monkeypatch.setattr(eng, "stream_generate", stream_generate)
     options = {
         **OPTIONS,

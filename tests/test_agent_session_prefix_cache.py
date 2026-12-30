@@ -303,7 +303,12 @@ def test_admission_evicts_prefix_cache_before_rejecting(monkeypatch):
     # Over cap until the prefix cache yields; each eviction frees 1 GB here.
     sched._test_active[0] = CAP + GB // 2
 
-    def _evict(keep_mru: bool = False, _orig=sched._evict_one_prefix_cache_entry):
+    def _evict(
+        keep_mru: bool = False,
+        *,
+        spill=False,
+        _orig=sched._evict_one_prefix_cache_entry,
+    ):
         evicted = _orig(keep_mru=keep_mru)
         if evicted:
             sched._test_active[0] -= GB
@@ -782,7 +787,12 @@ def test_cold_prefill_reclaims_the_cache_on_a_16gb_class_cap(monkeypatch):
     cache.store(list(range(50_000, 50_100)), _hybrid_cache(GB))  # other session
     freed_by_evict = sched._test_active
 
-    def _evict(keep_mru: bool = False, _orig=sched._evict_one_prefix_cache_entry):
+    def _evict(
+        keep_mru: bool = False,
+        *,
+        spill=False,
+        _orig=sched._evict_one_prefix_cache_entry,
+    ):
         ok = _orig(keep_mru=keep_mru)
         if ok:
             freed_by_evict[0] -= GB
@@ -1069,7 +1079,12 @@ def test_prefill_reclaim_empties_the_cache_when_every_eviction_helps(monkeypatch
     sched.memory_aware_cache.store(list(range(20, 30)), _hybrid_cache(MB))
     sched._test_active[0] = CAP * 2
 
-    def _evict(keep_mru: bool = False, _orig=sched._evict_one_prefix_cache_entry):
+    def _evict(
+        keep_mru: bool = False,
+        *,
+        spill=False,
+        _orig=sched._evict_one_prefix_cache_entry,
+    ):
         ok = _orig(keep_mru=keep_mru)
         if ok:
             sched._test_active[0] -= MB
@@ -1147,7 +1162,12 @@ def test_prefill_reclaim_reads_mlx_lm_model_args(monkeypatch):
     cache.store(list(range(50_000, 50_100)), _hybrid_cache(entry))
     sched._test_active[0] = RESIDENT + entry
 
-    def _evict(keep_mru: bool = False, _orig=sched._evict_one_prefix_cache_entry):
+    def _evict(
+        keep_mru: bool = False,
+        *,
+        spill=False,
+        _orig=sched._evict_one_prefix_cache_entry,
+    ):
         ok = _orig(keep_mru=keep_mru)
         if ok:
             sched._test_active[0] -= entry

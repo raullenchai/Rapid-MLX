@@ -18,6 +18,8 @@ from .abstract_tool_parser import (
     ToolParser,
     ToolParserManager,
     declared_parameter_names,
+    keep_declared_string,
+    string_parameter_names,
 )
 
 
@@ -34,7 +36,9 @@ def _field(value: Any, name: str, default: Any = None) -> Any:
 
 
 def _parse_function_body(
-    body: str, valid_names: set[str] | None = None
+    body: str,
+    valid_names: set[str] | None = None,
+    string_names: set[str] | None = None,
 ) -> dict[str, Any] | None:
     """Parse the body of any ``<function=name>...</function>`` block.
 
@@ -53,6 +57,10 @@ def _parse_function_body(
     likely JSON. Anything else ⇒ XML. We still attempt the other
     path as a fallback so malformed bodies degrade gracefully to an
     empty dict rather than crashing.
+
+    ``string_names`` are the parameters declared as text only. XML values are
+    untyped, so an order number like ``4411`` stays the string the tool asked
+    for. A JSON body states its own types and is returned as written.
     """
     stripped = body.strip()
     if stripped.startswith("{"):
@@ -79,7 +87,9 @@ def _parse_function_body(
     if params is None:
         return None
     for p_name, p_value in params:
-        arguments[p_name] = _parse_param_value(p_value)
+        arguments[p_name] = keep_declared_string(
+            p_value, _parse_param_value(p_value), p_name, string_names or set()
+        )
     return arguments
 
 
@@ -350,7 +360,9 @@ class HermesToolParser(ToolParser):
             if m is not None:
                 name = m.group(1).strip()
                 args = _parse_function_body(
-                    m.group(2), declared_parameter_names(name, request)
+                    m.group(2),
+                    declared_parameter_names(name, request),
+                    string_parameter_names(name, request),
                 )
                 if args is None:
                     return None
@@ -407,7 +419,9 @@ class HermesToolParser(ToolParser):
             if m is not None:
                 name = m.group(1).strip()
                 args = _parse_function_body(
-                    m.group(2), declared_parameter_names(name, request)
+                    m.group(2),
+                    declared_parameter_names(name, request),
+                    string_parameter_names(name, request),
                 )
                 if args is None:
                     return None
@@ -420,7 +434,9 @@ class HermesToolParser(ToolParser):
                 name = m.group(1).strip()
                 args_body = m.group(2)
                 args = _parse_function_body(
-                    args_body, declared_parameter_names(name, request)
+                    args_body,
+                    declared_parameter_names(name, request),
+                    string_parameter_names(name, request),
                 )
                 if args is None:
                     return None

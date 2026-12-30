@@ -1806,6 +1806,7 @@ class MLLMBatchGenerator:
             extra_hash=extra_hash,
             prefix_len=prefix_len,
         )
+        self._drop_superseded_exact_entries(cache, token_ids, extra_hash)
         self._enforce_exact_cache_budget(cache)
 
     # -- media-aware boundary store/lookup ------------------------------------
@@ -3389,6 +3390,46 @@ class MLLMBatchGenerator:
             )
         return freed, evicted, total
 
+    def _drop_superseded_exact_entries(
+        self, cache: Any, token_ids: list[int], extra_hash: int
+    ) -> int:
+        """Drop older turns of the conversation that was just stored.
+
+        Every turn stores a full copy of the conversation so far, so without
+        this a single long chat fills the store with near-duplicates of
+        itself. The copies that stay are the newest one, the two turns before
+        it (editing or retrying a recent message), and the shortest one, which
+        is what a new chat with the same system prompt continues from. A
+        prefix that another stored prompt also continues from stays as well.
+        """
+        found = self._exact_entries(cache)
+        if found is None:
+            return 0
+        newest = tuple(token_ids)
+        lock, entries = found
+        with lock:
+            peers = [
+                (key, tuple(entry.token_ids))
+                for key, entry in entries.items()
+                if getattr(entry, "extra_hash", None) == extra_hash
+            ]
+            older = [
+                (key, stored)
+                for key, stored in peers
+                if len(stored) < len(newest) and newest[: len(stored)] == stored
+            ]
+            others = [stored for _, stored in peers if newest[: len(stored)] != stored]
+            older.sort(key=lambda item: len(item[1]))
+            dropped = 0
+            for key, stored in older[1:-2]:
+                if any(other[: len(stored)] == stored for other in others):
+                    continue
+                del entries[key]
+                dropped += 1
+        if dropped:
+            logger.debug("[mllm_apc] dropped %d superseded entries", dropped)
+        return dropped
+
     def _enforce_exact_cache_budget(self, cache: Any) -> None:
         """Evict the oldest exact entries until the retained snapshots fit
         the prefix-cache byte budget.
@@ -3461,6 +3502,11 @@ class MLLMBatchGenerator:
         Called on the scheduler's MLX step executor, never from the request path.
         Tensor serialization remains owned by the vendored exact_cache_v1 store.
         """
+        from .memory_cache import (
+            _first_write_bytes_per_sec,
+            _free_disk_bytes,
+            _resolve_persist_min_free_disk_bytes,
+        )
         from .models.mlx_vlm_vendored import apc
 
         context = self._exact_persistence_context()
@@ -3473,20 +3519,33 @@ class MLLMBatchGenerator:
         shutil.rmtree(staging, ignore_errors=True)
         moved_old = False
         try:
+            # Entries hold the token IDs and state of whole conversations, so
+            # protect the folder before the first byte, regardless of umask.
+            staging.mkdir(mode=0o700, parents=True)
+            staging.chmod(0o700)
             store = apc.DiskBlockStore(staging)
             saved: list[int] = []
+            skipped = 0
             try:
                 with cache.lock:
                     entries = list(reversed(cache._exact_cache.items()))
+                min_free = _resolve_persist_min_free_disk_bytes()
+                rate = float(100 << 20)
+                if should_abort is not None and entries:
+                    rate = _first_write_bytes_per_sec(str(staging), rate, min_free)
                 for key, entry in entries:
                     if not self._persistable_exact_entry(entry, media_ids):
                         continue
-                    # Conservative shutdown write-throughput estimate.
-                    predicted = self._exact_entry_bytes(entry.prompt_cache) / (
-                        100 << 20
-                    )
-                    if should_abort is not None and should_abort(predicted):
-                        break
+                    size = self._exact_entry_bytes(entry.prompt_cache)
+                    free = _free_disk_bytes(str(staging)) if min_free > 0 else None
+                    if (free is not None and free - size < min_free) or (
+                        should_abort is not None and should_abort(size / rate)
+                    ):
+                        # An older turn is smaller and still spares most of
+                        # the re-read, so keep looking.
+                        skipped += 1
+                        continue
+                    started = time.monotonic()
                     if store.save_exact_cache(
                         key,
                         entry.token_ids,
@@ -3495,12 +3554,15 @@ class MLLMBatchGenerator:
                         synchronous=True,
                     ):
                         saved.append(key)
+                        rate = size / max(time.monotonic() - started, 1e-6)
             finally:
                 store.close()
             if not saved:
                 shutil.rmtree(staging)
                 logger.info(
                     "[cache_persist] vision lane: no text-only exact prefix entries to persist"
+                    " (%d did not fit the shutdown budget or the free disk space)",
+                    skipped,
                 )
                 return False
             # This index also marks a complete (possibly deadline-limited) snapshot.

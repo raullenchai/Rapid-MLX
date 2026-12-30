@@ -390,6 +390,7 @@ def test_kernel_build_and_launch_contract(portable, recorded_kernels, combined):
                 ("GS", 64),
                 ("TOPK", 4),
                 ("SHARED", 0),
+                ("BITS", 4),
             ],
             grid=(32, 2048, 1),
             threadgroup=(32, 2, 1),

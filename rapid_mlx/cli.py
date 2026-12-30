@@ -5675,6 +5675,30 @@ def _legacy_prefix_cache_dropped_flags(args, argv: list[str]) -> list[str]:
     return dropped
 
 
+def _config_declares_recurrent_state(config: dict | None) -> bool:
+    """True if the checkpoint config lists convolution or recurrent layers.
+
+    Their state cannot be rewound, so a conversation is only kept through the
+    bounded trim-free path, like the sliding-window families below. Read from
+    ``layer_types`` so that a checkpoint without an ``is_hybrid`` alias entry,
+    or a bare local path, does not read the whole conversation every turn. The
+    language config of a VLM is judged first and alone when it lists layers.
+    """
+    if not isinstance(config, dict):
+        return False
+    for level in (config.get("text_config"), config):
+        listed = level.get("layer_types") if isinstance(level, dict) else None
+        if listed:
+            kinds = ("conv", "linear_attention", "mamba", "recurrent")
+            return any(
+                kind in layer
+                for layer in listed
+                if isinstance(layer, str)
+                for kind in kinds
+            )
+    return False
+
+
 def _config_declares_sliding_window(config: dict | None) -> bool:
     """True if the checkpoint config declares sliding-window (local) attention.
 
@@ -6014,7 +6038,10 @@ def _needs_bounded_trim_free_reuse(
     # so it also covers a bare local path that resolves to no alias, which is
     # exactly how #2061 was served). This does NOT touch routing — is_hybrid is
     # untouched, so no throttle and no hybrid allocation path / wedge.
-    if _config_declares_sliding_window(_resolve_checkpoint_config(model_name, profile)):
+    config = _resolve_checkpoint_config(model_name, profile)
+    if _config_declares_sliding_window(config) or _config_declares_recurrent_state(
+        config
+    ):
         return True
 
     return is_deepseek_v4_0731(model_name)
@@ -8427,8 +8454,8 @@ def serve_command(args):
         _serve_usage_exit(1)
     import math
 
-    disk_gb = getattr(args, "prefix_cache_disk_gb", 0)
-    if not math.isfinite(disk_gb) or disk_gb < 0:
+    disk_gb = getattr(args, "prefix_cache_disk_gb", None)
+    if disk_gb is not None and not 0 <= disk_gb < math.inf:
         print("Error: --prefix-cache-disk-gb must be finite and >= 0")
         _serve_usage_exit(1)
 

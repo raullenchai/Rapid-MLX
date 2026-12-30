@@ -7,7 +7,7 @@ but MambaCache (which extends ArraysCache) doesn't have one. This module
 provides a BatchMambaCache wrapper that adds batching support.
 """
 
-import logging
+from typing import Any
 
 import mlx.core as mx
 
@@ -26,8 +26,6 @@ try:
     from mlx_lm.models.cache import MambaCache
 except ImportError:
     from mlx_lm.models.cache import ArraysCache as MambaCache
-
-logger = logging.getLogger(__name__)
 
 
 class BatchMambaCache(MambaCache):
@@ -109,18 +107,34 @@ class BatchMambaCache(MambaCache):
 _patched = False
 
 
-def ensure_mamba_support():
-    """Ensure MambaCache batching support is enabled.
+def _keep_padding_out_of_state(cache_type: Any) -> None:
+    """Make ``prepare(lengths=...)`` count when a batch starts from nothing.
 
-    NOTE: Disabled for mlx-lm >= 0.30.6 where ArraysCache natively supports
-    all batch operations (extract, merge, filter, prepare).  The old patch
-    replaced ArraysCache with BatchMambaCache, which broke hybrid models
-    (Qwen3.5) that mix ArraysCache + KVCache layers.
+    ``merge`` marks a batch of new rows as left-padded by zero, and a cache
+    with left padding never looks at ``lengths``. The right padding of every
+    shorter prompt was then read into its recurrent state as if it were text.
+    """
+    prepare = cache_type.prepare
+
+    def prepare_lengths(self, *args, **kwargs):
+        prepare(self, *args, **kwargs)
+        if self.left_padding is not None and mx.max(self.left_padding).item() <= 0:
+            self.left_padding = None
+
+    cache_type.prepare = prepare_lengths
+
+
+def ensure_mamba_support():
+    """Ensure recurrent caches batch correctly in mlx-lm's BatchGenerator.
+
+    mlx-lm >= 0.30.6 batches ``ArraysCache`` itself (extract, merge, filter,
+    prepare). Replacing the class with ``BatchMambaCache`` broke hybrid models
+    (Qwen3.5) that mix ArraysCache + KVCache layers, so only the padding of
+    new rows is corrected here.
     """
     global _patched
     if not _patched:
-        logger.debug(
-            "[MambaCache] Skipping _make_cache patch — "
-            "mlx-lm ArraysCache has native batching support"
-        )
+        from mlx_lm.models.cache import ArraysCache
+
+        _keep_padding_out_of_state(ArraysCache)
         _patched = True

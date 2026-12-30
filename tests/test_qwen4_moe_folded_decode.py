@@ -88,6 +88,7 @@ def legacy(block, x):
             ("N", n),
             ("GS", 64),
             ("TOPK", topk),
+            ("BITS", 4),
         ],
         grid=(32, n, topk),
         threadgroup=(32, 2, 1),
@@ -114,6 +115,7 @@ def legacy(block, x):
             ("GS", 64),
             ("TOPK", topk),
             ("SHARED", 1),
+            ("BITS", 4),
         ],
         grid=(32, h // 2, 1),
         threadgroup=(32, 2, 1),
@@ -143,6 +145,30 @@ def test_folded_stock_and_existing_kernels(monkeypatch, h, n, e, topk, quant_gat
         mx.argmax(actual.astype(mx.float32) @ head).item()
         == mx.argmax(expected.astype(mx.float32) @ head).item()
     )
+
+
+class RowGate(nn.Linear):
+    """Route each row on its own, so only the folded launches see the batch."""
+
+    def __call__(self, x):
+        return mx.concatenate([nn.Linear.__call__(self, row[None]) for row in x])
+
+
+@pytest.mark.parametrize("batch", [2, 5, 9])
+@pytest.mark.parametrize("bank_views", [False, True])
+def test_folded_batch_is_each_row_alone(monkeypatch, batch, bank_views):
+    monkeypatch.setenv("RAPID_MLX_QWEN35_AFFINE4_ROUTER_GEMV", "0")
+    block = make_block(monkeypatch, 256, 128, 64, 8, quant_gate=False)
+    gate = RowGate(256, 64, bias=False)
+    gate.weight = block.gate.weight
+    block.gate = gate
+    pack(block)
+    x = mx.random.normal((batch, 1, 256), key=mx.random.key(17)).astype(mx.bfloat16)
+    rows = [fused.forward_folded(block, r[None], bank_views=bank_views) for r in x]
+    actual = fused.forward_folded(block, x, bank_views=bank_views)
+    assert_bits(actual, mx.concatenate(rows))
+    # Membership changes rebuild the plan instead of reusing the wider launch.
+    assert_bits(fused.forward_folded(block, x[:1], bank_views=bank_views), rows[0])
 
 
 @pytest.mark.parametrize("e,topk", [(32, 4), (64, 8), (256, 8)])
@@ -280,6 +306,7 @@ def test_dense_shared_gate_and_invalid_bits(monkeypatch, dtype):
     "case",
     [
         "batch",
+        "wide_batch",
         "two",
         "ten",
         "verify",
@@ -305,7 +332,7 @@ def test_patched_block_dispatch(monkeypatch, case):
         block.train()
     x = mx.ones(
         (
-            2 if case == "batch" else 1,
+            2 if case == "batch" else 10 if case == "wide_batch" else 1,
             2 if case == "two" else 10 if case == "ten" else 1,
             2048,
         ),
@@ -332,7 +359,7 @@ def test_patched_block_dispatch(monkeypatch, case):
     else:
         actual = block(x, **kwargs)
         assert mx.array_equal(actual, expected).item()
-        assert calls == (["folded"] if case == "folded" else [])
+        assert calls == (["folded"] if case in ("folded", "batch") else [])
 
 
 @pytest.mark.parametrize("bad", ["shape", "dtype", "sharded", "subclass"])
