@@ -26,6 +26,22 @@ can actually understand.
 
 
 
+
+## [1.2.6] — 2026-12-29
+
+The bundled engine is 1.2.6. A short question is answered in about a second while your Mac is busy with a long document or another session.
+
+### Changed
+
+- **A short question no longer waits for long work.** It is answered first while another chat or agent reads a long document or writes code. The long task takes somewhat longer, because it now shares the machine.
+- **Models that can see pictures share the engine too.** Text chats on Gemma 4 and similar models run side by side instead of one after the other. Devstral Small 2 and some others still take turns.
+
+### Fixed
+
+- Devstral Small 2 and LFM2.5-VL answer again. Every request failed in 1.2.4 and 1.2.5.
+- Chats of different length no longer change each other's answer on Qwen2-VL, Qwen2.5-VL, LLaVA and other vision models.
+
+
 ## [1.2.5] — 2026-12-29
 
 The bundled engine is 1.2.5. The app is about half the size, frees memory when you leave it idle, and several conversations or agents on one Mac now write side by side.
@@ -4927,7 +4943,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.5...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.6...HEAD
+[1.2.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.5...rapid-mac-v1.2.6
 [1.2.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.4...rapid-mac-v1.2.5
 [1.2.4]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.3...rapid-mac-v1.2.4
 [1.2.3]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.2...rapid-mac-v1.2.3
