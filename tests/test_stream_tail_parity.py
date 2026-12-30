@@ -195,6 +195,15 @@ def test_a_held_tail_after_a_call_stays_dropped(step):
     ]
 
 
+@pytest.mark.parametrize("reasoning_parser", ["k2_horizon", None])
+@pytest.mark.parametrize("step", [1, 3, 999])
+def test_k2_text_before_a_rejected_call_is_sent_once(step, reasoning_parser):
+    text = "Hello <ifm|tool_calls>junk</ifm|tool_calls> z"
+    thought = "why</ifm|think>" if reasoning_parser else ""
+    content, _, calls = _run("k2_horizon", reasoning_parser, thought + text, step)
+    assert (content, calls) == (text, [])
+
+
 def test_released_oversized_markup_is_not_sent_again(monkeypatch):
     monkeypatch.setattr(postprocessor_module, "_MAX_TOOL_SUPPRESSION_BYTES", 40)
     text = "Hi <tool_call>" + "z" * 60 + " end"

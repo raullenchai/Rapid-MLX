@@ -475,7 +475,7 @@ class K2HorizonToolParser(ToolParser):
     ) -> dict[str, Any] | None:
         if not self._stream_started:
             self._stream_started = True
-            if self._input_reasoning_sanitized:
+            if self.GROUP_START not in previous_text:
                 # The caller has already sent plain text that came earlier.
                 self._content_upto = len(previous_text)
         del (
