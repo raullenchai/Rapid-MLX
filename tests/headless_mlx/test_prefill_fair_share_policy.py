@@ -45,13 +45,10 @@ def test_hold_ends_when_there_is_nothing_to_protect(changes):
 
 
 @pytest.mark.parametrize(
-    ("writing", "reading", "rounds"),
-    # A 100 ms chunk, then 10 ms decode rounds: every session gets equal time.
-    [(1, 1, 10), (1, 2, 5), (3, 1, 30), (16, 1, 40), (1, 16, 3)],
+    ("writing", "reading"), [(1, 1), (1, 2), (3, 1), (16, 1), (1, 16)]
 )
-def test_writers_get_one_equal_share_of_time_each(
-    monkeypatch, writing, reading, rounds
-):
+def test_writers_get_a_quarter_of_the_time_between_them(monkeypatch, writing, reading):
+    # A 90 ms chunk with a 10 ms decode round before it, then held rounds.
     scheduler, bg = _stub(_generation_batch=[1] * writing)
     scheduler._fair_share.settle()
     scheduler.waiting = [object()] * reading
@@ -64,8 +61,8 @@ def test_writers_get_one_equal_share_of_time_each(
         if bg.completion_batch_size:
             chunks.append(True)
             bg._prompt_tokens_counter += 100
-            bg._prompt_time_counter += 0.1
-            clock[0] += 0.1
+            bg._prompt_time_counter += 0.09
+            clock[0] += 0.10
         else:
             chunks.append(False)
             clock[0] += 0.01
@@ -75,7 +72,7 @@ def test_writers_get_one_equal_share_of_time_each(
         scheduler._next_with_fair_share()
     at = [i for i, chunk in enumerate(chunks) if chunk]
     assert at[0] == 0
-    assert all(abs(b - a - 1 - rounds) <= 1 for a, b in zip(at, at[1:]))
+    assert all(abs(b - a - 3) <= 1 for a, b in zip(at, at[1:]))
     assert bg.completion_batch_size == 8
 
 

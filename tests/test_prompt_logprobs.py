@@ -781,7 +781,7 @@ def test_long_scoring_yields_to_decode_and_releases_state(
     scheduler.batch_generator._generation_batch = [object()]
     scheduler.batch_generator._currently_processing = []
     scheduler.batch_generator._unprocessed_sequences = []
-    scheduler._prefill_cost_samples = deque([0.001], maxlen=4)
+    scheduler._prefill_cost_samples = deque([(64, 0.001)], maxlen=4)
     output = scheduler.step()
     assert len(chunks) > 0 and sum(chunks) == budget
     assert output.outputs[0].new_token_ids == [90]

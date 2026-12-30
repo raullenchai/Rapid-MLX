@@ -26,10 +26,11 @@ def install_prefill_parking(bg: Any) -> None:
             if len(keep) == len(batch.uids):
                 continue
             gone.difference_update(batch.uids)
-            if keep:
-                batch.filter(keep)
-                processing[:] = [processing[i] for i in keep]
-            else:
+            # Also when nobody is left: others may still hold this batch, and
+            # filtering is what lets go of the cache it has read so far.
+            batch.filter(keep)
+            processing[:] = [processing[i] for i in keep]
+            if not keep:
                 bg._parked_prefills.remove(entry)
         return base_remove([uid for uid in uids if uid in gone], *args, **kwargs)
 

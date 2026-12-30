@@ -63,6 +63,10 @@ final class DictationRecorder: @unchecked Sendable {
     /// on key-down so it never claims to be listening before it is.
     var onFirstSample: (@Sendable () -> Void)?
 
+    /// Every captured buffer as 16 kHz mono 32-bit float samples, on the audio
+    /// thread, for a consumer that transcribes while the user is speaking.
+    var onSamples: (@Sendable (Data) -> Void)?
+
     var isWarm: Bool {
         lock.lock(); defer { lock.unlock() }
         return tapInstalled && engine.isRunning
@@ -271,6 +275,7 @@ final class DictationRecorder: @unchecked Sendable {
         lock.unlock()
 
         if wasEmpty { onFirstSample?() }
+        onSamples?(Data(bytes: channel, count: Int(output.frameLength) * MemoryLayout<Float>.size))
     }
 
     // MARK: - WAV

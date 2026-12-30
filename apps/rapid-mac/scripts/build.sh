@@ -532,13 +532,32 @@ cp "$MERMAID_DIR/mermaid.min.js" "$CONTENTS/Resources/mermaid.min.js"
 cp "$MERMAID_DIR/mermaid.min.js.sha256" "$CONTENTS/Resources/mermaid.min.js.sha256"
 echo "==> mermaid staged ($(du -h "$MERMAID_DIR/mermaid.min.js" | cut -f1))"
 
+# Voice input: a separate GPL-3.0-or-later program (VoiceInputHelper/) the app starts as a child
+# process. RAPID_VOICE_INPUT=0 builds the app without it, and the microphone button then goes away.
+# Unset, it is built wherever Rust is installed. A signed release must say 0 to ship without it.
+rm -rf "$CONTENTS/Helpers/rapid-voice-input" "$CONTENTS/Resources/voice-input"
+EXTRA_LICENSES=()
+if [[ -z "${RAPID_VOICE_INPUT:-}" ]] && ! command -v cargo >/dev/null \
+    && [[ "${RAPID_MLX_OFFICIAL_RELEASE:-0}" != "1" && "${CODESIGN_IDENTITY:--}" == "-" ]]; then
+    echo "warning: Rust is not installed — building without voice input" >&2
+elif [[ "${RAPID_VOICE_INPUT:-1}" != "0" ]]; then
+    echo "==> building voice input"
+    VOICE_STAGE="$ROOT/build/voice-input-stage"
+    "$ROOT/scripts/build-voice-input.sh" "$VOICE_STAGE"
+    mkdir -p "$CONTENTS/Helpers"
+    cp "$VOICE_STAGE/rapid-voice-input" "$CONTENTS/Helpers/"
+    cp -R "$VOICE_STAGE/models" "$CONTENTS/Resources/voice-input"
+    EXTRA_LICENSES+=("$ROOT/VoiceInputHelper/LICENSE")
+fi
+
 echo "==> staging third-party license texts"
 "$ROOT/scripts/stage-licenses.sh" \
     "$ROOT/Package.resolved" \
     "$ROOT/.build/checkouts" \
     "$ROOT/Vendor/SwiftMath/LICENSE" \
     "$CONTENTS/Resources/Licenses" \
-    "$ROOT/Vendor/mermaid/LICENSE"
+    "$ROOT/Vendor/mermaid/LICENSE" \
+    ${EXTRA_LICENSES[@]+"${EXTRA_LICENSES[@]}"}
 
 # App accent colour. AppKit paints NSMenu highlights, checkboxes and focus
 # rings with the app's accent colour, and nothing in SwiftUI reaches those:
@@ -909,6 +928,11 @@ else
             --identifier com.rapidmlx.rapid.computer-use \
             --sign "$SIGN_IDENTITY" "$CUA_HELPER"
         codesign --verify --strict "$CUA_HELPER"
+    fi
+    if [[ -f "$CONTENTS/Helpers/rapid-voice-input" ]]; then
+        codesign --force --options runtime --timestamp \
+            --identifier com.rapidmlx.rapid.voice-input \
+            --sign "$SIGN_IDENTITY" "$CONTENTS/Helpers/rapid-voice-input"
     fi
     # No --deep: the sidecar's Mach-Os under Contents/Resources/rapid-mlx/
     # are already individually signed by build-sidecar.sh; this outer

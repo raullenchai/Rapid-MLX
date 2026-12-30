@@ -160,6 +160,7 @@ def prefill_scheduler(monkeypatch):
         "_apply_adaptive_prefill_size",
         "_prefill_cohort_fits",
         "_prefill_cohort_memory_fits",
+        "_shared_block_padding_bytes",
         "_mllm_prefill_chunk",
         "_enforce_metal_cap_at_admission",
         "fail_step",
@@ -476,11 +477,11 @@ def test_native_start_wires_mllm_guard(
     cls = _production_methods(
         "engine/batched.py",
         "BatchedEngine",
-        {"_start_qwen36_native_text_engine"},
+        {"_start_shared_text_engine"},
         dict(
             __package__="rapid_mlx.engine",
             BaseEngine=object,
-            Qwen36NativeCacheTextWrapper=lambda model: model,
+            SharedTextModel=lambda model: model,
             _qwen36_text_arrays_cache_type=lambda: None,
             logger=logging.getLogger(__name__),
         ),
@@ -500,7 +501,7 @@ def test_native_start_wires_mllm_guard(
     obj._bind_prompt_host_cache = Mock()
     bg = SimpleNamespace() if existing_generator else None
     obj._mllm_scheduler = SimpleNamespace(batch_generator=bg)
-    asyncio.run(obj._start_qwen36_native_text_engine(object()))
+    asyncio.run(obj._start_shared_text_engine(object()))
     assert obj._engine is candidate
     assert s._mllm_context_accounting is plain
     if not plain:
