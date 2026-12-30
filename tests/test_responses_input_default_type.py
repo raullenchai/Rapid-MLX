@@ -44,6 +44,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.engine_stub import stub_batched_engine
+
 # ---------------------------------------------------------------------------
 # Lightweight engine shim — mirrors tests/test_responses_param_validation.py
 # so the test suite does not need to spin a real MLX engine.
@@ -135,6 +137,7 @@ def _install_lightweight_engine_modules(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "rapid_mlx.engine", engine_pkg)
     monkeypatch.setitem(sys.modules, "rapid_mlx.engine.base", base_mod)
+    stub_batched_engine(monkeypatch)
 
 
 @pytest.fixture

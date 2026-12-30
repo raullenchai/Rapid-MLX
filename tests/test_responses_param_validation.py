@@ -26,6 +26,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.engine_stub import stub_batched_engine
+
 # Lightweight engine shim — mirrors the one in tests/test_responses_route.py
 # (kept inline so a future refactor of either fixture doesn't break this
 # regression guard).
@@ -116,6 +118,7 @@ def _install_lightweight_engine_modules(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "rapid_mlx.engine", engine_pkg)
     monkeypatch.setitem(sys.modules, "rapid_mlx.engine.base", base_mod)
+    stub_batched_engine(monkeypatch)
 
 
 @pytest.fixture
