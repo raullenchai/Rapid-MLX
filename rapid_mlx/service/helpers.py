@@ -1035,6 +1035,17 @@ def _should_start_in_thinking(
     )
 
 
+def _is_open_in_think(reasoning_parser, raw_text: str) -> bool:
+    probe = getattr(reasoning_parser, "is_open_in_think", None)
+    if not callable(probe):
+        return False
+    try:
+        return probe(raw_text) is True
+    except Exception:
+        logger.warning("Reasoning parser is_open_in_think raised", exc_info=True)
+        return False
+
+
 def _rescue_silent_drop_from_reasoning(
     final_content: str | None,
     reasoning_text: str | None,
@@ -1230,6 +1241,15 @@ def _rescue_silent_drop_from_reasoning(
     if implicit_reasoning_until_close and reasoning_is_case4 and prompt_thinking_active:
         return final_content
     if truncated_mid_think:
+        return final_content
+    # The parser knows its own wire format, so ask it before the per-family
+    # checks below: a thought cut by the token limit is not the answer (#5295).
+    if (
+        finish_reason == "length"
+        and raw_text
+        and reasoning_parser is not None
+        and _is_open_in_think(reasoning_parser, raw_text)
+    ):
         return final_content
     # r5-D (F-DGF-V080-B-7, 2026-06-21): gemma4 channel-token analog
     # of the truncated-``<think>`` gate above. When generation is cut
