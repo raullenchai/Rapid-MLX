@@ -31,6 +31,13 @@ from dataclasses import dataclass
 
 import mlx.core as mx
 import mlx.nn as nn
+
+# Must run before any mlx_lm import: its package initializer captures a
+# thread-local stream that M5 single-stream GPUs cannot use (#404).
+from .. import _mlx_compat as _mlx_compat
+
+_mlx_compat.install()
+
 from mlx_lm.models.base import (
     BaseModelArgs,
     create_attention_mask,
