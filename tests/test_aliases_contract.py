@@ -2372,7 +2372,7 @@ def test_image_input_capability_is_strict_and_explicit() -> None:
         )
 
 
-def test_muse_glimmer_1_5_alias_pins_text_serving_contract() -> None:
+def test_muse_glimmer_1_5_alias_pins_serving_contract() -> None:
     alias = "muse-glimmer-1.5-30b-4bit"
     repo = "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit"
     revision = "1ede117ae1ba2dc0b9fa8bc840bf5bd809d6b607"
@@ -2384,9 +2384,11 @@ def test_muse_glimmer_1_5_alias_pins_text_serving_contract() -> None:
     assert profile.tool_call_parser == profile.reasoning_parser == "muse"
     assert profile.default_reasoning_effort == "low"
     assert profile.modality == "text"
-    assert profile.is_text_only is True
-    assert profile.supports_image_input is False
+    assert profile.is_text_only is False
+    assert profile.supports_image_input is True
+    assert profile.model_type == "muse_glimmer"
     assert profile.min_memory_gb == 24
+    assert profile.vision_min_memory_gb == 32
     assert profile.supports_spec_decode is False
     assert profile.supports_dflash is True
     assert profile.dflash_draft_model == "meta-models/Muse-Glimmer-1.5-30B-assistant"
