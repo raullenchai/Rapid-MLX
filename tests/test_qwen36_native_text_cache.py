@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Contracts for Qwen3.6 shared-weight native-cache text serving."""
+"""Contracts for text requests that share a vision model's loaded weights."""
 
 from __future__ import annotations
 
 import concurrent.futures
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -15,15 +16,20 @@ pytestmark = [
 ]
 
 import mlx.core as mx
-from mlx_lm.models.cache import ArraysCache, BatchKVCache, KVCache
+from mlx_lm.models.cache import (
+    ArraysCache,
+    BatchKVCache,
+    CacheList,
+    KVCache,
+    RotatingKVCache,
+)
 
+from rapid_mlx.engine import batched
 from rapid_mlx.engine.batched import (
     BatchedEngine,
-    Qwen36NativeCacheTextWrapper,
+    SharedTextModel,
+    _can_share_with_text_scheduler,
     _qwen36_text_arrays_cache_type,
-    _should_start_qwen36_native_text_cache,
-    _supports_qwen36_native_text_cache,
-    _supports_qwen38_dense_native_text_cache,
 )
 from scripts.benchmark_qwen36_native_text_cache import _behavioral_pass
 
@@ -65,6 +71,17 @@ def test_benchmark_behavioral_contract_rejects_missing_requirements(name, text):
     assert _behavioral_pass(name, text) is False
 
 
+@pytest.fixture(autouse=True)
+def _stand_ins_count_as_checked(monkeypatch):
+    """The stand-in models below belong to no family; real ones keep the rule."""
+    check = batched._rows_are_independent
+    monkeypatch.setattr(
+        batched,
+        "_rows_are_independent",
+        lambda model: type(model).__module__ in {"types", __name__} or check(model),
+    )
+
+
 class _LanguageModel:
     def __init__(self):
         self.layers = [
@@ -72,13 +89,18 @@ class _LanguageModel:
             SimpleNamespace(is_linear=False),
         ]
 
+    def make_cache(self):
+        from mlx_vlm.models import cache as vlm
+
+        return [vlm.ArraysCache(size=2), vlm.KVCache()]
+
     def __call__(self, value):
         return SimpleNamespace(logits=value)
 
 
 def test_wrapper_changes_only_cache_construction():
     model = _LanguageModel()
-    wrapper = Qwen36NativeCacheTextWrapper(model)
+    wrapper = SharedTextModel(model)
 
     caches = wrapper.make_cache()
 
@@ -150,7 +172,7 @@ def test_native_text_wrapper_survives_real_linear_cache_call_contract():
             cache[0].update_window(0, value, 2, lengths=cache[0].lengths)
             return SimpleNamespace(logits=value)
 
-    wrapper = Qwen36NativeCacheTextWrapper(_WindowUpdatingLanguageModel())
+    wrapper = SharedTextModel(_WindowUpdatingLanguageModel())
     caches = wrapper.make_cache()
     value = mx.arange(6).reshape(1, 3, 2)
 
@@ -161,7 +183,7 @@ def test_native_text_wrapper_survives_real_linear_cache_call_contract():
 def test_mlx_lm_batch_builder_accepts_bridged_cache_type():
     from mlx_lm.generate import _make_cache
 
-    wrapper = Qwen36NativeCacheTextWrapper(_LanguageModel())
+    wrapper = SharedTextModel(_LanguageModel())
 
     caches = _make_cache(wrapper, left_padding=[0], max_kv_size=None)
 
@@ -183,10 +205,11 @@ def test_wrapper_isolates_lane_local_mrope_state():
             return SimpleNamespace(logits=value)
 
     model = _StatefulLanguageModel()
-    wrapper = Qwen36NativeCacheTextWrapper(model)
+    wrapper = SharedTextModel(model)
 
+    # The second call is another prompt: it must not see the first one's.
     assert wrapper("same-array") == "same-array"
-    assert wrapper._native_position_ids == "native-position"
+    assert wrapper("same-array") == "same-array"
     assert model._position_ids == "mllm-position"
     assert model._rope_deltas == "mllm-delta"
 
@@ -202,14 +225,130 @@ def test_wrapper_restores_mllm_mrope_state_when_forward_fails():
             raise RuntimeError("forward failed")
 
     model = _FailingLanguageModel()
-    wrapper = Qwen36NativeCacheTextWrapper(model)
+    wrapper = SharedTextModel(model)
 
     with pytest.raises(RuntimeError, match="forward failed"):
         wrapper("unused")
 
-    assert wrapper._native_position_ids == "native-position-before-error"
     assert model._position_ids == "mllm-position"
     assert model._rope_deltas == "mllm-delta"
+
+
+def test_text_forward_never_sees_other_media_state():
+    """Some models keep a mask or an axis delta next to the positions."""
+    import mlx.core as mx
+    import mlx.nn as nn
+
+    seen = []
+
+    class _PerceptionLanguageModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self._full_attn_mask = None
+            self._rope_delta = None
+            self._frequencies = mx.ones((2,))
+
+        def __call__(self, inputs, cache=None):
+            seen.append((self._full_attn_mask, self._rope_delta, self._late))
+            assert self._frequencies.shape == (2,)
+            self._rope_delta = 7
+            return inputs
+
+    model = _PerceptionLanguageModel()
+    wrapper = SharedTextModel(model)
+    # A media request arrives, and a late patch adds a value of its own.
+    mask, frequencies = mx.zeros((4, 4)), model._frequencies
+    model._full_attn_mask, model._rope_delta, model._late = mask, 3, "kept"
+
+    for _ in range(2):
+        wrapper(mx.zeros((1, 4), dtype=mx.int32))
+
+    assert seen == [(None, None, "kept")] * 2
+    assert model._full_attn_mask is mask
+    assert model._rope_delta == 3
+    assert model._frequencies is frequencies
+
+
+def test_language_module_tied_to_its_vision_model_is_not_shared():
+    model = _LanguageModel()
+    assert _can_share_with_text_scheduler(model)
+    model._parent_model_ref = SimpleNamespace()
+    assert not _can_share_with_text_scheduler(model)
+
+
+def _of_family(family, **attributes):
+    model = _LanguageModel()
+    model.__class__ = type(
+        "LanguageModel",
+        (_LanguageModel,),
+        {"__module__": f"mlx_vlm.models.{family}.language", **attributes},
+    )
+    return model
+
+
+@pytest.mark.parametrize(
+    ("family", "model_type", "shared"),
+    [
+        ("gemma4", "gemma4_text", True),
+        ("qwen3_5_moe", "qwen3_5_moe_text", True),
+        ("mistral3", "mistral", True),
+        # One position for every row of a batch.
+        ("mistral3", "ministral3", False),
+        ("mistral3", "mistral4", False),
+        ("jina_vlm", "jina_vlm", False),
+        ("mllama", "mllama", False),
+        ("hunyuan_vl", "hunyuan_vl", False),
+        # Reads its prompt without a mask, so padding would count as text.
+        ("paligemma", "gemma", False),
+        # Not checked yet.
+        ("a_new_family", "a_new_family", False),
+    ],
+)
+def test_only_families_with_independent_rows_are_shared(family, model_type, shared):
+    model = _of_family(family, model_type=model_type)
+    assert _can_share_with_text_scheduler(model) is shared
+
+    # A patch that puts its own subclass in front changes nothing.
+    model.__class__ = type(
+        "Patched", (type(model),), {"__module__": "rapid_mlx.patches.some_patch"}
+    )
+    assert _can_share_with_text_scheduler(model) is shared
+
+
+def test_long_rope_is_not_shared():
+    from mlx_vlm.models.rope_utils import initialize_rope
+
+    def rope(scaling):
+        return initialize_rope(
+            4,
+            base=10000.0,
+            traditional=False,
+            scaling_config=scaling,
+            max_position_embeddings=8192,
+        )
+
+    longrope = {
+        "type": "longrope",
+        "short_factor": [1.0, 1.0],
+        "long_factor": [8.0, 8.0],
+        "original_max_position_embeddings": 4096,
+    }
+    for scaling, shared in ((None, True), (longrope, False)):
+        parts = [rope(scaling)]
+        model = _of_family("molmo_point", modules=lambda self, parts=parts: parts)
+        assert _can_share_with_text_scheduler(model) is shared
+
+
+def test_every_shared_family_exists():
+    from importlib.util import find_spec
+
+    places = (
+        "mlx_vlm.models.{}",
+        "rapid_mlx.models.{}",
+        "rapid_mlx.models.mlx_vlm_vendored.models.{}",
+    )
+    for family in batched._ROWS_ARE_INDEPENDENT:
+        assert any(find_spec(place.format(family)) for place in places), family
 
 
 def test_wrapper_gives_every_text_forward_its_own_zero_mrope_deltas():
@@ -226,7 +365,7 @@ def test_wrapper_gives_every_text_forward_its_own_zero_mrope_deltas():
             return inputs
 
     model = _BatchedLanguageModel()
-    wrapper = Qwen36NativeCacheTextWrapper(model)
+    wrapper = SharedTextModel(model)
 
     for rows in (1, 3, 4, 2):
         wrapper(mx.zeros((rows, 4), dtype=mx.int32))
@@ -236,86 +375,57 @@ def test_wrapper_gives_every_text_forward_its_own_zero_mrope_deltas():
     assert model._rope_deltas == "mllm-delta"
 
 
-def test_eligibility_is_pinned_to_qualified_qwen36_geometry():
-    args = SimpleNamespace(
-        model_type="qwen3_5_moe_text",
-        hidden_size=2048,
-        num_hidden_layers=40,
-        num_experts=256,
-        num_experts_per_tok=8,
-        full_attention_interval=4,
-        linear_num_value_heads=32,
-        linear_num_key_heads=16,
-        linear_key_head_dim=128,
-        linear_value_head_dim=128,
-    )
-    layers = [SimpleNamespace(is_linear=(index + 1) % 4 != 0) for index in range(40)]
-    model = SimpleNamespace(args=args, layers=layers)
+def _vlm_namespaces():
+    from mlx_vlm.models import cache as upstream
 
-    assert _supports_qwen36_native_text_cache(model) is True
+    from rapid_mlx.models.mlx_vlm_vendored import cache as vendored
 
-    args.num_experts = 128
-    assert _supports_qwen36_native_text_cache(model) is False
-    args.num_experts = 256
-    layers[-1].is_linear = True
-    assert _supports_qwen36_native_text_cache(model) is False
+    return [upstream, vendored]
 
 
-def test_eligibility_fails_closed_on_malformed_layer_container():
-    class _MalformedModel:
-        args = SimpleNamespace(
-            model_type="qwen3_5_moe_text",
-            hidden_size=2048,
-            num_hidden_layers=40,
-            num_experts=256,
-            num_experts_per_tok=8,
-            full_attention_interval=4,
-            linear_num_value_heads=32,
-            linear_num_key_heads=16,
-            linear_key_head_dim=128,
-            linear_value_head_dim=128,
-        )
+@pytest.mark.parametrize("namespace", _vlm_namespaces(), ids=["upstream", "vendored"])
+def test_every_common_cache_layout_gets_its_text_scheduler_container(namespace):
+    caches = [
+        namespace.KVCache(),
+        namespace.RotatingKVCache(max_size=512, keep=0),
+        namespace.ArraysCache(size=3),
+    ]
+    model = SimpleNamespace(make_cache=lambda: caches)
 
-        @property
-        def layers(self):
-            raise TypeError("malformed layers")
+    assert _can_share_with_text_scheduler(model) is True
+    plain, sliding, arrays = SharedTextModel(model).make_cache()
 
-    assert _supports_qwen36_native_text_cache(_MalformedModel()) is False
+    assert type(plain) is KVCache
+    assert type(sliding) is RotatingKVCache
+    assert (sliding.max_size, sliding.keep) == (512, 0)
+    assert type(arrays) is _qwen36_text_arrays_cache_type()
+    assert arrays.cache == [None, None, None]
 
 
-def test_start_gate_rejects_spec_decode_and_no_hybrid_override():
-    args = SimpleNamespace(
-        model_type="qwen3_5_moe_text",
-        hidden_size=2048,
-        num_hidden_layers=40,
-        num_experts=256,
-        num_experts_per_tok=8,
-        full_attention_interval=4,
-        linear_num_value_heads=32,
-        linear_num_key_heads=16,
-        linear_key_head_dim=128,
-        linear_value_head_dim=128,
-    )
-    model = SimpleNamespace(
-        args=args,
-        layers=[SimpleNamespace(is_linear=(index + 1) % 4 != 0) for index in range(40)],
-    )
-    kwargs = {
-        "config_model_type": "qwen3_5_moe",
-        "arrays_cache_compat": True,
-        "spec_decode": "none",
-    }
+def test_a_model_that_builds_no_cache_of_its_own_uses_plain_ones():
+    model = SimpleNamespace(layers=[object(), object()])
 
-    assert _should_start_qwen36_native_text_cache(model, **kwargs) is True
-    assert (
-        _should_start_qwen36_native_text_cache(
-            model, **{**kwargs, "spec_decode": "mtp"}
-        )
-        is False
-    )
-    assert (
-        _should_start_qwen36_native_text_cache(model, **kwargs, no_hybrid=True) is False
-    )
+    assert _can_share_with_text_scheduler(model) is True
+    assert [type(c) for c in SharedTextModel(model).make_cache()] == [KVCache] * 2
+
+
+def test_an_unknown_layout_keeps_text_on_the_vision_scheduler():
+    class _OwnState(KVCache):
+        """A subclass may keep state the plain container would lose."""
+
+    def fails():
+        raise ValueError("no cache")
+
+    for make_cache in (
+        lambda: [KVCache(), _OwnState()],
+        lambda: [CacheList(KVCache(), KVCache())],
+        # The text scheduler cannot batch a window with pinned tokens.
+        lambda: [RotatingKVCache(max_size=512, keep=4)],
+        lambda: [],
+        fails,
+    ):
+        model = SimpleNamespace(make_cache=make_cache)
+        assert _can_share_with_text_scheduler(model) is False
 
 
 def test_request_routing_keeps_media_on_mllm_and_text_on_native_engine():
@@ -417,7 +527,7 @@ async def test_native_text_engine_reuses_model_and_executor(monkeypatch):
     engine._mllm_native_text_engine = False
 
     try:
-        await engine._start_qwen36_native_text_engine(language_model)
+        await engine._start_shared_text_engine(language_model)
     finally:
         executor.shutdown(wait=True)
 
@@ -478,7 +588,7 @@ async def test_native_text_engine_failure_keeps_mllm_authoritative(monkeypatch):
     engine._mllm_native_text_engine = False
 
     try:
-        await engine._start_qwen36_native_text_engine(_LanguageModel())
+        await engine._start_shared_text_engine(_LanguageModel())
     finally:
         executor.shutdown(wait=True)
 
@@ -488,44 +598,31 @@ async def test_native_text_engine_failure_keeps_mllm_authoritative(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backbone", ["moe", "dense27b", "unqualified_dense"])
+@pytest.mark.parametrize("layout", ["hybrid", "sliding", "unknown"])
+@pytest.mark.parametrize("no_hybrid", [False, True])
 @pytest.mark.parametrize(
     "spec_decode,force_spec", [("none", False), ("mtp", False), ("none", True)]
 )
-async def test_mllm_start_activates_native_text_lane_only_after_qualification(
+async def test_mllm_start_shares_text_whenever_the_cache_layout_allows(
     monkeypatch,
-    backbone,
+    layout,
+    no_hybrid,
     spec_decode,
     force_spec,
 ):
+    from mlx_vlm.models import cache as vlm
+
     from rapid_mlx import mllm_scheduler as mllm_scheduler_module
     from rapid_mlx.engine import batched as batched_module
     from rapid_mlx.models import mllm as mllm_module
     from rapid_mlx.utils import chat_template_registry
 
-    args = SimpleNamespace(
-        model_type="qwen3_5_moe_text",
-        hidden_size=2048,
-        num_hidden_layers=40,
-        num_experts=256,
-        num_experts_per_tok=8,
-        full_attention_interval=4,
-        linear_num_value_heads=32,
-        linear_num_key_heads=16,
-        linear_key_head_dim=128,
-        linear_value_head_dim=128,
-    )
-    language_model = SimpleNamespace(
-        args=args,
-        layers=[SimpleNamespace(is_linear=(index + 1) % 4 != 0) for index in range(40)],
-    )
-
-    config_model_type = "qwen3_5_moe"
-    if backbone != "moe":
-        language_model = _dense_27b_model()
-        config_model_type = "qwen3_5"
-        if backbone == "unqualified_dense":
-            language_model.args.hidden_size = 4096
+    caches = {
+        "hybrid": lambda: [vlm.ArraysCache(size=2), vlm.KVCache()],
+        "sliding": lambda: [vlm.RotatingKVCache(max_size=8), vlm.KVCache()],
+        "unknown": lambda: [vlm.CacheList(vlm.KVCache())],
+    }
+    language_model = SimpleNamespace(make_cache=caches[layout])
 
     loader_modes = []
 
@@ -533,7 +630,7 @@ async def test_mllm_start_activates_native_text_lane_only_after_qualification(
         def __init__(self, model_name, trust_remote_code=True):
             self.model = SimpleNamespace(language_model=language_model)
             self.processor = SimpleNamespace(tokenizer=SimpleNamespace())
-            self.config = {"model_type": config_model_type}
+            self.config = {}
 
         def load(self):
             loader_modes.append(self.spec_decode)
@@ -550,7 +647,9 @@ async def test_mllm_start_activates_native_text_lane_only_after_qualification(
     monkeypatch.setattr(mllm_module, "MLXMultimodalLM", _FakeMultimodalLM)
     monkeypatch.setattr(mllm_scheduler_module, "MLLMScheduler", _FakeMLLMScheduler)
     monkeypatch.setattr(
-        batched_module, "_probe_mllm_cache_type", lambda _model: "ArraysCache"
+        batched_module,
+        "_probe_mllm_cache_type",
+        lambda _model: "ArraysCache" if layout == "hybrid" else None,
     )
     monkeypatch.setattr(
         chat_template_registry, "resolve_chat_template", lambda *_args: None
@@ -560,6 +659,7 @@ async def test_mllm_start_activates_native_text_lane_only_after_qualification(
         "fake/qwen36",
         force_mllm=True,
         force_spec_decode=force_spec,
+        no_hybrid=no_hybrid,
         scheduler_config=SimpleNamespace(spec_decode=spec_decode),
     )
     activated = []
@@ -568,7 +668,7 @@ async def test_mllm_start_activates_native_text_lane_only_after_qualification(
         activated.append(model)
         engine._mllm_native_text_engine = True
 
-    monkeypatch.setattr(engine, "_start_qwen36_native_text_engine", _activate)
+    monkeypatch.setattr(engine, "_start_shared_text_engine", _activate)
     try:
         await engine._start_mllm()
     finally:
@@ -577,10 +677,10 @@ async def test_mllm_start_activates_native_text_lane_only_after_qualification(
         engine._model_load_executor = None
 
     assert loader_modes == ["auto" if force_spec else spec_decode]
-    qualified = backbone != "unqualified_dense" and spec_decode == "none"
-    assert activated == ([language_model] if qualified else [])
+    shared = layout != "unknown" and spec_decode == "none" and not no_hybrid
+    assert activated == ([language_model] if shared else [])
     assert isinstance(engine._mllm_scheduler, _FakeMLLMScheduler)
-    assert engine._mllm_scheduler.cooperative_prefill is qualified
+    assert engine._mllm_scheduler.cooperative_prefill is shared
 
 
 @pytest.mark.asyncio
@@ -818,150 +918,11 @@ def test_dual_lane_cache_stats_preserve_mllm_shape_and_expose_text_lane():
     }
 
 
-_DENSE_27B_GEOMETRY = {
-    "model_type": "qwen3_5_text",
-    "hidden_size": 5120,
-    "intermediate_size": 17408,
-    "num_hidden_layers": 64,
-    "num_attention_heads": 24,
-    "num_key_value_heads": 4,
-    "head_dim": 256,
-    "full_attention_interval": 4,
-    "linear_conv_kernel_dim": 4,
-    "linear_num_value_heads": 48,
-    "linear_num_key_heads": 16,
-    "linear_key_head_dim": 128,
-    "linear_value_head_dim": 128,
-}
+def test_text_caches_convert_without_the_vision_library(monkeypatch):
+    from mlx_lm.models import cache as text
 
-_DENSE_9B_GEOMETRY = {
-    **_DENSE_27B_GEOMETRY,
-    "hidden_size": 4096,
-    "intermediate_size": 12288,
-    "num_hidden_layers": 32,
-    "num_attention_heads": 16,
-    "linear_num_value_heads": 32,
-}
+    from rapid_mlx.engine.batched import _text_scheduler_cache
 
-_DENSE_4B_GEOMETRY = {
-    **_DENSE_9B_GEOMETRY,
-    "hidden_size": 2560,
-    "intermediate_size": 9216,
-}
-
-
-def _dense_27b_model():
-    return SimpleNamespace(
-        args=SimpleNamespace(**_DENSE_27B_GEOMETRY),
-        layers=[SimpleNamespace(is_linear=(i + 1) % 4 != 0) for i in range(64)],
-    )
-
-
-def _dense_9b_model():
-    return SimpleNamespace(
-        args=SimpleNamespace(**_DENSE_9B_GEOMETRY),
-        layers=[SimpleNamespace(is_linear=(i + 1) % 4 != 0) for i in range(32)],
-    )
-
-
-def _dense_4b_model():
-    return SimpleNamespace(
-        args=SimpleNamespace(**_DENSE_4B_GEOMETRY),
-        layers=[SimpleNamespace(is_linear=(i + 1) % 4 != 0) for i in range(32)],
-    )
-
-
-def test_dense_4b_uses_shared_weight_text_scheduler():
-    model = _dense_4b_model()
-    assert _supports_qwen38_dense_native_text_cache(model)
-    assert _should_start_qwen36_native_text_cache(
-        model, config_model_type="qwen3_5", arrays_cache_compat=True, spec_decode="none"
-    )
-    wrapper = Qwen36NativeCacheTextWrapper(model)
-    assert wrapper.layers is model.layers
-    caches = wrapper.make_cache()
-    assert len(caches) == 32
-    assert all(
-        isinstance(c, ArraysCache if i % 4 != 3 else KVCache)
-        for i, c in enumerate(caches)
-    )
-
-
-def test_dense_9b_uses_shared_weight_text_scheduler():
-    model = _dense_9b_model()
-    assert _supports_qwen38_dense_native_text_cache(model)
-    assert _should_start_qwen36_native_text_cache(
-        model, config_model_type="qwen3_5", arrays_cache_compat=True, spec_decode="none"
-    )
-    wrapper = Qwen36NativeCacheTextWrapper(model)
-    assert wrapper.layers is model.layers
-    caches = wrapper.make_cache()
-    assert len(caches) == 32
-    assert all(
-        isinstance(c, ArraysCache if i % 4 != 3 else KVCache)
-        for i, c in enumerate(caches)
-    )
-
-
-@pytest.mark.parametrize("index", [0, 3], ids=["linear", "attention"])
-@pytest.mark.parametrize("value", ["false", "true", 1, 0, None, [], {}])
-def test_dense_qualification_rejects_non_boolean_layer_flags(index, value):
-    model = _dense_27b_model()
-    model.layers[index].is_linear = value
-    assert not _supports_qwen38_dense_native_text_cache(model)
-
-
-def test_dense_27b_uses_shared_weight_text_scheduler():
-    model = _dense_27b_model()
-    assert _supports_qwen38_dense_native_text_cache(model)
-    assert _should_start_qwen36_native_text_cache(
-        model, config_model_type="qwen3_5", arrays_cache_compat=True, spec_decode="none"
-    )
-    wrapper = Qwen36NativeCacheTextWrapper(model)
-    assert wrapper.layers is model.layers
-    caches = wrapper.make_cache()
-    assert len(caches) == 64
-    assert all(
-        isinstance(c, ArraysCache if i % 4 != 3 else KVCache)
-        for i, c in enumerate(caches)
-    )
-
-
-@pytest.mark.parametrize("field", list(_DENSE_27B_GEOMETRY))
-def test_dense_qualification_rejects_unqualified_geometry(field):
-    model = _dense_27b_model()
-    delattr(model.args, field)
-    assert not _supports_qwen38_dense_native_text_cache(model)
-    setattr(model.args, field, "unknown" if field == "model_type" else -1)
-    assert not _supports_qwen38_dense_native_text_cache(model)
-
-
-@pytest.mark.parametrize("change", ["missing_layer", "wrong_kind", "malformed_layers"])
-def test_dense_qualification_rejects_unqualified_layers(change):
-    model = _dense_27b_model()
-    if change == "missing_layer":
-        model.layers.pop()
-    elif change == "wrong_kind":
-        model.layers[0].is_linear = False
-    else:
-        model.layers = None
-    assert not _supports_qwen38_dense_native_text_cache(model)
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"config_model_type": "qwen3_5_moe"},
-        {"config_model_type": None},
-        {"arrays_cache_compat": False},
-        {"spec_decode": "mtp"},
-        {"spec_decode": "dflash"},
-        {"no_hybrid": True},
-    ],
-)
-def test_dense_start_gate_respects_architecture_and_operator_overrides(overrides):
-    kwargs = dict(
-        config_model_type="qwen3_5", arrays_cache_compat=True, spec_decode="none"
-    )
-    kwargs.update(overrides)
-    assert not _should_start_qwen36_native_text_cache(_dense_27b_model(), **kwargs)
+    monkeypatch.setitem(sys.modules, "mlx_vlm.models", None)
+    assert type(_text_scheduler_cache(text.KVCache())) is text.KVCache
+    assert _text_scheduler_cache(object()) is None

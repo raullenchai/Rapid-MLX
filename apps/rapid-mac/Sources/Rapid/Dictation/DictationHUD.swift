@@ -11,6 +11,8 @@ final class DictationHUD {
         case starting
         case recording(seconds: TimeInterval, level: Float)
         case transcribing
+        /// The spoken language is being downloaded, the first time it is used.
+        case fetching(language: String)
         /// Shown briefly when a session cannot deliver (model missing, model
         /// failed to start). The HUD is the only interface visible mid-flow,
         /// so failures must be named here — a capsule that says
@@ -126,6 +128,11 @@ private struct DictationHUDView: View {
             Text("Transcribing…")
                 .font(.rapid(size: 13, design: .monospaced))
                 .foregroundStyle(Color.white.opacity(0.9))
+        case .fetching(let language):
+            Text("Adding \(language)…")
+                .font(.rapid(size: 13, design: .monospaced))
+                .foregroundStyle(Color.white.opacity(0.9))
+                .lineLimit(1)
         case .failed(let message):
             Text(message)
                 .font(.rapid(size: 13, design: .monospaced))
@@ -138,7 +145,7 @@ private struct DictationHUDView: View {
         switch model.phase {
         case .starting: return Color(red: 0.88, green: 0.64, blue: 0.24)
         case .recording: return Color(red: 0.95, green: 0.25, blue: 0.29)
-        case .transcribing: return Color(red: 0.35, green: 0.62, blue: 0.86)
+        case .transcribing, .fetching: return Color(red: 0.35, green: 0.62, blue: 0.86)
         case .failed: return Color(red: 0.86, green: 0.34, blue: 0.30)
         }
     }
