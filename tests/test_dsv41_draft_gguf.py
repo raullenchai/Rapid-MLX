@@ -9,9 +9,9 @@ import pytest
 from rapid_mlx.models.deepseek_v41_native import draft_gguf
 
 
-def _write_draft(path, dims, *, key=None, value=None, omit=None):
+def _write_draft(path, dims, *, key=None, value=None, omit=None, arch="dflash"):
     gguf = pytest.importorskip("gguf")
-    writer = gguf.GGUFWriter(path, "dflash")
+    writer = gguf.GGUFWriter(path, arch)
     metadata = {f"dflash.{k}": v for k, (v, _) in draft_gguf._CONFIG.items()}
     metadata["tokenizer.ggml.mask_token_id"] = 128799
     if key is not None:
@@ -100,6 +100,112 @@ def test_map_dflash(tmp_path, tiny_specs):
             assert data.shape == shape[::-1]
             assert data.dtype == (np.float32 if kind == "F32" else np.uint16)
             np.testing.assert_array_equal(data, 1.25 if kind == "F32" else 0xBFC0)
+
+
+# Written out here, not derived from the loader's table, so that a swapped pair
+# of destinations fails. The network computes w2(silu(w1(x)) * w3(x)).
+_STAGE_NAMES = {
+    "attn_sinks.weight": "attn.attn_sink",
+    "attn_kv_a_norm.weight": "attn.kv_norm.weight",
+    "attn_q_a_norm.weight": "attn.q_norm.weight",
+    "attn_kv.weight": "attn.wkv",
+    "attn_output_a.weight": "attn.wo_a",
+    "attn_output_b.weight": "attn.wo_b",
+    "attn_q_a.weight": "attn.wq_a",
+    "attn_q_b.weight": "attn.wq_b",
+    "attn_norm.weight": "attn_norm.weight",
+    "exp_probs_b.bias": "ffn.gate.bias",
+    "ffn_gate_inp.weight": "ffn.gate.weight",
+    "ffn_gate_shexp.weight": "ffn.shared_experts.w1",
+    "ffn_down_shexp.weight": "ffn.shared_experts.w2",
+    "ffn_up_shexp.weight": "ffn.shared_experts.w3",
+    "ffn_gate_exps.weight": "ffn.experts.{expert}.w1",
+    "ffn_down_exps.weight": "ffn.experts.{expert}.w2",
+    "ffn_up_exps.weight": "ffn.experts.{expert}.w3",
+    "ffn_norm.weight": "ffn_norm.weight",
+    "hc_attn_base.weight": "hc_attn_base",
+    "hc_attn_fn.weight": "hc_attn_fn",
+    "hc_attn_scale.weight": "hc_attn_scale",
+    "hc_ffn_base.weight": "hc_ffn_base",
+    "hc_ffn_fn.weight": "hc_ffn_fn",
+    "hc_ffn_scale.weight": "hc_ffn_scale",
+}
+_TOP_NAMES = {
+    "enc.output_norm.weight": "mtp.0.main_norm.weight",
+    "fc.weight": "mtp.0.main_proj",
+    "conf_proj.weight": "mtp.2.confidence_head.proj.weight",
+    "markov_w1.weight": "mtp.2.markov_head.embed.weight",
+    "markov_w2.weight": "mtp.2.markov_head.head.weight",
+    "output_norm.weight": "mtp.2.norm.weight",
+}
+
+
+def test_every_tensor_has_its_own_destination():
+    expected = {
+        f"blk.{stage}.{source}": f"mtp.{stage}.{destination}"
+        for stage in range(3)
+        for source, destination in _STAGE_NAMES.items()
+    } | _TOP_NAMES
+    specs = list(draft_gguf._tensor_specs())
+    assert {name: destination for name, destination, *_ in specs} == expected
+    assert len(specs) == len(expected)
+
+
+def test_arrays_come_from_the_named_tensor(tmp_path, tiny_specs):
+    """Each plain tensor holds its own value, so a mixed-up read is visible."""
+    gguf = pytest.importorskip("gguf")
+    path = tmp_path / "draft.gguf"
+    write = gguf.GGUFWriter.add_tensor
+    names = [name for name, _, _, kind in tiny_specs if kind == "F32"]
+
+    def numbered(self, name, data, **kwargs):
+        if name in names:
+            data = np.full_like(data, names.index(name))
+        return write(self, name, data, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gguf.GGUFWriter, "add_tensor", numbered)
+        _write_draft(path, tiny_specs)
+    with draft_gguf.open_draft_gguf(path) as (_, mapped):
+        seen = {
+            name: parts[0].flat[0] for name, _, kind, parts in mapped if kind == "F32"
+        }
+    assert seen == {name: index for index, name in enumerate(names)}
+
+
+def _assert_rejected(path, message):
+    with (
+        pytest.raises(ValueError, match=message),
+        draft_gguf.open_draft_gguf(path),
+    ):
+        pytest.fail("incompatible file was accepted")
+
+
+def test_reject_another_architecture(tmp_path):
+    path = tmp_path / "draft.gguf"
+    _write_draft(path, [], arch="llama")
+    _assert_rejected(path, "expected GGUF architecture dflash")
+
+
+@pytest.mark.parametrize(("key", "value"), [("split.count", 2), ("split.no", 1)])
+def test_reject_one_part_of_a_split_file(tmp_path, tiny_specs, key, value):
+    path = tmp_path / "draft.gguf"
+    _write_draft(path, tiny_specs, key=key, value=value)
+    _assert_rejected(path, "expected a single dflash GGUF file")
+
+
+@pytest.mark.parametrize(
+    ("shape", "kind", "found"),
+    [((2, 4), "BF16", r"BF16 \(2, 4\)"), ((2, 2), "F32", r"F32 \(2, 2\)")],
+)
+def test_reject_wrong_tensor_shape_or_type(tmp_path, tiny_specs, shape, kind, found):
+    path = tmp_path / "draft.gguf"
+    written = [
+        (name, base, shape, kind) if name == "markov_w1.weight" else (name, base, d, k)
+        for name, base, d, k in tiny_specs
+    ]
+    _write_draft(path, written)
+    _assert_rejected(path, rf"markov_w1\.weight: expected BF16 \(2, 2\), got {found}")
 
 
 @pytest.mark.parametrize(
