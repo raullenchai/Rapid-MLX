@@ -263,3 +263,76 @@ def test_released_oversized_markup_is_not_sent_again(monkeypatch):
     monkeypatch.setattr(postprocessor_module, "_MAX_TOOL_SUPPRESSION_BYTES", 40)
     text = "Hi <tool_call>" + "z" * 60 + " end"
     assert _run("auto", None, text, 3)[0] == text
+
+
+ROUTES = ["messages", "responses"]
+
+
+def _run_route(route, tool_parser, reasoning_parser, text, step, finish="stop"):
+    """The visible text and the calls of a whole reply and of a streamed one."""
+    deltas = [text[i : i + step] for i in range(0, len(text), step)]
+    client = client_for(ReplayEngine(deltas, finish, separate_finish=True))
+    config = get_config()
+    config.tool_call_parser = tool_parser
+    config.reasoning_parser_name = reasoning_parser
+    config.reasoning_parser = get_parser(reasoning_parser)()
+    payload = _payload(route, "auto")
+    body = client.post("/v1/" + route, json=payload).json()
+    streamed = client.post("/v1/" + route, json=payload | {"stream": True}).text
+    whole, sent, whole_calls, sent_calls = _visible_and_calls(
+        route, body, sse(streamed)
+    )
+    return (whole, len(whole_calls)), (sent, len(sent_calls)), streamed
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("step", [1, 999])
+@pytest.mark.parametrize(
+    ("parser", "thought"),
+    [
+        ("inkling", ""),
+        ("deepseek_r1_distill", "<think>why</think>"),
+        ("glm5", "<think>why</think>"),
+        ("deepseek_v41", "<think>why</think>"),
+    ],
+)
+def test_other_routes_keep_the_last_characters(route, step, parser, thought):
+    for text in ("if a <", "see <thi", "say <|"):
+        whole, sent, _ = _run_route(route, "hermes", parser, thought + text, step)
+        assert whole == sent == (text, 0)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("step", [1, 3, 999])
+@pytest.mark.parametrize("tail", [" ok <", " <|"])
+def test_other_routes_keep_a_call_before_a_held_tail(route, step, tail):
+    _, sent, _ = _run_route(route, "deepseek_v41", "deepseek_v41", CALL + tail, step)
+    assert sent[1] == 1
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("step", [1, 999])
+@pytest.mark.parametrize("parser", ["qwen3", "glm5", "deepseek_v41", "muse"])
+def test_other_routes_keep_a_cut_thought_out_of_the_answer(route, step, parser):
+    opening = "<think>"
+    if parser == "muse":
+        opening = "<|start|>assistant to=self<|message|>"
+    text = opening + "why a <"
+    _, sent, _ = _run_route(route, "hermes", parser, text, step, finish="length")
+    assert sent == ("", 0)
+
+
+@pytest.mark.parametrize("step", [1, 999])
+def test_messages_sends_the_end_of_a_cut_thought_as_thinking(step):
+    text = "<|start|>assistant to=self<|message|>why a <"
+    _, _, streamed = _run_route("messages", "hermes", "muse", text, step, "length")
+    deltas = [event.get("delta") or {} for event in sse(streamed)]
+    assert "".join(delta.get("thinking", "") for delta in deltas) == "why a <"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("step", [1, 999])
+def test_other_routes_hide_the_end_of_a_cut_call(route, step):
+    text = '<think>why</think><tool_call>{"name": "get_weather", "arguments": {"city": "a <'
+    _, sent, _ = _run_route(route, "hermes", "glm5", text, step, "length")
+    assert sent == ("", 0)

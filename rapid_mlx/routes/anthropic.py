@@ -54,7 +54,7 @@ from ..parsing.prompt_owner import (
     split_buffered,
 )
 from ..prompt_token_reuse import RequestPromptTokens, run_prompt_work
-from ..reasoning import finalize_streaming_compat
+from ..reasoning import finalize_streaming_compat, release_held_text
 from ..request import (
     is_batch_cap_error,
     is_chat_template_error,
@@ -2718,8 +2718,30 @@ async def _stream_anthropic_messages(
             yield packet
         accumulated_text = "".join(prompt_owner.content)
 
+    # A reply may end in characters that could still have become a marker
+    # (``if a <``). ``accumulated_text`` already has them. With an unclosed
+    # reasoning cap, the terminal injection below decides what is content.
+    held = None
+    if reasoning_parser and (not _reasoning_cap_hit or _reasoning_close_injected):
+        held = release_held_text(reasoning_parser)
+    held_text = ""
+    if held and held.reasoning and not _reasoning_cap_hit:
+        held_thought = sanitize_reasoning_for_stream(held.reasoning)
+        if held_thought:
+            events, current_block_type, block_index = _emit_and_track(
+                _gate_thinking_pieces([("thinking", held_thought)], current_block_type),
+                current_block_type,
+                block_index,
+            )
+            for event in events:
+                ev = _capture(event)
+                if ev is not None:
+                    yield ev
+    if held and held.content:
+        held_text = tool_filter.process(held.content)
+
     # Flush remaining from both filters
-    remaining = tool_filter.flush()
+    remaining = held_text + tool_filter.flush()
     if remaining:
         # When reasoning_parser owns the split, route flushed tool-filter
         # content straight to text — `think_router` would mis-buffer it
@@ -2861,7 +2883,12 @@ async def _stream_anthropic_messages(
     # When NO terminal injection was attempted (cap never fired, or
     # was already injected mid-stream), the finalize pass still runs
     # as the safety net for normal parser-held content.
-    if reasoning_parser and accumulated_raw and not terminal_injection_attempted:
+    if (
+        reasoning_parser
+        and accumulated_raw
+        and not terminal_injection_attempted
+        and held is None
+    ):
         # C-08 (r5-A bundle): the parser's ``finalize_streaming``
         # fallback (qwen3 / deepseek_r1 / thinking-family parsers)
         # reclassifies the whole buffer as ``content`` when the model

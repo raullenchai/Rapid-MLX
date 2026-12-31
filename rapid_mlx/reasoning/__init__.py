@@ -29,6 +29,7 @@ from .base import (
     ReasoningParser,
     finalize_streaming_compat,
     finalize_truncation,
+    release_held_text,
 )
 from .think_parser import BaseThinkingReasoningParser
 
@@ -155,6 +156,7 @@ __all__ = [
     "DeltaMessage",
     "BaseThinkingReasoningParser",
     "finalize_streaming_compat",
+    "release_held_text",
     # Registry functions
     "register_parser",
     "get_parser",

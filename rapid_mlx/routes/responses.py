@@ -93,7 +93,7 @@ from ..parsing.prompt_owner import (
     served_model_identity,
     split_buffered,
 )
-from ..reasoning import finalize_streaming_compat
+from ..reasoning import finalize_streaming_compat, release_held_text
 from ..service.helpers import (
     SSE_RESPONSE_HEADERS,
     ContextLengthExceeded,
@@ -4446,8 +4446,24 @@ async def _stream_responses(
             accumulated_raw = "".join(prompt_owner.content)
         merge_owned_reasoning()
 
+        # A reply may end in characters that could still have become a marker
+        # (``if a <``). They go through the tool filter before its flush, so
+        # the end of a cut tool call stays hidden. With an unclosed reasoning
+        # cap, the terminal injection below decides what is content.
+        held = None
+        if reasoning_parser and (not _reasoning_cap_hit or _reasoning_close_injected):
+            held = release_held_text(reasoning_parser)
+        held_text = ""
+        if held and held.reasoning and not _reasoning_cap_hit:
+            async for ev in _emit_reasoning_fragment(held.reasoning):
+                yield ev
+        if held and held.content:
+            held_text = tool_filter.process(
+                _transition_reasoning_to_content(held.content)
+            )
+
         # Flush the same content-only tool input, including a partial final marker.
-        remaining = owned_tail + tool_filter.flush()
+        remaining = owned_tail + held_text + tool_filter.flush()
         if remaining:
             if reasoning_parser or prompt_owner.active:
                 remaining = _transition_reasoning_to_content(remaining)
@@ -4571,7 +4587,12 @@ async def _stream_responses(
         # or it fired and was already injected mid-stream), the
         # finalize pass still runs as the safety net for normal
         # parser-held content.
-        if reasoning_parser and accumulated_raw and not terminal_injection_attempted:
+        if (
+            reasoning_parser
+            and accumulated_raw
+            and not terminal_injection_attempted
+            and held is None
+        ):
             # D-STOP-THINK (PR #799): pass matched_stop AND the
             # ``_starts_thinking`` boolean (chat template injected
             # ``<think>`` AND ``enable_thinking`` is non-False) so
