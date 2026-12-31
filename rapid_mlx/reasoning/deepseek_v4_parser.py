@@ -8,6 +8,8 @@ Inside a DSML tool-call block, reasoning markers are literal argument text.
 
 from __future__ import annotations
 
+import re
+
 from .base import DeltaMessage, ReasoningParser
 
 
@@ -20,6 +22,10 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
     # ``None``: everything after the first call opener belongs to the calls.
     _TOOL_END: str | None = "</｜DSML｜tool_calls>"
     _PARAMETER_TOKENS: tuple[str, ...] = ()
+    # What must follow an opener inside a thought for it to be a call, and the
+    # text that may still become that. ``None``: the opener alone is enough.
+    _TOOL_SHAPE: re.Pattern[str] | None = None
+    _TOOL_SHAPE_PREFIX: re.Pattern[str] | None = None
 
     # Unlike generic reasoning parsers, this parser must remain active in chat
     # mode to absorb the protocol's bare ``</think>`` control token.
@@ -98,6 +104,22 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
             index, token = min(matches, key=lambda match: match[0])
             emit(pending[:index])
             pending = pending[index + len(token) :]
+            if (
+                token in self._TOOL_STARTS
+                and self._TOOL_SHAPE is not None
+                and (self._in_reasoning or self._suppress_reasoning)
+                and not self._TOOL_SHAPE.match(pending)
+            ):
+                if (
+                    not final
+                    and self._TOOL_SHAPE_PREFIX is not None
+                    and self._TOOL_SHAPE_PREFIX.fullmatch(pending)
+                ):
+                    self._buffer = token + pending
+                    break
+                # The thought only mentions the marker.
+                emit(token)
+                continue
             if token in self._PARAMETER_TOKENS:
                 self._in_tool_parameter = token == self._PARAMETER_TOKENS[0]
                 content.append(token)

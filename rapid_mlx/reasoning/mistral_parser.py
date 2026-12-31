@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reasoning parser for Mistral models that think in ``[THINK]...[/THINK]``."""
 
+import re
+
 from .deepseek_v4_parser import DeepSeekV4ReasoningParser
 
 
@@ -9,13 +11,19 @@ class MistralReasoningParser(DeepSeekV4ReasoningParser):
 
     The model writes ``[THINK]`` itself, so a reply starts as an answer.
     A call has no closing marker: all text after ``[TOOL_CALLS]`` is left to
-    the tool parser, and thinking markers in it are argument text.
+    the tool parser, and thinking markers in it are argument text. Inside a
+    thought the marker opens a call only when a call follows it
+    (``name[ARGS]``, ``name{`` or ``[{``); otherwise the thought mentions it.
     """
 
     _THINK_START = "[THINK]"
     _THINK_END = "[/THINK]"
     _TOOL_STARTS = ("[TOOL_CALLS]",)
     _TOOL_END = None
+    _TOOL_SHAPE = re.compile(r"\s*(?:\[\s*\{|[\w.-]{1,128}(?:\[ARGS\]|\{))")
+    _TOOL_SHAPE_PREFIX = re.compile(
+        r"\s*(?:\[\s*|[\w.-]{1,128}(?:\[(?:A(?:R(?:GS?)?)?)?)?)?"
+    )
     parsed_content_is_final = True
 
     def configure_request(self, *, enable_thinking: bool | None = None) -> None:

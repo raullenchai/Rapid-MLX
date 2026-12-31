@@ -74,6 +74,9 @@ def _reply(route, text, step, finish="stop"):
         ("Hello", ("Hello", 0)),
         ("a[0] is <b>", ("a[0] is <b>", 0)),
         ("[THINK]a[0] <think>?[/THINK]Hello [", ("Hello [", 0)),
+        ("[THINK]Never write [TOOL_CALLS] here.[/THINK]Hello", ("Hello", 0)),
+        ("[THINK]Not [TOOL_CALLS]foo or [TOOL_CALLS][1][/THINK]Hello", ("Hello", 0)),
+        ("[THINK]why" + CALL, ("", 1)),
         ("[THINK]why[/THINK]" + CALL, ("", 1)),
         (
             "[THINK]why[/THINK]Sure. " + CALL + CALL.replace("Paris", "Rome"),
@@ -137,3 +140,25 @@ def test_a_nemochonk_checkpoint_gets_both_parsers(tmp_path):
     config = detect_model_config(str(tmp_path))
     assert (config.tool_call_parser, config.reasoning_parser) == ("mistral", "mistral")
     assert config.is_hybrid and config.is_moe and config.is_text_only
+
+
+@pytest.mark.parametrize("enable_thinking", [None, False])
+@pytest.mark.parametrize("step", [1, 5, 999])
+@pytest.mark.parametrize("end", ["[/THINK]Hello", "", "[TOOL_CALLS]get_we"])
+def test_a_marker_named_in_a_thought_stays_in_the_thought(enable_thinking, step, end):
+    thought = "Never write [TOOL_CALLS] here"
+    text = "[THINK]" + thought + end
+    if not end.startswith("[/THINK]"):
+        thought += end
+    parser = get_parser("mistral")()
+    parser.configure_request(enable_thinking=enable_thinking)
+    parts = [
+        parser.extract_reasoning_streaming("", "", text[i : i + step])
+        for i in range(0, len(text), step)
+    ] + [parser.finish_stream()]
+    reasoning = "".join(part.reasoning or "" for part in parts if part)
+    content = "".join(part.content or "" for part in parts if part)
+    assert content == ("Hello" if "Hello" in end else "")
+    assert reasoning == ("" if enable_thinking is False else thought)
+    whole = parser.extract_reasoning(text, enable_thinking=enable_thinking)
+    assert whole == (reasoning or None, content or None)
