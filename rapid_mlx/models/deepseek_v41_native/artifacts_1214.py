@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -157,6 +158,10 @@ def _file_size(path: Path) -> int | None:
         info = path.stat()
     except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:  # A link that never reaches a file.
+            return None
+        raise
     return info.st_size if S_ISREG(info.st_mode) else None
 
 
@@ -332,7 +337,7 @@ def resolve_flash_1214_paths(
     for key, files in groups.items():
         root, paths, is_external = locations[key]
         record_dir = root.parent.parent
-        if is_external:
+        if is_external or not os.access(record_dir, os.W_OK):
             record_dir = Path.home() / ".rapid-mlx" / "flash-1214"
         for file in files:
             path = paths[file.name]

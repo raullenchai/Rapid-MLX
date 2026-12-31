@@ -52,6 +52,10 @@ logger = logging.getLogger(__name__)
 
 # Constants
 _BYTES_PER_MB = 1024 * 1024
+
+# System prompts ``--pin-system-prompt`` keeps at once: a main agent and a few
+# sub-agents, without letting pins take over the cache.
+_MAX_PINNED_PREFIXES = 4
 _DEFAULT_MEMORY_PERCENT = 0.20  # 20% of available RAM
 _MIN_MEMORY_BYTES = 100 * _BYTES_PER_MB  # Minimum 100MB
 # Session floor (agent-session prefix reuse on 16-32 GB Macs). The heuristic
@@ -1726,6 +1730,19 @@ def _rewind_feasible(
     return True
 
 
+def _shared_length(left: tuple[int, ...], right: tuple[int, ...]) -> int:
+    """Length of the common prefix of two token keys."""
+    # Bisect on slice equality so the comparisons run in C.
+    low, high = 0, min(len(left), len(right))
+    while low < high:
+        mid = (low + high + 1) // 2
+        if left[low:mid] == right[low:mid]:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
 def _snap_position(cache: list[Any], entry_len: int, target_len: int) -> int:
     """Position ``_snap_hybrid_trim`` would rewind a hybrid entry to, computed
     from checkpoint metadata only (0 when it would refuse)."""
@@ -2421,6 +2438,13 @@ class MemoryAwarePrefixCache:
         self._committed_keys_by_dir: dict[str, frozenset[tuple[int, ...]]] = {}
         self._last_load_bytes: int = 0
 
+        # ``--pin-system-prompt``: recently used system prompts, newest last.
+        # One entry able to serve each of them is evicted only as a last resort.
+        self._pins: OrderedDict[tuple[int, ...], None] = OrderedDict()
+        # The entry chosen for each pin (None: no entry covers it). Kept up to
+        # date on store, so an eviction never has to look through the cache.
+        self._pin_holder: dict[tuple[int, ...], tuple[int, ...] | None] = {}
+
         # Guards _entries / _sorted_keys mutations against concurrent
         # fetch/store/evict from multiple threads (asyncio loop + mlx-step).
         self._lock = threading.Lock()
@@ -2556,15 +2580,7 @@ class MemoryAwarePrefixCache:
             keys = self._sorted_keys
             idx = bisect.bisect_left(keys, key)
             for neighbour in keys[max(idx - 1, 0) : idx + 1]:
-                # Bisect on slice equality so the comparisons run in C.
-                low, high = 0, min(len(key), len(neighbour))
-                while low < high:
-                    mid = (low + high + 1) // 2
-                    if key[low:mid] == neighbour[low:mid]:
-                        low = mid
-                    else:
-                        high = mid - 1
-                best = max(best, low)
+                best = max(best, _shared_length(key, neighbour))
         return best
 
     def probe(self, tokens: list[int]) -> PrefixProbe:
@@ -3201,6 +3217,7 @@ class MemoryAwarePrefixCache:
             # O(log N + K) lookup instead of O(N) scan.
             if evict_prefixes and self._sorted_keys:
                 to_remove = []
+                pinned = self._pin_holders_locked()
                 idx = bisect.bisect_left(self._sorted_keys, tokens_key)
                 # Scan backwards — prefixes of tokens_key are immediately before idx
                 for i in range(idx - 1, -1, -1):
@@ -3209,7 +3226,8 @@ class MemoryAwarePrefixCache:
                     if klen >= len(tokens_key):
                         continue
                     if tokens_key[:klen] == key:
-                        to_remove.append(key)
+                        if key not in pinned:
+                            to_remove.append(key)
                     elif key[0] != tokens_key[0]:
                         break
                 for key in to_remove:
@@ -3251,6 +3269,7 @@ class MemoryAwarePrefixCache:
                 self._message_boundary_sequence += 1
                 entry.message_boundary_sequence = self._message_boundary_sequence
             self._entries[tokens_key] = entry
+            self._note_stored_locked(tokens_key)
             self._ledger_add(entry)
             bisect.insort(self._sorted_keys, tokens_key)
             self._stats.entry_count = len(self._entries)
@@ -3325,7 +3344,9 @@ class MemoryAwarePrefixCache:
     def _evict_lru(self, *, spill: bool = False, keep: int = 0) -> bool:
         """Evict the least recently used entry.
 
-        Caller must hold ``self._lock``.
+        Caller must hold ``self._lock``. The entry holding a pinned prefix goes
+        only when no other is left: callers loop on this to free memory, so it
+        must never refuse.
         """
         if not spill and self._disk_tier is not None:
             self._disk_tier.drop_queued()
@@ -3333,9 +3354,85 @@ class MemoryAwarePrefixCache:
             return False
 
         # Peek the oldest key.
-        tokens_key = next(iter(self._entries))
+        pinned = self._pin_holders_locked()
+        tokens_key = next(
+            (key for key in self._entries if key not in pinned),
+            next(iter(self._entries)),
+        )
         self._evict_entry_locked(tokens_key, reason="lru_evict", spill=spill)
         return True
+
+    def pin_prefix(self, tokens: list[int]) -> None:
+        """Keep one entry that can serve ``tokens`` out of LRU eviction.
+
+        The prefix need not be stored yet, and nothing is stored for it: the pin
+        applies to whichever entry covers it when room is needed. At most
+        ``_MAX_PINNED_PREFIXES`` recent prefixes are kept.
+        """
+        key = tuple(tokens)
+        if not key:
+            return
+        with self._lock:
+            self._pins[key] = None
+            self._pins.move_to_end(key)
+            while len(self._pins) > _MAX_PINNED_PREFIXES:
+                dropped, _ = self._pins.popitem(last=False)
+                self._pin_holder.pop(dropped, None)
+
+    def _pin_holders_locked(self) -> set[tuple[int, ...]]:
+        """The entry to keep for each pinned prefix: the one that restores most
+        of it, and the smallest among equals. Caller must hold ``self._lock``."""
+        holders = set()
+        for pin in self._pins:
+            holder = self._pin_holder.get(pin)
+            if pin not in self._pin_holder or (
+                holder is not None and holder not in self._entries
+            ):
+                holder = None
+                for key in self._entries:
+                    holder = self._better_holder_locked(pin, holder, key)
+                self._pin_holder[pin] = holder
+            if holder is not None:
+                holders.add(holder)
+        return holders
+
+    def _note_stored_locked(self, key: tuple[int, ...]) -> None:
+        """Let a newly stored entry take over the pins it serves better."""
+        for pin, holder in list(self._pin_holder.items()):
+            if holder is not None and (holder == key or holder not in self._entries):
+                del self._pin_holder[pin]  # replaced or gone: choose again
+            else:
+                self._pin_holder[pin] = self._better_holder_locked(pin, holder, key)
+
+    def _better_holder_locked(
+        self,
+        pin: tuple[int, ...],
+        holder: tuple[int, ...] | None,
+        key: tuple[int, ...],
+    ) -> tuple[int, ...] | None:
+        entry = self._entries[key]
+        covered = self._covered_length(key, entry, pin)
+        # Sharing only a template header is not holding the prompt.
+        if covered * 2 < len(pin):
+            return holder
+        if holder is None:
+            return key
+        held = self._entries[holder]
+        held_covered = self._covered_length(holder, held, pin)
+        better = (covered, -entry.memory_bytes) > (held_covered, -held.memory_bytes)
+        return key if better else holder
+
+    @staticmethod
+    def _covered_length(
+        key: tuple[int, ...], entry: _CacheEntry, prefix: tuple[int, ...]
+    ) -> int:
+        """Leading tokens of ``prefix`` that ``entry`` could restore."""
+        shared = _shared_length(key, prefix)
+        if shared == len(key):
+            return shared
+        if entry.non_trimmable:
+            return _snap_position(entry.cache, len(key), shared)
+        return shared if _rewind_feasible(entry.cache, len(key) - shared) else 0
 
     def _evict_entry_locked(
         self,
@@ -3416,10 +3513,12 @@ class MemoryAwarePrefixCache:
         limit = self._config.hybrid_reuse_max_entries
         # PROTECTED entries (explicit import / auto-load) are never candidates —
         # the SGLang ``evictable_leaves`` exclusion of ``lock_ref > 0`` nodes.
+        # Nor is the one holding a pinned system prompt.
+        pinned = self._pin_holders_locked()
         evictable_non_trimmable_keys = [
             key
             for key, e in self._entries.items()
-            if e.non_trimmable and not e.protected
+            if e.non_trimmable and not e.protected and key not in pinned
         ]
         # limit <= 0 disables reuse: ``max(limit, 0)`` keeps NONE, dropping
         # every EVICTABLE non-trimmable entry (matches the store-path ``<= 0``
@@ -4981,6 +5080,7 @@ class MemoryAwarePrefixCache:
                             pass
 
                 self._entries[tokens_key] = entry
+                self._note_stored_locked(tokens_key)
                 self._ledger_add(entry)
                 bisect.insort(self._sorted_keys, tokens_key)
                 # #1100 codex round 4 (#3): keep the radix lookup index in sync

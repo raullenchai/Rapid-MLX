@@ -5,11 +5,17 @@ import SwiftUI
 /// the other artifacts of this branch listed under its header.
 struct ArtifactPanelView: View {
     @Bindable var model: ArtifactPanelModel
+    var onRepair: ((String) -> Void)?
 
     var body: some View {
         Group {
             if let item = model.selected {
-                ArtifactViewer(item: item) {
+                ArtifactViewer(item: item, onRepair: onRepair.map { ask in
+                    { prompt in
+                        model.showNextPage()
+                        ask(prompt)
+                    }
+                }) {
                     controls
                 } accessory: {
                     if model.items.count > 1 {

@@ -59,6 +59,18 @@ class FunctionaryToolParser(ToolParser):
     # OpenAI-style JSON array
     JSON_ARRAY_PATTERN = re.compile(r"^\s*\[.*\]\s*$", re.DOTALL)
 
+    # Where text stopped being forwarded because it may be a call.
+    _held_from: int | None = None
+
+    def reset(self) -> None:
+        super().reset()
+        self._held_from = None
+
+    def flush_held_content(self, full_text: str) -> str:
+        if self._held_from is None or self.extract_tool_calls(full_text).tools_called:
+            return ""
+        return full_text[self._held_from :]
+
     def extract_tool_calls(
         self, model_output: str, request: dict[str, Any] | None = None
     ) -> ExtractedToolCallInformation:
@@ -166,11 +178,16 @@ class FunctionaryToolParser(ToolParser):
         """
         Extract tool calls from streaming Functionary model output.
         """
-        markers = ["<|from|>", "<|recipient|>", "<function=", "["]
-        has_marker = any(m in current_text for m in markers)
+        markers = ["<|from|>", "<|recipient|>", "<function="]
+        # A bare JSON array is a call only when it is the whole reply.
+        has_marker = any(
+            m in current_text for m in markers
+        ) or current_text.lstrip().startswith("[")
 
         if not has_marker:
             return {"content": delta_text}
+        if self._held_from is None:
+            self._held_from = len(previous_text)
 
         end_markers = ["<|content|>", "</function>", "]"]
         if any(current_text.count(m) > previous_text.count(m) for m in end_markers):

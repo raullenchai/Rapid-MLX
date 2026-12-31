@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A streamed reply carries the same text as the whole reply, once.
+
+Parsers hold back text that could still become markup. The end of the stream
+must release what is held, and nothing that was already sent.
+"""
+
+import pytest
+
+from rapid_mlx.config import get_config, reset_config
+from rapid_mlx.engine.base import GenerationOutput
+from rapid_mlx.reasoning import get_parser
+from rapid_mlx.service import postprocessor as postprocessor_module
+from rapid_mlx.service.postprocessor import StreamingPostProcessor
+from rapid_mlx.tool_parsers import ToolParserManager
+from tests.test_no_tool_parse_sanitizer_parity import _payload, _visible_and_calls
+from tests.test_tool_call_finish_reason import TOOLS, ReplayEngine, client_for, sse
+
+TEXTS = [
+    "Hello there",
+    "is 5 <",
+    "if a < b",
+    "a[0] is 1",
+    "[1, 2, 3]",
+    '{"name": "Alice", "age": 3}',
+]
+
+
+def _parsers():
+    # K2 starts every reply inside reasoning that has no opening marker, so it
+    # shows nothing without its reasoning parser. It is covered below.
+    unique = {}
+    for name in sorted(ToolParserManager.tool_parsers):
+        unique.setdefault(ToolParserManager.get_tool_parser(name), name)
+    return [name for name in unique.values() if name != "k2_horizon"]
+
+
+@pytest.fixture(autouse=True)
+def _restore_config():
+    yield
+    reset_config()
+
+
+def _replay(deltas, parser, separate_finish):
+    client = client_for(
+        ReplayEngine(list(deltas), "stop", separate_finish=separate_finish)
+    )
+    get_config().tool_call_parser = parser
+    return client
+
+
+@pytest.mark.parametrize("separate_finish", [True, False])
+@pytest.mark.parametrize("parser", _parsers())
+def test_chat_reply_with_tools_is_streamed_once(parser, separate_finish):
+    for text in TEXTS:
+        for deltas in (list(text), [text]):
+            client = _replay(deltas, parser, separate_finish)
+            events = sse(
+                client.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "test-model",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "tools": TOOLS,
+                        "stream": True,
+                    },
+                ).text
+            )
+            streamed = "".join(
+                choice["delta"].get("content") or ""
+                for event in events
+                for choice in event.get("choices", [])
+            )
+            assert streamed == text, deltas
+
+
+@pytest.mark.parametrize("route", ["messages", "responses"])
+@pytest.mark.parametrize("text", ["Use [this] link", "[1, 2, 3]", "see <function"])
+def test_functionary_reply_with_a_bracket_is_complete(route, text):
+    client = _replay(text, "functionary", True)
+    payload = _payload(route, "auto")
+    body = client.post(f"/v1/{route}", json=payload).json()
+    events = sse(client.post(f"/v1/{route}", json=payload | {"stream": True}).text)
+    whole, streamed = _visible_and_calls(route, body, events)[:2]
+    assert streamed == whole == text
+
+
+def test_functionary_array_call_is_not_released_as_text():
+    parser = ToolParserManager.get_tool_parser("functionary")(None)
+    text = '[{"name": "echo", "arguments": {"text": "hi"}}]'
+    results = [
+        parser.extract_tool_calls_streaming(text[:i], text[: i + 1], text[i])
+        for i in range(len(text))
+    ]
+    assert [r for r in results if r][0]["tool_calls"][0]["function"]["name"] == "echo"
+    assert parser.flush_held_content(text) == ""
+
+
+def _run(tool_parser, reasoning_parser, text, step, *, finish_with_text=False):
+    config = get_config()
+    config.enable_auto_tool_choice = True
+    config.tool_call_parser = tool_parser
+    config.tool_parser_instance = None
+    config.reasoning_parser = (
+        get_parser(reasoning_parser)() if reasoning_parser else None
+    )
+    processor = StreamingPostProcessor(
+        config,
+        tools_requested=True,
+        enable_thinking=True,
+        request={"model": "m", "messages": [], "tools": TOOLS},
+    )
+    processor.reset()
+    pieces = [text[i : i + step] for i in range(0, len(text), step)]
+    if not finish_with_text:
+        pieces.append("")
+    events = []
+    for i, piece in enumerate(pieces, 1):
+        finished = i == len(pieces)
+        events += processor.process_chunk(
+            GenerationOutput(
+                text="",
+                new_text=piece,
+                prompt_tokens=1,
+                completion_tokens=i,
+                finished=finished,
+                finish_reason="stop" if finished else None,
+            )
+        )
+    events += processor.finalize()
+    return (
+        "".join(event.content or "" for event in events),
+        "".join(event.reasoning or "" for event in events),
+        [call for event in events for call in event.tool_calls or []],
+    )
+
+
+MUSE_THOUGHT = (
+    "<|start|>assistant to=self<|message|>why<|eom|>"
+    "<|start|>assistant to=user<|message|>"
+)
+
+
+@pytest.mark.parametrize("finish_with_text", [True, False])
+@pytest.mark.parametrize("step", [1, 4, 999])
+@pytest.mark.parametrize(
+    ("tool_parser", "reasoning_parser", "thought"),
+    [
+        ("deepseek_v41", "deepseek_v41", "why</think>"),
+        ("deepseek_v4_0731", "deepseek_v4", "why</think>"),
+        ("muse", "muse", MUSE_THOUGHT),
+        ("k2_horizon", "k2_horizon", "why</ifm|think>"),
+    ],
+)
+def test_text_held_by_a_reasoning_parser_is_released_once(
+    tool_parser, reasoning_parser, thought, step, finish_with_text
+):
+    for answer in ("Hello there", "if a < b", "a[0] is 1", "say <|", "ends <thi"):
+        assert _run(
+            tool_parser,
+            reasoning_parser,
+            thought + answer,
+            step,
+            finish_with_text=finish_with_text,
+        ) == (answer, "why", [])
+
+
+CALL = (
+    "<｜DSML｜ calls>\n"
+    '<｜DSML｜ invoke name="get_weather">\n'
+    '<｜DSML｜ parameter name="city" string="true">Paris</｜DSML｜ parameter>\n'
+    "</｜DSML｜ invoke>\n"
+    "</｜DSML｜ calls>"
+)
+
+
+@pytest.mark.parametrize("step", [1, 3, 999])
+def test_both_parsers_release_a_truncated_call_in_order(step):
+    text = "Sure. " + CALL[:-4]
+    assert _run("deepseek_v41", "deepseek_v41", "why</think>" + text, step) == (
+        text,
+        "why",
+        [],
+    )
+
+
+@pytest.mark.parametrize("step", [1, 3, 999])
+def test_a_held_tail_after_a_call_stays_dropped(step):
+    content, _, calls = _run(
+        "deepseek_v41", "deepseek_v41", "why</think>" + CALL + " ok <", step
+    )
+    assert content == ""
+    assert [call["function"]["name"] for call in calls] == [
+        TOOLS[0]["function"]["name"]
+    ]
+
+
+@pytest.mark.parametrize("reasoning_parser", ["k2_horizon", None])
+@pytest.mark.parametrize("step", [1, 3, 999])
+def test_k2_text_before_a_rejected_call_is_sent_once(step, reasoning_parser):
+    text = "Hello <ifm|tool_calls>junk</ifm|tool_calls> z"
+    thought = "why</ifm|think>" if reasoning_parser else ""
+    content, _, calls = _run("k2_horizon", reasoning_parser, thought + text, step)
+    assert (content, calls) == (text, [])
+
+
+def test_released_oversized_markup_is_not_sent_again(monkeypatch):
+    monkeypatch.setattr(postprocessor_module, "_MAX_TOOL_SUPPRESSION_BYTES", 40)
+    text = "Hi <tool_call>" + "z" * 60 + " end"
+    assert _run("auto", None, text, 3)[0] == text

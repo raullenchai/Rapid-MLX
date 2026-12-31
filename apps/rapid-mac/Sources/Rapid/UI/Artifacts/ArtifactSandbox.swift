@@ -26,8 +26,9 @@ import WebKit
 ///    closed.
 ///
 /// There is deliberately no `WKScriptMessageHandler`: the page has no way to
-/// call into the app. The one user script only locks globals and records
-/// that it did.
+/// call into the app. One user script locks globals and records that it did.
+/// The other notes the page's first error, in a content world the page cannot
+/// see, and the app reads that note.
 enum ArtifactSandbox {
 
     /// A scheme of our own: not `file:`, which can expose the disk, and not
@@ -87,6 +88,38 @@ enum ArtifactSandbox {
 
         func isConfirmed(by result: Any?) -> Bool { result as? String == token }
     }
+
+    /// Where the error monitor runs, out of the page's reach.
+    @MainActor static let monitorWorld = WKContentWorld.world(name: "rapid-artifact-monitor")
+
+    /// Keeps the first script error, and whether a script or style sheet was
+    /// blocked (the usual cause: a library the page wanted from the internet).
+    static let monitorScript = """
+        (function () {
+          var first = null, blocked = false;
+          function note(text, line) {
+            text = String(text || "");
+            if (first || text.indexOf("ResizeObserver loop") >= 0) { return; }
+            first = { text: text.slice(0, 400), line: line > 0 ? line : 0 };
+          }
+          addEventListener("error", function (event) {
+            var node = event.target;
+            if (node && node !== window) {
+              if (node.nodeName === "SCRIPT" || node.nodeName === "LINK") { blocked = true; }
+              return;
+            }
+            note(event.message, event.lineno);
+          }, true);
+          addEventListener("unhandledrejection", function () {
+            note("Unhandled promise rejection", 0);
+          });
+          window.rapidArtifactReport = function () {
+            return JSON.stringify({ text: first && first.text, line: first ? first.line : 0, blocked: blocked });
+          };
+        })();
+        """
+
+    static let monitorCheck = "window.rapidArtifactReport()"
 
     static let contentSecurityPolicy = [
         "default-src 'none'",
@@ -149,6 +182,10 @@ enum ArtifactSandbox {
         configuration.userContentController.addUserScript(WKUserScript(
             source: isolationScript, injectionTime: .atDocumentStart,
             forMainFrameOnly: false, in: .page
+        ))
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: monitorScript, injectionTime: .atDocumentStart,
+            forMainFrameOnly: true, in: monitorWorld
         ))
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all

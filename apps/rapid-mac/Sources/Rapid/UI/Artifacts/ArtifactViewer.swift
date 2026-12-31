@@ -6,6 +6,9 @@ import SwiftUI
 /// sits beside the toolbar and under the header.
 struct ArtifactViewer<Trailing: View, Accessory: View>: View {
     let item: ArtifactItem
+    /// Asks the model for a corrected page. Nil where there is no chat to ask
+    /// in, or none that can answer now.
+    let onRepair: ((String) -> Void)?
     let trailing: Trailing
     let accessory: Accessory
 
@@ -19,10 +22,12 @@ struct ArtifactViewer<Trailing: View, Accessory: View>: View {
 
     init(
         item: ArtifactItem,
+        onRepair: ((String) -> Void)? = nil,
         @ViewBuilder trailing: () -> Trailing,
         @ViewBuilder accessory: () -> Accessory
     ) {
         self.item = item
+        self.onRepair = onRepair
         self.trailing = trailing()
         self.accessory = accessory()
     }
@@ -140,7 +145,7 @@ struct ArtifactViewer<Trailing: View, Accessory: View>: View {
     private var content: some View {
         switch item.kind {
         case .html:
-            ArtifactHTMLPreview(item: item)
+            ArtifactHTMLPreview(item: item, onRepair: onRepair)
                 .id("\(item.id)|\(item.source.hashValue)|\(reloadToken)")
         case .svg, .mermaid:
             ArtifactImagePreview(item: item, fitsToPanel: fitsToPanel, rendered: $renderedDiagram)
@@ -170,10 +175,12 @@ struct ArtifactViewer<Trailing: View, Accessory: View>: View {
 /// torn down when it goes, so a long transcript never holds a web process.
 struct ArtifactHTMLPreview: View {
     let item: ArtifactItem
+    let onRepair: ((String) -> Void)?
     @State private var controller: ArtifactPreviewController
 
-    init(item: ArtifactItem) {
+    init(item: ArtifactItem, onRepair: ((String) -> Void)? = nil) {
         self.item = item
+        self.onRepair = onRepair
         _controller = State(initialValue: ArtifactPreviewController(source: item.source))
     }
 
@@ -186,8 +193,11 @@ struct ArtifactHTMLPreview: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, RapidTheme.Space.md)
                     .padding(.vertical, RapidTheme.Space.xs)
-                    .background(RapidTheme.surfaceBand)
+                    .background(RapidTheme.surfaceCode)
                     .accessibilityIdentifier("Artifact.Panel.BlockedNotice")
+            }
+            if let error = controller.pageError {
+                errorBand(error)
             }
             ZStack {
                 ArtifactWebHost(controller: controller)
@@ -196,6 +206,25 @@ struct ArtifactHTMLPreview: View {
         }
         .onAppear { controller.start() }
         .onDisappear { controller.teardown() }
+    }
+
+    private func errorBand(_ error: ArtifactPageError) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: RapidTheme.Space.sm) {
+            Text("This page has an error: \(error.summary)")
+                .font(.rapid(.footnote))
+                .lineLimit(2)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("Artifact.Panel.PageError")
+            if let onRepair {
+                Button("Ask for a fix") { onRepair(error.repairPrompt(title: item.title)) }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("Artifact.Panel.Repair")
+            }
+        }
+        .padding(.horizontal, RapidTheme.Space.md)
+        .padding(.vertical, RapidTheme.Space.xs)
+        .background(RapidTheme.surfaceCode)
     }
 
     @ViewBuilder
