@@ -2,6 +2,36 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Send when ready" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "就绪后发送"
+          }
+        }
+      }
+    },
+    "Your message sends when the model is ready." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型就绪后会自动发送这条消息。"
+          }
+        }
+      }
+    },
+    "Don't send yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先不发送"
+          }
+        }
+      }
+    },
     "End" : {
       "localizations" : {
         "zh-Hans" : {
