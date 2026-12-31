@@ -235,6 +235,30 @@ struct CloudConversationTests {
         #expect(chat.messages.last?.content == "Hello" && !model().isOff)
     }
 
+    @Test("A message still waiting for its key is not sent once the cloud is off")
+    func turnedOffWhileSending() async throws {
+        final class Slow: CloudAccountServing, @unchecked Sendable {
+            var whileAsked: @MainActor () -> Void = {}
+            func account() async throws -> CloudAccount { try CloudAccountModelTests.account() }
+            func credential() async throws -> CloudCredential {
+                await whileAsked()
+                return CloudCredential(apiKey: "k", baseURL: URL(string: "https://q.example/v1")!)
+            }
+            func disconnect() async throws {}
+        }
+        let defaults = try #require(UserDefaults(suiteName: "cloud-off-\(UUID().uuidString)"))
+        _ = try store.existingOrNew()
+        let service = Slow()
+        let account = CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { _ in }, defaults: defaults)
+        await account.refresh()
+        _ = try await account.inferenceCredential(for: account.identity)
+        service.whileAsked = { account.isOff = true }
+        await #expect(throws: CloudAccountError.notConnected) {
+            try await account.inferenceCredential(renewing: true, for: account.identity)
+        }
+        #expect(account.account != nil)
+    }
+
     @Test("Setup offers an account only where the cloud saves a wait")
     func accountPage() throws {
         let account = try account([.failure(.notConnected)], connected: false)

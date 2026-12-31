@@ -34,7 +34,11 @@ final class CloudAccountModel {
     var isOff: Bool {
         didSet {
             defaults.set(isOff, forKey: Self.offKey)
-            if isOff { cancelSignIn() }
+            guard isOff else { return }
+            cancelSignIn()
+            // A message still waiting for its key must not go out after this.
+            identity += 1
+            credential = nil
         }
     }
     static let offKey = "Rapid.cloudChatTurnedOff"
