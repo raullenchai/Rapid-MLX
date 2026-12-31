@@ -9,7 +9,7 @@ import pytest
 
 from rapid_mlx.config import get_config, reset_config
 from rapid_mlx.engine.base import GenerationOutput
-from rapid_mlx.reasoning import get_parser
+from rapid_mlx.reasoning import get_parser, release_held_text
 from rapid_mlx.service import postprocessor as postprocessor_module
 from rapid_mlx.service.postprocessor import StreamingPostProcessor
 from rapid_mlx.tool_parsers import ToolParserManager
@@ -328,6 +328,35 @@ def test_messages_sends_the_end_of_a_cut_thought_as_thinking(step):
     _, _, streamed = _run_route("messages", "hermes", "muse", text, step, "length")
     deltas = [event.get("delta") or {} for event in sse(streamed)]
     assert "".join(delta.get("thinking", "") for delta in deltas) == "why a <"
+
+
+@pytest.mark.parametrize("step", [1, 999])
+@pytest.mark.parametrize(
+    ("parser", "opening"),
+    [
+        ("muse", "<|start|>assistant to=self<|message|>"),
+        ("inkling", "<|content_thinking|>"),
+    ],
+)
+def test_responses_sends_the_end_of_a_cut_thought_as_reasoning(step, parser, opening):
+    text = opening + "why a <"
+    _, _, streamed = _run_route("responses", "hermes", parser, text, step, "length")
+    deltas = [
+        event["delta"]
+        for event in sse(streamed)
+        if "reasoning" in event.get("type", "") and "delta" in event
+    ]
+    assert "".join(deltas) == "why a <"
+
+
+def test_a_parser_that_cannot_release_text_does_not_end_the_stream(caplog):
+    class Broken:
+        def finish_stream(self):
+            raise ValueError("broken")
+
+    assert release_held_text(object()) is None
+    assert release_held_text(Broken()) is None
+    assert "Broken.finish_stream raised" in caplog.text
 
 
 @pytest.mark.parametrize("route", ROUTES)

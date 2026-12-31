@@ -4455,10 +4455,9 @@ async def _stream_responses(
             held = release_held_text(reasoning_parser)
         held_text = ""
         if held and held.reasoning and not _reasoning_cap_hit:
-            async for ev in _emit_reasoning_fragment(held.reasoning):
-                yield ev
+            held_text = tool_filter.process(_append_reasoning(held.reasoning))
         if held and held.content:
-            held_text = tool_filter.process(
+            held_text += tool_filter.process(
                 _transition_reasoning_to_content(held.content)
             )
 
