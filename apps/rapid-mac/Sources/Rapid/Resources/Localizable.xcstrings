@@ -202,6 +202,16 @@
         }
       }
     },
+    "I have a question for you on the screen." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有个问题需要你在屏幕上回答。"
+          }
+        }
+      }
+    },
     "This reply has nothing to read aloud." : {
       "localizations" : {
         "zh-Hans" : {

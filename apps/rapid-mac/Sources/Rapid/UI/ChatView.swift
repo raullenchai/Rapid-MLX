@@ -312,6 +312,8 @@ struct ChatView: View {
     /// The picker lives in the compose box now, not a top control bar.
     @Environment(DownloadManager.self) private var downloads
     @Environment(QuickstartCoordinator.self) private var quickstart
+    @Environment(BrowseApprovalStore.self) private var browseApproval: BrowseApprovalStore?
+    @Environment(MCPToolApprovalStore.self) private var mcpApproval: MCPToolApprovalStore?
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var draft: String { viewModel.composerDraft }
@@ -1331,6 +1333,16 @@ struct ChatView: View {
             stopListening: { voice.cancel() },
             lastSent: { viewModel.messages.last { $0.role == .user }?.id },
             isReplying: { viewModel.isStreaming },
+            isAsking: {
+                browseApproval?.pendingRequest != nil || mcpApproval?.pendingRequest != nil
+                    || viewModel.ownerApprovals.values.contains { !$0.unavailable }
+            },
+            announceQuestion: {
+                // Read as the user's message: under the reply's own ID the
+                // reply would count as already being read.
+                guard let asked = viewModel.messages.last(where: { $0.role == .user }) else { return }
+                speaker.toggle(asked.id, text: String(localized: "I have a question for you on the screen."))
+            },
             read: {
                 // Sources may follow the answer as rows of their own.
                 let latest = viewModel.messages.last { $0.role == .assistant || $0.role == .user }
