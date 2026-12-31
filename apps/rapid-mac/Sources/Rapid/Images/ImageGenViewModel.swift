@@ -445,8 +445,33 @@ final class ImageGenViewModel {
         if let source = editSource {
             await runEdit(source: source, target: target)
         } else {
-            await runGenerate(target: target)
+            // Snapshot at submission: the composer stays enabled through the
+            // (possibly minutes-long) warm-up await, so a later aspect or
+            // resolution change must not retarget the in-flight request.
+            await runGenerate(prompt: prompt, size: outputSize, target: target) { self.prompt = "" }
         }
+    }
+
+    /// What "Make another" would run: the image's own prompt, model and size,
+    /// whatever the composer now says. Nil for an edit (its source picture is
+    /// not kept) and for a model that is gone from this Mac, because one tap
+    /// must not start a download.
+    func anotherRequest(for image: GeneratedImage) -> (prompt: String, size: String, target: RequestTarget)? {
+        guard !isEditing, !image.isEdit, results.contains(where: { $0.id == image.id }),
+              !image.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let model = generationModels.first(where: { $0.alias == image.modelAlias }), model.cached
+        else { return nil }
+        return (image.prompt, image.size, Self.requestTarget(for: model))
+    }
+
+    /// Run the same prompt again for a different picture. The server draws a
+    /// new seed each time; the composer's draft is left alone.
+    func makeAnother(of image: GeneratedImage) async {
+        guard !isGenerating, let request = anotherRequest(for: image) else { return }
+        isGenerating = true
+        inFlightAlias = request.target.alias
+        await galleryLoadTask?.value
+        await runGenerate(prompt: request.prompt, size: request.size, target: request.target)
     }
 
     /// The in-flight cancel POST, tracked so the next render can wait for it to
@@ -463,12 +488,10 @@ final class ImageGenViewModel {
         cancelTask = Task { await client.cancel(model: model, port: port, bearer: bearer) }
     }
 
-    private func runGenerate(target: RequestTarget) async {
+    private func runGenerate(
+        prompt: String, size: String, target: RequestTarget, onCompleted: @escaping () -> Void = {}
+    ) async {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Snapshot at submission: the composer stays enabled through the
-        // (possibly minutes-long) warm-up await, so a later aspect/resolution
-        // change must not retarget the in-flight request.
-        let size = outputSize
         guard !trimmed.isEmpty else { return }
         await withRequest {
             guard await self.server.ensureServing(
@@ -500,7 +523,7 @@ final class ImageGenViewModel {
                 self.activeID = first.id
                 self.onProductValueDelivered(.generatedImage)
             }
-            self.prompt = ""
+            onCompleted()
             // Empty (cancelled before the first image) leaves the gallery as-is.
         }
     }
@@ -640,7 +663,11 @@ final class ImageGenViewModel {
     func makeRequestTarget() -> RequestTarget? {
         guard let selected = selectableModels.first(where: { $0.alias == selectedAlias })
         else { return nil }
-        return RequestTarget(
+        return Self.requestTarget(for: selected)
+    }
+
+    private static func requestTarget(for selected: ModelEntry) -> RequestTarget {
+        RequestTarget(
             alias: selected.alias,
             hfPath: selected.hfRepo,
             estimatedMemoryGB: ModelSizing.imageResidentEstimateGB(

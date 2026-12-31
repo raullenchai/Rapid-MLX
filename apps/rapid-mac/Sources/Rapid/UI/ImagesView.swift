@@ -148,6 +148,23 @@ struct ImagesView: View {
                     .accessibilityIdentifier("Images.Result.Edit")
                 }
 
+                if viewModel.anotherRequest(for: image) != nil {
+                    Button {
+                        makeAnother(of: image)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .accessibilityHidden(true)
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Make another with the same prompt")
+                    .accessibilityLabel("Make another with the same prompt")
+                    .accessibilityHint("Make another with the same prompt")
+                    .accessibilityIdentifier("Images.Result.Another")
+                }
+
                 Button {
                     save(image)
                 } label: {
@@ -1042,6 +1059,17 @@ struct ImagesView: View {
             return
         }
         Task { await viewModel.submit() }
+    }
+
+    /// Same gate as Generate, for the model that made this image: switch the
+    /// picker to it, and if it is not running point at the banner that starts it.
+    private func makeAnother(of image: GeneratedImage) {
+        viewModel.selectedAlias = image.modelAlias
+        guard readiness.sendAllowed else {
+            blockedSendAttempts += 1
+            return
+        }
+        Task { await viewModel.makeAnother(of: image) }
     }
 
     private func save(_ image: GeneratedImage) {
