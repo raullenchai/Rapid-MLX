@@ -150,12 +150,23 @@ MUSE_THOUGHT = (
         ("deepseek_v4_0731", "deepseek_v4", "why</think>"),
         ("muse", "muse", MUSE_THOUGHT),
         ("k2_horizon", "k2_horizon", "why</ifm|think>"),
+        ("qwen3", "qwen3", "why</think>"),
+        ("qwen3", "qwen3", "<think>why</think>"),
+        ("deepseek_r1", "deepseek_r1", "why</think>"),
+        ("hermes", "glm5", "why</think>"),
     ],
 )
 def test_text_held_by_a_reasoning_parser_is_released_once(
     tool_parser, reasoning_parser, thought, step, finish_with_text
 ):
-    for answer in ("Hello there", "if a < b", "a[0] is 1", "say <|", "ends <thi"):
+    for answer in (
+        "Hello there",
+        "if a < b",
+        "a[0] is 1",
+        "say <|",
+        "see <",
+        "ends <thi",
+    ):
         assert _run(
             tool_parser,
             reasoning_parser,
@@ -163,6 +174,50 @@ def test_text_held_by_a_reasoning_parser_is_released_once(
             step,
             finish_with_text=finish_with_text,
         ) == (answer, "why", [])
+
+
+@pytest.mark.parametrize("reasoning_parser", ["deepseek_r1", "qwen3"])
+def test_a_partial_tag_after_a_thought_is_not_repeated(reasoning_parser):
+    parser = get_parser(reasoning_parser)()
+    sent, text = "", ""
+    for piece in ("why</think>a <thi", "ng> b"):
+        previous, text = text, text + piece
+        message = parser.extract_reasoning_streaming(previous, text, piece)
+        sent += (message and message.content) or ""
+    assert sent == "a <thing> b"
+    assert parser.finish_stream() is None
+
+
+def test_glm4_releases_a_tail_after_whole_think_tags():
+    parser = get_parser("glm4")()
+    sent, text = "", ""
+    for piece in ("<think>", "why", "</think>", "see", " <"):
+        previous, text = text, text + piece
+        message = parser.extract_reasoning_streaming(previous, text, piece)
+        sent += (message and message.content) or ""
+    assert sent == "see "
+    assert parser.finish_stream().content == "<"
+
+
+def test_a_thought_ending_in_a_partial_tag_adds_nothing_to_the_answer():
+    parser = get_parser("qwen3")()
+    text = ""
+    for piece in ("<think>", "if a <", "</think>"):
+        previous, text = text, text + piece
+        parser.extract_reasoning_streaming(previous, text, piece)
+    assert parser.finish_stream() is None
+
+
+@pytest.mark.parametrize("step", [1, 999])
+def test_a_reply_cut_inside_a_thought_stays_out_of_the_answer(step):
+    assert _run("qwen3", "qwen3", "<think>why </thi", step)[0] == ""
+
+
+@pytest.mark.parametrize("step", [1, 3, 999])
+def test_a_partial_tag_after_a_think_tag_call_stays_dropped(step):
+    call = '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n</tool_call>'
+    content, _, calls = _run("hermes", "qwen3", "why</think>" + call + " <", step)
+    assert (content.strip(), len(calls)) == ("", 1)
 
 
 CALL = (

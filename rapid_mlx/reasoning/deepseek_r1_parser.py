@@ -149,32 +149,12 @@ class DeepSeekR1ReasoningParser(BaseThinkingReasoningParser):
             # Under threshold: delegate to base (defaults to reasoning
             # for early implicit mode, will be corrected by finalize)
 
-        # First try base class logic. Use the UNFILTERED inner method so
-        # the tool-call promotion filter only runs ONCE at the end of
-        # this dispatcher (after our DeepSeek-R1 special case below has
-        # had a chance to override). Otherwise a buffered ``<tool_call>``
-        # would be partially flushed by the inner filter and then
-        # overwritten — losing the buffered bytes.
+        # The base class also handles a ``</think>`` with no opener, and
+        # holds back a partial tag after it. Use the UNFILTERED inner method
+        # so the tool-call promotion filter below runs only once.
         result = super()._extract_reasoning_streaming_inner(
             previous_text, current_text, delta_text
         )
-
-        # Handle DeepSeek-R1 special case: no start token seen but end token appears
-        if result is not None:
-            start_in_prev = self.start_token in previous_text
-            start_in_delta = self.start_token in delta_text
-            end_in_delta = self.end_token in delta_text
-
-            # If end token in delta but we never saw start token
-            if not start_in_prev and not start_in_delta and end_in_delta:
-                # Everything before end token is reasoning
-                idx = delta_text.find(self.end_token)
-                reasoning_part = delta_text[:idx]
-                content_part = delta_text[idx + len(self.end_token) :]
-                result = DeltaMessage(
-                    reasoning=reasoning_part if reasoning_part else None,
-                    content=content_part if content_part else None,
-                )
 
         # Apply the shared tool-call promotion filter (waybarrios#433
         # port / #344) to whichever DeltaMessage we settled on so a
