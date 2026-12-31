@@ -917,7 +917,6 @@ struct LocalizationTests {
             "Choose a model": "选择模型",
             "Download": "下载",
             "Start": "启动",
-            "Get started": "开始使用",
             "Back": "返回",
             "Start existing model": "启动已有模型",
             "Download & start": "下载并启动",
@@ -955,7 +954,7 @@ struct LocalizationTests {
         #expect(rail.contains(#"String(localized: "Welcome")"#))
         #expect(rail.contains(#"String(localized: "Back")"#))
         let quickstart = try String(contentsOf: rapidSource("UI/QuickstartView.swift"), encoding: .utf8)
-        #expect(quickstart.contains(#"String(localized: "Get started")"#))
+        #expect(quickstart.contains(#"String(localized: "Start chatting")"#))
         #expect(quickstart.contains(#"String(localized: "The strongest all-rounder here. Best on Macs with 32 GB or more.")"#))
         #expect(quickstart.contains(#"String(localized: "\(coordinator.selection.displayName) is ready.")"#))
         // Both the full rail and compact band must share the friendly-name path.

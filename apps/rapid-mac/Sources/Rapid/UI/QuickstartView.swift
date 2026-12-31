@@ -720,6 +720,7 @@ final class QuickstartCoordinator {
     /// model chooser" note, which was only ever true while the chooser was
     /// Step 2's single surface.
     func returnToChooser() {
+        backgroundSetup = nil
         phase = .idle
         stage = .chooseModel
     }
@@ -983,6 +984,7 @@ final class QuickstartCoordinator {
         defaults.set(true, forKey: Self.desktopFunnelExcludedKey)
         defaults.set(true, forKey: Self.priorUseStorageKey)
         done = false
+        backgroundSetup = nil
         phase = .idle
         stage = .welcome
         step2Stage = .choosing
@@ -1022,6 +1024,20 @@ final class QuickstartCoordinator {
     /// Kept as an alias rather than renamed at every site, so this change
     /// stays reviewable as "the reset grew a second caller".
     internal func _testingReset() { resetForReonboarding() }
+
+    /// Setup the user left running when they went straight into Chat.
+    private(set) var backgroundSetup: BackgroundSetup?
+
+    func beginBackgroundSetup(isCached: Bool) {
+        backgroundSetup = BackgroundSetup(choice: selection, isCached: isCached)
+    }
+
+    func backgroundSetupStartedEngine() { backgroundSetup?.engineStarted = true }
+
+    func endBackgroundSetup(served: Bool) {
+        backgroundSetup = nil
+        if served { markDone() }
+    }
 
     /// Drop the record of an unconfirmed Ready flow. Idempotent.
     func clearPendingReady() {
@@ -1430,6 +1446,10 @@ struct QuickstartView: View {
     /// on the alphabetical fallback (#1653). Browsing is handled in this view
     /// now, by ``browseAllModels()``.
     var onSkip: () -> Void
+
+    /// "Start chatting": the parent opens Chat on the chosen model while the
+    /// download (or the load) goes on without this view.
+    var onStartInBackground: () -> Void = {}
 
     /// The parent's half of the Start chatting transaction, run ONLY after
     /// ``QuickstartCoordinator/confirmStartChatting()`` reports
@@ -1850,25 +1870,33 @@ struct QuickstartView: View {
                         .accessibilityIdentifier("Quickstart.ResumeNotice")
                 }
 
-                OnboardingActionLane {
-                    Button {
-                        chooseWelcomeIntent(.chat)
-                    } label: {
-                        Text(Self.welcomePrimaryTitle(resuming: coordinator.isResumingIncompleteSetup))
-                    }
+                Button(String(localized: "Start chatting")) { startChatting() }
                     .buttonStyle(.onboardingPrimary)
                     .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("Quickstart.StartChatting")
+                    .padding(.top, 44)
+
+                Text(Self.startChattingDetail(for: coordinator.selection, isCached: selectionIsCached))
+                    .scaledSystemFont(13)
+                    .foregroundStyle(RapidTheme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: OnboardingD.proseWidth, alignment: .leading)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("Quickstart.StartChatting.Detail")
+
+                OnboardingActionLane {
+                    // The original route: pick the model first, then watch it
+                    // arrive. Its identifier predates "Start chatting".
+                    Button(String(localized: "Choose a model")) {
+                        chooseWelcomeIntent(.chat)
+                    }
+                    .buttonStyle(.onboardingQuiet)
                     .accessibilityIdentifier("Quickstart.GetStarted")
-                    .accessibilityLabel(
-                        coordinator.isResumingIncompleteSetup
-                            ? String(localized: "Continue setup — choose your first model")
-                            : String(localized: "Get started — choose your first model")
-                    )
 
                     // Intent choice (growth decision 0001): the same model-choice
                     // path, but the finished setup lands on Launch (agents)
-                    // instead of Chat. Deliberately low emphasis — Get started
-                    // stays the one primary action.
+                    // instead of Chat. Deliberately low emphasis — Start
+                    // chatting stays the one primary action.
                     Button("Set up for coding agents") {
                         chooseWelcomeIntent(.agents)
                     }
@@ -1895,22 +1923,50 @@ struct QuickstartView: View {
                     .accessibilityIdentifier("Quickstart.Skip")
                     .accessibilityLabel(String(localized: "Skip onboarding and go to the app"))
                 }
-                .padding(.top, 44)
+                .padding(.top, 28)
             }
         }
     }
 
-    /// The welcome primary's verb.
-    ///
-    /// Both labels lead to exactly the same place — the model chooser — and
-    /// that is the point: the difference is what the app is willing to CLAIM
-    /// about the user, not what the button does. "Get started" told a
-    /// returning, half-finished user they had not started, which is the one
-    /// thing the screen knows to be false. Pure so the pairing can be pinned
-    /// without a SwiftUI host (Paper 05.1 state 18 — "Primary Continue setup →
-    /// the model chooser").
-    static func welcomePrimaryTitle(resuming: Bool) -> String {
-        resuming ? String(localized: "Continue setup") : String(localized: "Get started")
+    /// Names what "Start chatting" is about to fetch, and how large it is,
+    /// before the user presses it.
+    static func startChattingDetail(for choice: QuickstartModelChoice, isCached: Bool) -> String {
+        let name = choice.displayName
+        guard !isCached else { return String(localized: "Uses \(name), already on this Mac.") }
+        let size = sizeText(for: choice)
+        guard !size.isEmpty else {
+            return String(localized: "Downloads \(name) in the background. You can type right away.")
+        }
+        return String(localized: "Downloads \(name) (\(size)) in the background. You can type right away.")
+    }
+
+    private var selectionIsCached: Bool {
+        Self.cachedModel(alias: coordinator.selection.alias, cachedModels: cachedModels) != nil
+    }
+
+    /// One press from the welcome screen into Chat. Too little disk space is
+    /// the only thing that keeps the user here, on the existing warning.
+    private func startChatting() {
+        OnboardingIntent.chat.save()
+        enqueueVisibleFunnelMilestone(OnboardingIntent.chat.funnelMilestone)
+        settleSelection()
+        guard !selectionIsCached else {
+            coordinator.beginBackgroundSetup(isCached: true)
+            onStartInBackground()
+            return
+        }
+        downloadPreflightTask?.cancel()
+        downloadPreflightTask = Task { @MainActor in
+            await Self.preflightDownload(
+                coordinator: coordinator,
+                probe: freeBytesProbe ?? { DiskSpaceProbe.freeBytesForHFCache() },
+                onKickoff: {
+                    coordinator.beginBackgroundSetup(isCached: false)
+                    startSelectedDownload()
+                    onStartInBackground()
+                }
+            )
+        }
     }
 
     /// Resolve the latest hardware/cache policy at the user's action boundary.
@@ -1918,6 +1974,11 @@ struct QuickstartView: View {
     /// welcome screen appears; neither ordering may leave the chooser pointing
     /// at a card it does not render.
     private func advanceToModelChoice() {
+        settleSelection()
+        coordinator.advanceToChooseModel()
+    }
+
+    private func settleSelection() {
         if catalogLoaded {
             coordinator.settleDefaultChoice(hardware: hardware, catalog: cachedModels)
         } else {
@@ -1926,7 +1987,6 @@ struct QuickstartView: View {
             // can still prefer an eligible cached model.
             coordinator.applyDefaultChoice(hardware: hardware, catalog: [])
         }
-        coordinator.advanceToChooseModel()
     }
 
     /// The one genuine onboarding dismissal. Keep the live policy refresh and
@@ -4843,9 +4903,23 @@ struct QuickstartView: View {
         hfPath: String? = nil,
         catalogEntryHint: ServerManager.CatalogEntryHint? = nil
     ) async {
+        await Self.startOnboardingEngine(
+            server: server, flowToken: activeFunnelFlowToken,
+            alias: alias, hfPath: hfPath, catalogEntryHint: catalogEntryHint
+        )
+    }
+
+    /// Shared with ``BackgroundSetupDriver``, which runs after this view is gone.
+    static func startOnboardingEngine(
+        server: ServerManager,
+        flowToken: DesktopFunnelReporter.FlowToken?,
+        alias: String,
+        hfPath: String?,
+        catalogEntryHint: ServerManager.CatalogEntryHint?
+    ) async {
         let token = DesktopFunnelReporter.armOnboardingEngineAttempt(
             alias: alias,
-            flowToken: activeFunnelFlowToken
+            flowToken: flowToken
         )
         defer {
             if let token { DesktopFunnelReporter.disarmOnboardingEngineAttempt(token) }
@@ -4893,6 +4967,10 @@ struct QuickstartView: View {
     /// seconds the banner was on screen, trap them in a warning loop).
     private func kickoffDownload() {
         beginDownloadPhase()
+        startSelectedDownload()
+    }
+
+    private func startSelectedDownload() {
         // ``hfPath`` wires the cache-directory byte monitor so the
         // progress card reads true bytes-on-disk, not just tqdm file
         // counts. Without this the bar could sit at "0/1 files" for
@@ -4915,6 +4993,15 @@ struct QuickstartView: View {
         // second case is benign — we just stay in ``.downloading``
         // and let the existing job finish.
         _ = started
+    }
+
+    static func downloadFailure(
+        of job: DownloadManager.Job, message: String
+    ) -> (kind: FailureDiagnosis.Kind, cause: DesktopFunnelReporter.DownloadFailureCause) {
+        let kind = job.failureKind ?? FailureDiagnoser.downloadFailureKind(
+            raw: message, usingMirror: job.source != .huggingFace
+        )
+        return (kind, job.failureCause ?? (kind == .downloadSourceUnavailable ? .sourceUnavailable : .other))
     }
 
     private func handleDownloadStatusChange() {
@@ -4978,10 +5065,7 @@ struct QuickstartView: View {
                 origin: .download
             )
         case .failed(let message):
-            let kind = job.failureKind ?? FailureDiagnoser.downloadFailureKind(
-                raw: message, usingMirror: job.source != .huggingFace
-            )
-            let cause = job.failureCause ?? (kind == .downloadSourceUnavailable ? .sourceUnavailable : .other)
+            let (kind, cause) = Self.downloadFailure(of: job, message: message)
             DesktopFunnelReporter.enqueue(
                 .modelDownloadFailed,
                 detail: .download(cause, source: DesktopFunnelReporter.DownloadSourceTag(job.source)),

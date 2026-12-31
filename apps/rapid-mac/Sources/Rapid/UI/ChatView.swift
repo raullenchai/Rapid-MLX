@@ -266,6 +266,8 @@ struct ChatView: View {
     /// hero and the composer read their copy off this, so they cannot
     /// describe the same lifecycle differently.
     var readiness: ModelReadiness
+    /// First-run setup will start the model itself once its download lands.
+    var startsAfterDownload: Bool = false
     /// The progress snapshot ``ContentView`` resolved for the same selected
     /// alias as ``readiness``. Supplies the byte counts and the stable ETA the
     /// composer's load status shows; never consulted outside a working state.
@@ -1592,7 +1594,8 @@ struct ChatView: View {
             readiness: readiness, conversationID: viewModel.activeConversationID,
             selectedAlias: alias, isStreaming: viewModel.isStreaming,
             isImportingFiles: attachmentDraft.isImportingFiles,
-            downloadStatus: downloads.job(for: alias)?.status
+            downloadStatus: downloads.job(for: alias)?.status,
+            startsAfterDownload: startsAfterDownload
         )
         switch resolution {
         // Normal send rejects unsupported images with the existing notice and keeps the draft.
