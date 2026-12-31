@@ -61,6 +61,7 @@ RAPID_MODEL_TYPES: frozenset[str] = frozenset(
         "cohere2_moe",
         "deepseek_v4",
         "deepseek_v41",
+        "dory2",
         "g9v3",
         "flint",
         "gpt_oss_puzzle",

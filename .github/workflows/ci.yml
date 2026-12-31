@@ -829,6 +829,7 @@ jobs:
             tests/test_system_one_convert_clm.py \
             tests/test_inkling2_harmonic_loop.py \
             tests/test_inkling2_model.py \
+            tests/test_dory2_model.py \
             tests/test_inkling2_moe_prefill_fused.py \
             tests/test_inkling2_relative_attention_nax.py \
             tests/test_module_import_smoke.py \
