@@ -7,6 +7,7 @@ import json
 import time
 
 from rapid_mlx.tool_parsers import MiniCPMToolParser, ToolParserManager
+from rapid_mlx.tool_parsers.minicpm_tool_parser import _read_value
 
 
 def _request() -> dict:
@@ -531,3 +532,31 @@ def test_streaming_emits_a_call_whose_value_holds_markup_characters_once() -> No
     calls = [call for event in events for call in event["tool_calls"]]
     assert len(calls) == 1
     assert _arguments(calls[0]["function"]) == _ECHO_RAW["markup-03"][1]
+
+
+def test_self_closing_function_and_parameter_tags() -> None:
+    parser = MiniCPMToolParser()
+    bare = parser.extract_tool_calls('<function name="weather"/>', _request())
+    assert [call["name"] for call in bare.tool_calls] == ["weather"]
+    assert _arguments(bare.tool_calls[0]) == {}
+
+    empty = parser.extract_tool_calls(
+        '<function name="weather"><param name="city"/>'
+        '<param name="days">3</param></function>',
+        _request(),
+    )
+    assert _arguments(empty.tool_calls[0]) == {"city": "", "days": 3}
+
+
+def test_call_cut_off_inside_a_value_gives_way_to_the_next_call() -> None:
+    result = MiniCPMToolParser().extract_tool_calls(
+        '<function name="weather"><param name="city">Ro'
+        '<function name="weather"><param name="city"><![CDATA[Rome]]></param></function>',
+        _request(),
+    )
+    assert len(result.tool_calls) == 1
+    assert _arguments(result.tool_calls[0]) == {"city": "Rome"}
+
+
+def test_value_with_an_unterminated_cdata_section_never_ends() -> None:
+    assert _read_value("<![CDATA[Rome</param></function>", 0) is None
