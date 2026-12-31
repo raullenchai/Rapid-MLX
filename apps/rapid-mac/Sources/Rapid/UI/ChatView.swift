@@ -470,10 +470,13 @@ struct ChatView: View {
         }
         .onChange(of: viewModel.startAndSendIntent) { _, _ in resolveStartAndSend() }
         .onChange(of: viewModel.isStreaming) { _, _ in resolveStartAndSend() }
+        .onChange(of: downloads.job(for: alias)?.status) { _, _ in resolveStartAndSend() }
         .onChange(of: attachmentDraft.isImportingFiles) { _, _ in resolveStartAndSend() }
         .onDisappear {
             // Normal startup keeps ChatView mounted: idle/starting/ready all map to .chat.
-            viewModel.startAndSendIntent = StartAndSendIntent()
+            viewModel.startAndSendIntent.composerDisappeared(
+                hasAttachments: attachmentDraft.hasAttachments || attachmentDraft.isImportingFiles
+            )
         }
         // Forward an external focus request onto the composer's own token.
         // Routed through the existing token rather than a second mechanism
@@ -1047,6 +1050,7 @@ struct ChatView: View {
                     .padding(.horizontal, RapidTheme.Space.xs)
                     .transition(.opacity)
                 }
+                if queuedSendIsVisible { queuedSendRow }
                 if let title = viewModel.folderChatTitle {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -1541,7 +1545,7 @@ struct ChatView: View {
     /// The composer may start a downloaded model; Retry/Edit/chips retain
     /// the ready-only gate. Pending intent disables both button and Return.
     private var sendEnabled: Bool {
-        hasDraft && (readiness.sendAllowed || readiness.startAndSendAlias != nil)
+        hasDraft && (readiness.sendAllowed || readiness.startAndSendAlias != nil || queuedSendWait != nil)
             && viewModel.startAndSendIntent.pending == nil && !attachmentDraft.isImportingFiles
             && (viewModel.isOwnerBackedChat || attachmentDraft.images.isEmpty || supportsImageInput)
     }
@@ -1553,14 +1557,49 @@ struct ChatView: View {
 
     // MARK: - Actions
 
+    /// At launch a load can be reported before the picker names its model;
+    /// there is nothing to queue a message against until the two agree.
+    private var queuedSendWait: StartAndSendIntent.Wait? {
+        readiness.alias == alias ? readiness.queuedSendWait : nil
+    }
+
+    private var queuedSendIsVisible: Bool {
+        guard let pending = viewModel.startAndSendIntent.pending else { return false }
+        return pending.wait != .start && pending.conversationID == viewModel.activeConversationID
+    }
+
+    /// Says what the accepted Send is waiting for, and takes it back.
+    private var queuedSendRow: some View {
+        HStack(spacing: RapidTheme.Space.sm) {
+            Label(String(localized: "Your message sends when the model is ready."), systemImage: "clock")
+                .font(RapidFont.secondary)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(String(localized: "Don't send yet")) {
+                viewModel.startAndSendIntent = StartAndSendIntent()
+            }
+            .buttonStyle(RapidSecondaryButtonStyle(height: RapidTheme.ControlHeight.small))
+            .fixedSize()
+            .accessibilityIdentifier("Composer.CancelQueuedSend")
+        }
+        .padding(.horizontal, RapidTheme.Space.xs)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("Composer.QueuedSend")
+    }
+
     private func resolveStartAndSend() {
         let resolution = viewModel.startAndSendIntent.resolve(
             readiness: readiness, conversationID: viewModel.activeConversationID,
             selectedAlias: alias, isStreaming: viewModel.isStreaming,
-            isImportingFiles: attachmentDraft.isImportingFiles
+            isImportingFiles: attachmentDraft.isImportingFiles,
+            downloadStatus: downloads.job(for: alias)?.status
         )
+        switch resolution {
         // Normal send rejects unsupported images with the existing notice and keeps the draft.
-        if case .send = resolution { send() }
+        case .send: send()
+        case .start: onReadinessAction(.start(alias: alias))
+        case .wait, .cancel: break
+        }
     }
 
     private func send() {
@@ -1576,6 +1615,14 @@ struct ChatView: View {
                 conversationID: viewModel.activeConversationID, alias: target
             )
             onReadinessAction(.start(alias: target))
+            return
+        }
+        if let wait = queuedSendWait {
+            guard sendEnabled, !viewModel.isStreaming else { return }
+            viewModel.startAndSendIntent.begin(
+                conversationID: viewModel.activeConversationID, alias: alias, wait: wait
+            )
+            VoiceOverAnnouncer.announce(String(localized: "Your message sends when the model is ready."))
             return
         }
         viewModel.submitComposerDraft(

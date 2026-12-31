@@ -569,11 +569,23 @@ enum ModelReadiness: Equatable {
         return nil
     }
 
+    /// What a message pressed now would wait for, when the model is already
+    /// on its way. The composer holds the draft and sends it on ready, so the
+    /// user can press Send once and stop watching a download.
+    var queuedSendWait: StartAndSendIntent.Wait? {
+        switch self {
+        case .downloading: return .download
+        case .starting:    return .load
+        default:           return nil
+        }
+    }
+
     /// Explain the empty draft before offering to start and send.
     func composerSendTooltip(hasDraft: Bool) -> String {
         if case .needsStart(let a) = self, !hasDraft {
             return String(localized: "Type a message, then Start & Send to start \(ModelDisplayName.name(for: a)).")
         }
+        if hasDraft, queuedSendWait != nil { return String(localized: "Send when ready") }
         return startAndSendAlias == nil ? sendTooltip : String(localized: "Start & Send")
     }
 
@@ -582,6 +594,7 @@ enum ModelReadiness: Equatable {
         if startAndSendAlias != nil {
             return hasDraft ? "" : composerSendTooltip(hasDraft: hasDraft)
         }
+        if hasDraft, queuedSendWait != nil { return "" }
         return sendAllowed ? "" : sendTooltip
     }
 
@@ -792,22 +805,68 @@ enum ModelReadiness: Equatable {
 /// Pure intent state; ChatViewModel owns it so rebuilding ChatView cannot
 /// lose an outstanding start or permit a second Send. It never owns drafts.
 struct StartAndSendIntent: Equatable {
+    /// The step a pending message is waiting on.
+    enum Wait: Equatable {
+        /// The composer asked for this start itself.
+        case start
+        /// The weights are still arriving; a start follows them.
+        case download
+        /// Somebody else's start is already under way.
+        case load
+    }
+
     struct Pending: Equatable {
         let id: UUID
-        let conversationID: UUID
+        var conversationID: UUID
         let alias: String
+        var wait: Wait = .start
+        /// Chat is off screen while the message waits, so it is text only.
+        var composerAway = false
         var startAttemptFinished = false
     }
 
-    enum Resolution { case wait, send, cancel }
+    /// ``start`` asks the caller to start the model: the download the message
+    /// was waiting on has landed, and a download never loads on its own.
+    enum Resolution { case wait, start, send, cancel }
     private(set) var pending: Pending?
 
     @discardableResult
-    mutating func begin(conversationID: UUID, alias: String) -> UUID? {
+    mutating func begin(conversationID: UUID, alias: String, wait: Wait = .start) -> UUID? {
         guard pending == nil else { return nil }
-        let request = Pending(id: UUID(), conversationID: conversationID, alias: alias)
+        let request = Pending(id: UUID(), conversationID: conversationID, alias: alias, wait: wait)
         pending = request
         return request.id
+    }
+
+    /// Leaving Chat drops a start the composer owns. A message waiting on a
+    /// download outlives the visit to another tab, because that is the point
+    /// of queueing it. Attachments live in the view and do not, so a message
+    /// that has any is taken back rather than sent without them.
+    mutating func composerDisappeared(hasAttachments: Bool) {
+        if hasAttachments || pending?.wait == .start { pending = nil }
+        pending?.composerAway = true
+    }
+
+    /// Someone with no history yet can only come back through New Chat, which
+    /// hands the same unsent draft to a new conversation. The queue goes with
+    /// it. New Chat pressed inside Chat still starts clean.
+    func following(emptyChatTo conversationID: UUID) -> StartAndSendIntent {
+        guard var moved = pending, moved.composerAway else { return StartAndSendIntent() }
+        moved.conversationID = conversationID
+        var intent = StartAndSendIntent()
+        intent.pending = moved
+        return intent
+    }
+
+    /// Told by the window even while Chat is off screen. Once the model has
+    /// begun loading for any reason, finding it stopped again means someone
+    /// stopped it, and the queue must not start it a second time.
+    mutating func modelBecame(_ readiness: ModelReadiness) {
+        guard let pending, pending.wait == .download, readiness.alias == pending.alias else { return }
+        switch readiness {
+        case .starting, .ready: self.pending?.wait = .load
+        default: break
+        }
     }
 
     mutating func finishStartAttempt(_ id: UUID, served: Bool) {
@@ -821,8 +880,10 @@ struct StartAndSendIntent: Equatable {
 
     mutating func resolve(
         readiness: ModelReadiness, conversationID: UUID, selectedAlias: String,
-        isStreaming: Bool, isImportingFiles: Bool
+        isStreaming: Bool, isImportingFiles: Bool,
+        downloadStatus: DownloadManager.Job.Status? = nil
     ) -> Resolution {
+        pending?.composerAway = false
         guard let pending else { return .wait }
         guard pending.conversationID == conversationID, pending.alias == selectedAlias else {
             self.pending = nil
@@ -833,8 +894,28 @@ struct StartAndSendIntent: Equatable {
             guard !isStreaming, !isImportingFiles else { return .wait }
             self.pending = nil // Consume before the caller enters the normal send path.
             return .send
-        case .starting(let alias, _) where alias == pending.alias:
+        case .downloading(let alias, _, _) where alias == pending.alias && pending.wait != .start:
             return .wait
+        case .starting(let alias, _) where alias == pending.alias:
+            // From here a return to ``needsStart`` means the load was declined.
+            modelBecame(readiness)
+            return .wait
+        case .needsStart(let alias) where alias == pending.alias && pending.wait == .download:
+            // ``needsStart`` also covers a catalog that is being re-read, so
+            // only this model's finished download may start it. A stopped one
+            // must never come back on its own.
+            switch downloadStatus {
+            case .running: return .wait
+            case .completed:
+                self.pending?.wait = .start
+                return .start
+            default:
+                self.pending = nil
+                return .cancel
+            }
+        case .needsStart(let alias) where alias == pending.alias && pending.wait == .load:
+            self.pending = nil
+            return .cancel
         case .needsStart(let alias) where alias == pending.alias && !pending.startAttemptFinished:
             return .wait
         default:

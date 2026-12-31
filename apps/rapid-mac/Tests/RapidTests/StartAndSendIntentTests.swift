@@ -17,17 +17,21 @@ struct StartAndSendIntentTests {
         var sent: [String] = []
         var hasAttachments = false
 
-        func press() {
-            if model.startAndSendIntent.begin(conversationID: model.activeConversationID, alias: alias) != nil {
+        func press(wait: StartAndSendIntent.Wait = .start) {
+            if model.startAndSendIntent.begin(
+                conversationID: model.activeConversationID, alias: alias, wait: wait
+            ) != nil {
                 starts += 1
             }
         }
 
         @discardableResult
-        func observe(_ readiness: ModelReadiness, streaming: Bool = false, importingFiles: Bool = false) -> StartAndSendIntent.Resolution {
+        func observe(_ readiness: ModelReadiness, streaming: Bool = false, importingFiles: Bool = false,
+                     download: DownloadManager.Job.Status? = nil) -> StartAndSendIntent.Resolution {
             let result = model.startAndSendIntent.resolve(
                 readiness: readiness, conversationID: model.activeConversationID,
-                selectedAlias: alias, isStreaming: streaming, isImportingFiles: importingFiles
+                selectedAlias: alias, isStreaming: streaming, isImportingFiles: importingFiles,
+                downloadStatus: download
             )
             if case .send = result {
                 model.submitComposerDraft(hasAttachments: hasAttachments, canSubmit: { true }) {
@@ -209,6 +213,114 @@ struct StartAndSendIntentTests {
         #expect(composer.sent.isEmpty)
     }
 
+    @Test("A message sent during a download starts the model once and then sends once")
+    func queuedDuringDownload() throws {
+        let composer = Composer()
+        composer.model.composerDraft = "hello"
+        composer.press(wait: .download)
+        #expect(composer.observe(.downloading(alias: alias, detail: nil, fraction: 0.4)) == .wait)
+        // Another tab does not cost the user their queued message.
+        composer.model.startAndSendIntent.composerDisappeared(hasAttachments: false)
+        // Another model finishing re-reads the catalog while this one still downloads.
+        #expect(composer.observe(.needsStart(alias: alias), download: .running) == .wait)
+        #expect(composer.observe(.needsStart(alias: alias), download: .completed) == .start)
+        #expect(composer.observe(.needsStart(alias: alias)) == .wait)
+        #expect(composer.observe(.starting(alias: alias, detail: nil)) == .wait)
+        let id = try #require(composer.model.startAndSendIntent.pending?.id)
+        composer.model.startAndSendIntent.finishStartAttempt(id, served: true)
+        #expect(composer.observe(.ready(alias: alias)) == .send)
+        #expect(composer.observe(.ready(alias: alias)) == .wait)
+        #expect(composer.sent == ["hello"])
+    }
+
+    @Test("A message sent while the model loads waits for that load, and a declined load keeps the draft")
+    func queuedDuringLoad() {
+        for declined in [false, true] {
+            let composer = Composer()
+            composer.model.composerDraft = "hello"
+            composer.press(wait: .load)
+            #expect(composer.observe(.starting(alias: alias, detail: nil)) == .wait)
+            #expect(composer.observe(declined ? .needsStart(alias: alias) : .ready(alias: alias))
+                == (declined ? .cancel : .send))
+            #expect(composer.sent == (declined ? [] : ["hello"]))
+            #expect(composer.model.composerDraft == (declined ? "hello" : ""))
+        }
+    }
+
+    @Test("Stopping or failing the download, or changing chat, cancels the queue and keeps the draft")
+    func queuedDownloadCancels() {
+        let ends: [ModelReadiness] = [
+            .needsDownload(alias: alias, sizeText: nil),
+            .failed(alias: alias, message: "no network", action: nil),
+            .downloading(alias: "other", detail: nil, fraction: nil)
+        ]
+        for end in ends {
+            let composer = Composer()
+            composer.model.composerDraft = "keep"
+            composer.press(wait: .download)
+            #expect(composer.observe(end) == .cancel)
+            #expect(composer.observe(.ready(alias: alias)) == .wait)
+            #expect(composer.sent.isEmpty)
+            #expect(composer.model.composerDraft == "keep")
+        }
+        // A stopped download never starts the model by itself.
+        for status in [DownloadManager.Job.Status.cancelled, .failed(message: "x"), nil] {
+            let composer = Composer()
+            composer.press(wait: .download)
+            #expect(composer.observe(.needsStart(alias: alias), download: status) == .cancel)
+        }
+        // Someone else started it first: the load is theirs, so a decline ends the queue.
+        let composer = Composer()
+        composer.press(wait: .download)
+        #expect(composer.observe(.starting(alias: alias, detail: nil)) == .wait)
+        #expect(composer.observe(.needsStart(alias: alias)) == .cancel)
+        composer.press(wait: .download)
+        composer.model.newConversation()
+        #expect(composer.model.startAndSendIntent.pending == nil)
+    }
+
+    @Test("Leaving Chat still drops a start the composer owns")
+    func leavingDropsOwnedStart() {
+        let composer = Composer()
+        composer.press()
+        composer.model.startAndSendIntent.composerDisappeared(hasAttachments: false)
+        #expect(composer.model.startAndSendIntent.pending == nil)
+        // The view owns attachments, so a queued message must not outlive them.
+        composer.press(wait: .download)
+        composer.model.startAndSendIntent.composerDisappeared(hasAttachments: true)
+        #expect(composer.model.startAndSendIntent.pending == nil)
+    }
+
+    @Test("Coming back through New Chat keeps a queued first message and its draft")
+    func newChatReturnKeepsQueue() {
+        let composer = Composer()
+        composer.model.composerDraft = "first"
+        composer.press(wait: .download)
+        composer.model.startAndSendIntent.composerDisappeared(hasAttachments: false)
+        composer.model.newConversation()
+        #expect(composer.model.composerDraft == "first")
+        #expect(composer.observe(.downloading(alias: alias, detail: nil, fraction: nil)) == .wait)
+        #expect(composer.observe(.needsStart(alias: alias), download: .completed) == .start)
+        #expect(composer.observe(.ready(alias: alias)) == .send)
+        #expect(composer.sent == ["first"])
+    }
+
+    @Test("A model loaded and unloaded while Chat was off screen is not started again")
+    func unloadedElsewhereStaysUnloaded() {
+        for loaded in [ModelReadiness.starting(alias: alias, detail: nil), .ready(alias: alias)] {
+            let composer = Composer()
+            composer.model.composerDraft = "keep"
+            composer.press(wait: .download)
+            composer.model.startAndSendIntent.composerDisappeared(hasAttachments: false)
+            composer.model.startAndSendIntent.modelBecame(.downloading(alias: alias, detail: nil, fraction: nil))
+            composer.model.startAndSendIntent.modelBecame(.ready(alias: "other"))
+            #expect(composer.model.startAndSendIntent.pending?.wait == .download)
+            composer.model.startAndSendIntent.modelBecame(loaded)
+            #expect(composer.observe(.needsStart(alias: alias), download: .completed) == .cancel)
+            #expect(composer.model.composerDraft == "keep")
+        }
+    }
+
     @Test("Only needsStart offers Start & Send; other readiness gates and tooltips are unchanged")
     func predicateAndTooltip() {
         let states: [ModelReadiness] = [
@@ -221,8 +333,11 @@ struct StartAndSendIntentTests {
         for state in states {
             #expect(state.startAndSendAlias == nil)
             for hasDraft in [false, true] {
-                #expect(state.composerSendTooltip(hasDraft: hasDraft) == state.sendTooltip)
-                #expect(state.composerSendHint(hasDraft: hasDraft) == (state.sendAllowed ? "" : state.sendTooltip))
+                let queues = hasDraft && state.queuedSendWait != nil
+                #expect(state.composerSendTooltip(hasDraft: hasDraft)
+                    == (queues ? String(localized: "Send when ready") : state.sendTooltip))
+                #expect(state.composerSendHint(hasDraft: hasDraft)
+                    == (state.sendAllowed || queues ? "" : state.sendTooltip))
             }
         }
         let stopped = ModelReadiness.needsStart(alias: alias)
@@ -247,14 +362,15 @@ struct StartAndSendIntentTests {
         let view = try source("Sources/Rapid/UI/ChatView.swift")
         #expect(view.contains("guardviewModel.startAndSendIntent.pending==nilelse{return}"))
         #expect(view.contains("onReadinessAction(.start(alias:target))"))
-        #expect(view.contains("ifcase.send=resolution{send()}"))
+        #expect(view.contains("case.send:send()case.start:onReadinessAction(.start(alias:alias))"))
+        #expect(view.contains("begin(conversationID:viewModel.activeConversationID,alias:alias,wait:wait)"))
         #expect(view.contains("selectedAlias:alias,isStreaming:viewModel.isStreaming,isImportingFiles:attachmentDraft.isImportingFiles"))
         #expect(view.contains(".onChange(of:attachmentDraft.isImportingFiles){_,_inresolveStartAndSend()}"))
-        #expect(view.contains(".onDisappear{viewModel.startAndSendIntent=StartAndSendIntent()}"))
+        #expect(view.contains(".onDisappear{viewModel.startAndSendIntent.composerDisappeared(hasAttachments:attachmentDraft.hasAttachments||attachmentDraft.isImportingFiles)}"))
         #expect(view.contains(".help(readiness.composerSendTooltip(hasDraft:hasDraft))"))
         #expect(view.contains(".accessibilityHint(readiness.composerSendHint(hasDraft:hasDraft))"))
         #expect(view.contains("?String(localized:\"Sendmessage\"):String(localized:\"Start&Send\"))"))
-        #expect(view.contains("hasDraft&&(readiness.sendAllowed||readiness.startAndSendAlias!=nil)"))
+        #expect(view.contains("hasDraft&&(readiness.sendAllowed||readiness.startAndSendAlias!=nil||queuedSendWait!=nil)"))
         #expect(view.contains("!draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty||attachmentDraft.hasAttachments"))
         #expect(view.contains("retryEnabled:readiness.sendAllowed"))
         let content = try source("Sources/Rapid/UI/ContentView.swift")

@@ -1439,6 +1439,8 @@ final class ChatViewModel {
         finaliseInterruptedLiveTurn()
         persistActive(touching: false)
         conversationEpoch &+= 1
+        let isUnsentChat = messages.isEmpty && conversationInstructions.isEmpty && folderChatScope == nil
+        let queued = startAndSendIntent
         messages.removeAll()
         branchedAway.removeAll()
         treeShapeVersion += 1
@@ -1447,6 +1449,7 @@ final class ChatViewModel {
         folderChatScope = nil
         folderChatTitle = nil
         activeConversationID = UUID()
+        if isUnsentChat { startAndSendIntent = queued.following(emptyChatTo: activeConversationID) }
         lastError = nil
         lastFailureKind = nil
         lastFailureAlias = nil
