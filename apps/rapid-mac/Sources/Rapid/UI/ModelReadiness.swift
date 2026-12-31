@@ -881,7 +881,8 @@ struct StartAndSendIntent: Equatable {
     mutating func resolve(
         readiness: ModelReadiness, conversationID: UUID, selectedAlias: String,
         isStreaming: Bool, isImportingFiles: Bool,
-        downloadStatus: DownloadManager.Job.Status? = nil
+        downloadStatus: DownloadManager.Job.Status? = nil,
+        startsAfterDownload: Bool = false
     ) -> Resolution {
         pending?.composerAway = false
         guard let pending else { return .wait }
@@ -906,6 +907,8 @@ struct StartAndSendIntent: Equatable {
             // must never come back on its own.
             switch downloadStatus {
             case .running: return .wait
+            // First-run setup starts its own model; a second start would race it.
+            case .completed where startsAfterDownload: return .wait
             case .completed:
                 self.pending?.wait = .start
                 return .start

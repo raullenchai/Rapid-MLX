@@ -2,6 +2,46 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Uses %@, already on this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将使用本机已有的 %@。"
+          }
+        }
+      }
+    },
+    "Downloads %@ in the background. You can type right away." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 会在后台下载，现在就可以开始输入。"
+          }
+        }
+      }
+    },
+    "Downloads %@ (%@) in the background. You can type right away." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@（%2$@）会在后台下载，现在就可以开始输入。"
+          }
+        }
+      }
+    },
+    "Opening your first chat. You can type now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在打开第一个对话，现在就可以输入。"
+          }
+        }
+      }
+    },
     "Send when ready" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3883,16 +3923,6 @@
         }
       }
     },
-    "Continue setup" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续设置"
-          }
-        }
-      }
-    },
     "Copied %@ setup" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5589,16 +5619,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "闲置模型会被卸载，本地 API 保持在线，下一次请求会重新载入。旧版运行时可能需要停止服务器以释放闲置模型。"
-          }
-        }
-      }
-    },
-    "Get started" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "开始使用"
           }
         }
       }
@@ -12134,16 +12154,6 @@
         }
       }
     },
-    "Continue setup — choose your first model" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续设置：选择你的第一个模型"
-          }
-        }
-      }
-    },
     "Conversation System Prompt" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13516,16 +13526,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "获取 %@ 密钥"
-          }
-        }
-      }
-    },
-    "Get started — choose your first model" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "开始使用：选择你的第一个模型"
           }
         }
       }
