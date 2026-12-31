@@ -95,7 +95,7 @@ struct OnboardingDirectionDTests {
                 label: "the model chooser"
             ),
             let actionBoundary = locate(
-                "privatefuncadvanceToModelChoice(){ifcatalogLoaded{coordinator.settleDefaultChoice(hardware:hardware,catalog:cachedModels)}else{coordinator.applyDefaultChoice(hardware:hardware,catalog:[])}coordinator.advanceToChooseModel()}",
+                "privatefuncadvanceToModelChoice(){settleSelection()coordinator.advanceToChooseModel()}privatefuncsettleSelection(){ifcatalogLoaded{coordinator.settleDefaultChoice(hardware:hardware,catalog:cachedModels)}else{coordinator.applyDefaultChoice(hardware:hardware,catalog:[])}}",
                 label: "the Get Started policy refresh"
             ),
             let skipRefresh = locate(

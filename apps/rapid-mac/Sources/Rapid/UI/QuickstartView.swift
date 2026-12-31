@@ -720,7 +720,7 @@ final class QuickstartCoordinator {
     /// model chooser" note, which was only ever true while the chooser was
     /// Step 2's single surface.
     func returnToChooser() {
-        backgroundSetup = nil
+        abandonBackgroundSetup()
         phase = .idle
         stage = .chooseModel
     }
@@ -984,7 +984,7 @@ final class QuickstartCoordinator {
         defaults.set(true, forKey: Self.desktopFunnelExcludedKey)
         defaults.set(true, forKey: Self.priorUseStorageKey)
         done = false
-        backgroundSetup = nil
+        abandonBackgroundSetup()
         phase = .idle
         stage = .welcome
         step2Stage = .choosing
@@ -1032,11 +1032,29 @@ final class QuickstartCoordinator {
         backgroundSetup = BackgroundSetup(choice: selection, isCached: isCached)
     }
 
-    func backgroundSetupStartedEngine() { backgroundSetup?.engineStarted = true }
+    /// The start this setup asked for, until the server reports it. After that
+    /// the model is an ordinary one, switched and stopped the ordinary way.
+    @ObservationIgnored private var backgroundStart: Task<Void, Never>?
 
-    func endBackgroundSetup(served: Bool) {
+    func backgroundSetupStartedEngine(_ start: Task<Void, Never>) {
+        backgroundSetup?.engineStarted = true
+        backgroundStart = start
+    }
+
+    func backgroundStartReported() { backgroundStart = nil }
+
+    func finishBackgroundSetup() {
         backgroundSetup = nil
-        if served { markDone() }
+        backgroundStart = nil
+        markDone()
+    }
+
+    /// The user took over. A start that has not launched yet must not land on
+    /// top of whatever they chose instead.
+    func abandonBackgroundSetup() {
+        backgroundSetup = nil
+        backgroundStart?.cancel()
+        backgroundStart = nil
     }
 
     /// Drop the record of an unconfirmed Ready flow. Idempotent.
