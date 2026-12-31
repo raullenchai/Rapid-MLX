@@ -844,6 +844,7 @@ jobs:
             tests/test_ltx25_extension.py \
             tests/test_video_runtime_preflight.py \
             tests/test_ltx25_vendor_contract.py \
+            tests/test_nemochonk_model.py \
             -v --tb=short \
             -m "not slow" \
             -k "not Integration or serial_lane or explicit_context" \
