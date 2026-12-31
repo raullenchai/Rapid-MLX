@@ -14,12 +14,21 @@ enum CloudChatError: Error, Equatable, Sendable {
     case failed(code: String)
 }
 
+/// Answers one cloud conversation, so tests can stand in for the service.
+@MainActor
+protocol CloudAnswering {
+    func send(
+        _ turns: [CloudChatClient.Turn], model: CloudModel,
+        onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
+    ) async throws
+}
+
 /// Sends one text-only cloud conversation and streams the answer.
 ///
 /// The request holds the conversation, the model and the settings the service
 /// chose, and nothing else from this Mac.
 @MainActor
-struct CloudChatClient {
+struct CloudChatClient: CloudAnswering {
     struct Turn: Encodable, Equatable, Sendable {
         let role: String
         let content: String
@@ -88,14 +97,18 @@ struct CloudChatClient {
         do {
             return try await account.inferenceCredential(renewing: renewing, for: identity)
         } catch let error as CloudAccountError {
-            switch error {
-            case .notConnected, .revoked: throw CloudChatError.signIn
-            case .notAvailableYet: throw CloudChatError.notAvailableYet
-            case .offline, .tryAgain: throw CloudChatError.temporary
-            case .clockIsOff: throw CloudChatError.failed(code: "clock_skew")
-            case .accountUnavailable: throw CloudChatError.failed(code: "account_unavailable")
-            case .unexpected(let code): throw CloudChatError.failed(code: code)
-            }
+            throw Self.reason(for: error)
+        }
+    }
+
+    static func reason(for error: CloudAccountError) -> CloudChatError {
+        switch error {
+        case .notConnected, .revoked: .signIn
+        case .notAvailableYet: .notAvailableYet
+        case .offline, .tryAgain: .temporary
+        case .clockIsOff: .failed(code: "clock_skew")
+        case .accountUnavailable: .failed(code: "account_unavailable")
+        case .unexpected(let code): .failed(code: code)
         }
     }
 

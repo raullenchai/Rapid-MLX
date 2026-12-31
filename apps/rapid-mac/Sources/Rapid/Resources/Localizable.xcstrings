@@ -2,6 +2,76 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Cloud conversations are text only for now. Remove the attachments to send." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端对话目前只支持文字。请移除附件后再发送。"
+          }
+        }
+      }
+    },
+    "No answer arrived." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有收到回答。"
+          }
+        }
+      }
+    },
+    "The answer was interrupted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答中断了。"
+          }
+        }
+      }
+    },
+    "Continue setup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续设置"
+          }
+        }
+      }
+    },
+    "Get started" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开始使用"
+          }
+        }
+      }
+    },
+    "Continue setup — choose your first model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续设置：选择你的第一个模型"
+          }
+        }
+      }
+    },
+    "Get started — choose your first model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开始使用：选择你的第一个模型"
+          }
+        }
+      }
+    },
     "Uses %@, already on this Mac." : {
       "localizations" : {
         "zh-Hans" : {
