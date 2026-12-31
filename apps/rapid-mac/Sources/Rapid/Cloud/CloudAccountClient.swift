@@ -10,10 +10,13 @@ struct CloudAccount: Equatable, Sendable, Decodable {
     struct Credit: Equatable, Sendable, Decodable {
         let availableUSD: Decimal
         let hasPaid: Bool
+        /// Set when a new account did not get the trial credit.
+        let trialWithheldReason: String?
 
         private enum CodingKeys: String, CodingKey {
             case availableUSD = "available_usd"
             case hasPaid = "has_paid"
+            case trialWithheldReason = "trial_withheld_reason"
         }
 
         init(from decoder: any Decoder) throws {
@@ -27,6 +30,7 @@ struct CloudAccount: Equatable, Sendable, Decodable {
             }
             availableUSD = amount
             hasPaid = try values.decodeIfPresent(Bool.self, forKey: .hasPaid) ?? false
+            trialWithheldReason = try values.decodeIfPresent(String.self, forKey: .trialWithheldReason)
         }
     }
 
@@ -307,7 +311,7 @@ actor CloudAccountClient {
 
 /// The service never redirects these calls; following one would hand a signed
 /// request to another address.
-private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest

@@ -103,4 +103,8 @@ struct CloudDeviceKeyStore: Sendable {
         }
         return key
     }
+
+    /// The next sign-in makes a new key.
+    @discardableResult
+    func remove() -> Bool { keychain.delete(account: Self.account) }
 }
