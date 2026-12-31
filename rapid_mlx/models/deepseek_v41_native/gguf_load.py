@@ -17,7 +17,7 @@ from .gguf_quants import (
     pack_affine_q5_k,
     pack_affine_q8_0,
 )
-from .iq_codebook import _ROUTE_FORMATS, iq_route_qmv
+from .iq_codebook import _ROUTE_FORMATS, iq_route_qmv, iq_tables_match
 
 _TOP = {
     "token_embd.weight": "embed.weight",
@@ -112,6 +112,20 @@ _META_ARGS = {
 }
 
 
+def _setting_fits(value, default):
+    """Whether a GGUF value has the kind of the ``ModelArgs`` field it sets."""
+    if isinstance(default, tuple):
+        return isinstance(value, list) and all(type(item) is int for item in value)
+    if isinstance(default, bool):
+        return type(value) is bool
+    # GGUF writers store some whole-number settings as floats (32.0).
+    return (
+        type(value) in (int, float)
+        and math.isfinite(value)
+        and (isinstance(default, float) or float(value).is_integer())
+    )
+
+
 def model_args(metadata, *, draft_config=None):
     if metadata.get("general.architecture") != "deepseek41":
         raise ValueError("expected GGUF architecture deepseek41")
@@ -120,13 +134,27 @@ def model_args(metadata, *, draft_config=None):
         for key, v in metadata.items()
         if key.startswith("deepseek41.")
     }
+    # A missing setting must not fall back to a default: most of them change the
+    # output without changing any tensor shape, so nothing later would notice.
+    required = {*_META_ARGS, "expert_gating_func", "hash_layer_count"}
+    missing = ["deepseek41." + key for key in required if meta.get(key) is None]
+    if not metadata.get("tokenizer.ggml.tokens"):
+        missing.append("tokenizer.ggml.tokens")
+    if missing:
+        raise ValueError(f"GGUF is missing {', '.join(sorted(missing))}")
     if meta["expert_gating_func"] != 4 or meta["hash_layer_count"] != 0:
         raise ValueError("expected sqrtsoftplus routing without hash layers")
-    args = {
-        name: tuple(value) if isinstance(value, list) else value
-        for key, name in _META_ARGS.items()
-        if (value := meta.get(key)) is not None
-    }
+    args = {}
+    for key, name in _META_ARGS.items():
+        value = meta[key]
+        if not _setting_fits(value, getattr(ModelArgs, name)):
+            raise ValueError(f"invalid GGUF value for deepseek41.{key}: {value!r}")
+        args[name] = tuple(value) if isinstance(value, list) else value
+    if not 1 <= args["n_activated_experts"] <= args["n_routed_experts"]:
+        raise ValueError(
+            f"GGUF uses {args['n_activated_experts']} experts per token but has "
+            f"{args['n_routed_experts']}"
+        )
     # These are the text release's per-layer table sizes and SwiGLU limit.
     model = ModelArgs(
         vocab_size=len(metadata["tokenizer.ggml.tokens"]),
@@ -272,6 +300,7 @@ def load_gguf(metadata, tensors, iq_tables, progress=None, *, draft_config=None)
             super().__init__()
             self.kind = kind
             self.weight = mx.zeros(shape, dtype=mx.uint8)
+            self.freeze()  # Packed bytes, not a trainable matrix.
 
         def __call__(self, x, indices):
             grid, signs = iq_tables.get(self.kind, (None, None))
@@ -359,13 +388,21 @@ def load_gguf(metadata, tensors, iq_tables, progress=None, *, draft_config=None)
                 )
         model.engram_hasher = hasher  # type: ignore[assignment]
 
-    missing_tables = {
+    # Check the tables now: a bad one would otherwise surface at the first
+    # forward, after the whole expert bank has been read.
+    table_kinds = {
         tensors[source].type
         for target, source in mapped.items()
         if target in routed_dims and tensors[source].type != "Q2_K"
-    } - iq_tables.keys()
+    }
+    missing_tables = table_kinds - iq_tables.keys()
     if missing_tables:
         raise ValueError(f"missing IQ tables: {sorted(missing_tables)}")
+    invalid_tables = [
+        kind for kind in table_kinds if not iq_tables_match(kind, *iq_tables[kind])
+    ]
+    if invalid_tables:
+        raise ValueError(f"invalid IQ tables: {sorted(invalid_tables)}")
 
     affine_classes: dict[Any, Any] = {
         nn.Linear: GGUFLinear,
