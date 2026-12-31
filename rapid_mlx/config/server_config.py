@@ -222,7 +222,6 @@ class ServerConfig:
     gc_control: bool = True
     no_thinking: bool = False
     pin_system_prompt: bool = False
-    pinned_system_prompt_hash: str | None = None
 
     # Keep a mid-conversation ``role="system"`` message at its original
     # position (folded into the following user turn) instead of hoisting
