@@ -462,11 +462,34 @@ def test_a_discarded_extra_call_is_not_validated(lane, parallel, status):
     assert response.status_code == status, response.text
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_text_value_mislabelled_as_json_still_makes_the_call(lane, stream):
+    client, state, _ = lane
+    state.output = [
+        f"{OPEN}\n{_invoke('echo', 'text', '{oops', string='false')}{CLOSE}"
+    ]
+    response = client.post(
+        PATH,
+        json=_payload(
+            stream=stream,
+            tools=TOOLS,
+            tool_choice="auto",
+            chat_template_kwargs={"enable_thinking": False},
+        ),
+    )
+    assert response.status_code == 200, response.text
+    calls, finish, _ = _tool_response(response, stream)
+    assert finish == "tool_calls"
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [
+        {"text": "{oops"}
+    ]
+
+
 @pytest.mark.parametrize(
     "output",
     [
         'Sure. <｜DSML｜ calls>\n<｜DSML｜ invoke name="echo">\n'
-        '<｜DSML｜ parameter name="text" string="false">{oops</｜DSML｜ parameter>\n'
+        '<｜DSML｜ parameter name="text">hi</｜DSML｜ parameter>\n'
         "</｜DSML｜ invoke>\n</｜DSML｜ calls>",
         "To call a tool write <｜DSML｜ calls> and then the invokes.",
     ],

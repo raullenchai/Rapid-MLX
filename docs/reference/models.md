@@ -31,7 +31,10 @@ records the serving evidence for that checkpoint.
 Meta's Apache-2.0 Muse Glimmer 1.5 30B is available in the CLI and Desktop as
 `muse-glimmer-1.5-30b-4bit`. The pinned 4-bit checkpoint downloads about
 19.5 GB and requires at least 24 GB of unified memory. It supports text chat,
-separate reasoning output, and streaming and non-streaming function calls.
+separate reasoning output, and streaming and non-streaming function calls. It
+also reads pictures on Macs with 32 GB or more when the `vision` extra is
+installed. The picture weights take about 4 GB; smaller Macs start in text mode,
+and `--no-mllm` selects text mode anywhere.
 
 ```bash
 rapid-mlx serve muse-glimmer-1.5-30b-4bit
@@ -40,7 +43,8 @@ rapid-mlx serve muse-glimmer-1.5-30b-4bit
 The alias defaults to `low` reasoning effort for quick replies. For harder problems send `reasoning_effort` (`medium`, `high` or `xhigh`) per request, or pass `--default-reasoning-effort` at startup.
 
 To opt in to DFlash, add `--speculative-config '{"method":"dflash"}'`.
-The pinned draft model adds about 5.5 GB to the download.
+The pinned draft model adds about 5.5 GB to the download. A server started this
+way accepts text only.
 
 ## Text and vision
 

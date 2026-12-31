@@ -163,3 +163,4 @@ rapid_mlx/telemetry/_release_stamp.json
 # written here per run; the contract artifact travels in the PR description,
 # not in git)
 rapid-dev-verify/
+.tokensave

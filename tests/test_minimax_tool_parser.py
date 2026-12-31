@@ -252,6 +252,87 @@ class TestExtractToolCalls:
         assert "empty" not in args
         assert args["real"] == "value"
 
+    @pytest.mark.parametrize("streaming", [False, True], ids=["whole", "streamed"])
+    def test_declared_types_decide_how_values_are_read(self, parser, streaming):
+        """Declared strings keep the model's text; other types are still parsed."""
+        text = (
+            "<minimax:tool_call>\n"
+            '<invoke name="edit">\n'
+            '<parameter name="old">    return 1\n</parameter>\n'
+            '<parameter name="new"></parameter>\n'
+            '<parameter name="order_id">4411</parameter>\n'
+            '<parameter name="quoted">"yes"</parameter>\n'
+            '<parameter name="note">null</parameter>\n'
+            '<parameter name="count">2</parameter>\n'
+            '<parameter name="flags">["a"]</parameter>\n'
+            '<parameter name="limit"></parameter>\n'
+            "</invoke>\n"
+            "</minimax:tool_call>"
+        )
+        string = {"type": "string"}
+        properties = {
+            "old": string,
+            "new": string,
+            "order_id": string,
+            "quoted": string,
+            "note": {"anyOf": [string, {"type": "null"}]},
+            "count": {"type": "integer"},
+            "flags": {"type": "array"},
+            "limit": {"type": "integer"},
+        }
+        request = {
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "edit",
+                        "parameters": {"type": "object", "properties": properties},
+                    },
+                }
+            ]
+        }
+
+        if streaming:
+            calls = []
+            for end in range(1, len(text) + 1):
+                delta = parser.extract_tool_calls_streaming(
+                    text[: end - 1], text[:end], text[end - 1 : end], request=request
+                )
+                calls += (delta or {}).get("tool_calls", [])
+            arguments = [call["function"]["arguments"] for call in calls]
+        else:
+            result = parser.extract_tool_calls(text, request=request)
+            arguments = [call["arguments"] for call in result.tool_calls]
+
+        assert [json.loads(a) for a in arguments] == [
+            {
+                "old": "    return 1\n",
+                "new": "",
+                "order_id": "4411",
+                "quoted": '"yes"',
+                "note": None,
+                "count": 2,
+                "flags": ["a"],
+            }
+        ]
+
+    def test_truncated_empty_string_is_not_an_argument(self, parser):
+        """Output that ends right after an opening tag gives no value."""
+        request = {
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "edit",
+                        "parameters": {"properties": {"new": {"type": "string"}}},
+                    },
+                }
+            ]
+        }
+        text = '<minimax:tool_call>\n<invoke name="edit">\n<parameter name="new">'
+
+        assert not parser.extract_tool_calls(text, request=request).tools_called
+
     def test_invoke_without_params_skipped(self, parser):
         """Bare invoke with no parameters (hallucinated junk) should be skipped."""
         text = '<invoke name="hallucinated"></invoke>'

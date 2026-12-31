@@ -768,6 +768,27 @@ class TestConvertTextFormat:
 # ---------------------------------------------------------------------------
 
 
+_IMAGE_A = "data:image/png;base64,YQ=="
+_IMAGE_B = "data:image/png;base64,Yg=="
+
+
+def _tool_output(call_id, output):
+    return {"type": "function_call_output", "call_id": call_id, "output": output}
+
+
+def _tool_history(*items):
+    request = ResponsesRequest(model="gpt-5", input=list(items))
+    return responses_to_openai(request).messages
+
+
+def _parts(message):
+    """Text and image URLs of a multimodal message, in order."""
+    return [
+        part.text if part.type == "text" else part.image_url.url
+        for part in message.content
+    ]
+
+
 class TestResponsesToOpenai:
     def test_bare_string_input_becomes_user_message(self):
         req = ResponsesRequest(model="gpt-5", input="Hello world")
@@ -1238,6 +1259,105 @@ class TestResponsesToOpenai:
         chat = responses_to_openai(req)
         # Tool message content must be JSON when the original was structured.
         assert json.loads(chat.messages[0].content) == {"city": "SF", "temp_f": 64}
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            [],
+            [1, 2],
+            ["a", "b"],
+            [{"type": "weather", "temp_f": 64}],
+            # Not a content part: ``text`` is missing or not a string.
+            [{"type": "input_text"}],
+            [{"type": "input_text", "text": 5}],
+            # A content part next to a plain JSON value.
+            [{"type": "input_text", "text": "a"}, 1],
+        ],
+    )
+    def test_function_call_output_with_plain_list_serialized_to_json(self, output):
+        messages = _tool_history(_tool_output("call_1", output))
+        assert [m.role for m in messages] == ["tool"]
+        assert json.loads(messages[0].content) == output
+
+    @pytest.mark.parametrize(
+        ("texts", "expected"),
+        [(["北京 ☀️"], "北京 ☀️"), (["a", "", "b"], "a\n\nb"), ([""], "")],
+    )
+    def test_function_call_output_text_parts_become_plain_text(self, texts, expected):
+        output = [{"type": "input_text", "text": text} for text in texts]
+        messages = _tool_history(_tool_output("call_1", output))
+        assert [(m.role, m.content) for m in messages] == [("tool", expected)]
+
+    def test_function_call_output_image_moves_to_labelled_user_message(self):
+        messages = _tool_history(
+            _tool_output(
+                "call_1",
+                [
+                    {"type": "input_text", "text": "before"},
+                    {"type": "input_image", "image_url": _IMAGE_A, "detail": "high"},
+                    {"type": "input_text", "text": ""},
+                    {"type": "input_text", "text": "after"},
+                ],
+            )
+        )
+        assert [m.role for m in messages] == ["tool", "user"]
+        assert messages[0].tool_call_id == "call_1"
+        assert messages[0].content == "before\n\nafter"
+        assert _parts(messages[1]) == [
+            "Images from function_call_output call_1:",
+            "before",
+            _IMAGE_A,
+            "after",
+        ]
+
+    @pytest.mark.parametrize(
+        "between",
+        [
+            [],
+            [{"type": "reasoning", "encrypted_content": "opaque"}],
+            [{"type": "message", "role": "developer", "content": "Be brief"}],
+        ],
+    )
+    def test_parallel_tool_replies_stay_adjacent_when_they_return_images(self, between):
+        messages = _tool_history(
+            _tool_output("call_1", [{"type": "input_image", "image_url": _IMAGE_A}]),
+            *between,
+            _tool_output("call_2", "plain"),
+            _tool_output("call_3", [{"type": "input_image", "image_url": _IMAGE_B}]),
+            {"type": "message", "role": "assistant", "content": "Two images."},
+            {"type": "message", "role": "user", "content": "Thanks"},
+        )
+        messages = [m for m in messages if m.role != "system"]
+        assert [m.role for m in messages] == [
+            "tool",
+            "tool",
+            "tool",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert _parts(messages[3]) == [
+            "Images from function_call_output call_1:",
+            _IMAGE_A,
+            "Images from function_call_output call_3:",
+            _IMAGE_B,
+        ]
+
+    def test_images_from_separate_tool_turns_stay_in_their_own_turn(self):
+        call = {"type": "function_call", "name": "view_image", "arguments": "{}"}
+        messages = _tool_history(
+            {**call, "call_id": "call_1"},
+            _tool_output("call_1", [{"type": "input_image", "image_url": _IMAGE_A}]),
+            {**call, "call_id": "call_2"},
+            _tool_output("call_2", [{"type": "input_image", "image_url": _IMAGE_B}]),
+        )
+        assert [m.role for m in messages] == ["assistant", "tool", "user"] * 2
+        assert _parts(messages[2])[1:] == [_IMAGE_A]
+        assert _parts(messages[5])[1:] == [_IMAGE_B]
+
+    def test_function_call_output_image_without_url_is_rejected(self):
+        with pytest.raises(ValueError, match="input_image.image_url"):
+            _tool_history(_tool_output("call_1", [{"type": "input_image"}]))
 
     def test_reasoning_items_dropped(self):
         req = ResponsesRequest(

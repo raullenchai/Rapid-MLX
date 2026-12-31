@@ -134,6 +134,15 @@ def _render_muse_atem(name: str, key: str, value: str) -> str:
     )
 
 
+def _render_minimax(name: str, key: str, value: str) -> str:
+    return (
+        "<minimax:tool_call>\n"
+        f'<invoke name="{name}">\n'
+        f'<parameter name="{key}">{value}</parameter>\n'
+        "</invoke>\n</minimax:tool_call>"
+    )
+
+
 RENDERERS = {
     "inkling_native": _render_inkling,
     "json_body": _render_json_body,
@@ -143,6 +152,7 @@ RENDERERS = {
     "xml_body": _render_xml_body,
     "minicpm_native": _render_minicpm,
     "muse_atem": _render_muse_atem,
+    "minimax_native": _render_minimax,
 }
 
 # (parser_name, wire_format) pairs this file exercises. Parser names are the
@@ -169,6 +179,7 @@ COVERED: list[tuple[str, str]] = [
     ("xlam", "raw_json_array"),
     ("muse", "muse_atem"),
     ("pythonic", "pythonic_bracket"),
+    ("minimax", "minimax_native"),
 ]
 
 # Formats whose escaping rules this file does not model yet. Each entry is a
@@ -204,7 +215,6 @@ _FIDELITY_EXEMPT: dict[str, str] = {
     "deepseek_v4_0731": "deepseek_v4_dsml, renderer TODO",
     "deepseek_v4_flash": "deepseek_v4_dsml, renderer TODO",
     "deepseek_v41": "deepseek_v41_dsml, renderer TODO",
-    "minimax": "minimax_native, renderer TODO",
     "minimax_m2": "alias of minimax",
     "functionary": "functionary_native, renderer TODO",
     "meetkai": "alias of functionary",
@@ -233,6 +243,9 @@ KNOWN_BROKEN: dict[tuple[str, str, str], str] = {
     # MiniCPM values are plain text with no escaping, so a value holding the
     # call's own closing marker is ambiguous.
     ("minicpm", "minicpm_native", "literal_close_function"): "own scan",
+    # MiniMax ends a value at the first closing tag too.
+    ("minimax", "minimax_native", "literal_close_parameter"): "own scan",
+    ("minimax", "minimax_native", "literal_open_and_close"): "own scan",
 }
 
 
@@ -265,6 +278,11 @@ _SCANNER_BLIND: dict[tuple[str, str], str] = {
         "muse_atem",
     ): "parse_tool_calls does not recognise Muse ATEM markup; curated Muse "
     "aliases always select the dedicated parser",
+    (
+        "minimax",
+        "minimax_native",
+    ): "parse_tool_calls does not recognise <minimax:tool_call> markup; "
+    "MiniMax models require the dedicated parser",
 }
 
 _KEY = "body"

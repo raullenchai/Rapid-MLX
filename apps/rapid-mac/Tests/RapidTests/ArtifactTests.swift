@@ -333,6 +333,25 @@ struct ArtifactPanelModelTests {
         #expect(model.items.count == 1)
     }
 
+    @Test("After asking for a fix the corrected page is shown, unless the reader moved on")
+    func showsCorrectedPage() {
+        let q = message(.user, "q")
+        let a = message(.assistant, fence("html", counter), parent: q.id, at: 1)
+        let ask = message(.user, "fix it", parent: a.id, at: 2)
+        let fixed = message(.assistant, fence("html", clock), parent: ask.id, at: 3)
+        for readerMovedOn in [false, true] {
+            let model = ArtifactPanelModel()
+            model.messagesDidChange([q, a])
+            model.open(ArtifactItem(id: "x", kind: .html, source: counter + "\n"))
+            model.showNextPage()
+            model.messagesDidChange([q, a, ask])
+            #expect(model.selected?.title == "Counter")
+            if readerMovedOn { model.select(model.items[0].id) }
+            model.messagesDidChange([q, a, ask, fixed])
+            #expect(model.selected?.title == (readerMovedOn ? "Counter" : "Clock"))
+        }
+    }
+
     @Test("A block of a streaming reply opens detached, then joins the list")
     func streamingReply() {
         let q = message(.user, "q")
@@ -513,6 +532,8 @@ struct ArtifactWiringTests {
     @Test("The chat view only hosts the panel")
     func hook() throws {
         let chat = try source("UI/ChatView.swift")
-        #expect(chat.contains(".artifactPanel(model: artifactPanel, messages: messages)"))
+        #expect(chat.contains("model: artifactPanel, messages: messages,"))
+        // A fix goes out like a suggestion chip: same gates, never mid-reply.
+        #expect(chat.contains("onRepair: viewModel.isStreaming ? nil : { sendSuggestion($0) }"))
     }
 }

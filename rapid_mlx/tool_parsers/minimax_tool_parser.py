@@ -22,6 +22,7 @@ from .abstract_tool_parser import (
     ExtractedToolCallInformation,
     ToolParser,
     ToolParserManager,
+    string_parameter_names,
 )
 
 
@@ -68,7 +69,9 @@ class MiniMaxToolParser(ToolParser):
             or self.has_text_format_tool_call(text)
         )
 
-    def _extract_invokes(self, text: str) -> list[dict[str, Any]]:
+    def _extract_invokes(
+        self, text: str, request: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
         """Extract tool calls from invoke elements, with or without wrapper.
 
         Handles truncated input where closing tags (</parameter>, </invoke>)
@@ -86,13 +89,21 @@ class MiniMaxToolParser(ToolParser):
         for func_name, params_block in invokes:
             # Try complete params first, then fall back to partial
             params = self.PARAM_PATTERN.findall(params_block)
+            string_names = string_parameter_names(func_name.strip(), request)
             if not params:
                 params = self.PARAM_PARTIAL.findall(params_block)
+                # A cut-off value has no reliable end, so it is not verbatim text.
+                string_names = set()
             # Skip bare <invoke> tags without parameters (hallucinated junk)
             if not params:
                 continue
             arguments = {}
             for p_name, p_value in params:
+                # The chat template writes strings verbatim between the tags, so
+                # whitespace, quotes and an empty value are all part of the text.
+                if p_name in string_names and p_value.strip() != "null":
+                    arguments[p_name] = p_value
+                    continue
                 p_value = p_value.strip()
                 if not p_value:
                     continue
@@ -121,7 +132,7 @@ class MiniMaxToolParser(ToolParser):
         if blocks:
             tool_calls: list[dict[str, Any]] = []
             for block in blocks:
-                tool_calls.extend(self._extract_invokes(block))
+                tool_calls.extend(self._extract_invokes(block, request))
 
             cleaned = self.TOOL_CALL_BLOCK.sub("", model_output).strip()
             cleaned = self.THINK_PATTERN.sub("", cleaned).strip()
@@ -135,7 +146,7 @@ class MiniMaxToolParser(ToolParser):
 
         # Fallback: bare <invoke> without <minimax:tool_call> wrapper
         # (model sometimes emits tool calls inside <think> without wrapper)
-        tool_calls = self._extract_invokes(model_output)
+        tool_calls = self._extract_invokes(model_output, request)
         if tool_calls:
             # Strip matched invoke blocks and thinking from content
             cleaned = self.INVOKE_PATTERN.sub("", model_output).strip()
@@ -216,7 +227,7 @@ class MiniMaxToolParser(ToolParser):
 
         # Tool call block just completed
         if self._has_tool_end(current_text, previous_text):
-            result = self.extract_tool_calls(current_text)
+            result = self.extract_tool_calls(current_text, request)
             if result.tools_called:
                 # Count previously completed blocks to only emit NEW tool calls.
                 prev_complete = previous_text.count("</minimax:tool_call>")

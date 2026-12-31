@@ -265,6 +265,35 @@ rapid-mlx serve mlx-community/NVIDIA-Nemotron-3-Nano-30B-A3B-MLX-6Bit \
   --enable-auto-tool-choice --tool-call-parser nemotron
 ```
 
+### NVIDIA Nemotron Labs Dory2.0
+
+Rapid-MLX's built-in Dory2.0 decoder serves the 4B affine MLX 4-bit
+checkpoint without repository-code consent. [Checkpoint](https://huggingface.co/nativ-community/NVIDIA-Nemotron-Labs-Dory2.0-4B-4bit)
+
+```bash
+rapid-mlx serve nativ-community/NVIDIA-Nemotron-Labs-Dory2.0-4B-4bit
+```
+
+The Dory2.0 4B LayerFit TCQ 3-bit checkpoint is published by a third party and
+brings its own MLX implementation, `dory2_tcq.py`, which runs on your Mac with
+your permissions. Its author can change that file at any time. Download one
+fixed revision, read the file, and serve that local copy.
+[Checkpoint](https://huggingface.co/netprojects/Nemotron-Labs-Dory2.0-4B-LayerFit-TCQ-MLX-3bit)
+
+```bash
+hf download netprojects/Nemotron-Labs-Dory2.0-4B-LayerFit-TCQ-MLX-3bit \
+  --revision a5fa31ae058583eb23fa0cc940bc581046859fde --local-dir ./dory2-tcq
+less ./dory2-tcq/dory2_tcq.py
+RAPID_MLX_TRUST_REMOTE_CODE=1 rapid-mlx serve ./dory2-tcq
+```
+
+`RAPID_MLX_TRUST_REMOTE_CODE=1` applies to every model that process loads. Set
+it for this one command only, not in your shell profile.
+
+Rapid-MLX detects the checkpoint's XML tool-call format and `<think>` reasoning
+format from its model profile. To request thinking in OpenAI-compatible chat
+completions, pass `"chat_template_kwargs": {"enable_thinking": true}`.
+
 ### GLM-4.7
 
 ```bash

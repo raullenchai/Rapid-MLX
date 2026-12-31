@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Rapid-MLX Dashboard</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #111827; --muted: #6b7280; --border: #e5e7eb;
+    --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c;
+    --chip: #f1f5f9; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115; --fg: #e5e7eb; --muted: #9ca3af; --border: #2a2f3a;
+      --accent: #60a5fa; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171;
+      --chip: #1f2430;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--fg); }
+  header.topbar {
+    display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+    padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--border);
+  }
+  header.topbar h1 { font-size: 1.1rem; margin: 0; }
+  header.topbar .spacer { flex: 1; }
+  #api-key {
+    font-family: var(--mono); padding: 0.35rem 0.5rem; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--bg); color: var(--fg);
+  }
+  .conn { font-size: 0.85rem; color: var(--muted); }
+  .conn.ok { color: var(--ok); }
+  .conn.err { color: var(--bad); }
+  nav.tabs { display: flex; gap: 0.25rem; padding: 0.5rem 1.25rem 0; }
+  nav.tabs button {
+    font: inherit; padding: 0.45rem 0.9rem; border: 1px solid var(--border);
+    border-bottom: none; border-radius: 8px 8px 0 0; background: transparent;
+    color: var(--muted); cursor: pointer;
+  }
+  nav.tabs button.active { color: var(--fg); background: var(--chip); font-weight: 600; }
+  main { padding: 1rem 1.25rem; max-width: 1100px; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .card { border: 1px solid var(--border); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+  .card h2 { font-size: 0.95rem; margin: 0 0 0.75rem; }
+  .card .caption { color: var(--muted); font-size: 0.85rem; margin-top: 0.75rem; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.5rem 1.5rem; }
+  .kv .row { display: flex; justify-content: space-between; gap: 1rem; }
+  .kv .k { color: var(--muted); }
+  .kv .v { font-family: var(--mono); font-size: 0.9rem; text-align: right; }
+  .pill {
+    display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px;
+    font-size: 0.8rem; font-weight: 600; background: var(--chip); color: var(--fg);
+  }
+  .pill.ok { color: var(--ok); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); }
+  .bar-wrap { margin-top: 0.75rem; }
+  .bar { height: 8px; border-radius: 4px; background: var(--chip); overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .bar.warn > div { background: var(--warn); } .bar.danger > div { background: var(--bad); }
+  .bar-label { font-size: 0.85rem; color: var(--muted); margin-top: 0.25rem; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+  th, td { padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); text-align: left; }
+  th { cursor: pointer; user-select: none; white-space: nowrap; }
+  th.sorted-asc::after { content: " ↑"; } th.sorted-desc::after { content: " ↓"; }
+  td.num, th.num { text-align: right; font-family: var(--mono); font-size: 0.85rem; }
+  .empty { color: var(--muted); padding: 0.75rem 0; }
+  .badge {
+    display: inline-block; padding: 0.05rem 0.45rem; margin-left: 0.3rem;
+    border-radius: 999px; background: var(--chip); font-size: 0.75rem; color: var(--muted);
+  }
+  .badge.hot { color: var(--accent); font-weight: 600; }
+  .health { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; font-size: 0.9rem; }
+  .health .chip { font-family: var(--mono); font-size: 0.85rem; }
+  .health .chip .k { color: var(--muted); margin-right: 0.4rem; }
+  footer { padding: 0.75rem 1.25rem; color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--border); }
+  .dim { color: var(--muted); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <h1>Rapid-MLX Dashboard</h1>
+  <div id="health" class="health"></div>
+  <span class="spacer"></span>
+  <input id="api-key" type="password" placeholder="API key (optional)"
+         autocomplete="off" spellcheck="false" aria-label="API key" />
+  <span id="conn" class="conn">connecting…</span>
+</header>
+
+<nav class="tabs" aria-label="Sections">
+  <button data-tab="overview" class="active">Overview</button>
+  <button data-tab="models">Models</button>
+</nav>
+
+<main>
+  <section id="panel-overview" class="panel active" aria-label="Overview"></section>
+  <section id="panel-models" class="panel" aria-label="Models"></section>
+</main>
+
+<footer>Read-only · same-origin /v1/* endpoints · refreshes every second · backs off on errors</footer>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------ *
+ * helpers
+ * ------------------------------------------------------------------ */
+const el = (id) => document.getElementById(id);
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function num(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+function fmtInt(v) { const n = num(v); return n === null ? "—" : String(Math.round(n)); }
+function fmt1(v) { const n = num(v); return n === null ? "—" : n.toFixed(1); }
+function fmtDur(sec) {
+  const n = num(sec);
+  if (n === null) return "—";
+  const s = Math.round(n);
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m " + (s % 60) + "s";
+  const h = Math.floor(m / 60);
+  return h + "h " + (m % 60) + "m";
+}
+function fmtBytesGiB(bytes) {
+  const n = num(bytes);
+  if (n === null) return "—";
+  return (n / (1024 ** 3)).toFixed(1) + " GiB";
+}
+function fmtPct(rate) {
+  const n = num(rate);
+  if (n === null) return "—";
+  return (n * 100).toFixed(1) + "%";
+}
+const PILL_CLASS = { ok: "ok", running: "ok", healthy: "ok", ready: "ok", loaded: "ok",
+  warn: "warn", degraded: "warn", busy: "warn", error: "bad", failed: "bad",
+  stopped: "bad", evicted: "bad", idle: "", waiting: "", unloaded: "" };
+function pill(state) {
+  const s = String(state ?? "").toLowerCase();
+  return `<span class="pill ${PILL_CLASS[s] || ""}">${esc(state ?? "—")}</span>`;
+}
+function badge(text, hot) { return `<span class="badge${hot ? " hot" : ""}">${esc(text)}</span>`; }
+function badges(list) { return list.join(""); }
+function row(label, valueHtml, tip) {
+  const t = tip ? ` title="${esc(tip)}"` : "";
+  return `<div class="row"${t}><span class="k">${esc(label)}</span><span class="v">${valueHtml}</span></div>`;
+}
+function rows(list) { return `<div class="kv">${list.join("")}</div>`; }
+function section(title, bodyHtml, caption) {
+  return `<div class="card"><h2>${esc(title)}</h2>${bodyHtml}` +
+    (caption ? `<div class="caption">${esc(caption)}</div>` : "") + `</div>`;
+}
+function empty(text) { return `<div class="empty">${esc(text)}</div>`; }
+function bar(fraction, cls, label) {
+  const pct = Math.max(0, Math.min(1, fraction)) * 100;
+  return `<div class="bar-wrap"><div class="bar ${cls}"><div style="width:${pct}%"></div></div>` +
+    `<div class="bar-label">${esc(label)}</div></div>`;
+}
+function cacheHits(s) { return num(s?.cache?.hits ?? s?.cache?.cache_hits); }
+function cacheMisses(s) { return num(s?.cache?.misses ?? s?.cache?.cache_misses); }
+function cacheEvictions(s) { return num(s?.cache?.evictions); }
+function cacheHitRate(s) {
+  const c = s?.cache;
+  if (!c) return null;
+  const hits = cacheHits(s), misses = cacheMisses(s);
+  if (hits === null || misses === null || hits + misses === 0) return null;
+  return hits / (hits + misses);
+}
+function cacheTokensSaved(s) { return num(s?.cache?.tokens_saved); }
+function cacheMemCurrent(s) { return num(s?.cache?.current_memory_mb); }
+function cacheMemMax(s) { return num(s?.cache?.max_memory_mb); }
+
+/* ------------------------------------------------------------------ *
+ * sortable tables
+ * ------------------------------------------------------------------ */
+let sortState = {};
+function sortRows(list, key, dir, numeric) {
+  const mul = dir === "desc" ? -1 : 1;
+  return list.slice().sort((a, b) => {
+    let av = a.raw[key], bv = b.raw[key];
+    if (numeric) {
+      av = num(av); bv = num(bv);
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      return (av - bv) * mul;
+    }
+    return String(av ?? "").localeCompare(String(bv ?? ""), undefined, { numeric: true }) * mul;
+  });
+}
+function renderTable(id, columns, list, emptyText) {
+  if (!list.length) return empty(emptyText);
+  const st = sortState[id];
+  let sorted = list;
+  if (st) {
+    const col = columns.find((c) => c.key === st.key) || columns[0];
+    sorted = sortRows(list, st.key, st.dir, !!col.num);
+  }
+  const head = columns.map((c) => {
+    const cls = st && st.key === c.key ? (st.dir === "asc" ? "sorted-asc" : "sorted-desc") : "";
+    return `<th class="${cls}${c.num ? " num" : ""}" data-key="${c.key}" data-num="${c.num ? 1 : 0}">${esc(c.label)}</th>`;
+  }).join("");
+  const body = sorted.map((r) =>
+    `<tr>${r.cells.map((cell, i) => `<td${columns[i].num ? ' class="num"' : ""}>${cell}</td>`).join("")}</tr>`).join("");
+  return `<table data-sort="${id}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+/* ------------------------------------------------------------------ *
+ * panels
+ * ------------------------------------------------------------------ */
+function renderHealth(s) {
+  const chip = (k, v, tip) =>
+    `<span class="chip" title="${esc(tip)}"><span class="k">${esc(k)}</span>${v}</span>`;
+  const metalGb = num(s?.metal?.active_memory_gb);
+  const parts = [
+    chip("model", esc(s.model || "—"), "Loaded model"),
+    chip("uptime", fmtDur(s.uptime_s), "Time since the server started"),
+    chip("queue", fmtInt(s.num_running) + " run · " + fmtInt(s.num_waiting) + " wait",
+      "Requests currently running vs waiting"),
+    chip("gen", fmt1(s.generation_tps) + " tok/s", "Generation throughput"),
+    chip("metal", metalGb === null ? "—" : fmt1(metalGb) + " GB", "Metal active memory"),
+    chip("cache", fmtPct(cacheHitRate(s)), "Prefix-cache hit rate"),
+  ];
+  el("health").innerHTML = `<span>${pill(s.status)}</span>` + parts.join("");
+}
+
+function renderOverview(s) {
+  const serverSection = section("Server", rows([
+    row("Status", pill(s.status)),
+    row("Model", esc(s.model || "—")),
+    row("Uptime", fmtDur(s.uptime_s)),
+    row("Requests processed", fmtInt(s.total_requests_processed)),
+    row("Steps executed", fmtInt(s.steps_executed)),
+    row("Generation throughput", fmt1(s.generation_tps) + " tok/s"),
+    row("Prompt throughput", fmt1(s.prompt_tps) + " tok/s"),
+    row("Queue", fmtInt(s.num_running) + " running · " + fmtInt(s.num_waiting) + " waiting"),
+  ]), "Live counters from /v1/status. A dash means the server reports no current measurement for that field.");
+
+  const cacheSection = section("Prefix cache", (() => {
+    const cur = cacheMemCurrent(s), max = cacheMemMax(s);
+    const frac = cur !== null && max ? cur / max : null;
+    return rows([
+      row("Hit rate", fmtPct(cacheHitRate(s)), "Fraction of prefix lookups served from cache"),
+      row("Hits", fmtInt(cacheHits(s))),
+      row("Misses", fmtInt(cacheMisses(s))),
+      row("Evictions", fmtInt(cacheEvictions(s))),
+      row("Tokens saved", fmtInt(cacheTokensSaved(s)), "Prompt tokens re-used from the cache"),
+      row("Memory", cur === null || max === null ? "—" : `${fmt1(cur)} / ${fmt1(max)} MB`,
+        "Current / maximum cache memory"),
+    ]) + (frac !== null ? bar(frac, frac > 0.85 ? "danger" : frac > 0.7 ? "warn" : "",
+      `${fmt1(cur)} of ${fmt1(max)} MB`) : "");
+  })(), "Prefix-cache activity. Different cache backends report different fields, so some values may be absent (shown as a dash).");
+
+  const requestsSection = section("Active requests", renderRequestsTable(s),
+    "Requests currently in the batch scheduler. Click a column to sort.");
+
+  el("panel-overview").innerHTML = serverSection + cacheSection + requestsSection;
+}
+
+function renderRequestsTable(s) {
+  const columns = [
+    { key: "request_id", label: "Request", num: false },
+    { key: "status", label: "Status", num: false },
+    { key: "phase", label: "Phase", num: false },
+    { key: "elapsed_s", label: "Elapsed", num: true },
+    { key: "prompt_tokens", label: "Prompt", num: true },
+    { key: "completion_tokens", label: "Completion", num: true },
+    { key: "max_tokens", label: "Max", num: true },
+    { key: "tokens_per_second", label: "tok/s", num: true },
+    { key: "ttft_s", label: "TTFT", num: true },
+    { key: "cache_hit_type", label: "Cache", num: false },
+  ];
+  const list = (s.requests || []).map((r) => ({
+    raw: r,
+    cells: [
+      esc(r.request_id || "—"), pill(r.status), esc(r.phase || "—"),
+      fmtDur(r.elapsed_s), fmtInt(r.prompt_tokens), fmtInt(r.completion_tokens),
+      fmtInt(r.max_tokens), fmt1(r.tokens_per_second),
+      num(r.ttft_s) === null ? "—" : fmt1(r.ttft_s) + "s",
+      esc(r.cache_hit_type || "—"),
+    ],
+  }));
+  return renderTable("requests", columns, list, "No active requests.");
+}
+
+let lastResidency, lastModels, lastModelsSig = "";
+function renderModelsIfChanged() {
+  const sig = JSON.stringify(lastResidency || null) + JSON.stringify(lastModels || null)
+    + JSON.stringify(sortState);
+  if (sig === lastModelsSig) return;
+  lastModelsSig = sig;
+  renderModels();
+}
+
+function renderModels() {
+  const r = lastResidency;
+  if (!r) { el("panel-models").innerHTML = empty("No residency data yet."); return; }
+  const limit = num(r.memory_limit_bytes), used = num(r.memory_used_bytes);
+  const frac = limit ? used / limit : null;
+  const memorySection = section("Memory residency", rows([
+    row("Limit", fmtBytesGiB(r.memory_limit_bytes)),
+    row("Used", fmtBytesGiB(r.memory_used_bytes)),
+    row("Available", fmtBytesGiB(r.memory_available_bytes)),
+    row("Loads", fmtInt(r.loads_total)),
+    row("Evictions", fmtInt(r.evictions_total)),
+    row("Idle TTL", r.idle_ttl_seconds == null ? "—" : fmtDur(r.idle_ttl_seconds),
+      "Models idle longer than this become eligible for eviction"),
+  ]) + (frac !== null ? bar(frac, frac > 0.85 ? "danger" : frac > 0.7 ? "warn" : "",
+    `${fmtBytesGiB(used)} of ${fmtBytesGiB(limit)}`) : ""),
+    "Memory budget for resident models. The bar shows used vs limit.");
+  const modelsSection = section("Resident models", renderModelsTable(r.models || []),
+    "Models currently loaded in memory, with their capabilities. Click a column to sort.");
+  el("panel-models").innerHTML = memorySection + modelsSection;
+}
+
+function renderModelsTable(models) {
+  const info = {};
+  (lastModels?.data || []).forEach((m) => { info[m.id] = m; });
+  const columns = [
+    { key: "id", label: "Model", num: false },
+    { key: "state", label: "State", num: false },
+    { key: "role", label: "Role", num: false },
+    { key: "modality", label: "Modality", num: false },
+    { key: "active_requests", label: "Active", num: true },
+    { key: "measured_bytes", label: "Measured", num: true },
+    { key: "estimated_bytes", label: "Estimated", num: true },
+    { key: "idle_seconds", label: "Idle", num: true },
+  ];
+  const list = models.map((m) => {
+    const d = info[m.id];
+    const b = [];
+    if (m.pinned) b.push(badge("pinned", true));
+    if (m.primary) b.push(badge("primary"));
+    if (d) {
+      if (d.context_window) b.push(badge(fmtInt(d.context_window) + " ctx"));
+      if (d.speculative_decoding?.method) b.push(badge("spec " + d.speculative_decoding.method));
+      if (d.tool_call_parser) b.push(badge("tool " + d.tool_call_parser));
+      if (d.reasoning_parser) b.push(badge("reason " + d.reasoning_parser));
+      if (d.is_hybrid) b.push(badge("hybrid"));
+      if (d.is_moe) b.push(badge("MoE"));
+    }
+    return {
+      raw: m,
+      cells: [
+        `<span>${esc(m.id || "—")}${badges(b)}</span>`,
+        pill(m.state), esc(m.role || "—"), esc(m.modality || "—"),
+        fmtInt(m.active_requests), fmtBytesGiB(m.measured_bytes),
+        fmtBytesGiB(m.estimated_bytes), fmtDur(m.idle_seconds),
+      ],
+    };
+  });
+  return renderTable("models", columns, list, "No resident models.");
+}
+
+/* ------------------------------------------------------------------ *
+ * polling: one in-flight request at a time, a per-fetch timeout,
+ * exponential backoff on errors, and a pause while the tab is hidden.
+ * ------------------------------------------------------------------ */
+const POLL_MS = 1000;
+const MAX_BACKOFF_MS = 30000;
+const FETCH_TIMEOUT_MS = 5000;
+const LS_API_KEY = "rmlx_api_key";
+let lastStatus;
+let inFlight = false;
+let backoff = POLL_MS;
+let timer = null;
+
+function apiKey() { return localStorage.getItem(LS_API_KEY) || ""; }
+
+async function fetchJson(path) {
+  const headers = {};
+  const k = apiKey();
+  if (k) headers["X-API-Key"] = k;
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(path, { headers, cache: "no-store", signal: ctrl.signal,
+      redirect: "error", mode: "same-origin" });
+    if (!res.ok) throw new Error(path + " → HTTP " + res.status);
+    return await res.json();
+  } finally {
+    clearTimeout(to);
+  }
+}
+
+function setConn(ok) {
+  const c = el("conn");
+  if (ok) { c.className = "conn ok"; c.textContent = "connected"; }
+  else { c.className = "conn err"; c.textContent = "disconnected"; }
+}
+
+function schedule(delay) {
+  clearTimeout(timer);
+  timer = setTimeout(tick, delay);
+}
+
+function renderAll() {
+  if (!lastStatus) return;
+  renderHealth(lastStatus);
+  renderOverview(lastStatus);
+  renderModelsIfChanged();
+}
+
+async function tick() {
+  if (inFlight || document.hidden) return;
+  inFlight = true;
+  try {
+    // Wait for all three before releasing the in-flight guard: Promise.all
+    // would reject on the first failure while the others were still pending.
+    const results = await Promise.allSettled([
+      fetchJson("/v1/status"),
+      fetchJson("/v1/models/residency"),
+      fetchJson("/v1/models"),
+    ]);
+    if (!results.every((r) => r.status === "fulfilled")) {
+      throw new Error("poll failed");
+    }
+    const [status, residency, models] = results.map((r) => r.value);
+    lastStatus = status;
+    lastResidency = residency;
+    lastModels = models;
+    backoff = POLL_MS;
+    setConn(true);
+    renderAll();
+  } catch (_) {
+    setConn(false);
+    backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+  } finally {
+    inFlight = false;
+    if (!document.hidden) schedule(backoff);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * wiring + boot
+ * ------------------------------------------------------------------ */
+function showTab(tab) {
+  document.querySelectorAll(".tabs button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".panel").forEach((p) =>
+    p.classList.toggle("active", p.id === "panel-" + tab));
+}
+document.querySelectorAll(".tabs button").forEach((b) =>
+  b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+document.addEventListener("click", (e) => {
+  const th = e.target.closest("th[data-key]");
+  if (!th) return;
+  const table = th.closest("table");
+  const id = table.dataset.sort;
+  const key = th.dataset.key;
+  const numeric = th.dataset.num === "1";
+  const st = sortState[id];
+  if (st && st.key === key) st.dir = st.dir === "asc" ? "desc" : "asc";
+  else sortState[id] = { key, dir: "asc", numeric };
+  renderAll();
+});
+
+const keyInput = el("api-key");
+keyInput.value = apiKey();
+keyInput.addEventListener("input", () =>
+  localStorage.setItem(LS_API_KEY, keyInput.value.trim()));
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) tick();
+});
+
+tick();
+</script>
+</body>
+</html>

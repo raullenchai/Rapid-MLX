@@ -15,6 +15,7 @@ import asyncio
 import contextvars
 import copy
 import functools
+import itertools
 import json
 import logging
 import os
@@ -37,6 +38,7 @@ from ..api.utils import (
     is_mllm_model,
     validate_serving_lane_reason,
 )
+from ..config import get_config
 from ..execution_host import capture_local_execution_host, prepare_execution_host
 from ..output_router import Channel, OutputRouter
 from ..prompt_host_cache import PromptHostCache
@@ -4495,6 +4497,16 @@ class BatchedEngine(BaseEngine):
         # (Mamba/DeltaNet+Transformer) have the "can't trim" constraint that
         # PR #435 was built to fix. Gating on ``is_hybrid`` keeps the fix
         # active where it's needed and inert where it broke things.
+        if get_config().pin_system_prompt:
+            await asyncio.to_thread(
+                run_prompt_work,
+                self,
+                self._pin_system_prompt,
+                messages,
+                tools,
+                enable_thinking,
+                chat_template_kwargs,
+            )
         if shared_warm_boundary and self._needs_prefix_boundary_snapshot():
             kwargs["prefix_boundary"] = shared_warm_boundary
             kwargs["exact_prefix_boundary"] = True
@@ -4679,6 +4691,50 @@ class BatchedEngine(BaseEngine):
         # the exact shared boundary, while the single generated warmup token
         # must follow a valid assistant header rather than a cut-off user turn.
         return probes[0], boundary
+
+    def _pin_system_prompt(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict] | None,
+        enable_thinking: bool | None,
+        chat_template_kwargs: dict | None,
+    ) -> None:
+        """``--pin-system-prompt``: keep this request's system prompt cached.
+
+        Best effort: a request without a system prompt, a template that cannot
+        render one on its own, or an engine without the memory-aware cache
+        simply pins nothing.
+        """
+        leading = list(
+            itertools.takewhile(lambda m: m.get("role") == "system", messages)
+        )
+        scheduler = getattr(
+            getattr(getattr(self, "_engine", None), "engine", None), "scheduler", None
+        )
+        cache = getattr(scheduler, "memory_aware_cache", None)
+        if not leading or cache is None:
+            return
+        known = self.__dict__.setdefault("_pinned_system_prompts", {})
+        try:
+            key = json.dumps(
+                [leading, tools, enable_thinking, chat_template_kwargs], default=str
+            )
+            prefix = known.get(key)
+            if prefix is None:
+                tokens, boundary = self._shared_system_tools_prompt(
+                    leading,
+                    convert_tools_for_template(tools) if tools else None,
+                    enable_thinking,
+                    chat_template_kwargs,
+                )
+                prefix = tokens[:boundary]
+                if len(known) >= 16:
+                    known.clear()
+                known[key] = prefix
+                logger.info("[pin_system_prompt] pinned %d tokens", boundary)
+            cache.pin_prefix(prefix)
+        except Exception:
+            logger.debug("[pin_system_prompt] not pinned", exc_info=True)
 
     def _compute_prefix_boundary(
         self,
@@ -5506,6 +5562,16 @@ class BatchedEngine(BaseEngine):
         # ``chat()`` for the rationale. Path parity: stream and non-stream
         # must apply the same gating condition so a future change can't
         # silently regress one path while keeping the other green.
+        if get_config().pin_system_prompt:
+            await asyncio.to_thread(
+                run_prompt_work,
+                self,
+                self._pin_system_prompt,
+                messages,
+                tools,
+                enable_thinking,
+                chat_template_kwargs,
+            )
         if shared_warm_boundary and self._needs_prefix_boundary_snapshot():
             kwargs["prefix_boundary"] = shared_warm_boundary
             kwargs["exact_prefix_boundary"] = True

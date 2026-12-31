@@ -312,6 +312,25 @@ _MODEL_PATTERNS: list[tuple[re.Pattern, ModelConfig]] = [
             supports_spec_decode=False,
         ),
     ),
+    # MiniCPM5 text models: any build of them (such as an 8-bit mirror) writes
+    # the same tool calls as the three with an alias.
+    (
+        re.compile(r"minicpm[-_]?5[-_].*a\d+(?:\.\d+)?b", re.IGNORECASE),
+        ModelConfig(
+            tool_call_parser="minicpm",
+            reasoning_parser="qwen3",
+            is_moe=True,
+            supports_spec_decode=False,
+        ),
+    ),
+    (
+        re.compile(r"minicpm[-_]?5(?:[-_]|$)", re.IGNORECASE),
+        ModelConfig(
+            tool_call_parser="minicpm",
+            reasoning_parser="qwen3",
+            supports_spec_decode=False,
+        ),
+    ),
     # Qwen3.5 MoE (A3B / A10B / generic MoE markers) — hybrid
     # GatedDeltaNet + sparse experts (model_type=qwen3_5_moe). Must come
     # before the generic Qwen3 regex. r6-A R6-C1: the prior bare
@@ -836,6 +855,11 @@ def config_declares_linear_attention(config: dict | None) -> bool:
     layer_types = (
         language_config.get("layer_types")
         or (
+            language_config.get("block_types")
+            if language_config.get("model_type") == "dory2"
+            else None
+        )
+        or (
             language_config.get("layers_block_type")
             if language_config.get("rapid_mlx_nemotron_h") is True
             else None
@@ -1320,6 +1344,16 @@ def _detect_metadata_config(
             reasoning_parser="qwen3",
         )
         reasons.append("Nemotron-H precision-adapted text architecture")
+    elif "dory2" in model_types:
+        settings.update(
+            is_hybrid=True,
+            is_hybrid_explicit=True,
+            is_text_only=True,
+            supports_spec_decode=False,
+            tool_call_parser="qwen3_coder_xml",
+            reasoning_parser="qwen3",
+        )
+        reasons.append("Dory2 text architecture")
     elif "nemotron_h_puzzle" in model_types:
         settings.update(
             is_hybrid=True,
