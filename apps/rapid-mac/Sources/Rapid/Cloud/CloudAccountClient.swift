@@ -84,6 +84,9 @@ struct CloudModel: Equatable, Sendable, Decodable {
         var maxTokens = fallbackMaxTokens
     }
 
+    /// The model a cloud conversation starts with before the account is read.
+    static let standardID = "gpt-6-luna"
+
     let id: String
     let displayName: String
     let isDefault: Bool

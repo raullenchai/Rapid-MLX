@@ -230,6 +230,39 @@ final class ChatViewModel {
         persistActive(touching: false)
     }
 
+    // MARK: Cloud conversations
+
+    @ObservationIgnored private let cloudAccount: CloudAccountModel?
+    @ObservationIgnored private let cloudAnswers: (any CloudAnswering)?
+    /// Set only when a conversation is created, so one that started on this
+    /// Mac can never be sent anywhere else.
+    private(set) var cloudModelID: String?
+    var isCloudChat: Bool { cloudModelID != nil }
+    /// Why the newest cloud message has no answer yet.
+    private(set) var cloudProblem: CloudChatError?
+    /// The conversation whose message was sent before signing in. Only that
+    /// message goes out by itself once the account is there.
+    private var cloudSendAwaitingSignIn: UUID?
+
+    func startCloudConversation(model: String = CloudModel.standardID) {
+        newConversation()
+        startAndSendIntent = StartAndSendIntent()
+        cloudModelID = model
+    }
+
+    /// Call when the account becomes available.
+    func answerAfterSignIn() {
+        guard isCloudChat, cloudSendAwaitingSignIn == activeConversationID else { return }
+        answerCloudMessageAgain()
+    }
+
+    /// Ask again for the newest message's answer, without adding a copy of it.
+    func answerCloudMessageAgain() {
+        guard isCloudChat, !isStreaming,
+              let index = messages.lastIndex(where: { $0.role == .user }) else { return }
+        regenerateAnswer(afterUserAt: index, alias: "", supportsImageInput: false)
+    }
+
     private var ownerSessions: [UUID: OwnerChatSession] = [:]
     private var ownerConnections: [UUID: ChatOwnerConnection] = [:]
     struct OwnerApproval {
@@ -521,9 +554,13 @@ final class ChatViewModel {
         onImageReplyDelivered: @escaping @MainActor () -> Void = {},
         documentCache: DocumentContentCache = .shared,
         generatesTitles: Bool = true,
-        persistsPrefixCache: Bool = true
+        persistsPrefixCache: Bool = true,
+        cloudAccount: CloudAccountModel? = nil,
+        cloudAnswers: (any CloudAnswering)? = nil
     ) {
         self.client = client
+        self.cloudAccount = cloudAccount
+        self.cloudAnswers = cloudAnswers ?? cloudAccount.map { CloudChatClient(account: $0) }
         self.chatBackendConfig = chatBackendConfig ?? ChatBackendConfig()
         self.ownerClientFactory = ownerClientFactory
         self.ownerWorkspace = ownerWorkspace
@@ -652,6 +689,7 @@ final class ChatViewModel {
             ) { conversation in
                 conversation.folderChatScope = folderChatScope
                 conversation.folderChatTitle = folderChatTitle
+                conversation.cloudModel = cloudModelID
                 conversation.messages = messages
                 conversation.branches = branchedAway
                 conversation.activeLeafID = leaf
@@ -687,8 +725,9 @@ final class ChatViewModel {
                     createdAt: now,
                     updatedAt: now,
                     customInstructions: Self.normalizedInstruction(conversationInstructions),
-                    backend: chatBackendConfig.chatBackend == .ownerV1 ? .ownerV1 : nil,
-                    folderChatScope: folderChatScope, folderChatTitle: folderChatTitle
+                    backend: isOwnerBackedChat ? .ownerV1 : nil,
+                    folderChatScope: folderChatScope, folderChatTitle: folderChatTitle,
+                    cloudModel: cloudModelID
                 ),
                 at: 0
             )
@@ -835,6 +874,9 @@ final class ChatViewModel {
         followUp = .idle
         followUpAnchorID = nil
 
+        // A cloud conversation is answered by the cloud alone, and only when
+        // the person asks: no titles or suggestions on either side.
+        guard !isCloudChat else { return }
         guard let server, case .ready(let alias) = server.state else { return }
         guard Self.laneAllowsBackgroundWork(server.activeModelProfile, alias: alias) else { return }
         guard let turn = Self.settledTurn(messages) else { return }
@@ -1220,6 +1262,8 @@ final class ChatViewModel {
         conversationInstructions = conv.customInstructions ?? ""
         folderChatScope = conv.folderChatScope
         folderChatTitle = conv.folderChatTitle
+        cloudModelID = conv.cloudModel
+        cloudProblem = nil
         activeConversationID = id
         lastError = nil
         lastFailureKind = nil
@@ -1260,6 +1304,8 @@ final class ChatViewModel {
             conversationInstructions = ""
             folderChatScope = nil
             folderChatTitle = nil
+            cloudModelID = nil
+            cloudProblem = nil
             activeConversationID = UUID()
             isStreaming = false          // messages now empty → persistActive no-ops
             lastError = nil
@@ -1448,6 +1494,8 @@ final class ChatViewModel {
         conversationInstructions = ""
         folderChatScope = nil
         folderChatTitle = nil
+        cloudModelID = nil
+        cloudProblem = nil
         activeConversationID = UUID()
         if isUnsentChat { startAndSendIntent = queued.following(emptyChatTo: activeConversationID) }
         lastError = nil
@@ -1475,7 +1523,7 @@ final class ChatViewModel {
     /// ``isStreaming`` didSet when a turn ends; never blocks the UI or
     /// competes with an active stream because it runs on a separate task.
     private func scheduleMemoryExtraction() {
-        guard let memoryStore, memoryStore.isEnabled else { return }
+        guard !isCloudChat, let memoryStore, memoryStore.isEnabled else { return }
         guard let alias = lastTurnAlias else { return }
         guard messages.count >= 2 else { return }
         let conversationID = activeConversationID
@@ -1525,6 +1573,7 @@ final class ChatViewModel {
     /// kick off the streaming task. The text field clears immediately on
     /// the caller's side.
     var isOwnerBackedChat: Bool {
+        guard !isCloudChat else { return false }
         if let conversation = conversations.first(where: { $0.id == activeConversationID }) {
             return conversation.backend == .ownerV1
         }
@@ -1541,6 +1590,10 @@ final class ChatViewModel {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !imageAttachments.isEmpty || !fileAttachments.isEmpty else { return }
         guard !isStreaming else { return }
+        if isCloudChat && (!imageAttachments.isEmpty || !fileAttachments.isEmpty) {
+            lastError = String(localized: "Cloud conversations are text only for now. Remove the attachments to send.")
+            return
+        }
         if folderChatScope != nil && (!imageAttachments.isEmpty || !fileAttachments.isEmpty) {
             lastError = String(localized: "Folder chat uses saved folder passages. Remove attachments before sending.")
             return
@@ -1611,6 +1664,14 @@ final class ChatViewModel {
         isStreaming = true
 
         let epoch = conversationEpoch
+        if isCloudChat {
+            cloudProblem = nil
+            cloudSendAwaitingSignIn = nil
+            inflight = Task { [weak self] in
+                await self?.sendViaCloud(placeholderIndex: placeholderIndex, epoch: epoch)
+            }
+            return
+        }
         // Freeze both user-authored layers for this turn. Changing Settings in
         // another window takes effect on the next send, not halfway through a
         // multi-round tool exchange.
@@ -1690,6 +1751,78 @@ final class ChatViewModel {
                 memoryContext: memoryContext
             )
         }
+    }
+
+    /// Answers the turn from the cloud. The request carries this conversation's
+    /// text and nothing else: no instructions, memories, tools or files.
+    private func sendViaCloud(placeholderIndex: Int, epoch: Int) async {
+        let turns = messages.prefix(placeholderIndex).compactMap { message -> CloudChatClient.Turn? in
+            guard message.role == .user || message.role == .assistant,
+                  !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return .init(role: message.role.rawValue, content: message.content)
+        }
+        var problem: CloudChatError?
+        _ = await runOneStream(
+            placeholderIndex: placeholderIndex,
+            request: ChatStreamClient.Request(alias: cloudModelID ?? "", messages: []),
+            wireCarriesAttachmentGrounding: false,
+            epoch: epoch,
+            answeredBy: { [weak self] onEvent in
+                do {
+                    guard let self, let answers = self.cloudAnswers else { throw CloudChatError.notAvailableYet }
+                    try await answers.send(turns, model: self.currentCloudModel(epoch: epoch), onEvent: onEvent)
+                } catch let error as CloudChatError {
+                    problem = error
+                    throw error
+                }
+            }
+        )
+        guard epoch == conversationEpoch else { return }
+        if problem == .modelUnavailable { await cloudAccount?.refresh() }
+        guard epoch == conversationEpoch else { return }
+        finishCloudTurn(placeholderIndex: placeholderIndex, problem: problem)
+    }
+
+    /// The model this conversation uses, or the service's current default when
+    /// that one is no longer offered.
+    private func currentCloudModel(epoch: Int) async throws -> CloudModel {
+        guard let cloudAccount else { throw CloudChatError.notAvailableYet }
+        if cloudAccount.account == nil { await cloudAccount.refresh() }
+        try Task.checkCancellation()
+        guard epoch == conversationEpoch else { throw CancellationError() }
+        guard let account = cloudAccount.account else {
+            throw cloudAccount.problem.map(CloudChatClient.reason(for:)) ?? .signIn
+        }
+        guard let model = account.models.first(where: { $0.id == cloudModelID }) ?? account.defaultModel else {
+            throw CloudChatError.modelUnavailable
+        }
+        cloudModelID = model.id
+        return model
+    }
+
+    private func finishCloudTurn(placeholderIndex: Int, problem: CloudChatError?) {
+        // The shared failure copy is about a model on this Mac.
+        lastError = nil
+        lastFailureKind = nil
+        lastFailureAlias = nil
+        if var row = currentMessage(index: placeholderIndex), row.status == .failed {
+            row.failureKind = nil
+            let hasOtherAnswers = siblings(of: row.id).count > 1
+            if row.content.isEmpty, !hasOtherAnswers {
+                // Nothing arrived, so the message is simply still waiting.
+                messages.remove(at: placeholderIndex)
+                treeShapeVersion += 1
+            } else {
+                row.errorMessage = row.content.isEmpty
+                    ? String(localized: "No answer arrived.")
+                    : String(localized: "The answer was interrupted.")
+                updateMessage(at: placeholderIndex, with: row)
+            }
+            cloudProblem = problem ?? .temporary
+        }
+        if cloudProblem == .signIn { cloudSendAwaitingSignIn = activeConversationID }
+        isStreaming = false
+        inflight = nil
     }
 
     private func captureOwnerAuthority(localID: UUID, ownerID: String, store: UUID?, turn: String?) async throws {
@@ -4186,7 +4319,9 @@ Your previous draft refused the question by claiming you lack real-time access o
         // wire body. codex caught that a stored property would be read by
         // whichever stream happens to finish last.
         wireCarriesAttachmentGrounding: Bool,
-        epoch: Int
+        epoch: Int,
+        // Who answers instead of the model on this Mac.
+        answeredBy: ((@escaping @MainActor (ChatStreamClient.Event) -> Void) async throws -> Void)? = nil
     ) async -> StreamOutcome {
         var current = currentMessage(index: placeholderIndex)
             ?? ChatMessage(role: .assistant, status: .streaming)
@@ -4231,7 +4366,7 @@ Your previous draft refused the question by claiming you lack real-time access o
             // every chat request. ``server.activeBearer`` rotates
             // each ServerManager.start() and clears on stop/crash,
             // so a stale leaked token is bounded to the live session.
-            try await client.send(request, bearerToken: server?.activeBearer) { [weak self] event in
+            let onEvent: @MainActor (ChatStreamClient.Event) -> Void = { [weak self] event in
                 guard let self else { return }
                 switch event {
                 case .firstToken(let at):
@@ -4450,6 +4585,11 @@ Your previous draft refused the question by claiming you lack real-time access o
                     }
                 }
                 self.writeStreamMessage(at: placeholderIndex, epoch: epoch, current)
+            }
+            if let answeredBy {
+                try await answeredBy(onEvent)
+            } else {
+                try await client.send(request, bearerToken: server?.activeBearer, onEvent: onEvent)
             }
         } catch where Self.isCancellation(error) {
             applyImageDeliveryEvent(
