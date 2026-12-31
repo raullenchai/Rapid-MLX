@@ -39,6 +39,7 @@ struct CloudModelMenu: View {
 /// What a person can do about a cloud message that has no answer yet.
 struct CloudNoticeCard: View {
     let problem: CloudChatError?
+    let creditWhenStopped: Decimal?
     let account: CloudAccountModel?
     let onRetry: () -> Void
     let onUseThisMac: () -> Void
@@ -52,7 +53,7 @@ struct CloudNoticeCard: View {
     }
 
     static func content(
-        for problem: CloudChatError?, state: CloudAccountModel.State?
+        for problem: CloudChatError?, state: CloudAccountModel.State?, creditWhenStopped: Decimal? = nil
     ) -> Content {
         let model = CloudModel.standardName
         guard let state else {
@@ -73,7 +74,7 @@ struct CloudNoticeCard: View {
                 detail: String(localized: "Signing up is free. Cloud models use credit."),
                 actions: [.signIn, .useThisMac]
             )
-        case .outOfCredit where (credit?.availableUSD ?? 0) > 0:
+        case .outOfCredit where (credit?.availableUSD ?? 0) > (creditWhenStopped ?? 0):
             return Content(title: String(localized: "Your account has credit again."), actions: [.retry])
         case .outOfCredit:
             return Content(
@@ -117,7 +118,7 @@ struct CloudNoticeCard: View {
     }
 
     var body: some View {
-        let content = Self.content(for: problem, state: account?.state)
+        let content = Self.content(for: problem, state: account?.state, creditWhenStopped: creditWhenStopped)
         VStack(alignment: .leading, spacing: RapidTheme.Space.sm) {
             Text(content.title).font(RapidFont.bodyEmphasis)
             if let detail = content.detail {

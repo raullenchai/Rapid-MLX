@@ -534,7 +534,7 @@ struct ChatAttachmentDraftTests {
             "leteditor=NSApp.keyWindow?.firstResponderas?AutosizingTextView,",
             "editor.accessibilityIdentifier()==AutosizingTextView.composeAccessibilityIdentifier",
             "{composeFocusToken&+=1}",
-            "pruneAttachmentDrafts()photoCapabilityNotice.dismiss()}",
+            "pruneAttachmentDrafts()photoCapabilityNotice.dismiss()localModelBecameReady=false}",
         ].joined()
         #expect(stripped.contains(activeConversationHandler))
         #expect(stripped.contains(".onChange(of:viewModel.conversations.map(\\.id)){_,_inpruneAttachmentDrafts()}"))

@@ -986,7 +986,7 @@ struct ChatView: View {
             // which readiness has no opinion about.
             if viewModel.cloudMessageIsUnanswered {
                 CloudNoticeCard(
-                    problem: viewModel.cloudProblem, account: cloud,
+                    problem: viewModel.cloudProblem, creditWhenStopped: viewModel.cloudCreditWhenStopped, account: cloud,
                     onRetry: { viewModel.answerCloudMessageAgain() },
                     onUseThisMac: { viewModel.continueOnThisMac() }
                 )

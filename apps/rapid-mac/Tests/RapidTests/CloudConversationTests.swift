@@ -112,7 +112,7 @@ struct CloudConversationTests {
     @Test("Signing in never pays again for an answered message")
     func deletedWhileSignedOut() async throws {
         let cloud = Answers([.text("First", finish: "stop"), .refuse(.signIn)])
-        let account = try account([.success(CloudAccountModelTests.account())])
+        let account = try account([.success(CloudAccountModelTests.account()), .failure(.notConnected)])
         let chat = chat(account, cloud)
         chat.startCloudConversation()
         chat.send("A", alias: "")
@@ -125,6 +125,19 @@ struct CloudConversationTests {
         chat.answerAfterSignIn()
         #expect(!chat.isStreaming && cloud.sent.count == 2)
         #expect(chat.messages.map(\.content) == ["A", "First"])
+    }
+
+    @Test("A refused key on a Mac that is still connected can be tried again")
+    func refusedWhileConnected() async throws {
+        let cloud = Answers([.refuse(.signIn), .text("Hello", finish: "stop")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.cloudProblem == .temporary)
+        chat.answerCloudMessageAgain()
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.messages.map(\.content) == ["Hi", "Hello"])
     }
 
     @Test("Moving to the cloud takes the draft, and sends it only if Send was pressed")
@@ -160,7 +173,6 @@ struct CloudConversationTests {
 
     @Test("The card offers what helps", arguments: [
         (CloudChatError.outOfCredit, "0", "null", [CloudNoticeCard.Action.addCredit, .retry, .useThisMac]),
-        (.outOfCredit, "0.05", "null", [.retry]),
         (.busy, "1", "null", [.retry]), (.temporary, "1", "null", [.retry, .useThisMac]),
         (.modelUnavailable, "1", "null", [.retry, .useThisMac]), (.notAvailableYet, "1", "null", [.useThisMac]),
         (.failed(code: "clock_skew"), "1", "null", [.retry]), (.failed(code: "x"), "1", "null", [.retry, .useThisMac]),
@@ -168,6 +180,30 @@ struct CloudConversationTests {
     func card(problem: CloudChatError, credit: String, reason: String, actions: [CloudNoticeCard.Action]) throws {
         let state = CloudAccountModel.State.signedIn(try CloudAccountModelTests.account(credit: credit, trialReason: reason))
         #expect(CloudNoticeCard.content(for: problem, state: state).actions == actions)
+    }
+
+    @Test("Credit counts as added only when there is more than at the refusal")
+    func creditAdded() async throws {
+        func state(_ credit: String) throws -> CloudAccountModel.State {
+            .signedIn(try CloudAccountModelTests.account(credit: credit))
+        }
+        let left = try #require(Decimal(string: "0.001"))
+        func actions(_ credit: String) throws -> [CloudNoticeCard.Action] {
+            CloudNoticeCard.content(for: .outOfCredit, state: try state(credit), creditWhenStopped: left).actions
+        }
+        #expect(try actions("0.001") == [.addCredit, .retry, .useThisMac])
+        #expect(try actions("5") == [.retry])
+
+        // The balance is read again at the refusal, not remembered from sign-in.
+        let account = try account([
+            .success(CloudAccountModelTests.account(credit: "0.05")),
+            .success(CloudAccountModelTests.account(credit: "0.001")),
+        ])
+        let chat = chat(account, Answers([.refuse(.outOfCredit)]))
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.cloudProblem == .outOfCredit && chat.cloudCreditWhenStopped == left)
     }
 
     @Test("The card knows about sign-in, a switched-off cloud and a missing trial")

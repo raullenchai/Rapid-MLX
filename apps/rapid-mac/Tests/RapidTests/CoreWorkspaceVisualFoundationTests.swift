@@ -294,7 +294,7 @@ struct CoreWorkspaceVisualFoundationTests {
     @Test("The readiness notice stands down while the composer slot speaks")
     func bannerStandsDownForTheComposerSlot() throws {
         let source = try strippedSource("Sources/Rapid/UI/ChatView.swift")
-        #expect(source.contains("if!readiness.isReady&&loadStatus==nil{"))
+        #expect(source.contains("if!viewModel.isCloudChat&&!readiness.isReady&&loadStatus==nil{"))
         // A failed start is shown in the slot with its own message; the raw
         // turn error must not repeat it above the card.
         #expect(source.contains("}elseifloadStatus?.isFailure!=true,"))

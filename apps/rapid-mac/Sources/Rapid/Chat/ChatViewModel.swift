@@ -240,11 +240,15 @@ final class ChatViewModel {
     var isCloudChat: Bool { cloudModelID != nil }
     /// Tied to the row it happened on, so deleting or branching away from that
     /// row can never leave an instruction that acts on another one.
-    private var cloudStop: (row: UUID?, problem: CloudChatError)?
+    private var cloudStop: (row: UUID?, problem: CloudChatError, credit: Decimal?)?
     /// Why the newest cloud message has no complete answer.
     var cloudProblem: CloudChatError? {
         cloudStop.flatMap { $0.row == messages.last?.id ? $0.problem : nil }
     }
+
+    /// The balance left when the last message was refused. A little credit can
+    /// remain that is too small for a request, so only more than this is news.
+    var cloudCreditWhenStopped: Decimal? { cloudStop?.credit }
     /// The newest message has no answer: refused, waiting for sign-in, or left
     /// over from an earlier launch.
     var cloudMessageIsUnanswered: Bool {
@@ -1806,8 +1810,14 @@ final class ChatViewModel {
             }
         )
         guard epoch == conversationEpoch else { return }
-        if problem == .modelUnavailable { await cloudAccount?.refresh() }
+        let wasRefusedWhileSignedIn = problem == .signIn && cloudAccount?.account != nil
+        if problem == .modelUnavailable || problem == .outOfCredit || wasRefusedWhileSignedIn {
+            await cloudAccount?.refresh()
+        }
         guard epoch == conversationEpoch else { return }
+        // Still connected, so another sign-in would change nothing: offer to
+        // try again instead of waiting for one that never comes.
+        if wasRefusedWhileSignedIn, cloudAccount?.account != nil { problem = .temporary }
         finishCloudTurn(placeholderIndex: placeholderIndex, problem: problem)
     }
 
@@ -1846,7 +1856,7 @@ final class ChatViewModel {
                     : String(localized: "The answer was interrupted.")
                 updateMessage(at: placeholderIndex, with: row)
             }
-            cloudStop = (messages.last?.id, problem ?? .temporary)
+            cloudStop = (messages.last?.id, problem ?? .temporary, cloudAccount?.account?.credit.availableUSD)
         }
         isStreaming = false
         inflight = nil

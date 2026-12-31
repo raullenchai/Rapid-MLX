@@ -2699,7 +2699,7 @@ start_chatting_in_one_press() {
 answer_in_the_cloud_while_downloading() {
     log "  Cloud: a queued message is answered after sign-in, away from this Mac"
     start_persona cloud-chat FAKE_INCLUDE_STARTER=1 FAKE_PULL_SECONDS=60 \
-        RAPID_GUI_CLOUD_FIXTURE=1 \
+        RAPID_GUI_GOLDEN_MODE=1 RAPID_GUI_CLOUD_FIXTURE=1 \
         RAPID_GUI_HARDWARE_FIXTURE=1 RAPID_HARDWARE_RAM_GB=$GOLDEN_RAM_GB \
         RAPID_HARDWARE_BRAND="$GOLDEN_BRAND"
     wait_identifier Quickstart.StartChatting "$OUT/welcome.json"
@@ -2714,8 +2714,8 @@ answer_in_the_cloud_while_downloading() {
     assert_tree_text "$OUT/sign-in.json" "Sign in to use GPT-6 Luna"
     assert_tree_text "$OUT/sign-in.json" "sent to QuickSilver Pro and its model providers"
     press "$OUT/sign-in.json" Chat.Cloud.Card.signIn "$OUT/signing-in.json"
-    wait_identifier Chat.Cloud.AnswerMark "$OUT/answered.json"
-    assert_tree_text "$OUT/answered.json" "Cloud answer to: first message"
+    wait_identifier Chat.Cloud.AnswerMark "$OUT/answer-mark.json"
+    wait_tree_text "Cloud answer to: first message" "$OUT/answered.json"
     "$AX_DRIVER" set-value "$APP_PID" rapid.chat.compose "about credit" > "$OUT/type-2.json"
     see_main "$OUT/draft-2.json"
     press "$OUT/draft-2.json" ChatView.SendOrStopButton "$OUT/send-2.json"
