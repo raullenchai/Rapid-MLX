@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """NemoChonk (Mistral 5) text model on tiny random weights."""
 
+import importlib.util
 import json
 import sys
 
@@ -139,6 +140,55 @@ def test_converted_weights_pass_through_without_vision_and_mtp(model):
     assert model.sanitize(own | extra).keys() == own.keys()
 
 
+def test_short_config_names_describe_the_same_model():
+    names = {
+        "hidden_size": "dim",
+        "intermediate_size": "hidden_dim",
+        "num_hidden_layers": "n_layers",
+        "num_attention_heads": "n_heads",
+        "num_key_value_heads": "n_kv_heads",
+        "rms_norm_eps": "norm_eps",
+        "tie_word_embeddings": "tied_embeddings",
+    }
+    # Values that no default can stand in for.
+    long = CONFIG | {
+        "num_hidden_layers": 3,
+        "num_key_value_heads": 2,
+        "rms_norm_eps": 1e-3,
+        "tie_word_embeddings": True,
+    }
+    short = {names.get(key, key): value for key, value in long.items()}
+    assert not names.keys() & short.keys()
+    expected = nemochonk.ModelArgs.from_dict(long)
+    actual = nemochonk.ModelArgs.from_dict(short)
+    for key in names:
+        assert getattr(actual, key) == getattr(expected, key) == long[key]
+
+
+def test_a_decay_floor_keeps_more_of_the_state():
+    prompt = mx.array([[5, 9, 2, 77, 31]])
+    free = _random_model(CONFIG["hybrid_layer_pattern"])
+    held = _random_model(CONFIG["hybrid_layer_pattern"])
+    for layer in held.layers:
+        if layer.is_linear:
+            layer.linear_attn.decay_lower_bound = 0.0
+    assert not mx.allclose(free(prompt), held(prompt), atol=1e-3).item()
+
+
+def test_many_tokens_route_like_few(model):
+    # 64 or more choices of an expert take the sorted path.
+    prompt = mx.array([[(7 * i) % 251 for i in range(40)]])
+    cache = model.make_cache()
+    parts = [model(prompt[:, i : i + 8], cache=cache) for i in range(0, 40, 8)]
+    whole = model(prompt)
+    assert mx.allclose(whole, mx.concatenate(parts, axis=1), atol=1e-3).item()
+
+
+def test_no_kernel_without_a_metal_device(monkeypatch):
+    monkeypatch.setattr(mx.metal, "is_available", lambda: False)
+    assert nemochonk._make_gdp_householder_kernel() is None
+
+
 def test_a_pattern_with_an_unknown_layer_is_refused():
     with pytest.raises(ValueError, match="hybrid_layer_pattern"):
         nemochonk.ModelArgs.from_dict(CONFIG | {"hybrid_layer_pattern": "M-X"})
@@ -263,6 +313,7 @@ def test_both_layouts_are_the_same_network(model):
     tokens = mx.array([[5, 9, 2, 77, 31, 8, 140, 3]])
     expected = model(tokens)
     assert mx.allclose(expected, other(tokens), atol=1e-3).item()
+    assert len(other.layers) == len(model.layers)
     cache = other.make_cache()
     parts = [other(tokens[:, :5], cache=cache), other(tokens[:, 5:], cache=cache)]
     assert mx.allclose(expected, mx.concatenate(parts, axis=1), atol=1e-3).item()
@@ -334,3 +385,43 @@ def test_the_architecture_is_registered(name):
     tokenizer._register_vendored_archs()
     assert name in RAPID_MODEL_TYPES
     assert f"mlx_lm.models.{name}" in sys.modules
+
+
+@pytest.mark.parametrize("name", ["nemochonk", "mistral_large5"])
+def test_a_native_architecture_is_preferred(name, monkeypatch):
+    from rapid_mlx.utils import tokenizer
+
+    key = f"mlx_lm.models.{name}"
+    monkeypatch.delitem(sys.modules, key, raising=False)
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda target: (
+            importlib.util.spec_from_loader(target, loader=None)
+            if target == key
+            else real(target)
+        ),
+    )
+    tokenizer._register_vendored_archs()
+    assert key not in sys.modules
+
+
+def test_a_failed_lookup_or_import_is_reported(monkeypatch, caplog):
+    from rapid_mlx.utils import tokenizer
+
+    caplog.set_level("WARNING", logger="rapid_mlx.utils.tokenizer")
+    key = "mlx_lm.models.nemochonk"
+    monkeypatch.delitem(sys.modules, key, raising=False)
+    monkeypatch.setitem(sys.modules, "rapid_mlx.models.nemochonk", None)
+    real = importlib.util.find_spec
+
+    def find_spec(target):
+        if target == key:
+            raise ValueError(target)
+        return real(target)
+
+    monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+    tokenizer._register_vendored_archs()
+    assert key not in sys.modules
+    assert "nemochonk vendored module failed to register" in caplog.text

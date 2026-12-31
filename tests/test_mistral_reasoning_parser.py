@@ -162,3 +162,16 @@ def test_a_marker_named_in_a_thought_stays_in_the_thought(enable_thinking, step,
     assert reasoning == ("" if enable_thinking is False else thought)
     whole = parser.extract_reasoning(text, enable_thinking=enable_thinking)
     assert whole == (reasoning or None, content or None)
+
+
+@pytest.mark.parametrize(
+    ("text", "is_open"),
+    [
+        ("Hello", False),
+        ("[THINK]why", True),
+        ("[THINK]why[/THINK]Hello", False),
+        ("[THINK]why" + CALL, False),
+    ],
+)
+def test_an_unfinished_thought_is_reported_as_open(text, is_open):
+    assert get_parser("mistral")().is_open_in_think(text) is is_open
