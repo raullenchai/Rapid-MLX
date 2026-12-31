@@ -15,6 +15,7 @@ from typing import Any
 from ..tool_call_scan import split_marked_parameters
 from .abstract_tool_parser import (
     ExtractedToolCallInformation,
+    ParameterNames,
     ToolParser,
     ToolParserManager,
     declared_parameter_names,
@@ -38,7 +39,7 @@ def _field(value: Any, name: str, default: Any = None) -> Any:
 def _parse_function_body(
     body: str,
     valid_names: set[str] | None = None,
-    string_names: set[str] | None = None,
+    string_names: ParameterNames | None = None,
 ) -> dict[str, Any] | None:
     """Parse the body of any ``<function=name>...</function>`` block.
 

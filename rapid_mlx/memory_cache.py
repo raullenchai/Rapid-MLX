@@ -2201,6 +2201,40 @@ def _trim_to_offset(cache: list[Any]) -> list[Any]:
     return trimmed
 
 
+def _settle_cache(cache: list[Any]) -> None:
+    """Compute ``cache``'s arrays now, so the entry owns only its own memory.
+
+    A request's cache is cut out of the running batch lazily: until its arrays
+    are computed they keep the batch's whole buffers alive. An entry stored
+    that way holds the memory of every request that shared the batch, while
+    the byte ledger charges it for one row, and the next step cannot reuse the
+    batch's buffers in place (#6288).
+
+    A recurrent layer's row stays a view of the batch's recurrent state. That
+    state is small and does not grow with the context.
+    """
+    arrays: list[Any] = []
+    for layer in cache:
+        try:
+            state = (
+                layer.get("state")
+                if isinstance(layer, dict)
+                else getattr(layer, "state", None)
+            )
+        except (TypeError, ValueError):
+            continue
+        arrays.extend(_flatten_state(state))
+    if not arrays:
+        return
+    try:
+        import mlx.core as mx
+    except ImportError:  # pragma: no cover - MLX absent in some test envs
+        return
+    arrays = [a for a in arrays if isinstance(a, mx.array)]
+    if arrays:
+        mx.eval(arrays)
+
+
 def _quantize_cache(cache: list[Any], bits: int = 8, group_size: int = 64) -> list[Any]:
     """Quantize KVCache layers to reduce memory. Non-KVCache layers are kept as-is.
 
@@ -3179,6 +3213,10 @@ class MemoryAwarePrefixCache:
                 f"exceeds limit {self._max_memory / _BYTES_PER_MB:.1f}MB"
             )
             return False
+
+        # An entry restored from disk stays lazy until a request reads it.
+        if _disk_record is None:
+            _settle_cache(cache)
 
         tier = self._disk_tier
         if tier is not None:

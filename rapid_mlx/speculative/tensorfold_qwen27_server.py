@@ -22,6 +22,7 @@ from typing import Any, cast
 
 from rapid_mlx.request import RequestOutput
 
+from ..prompt_tokenization import encode_prompt
 from .request_policy import RequestRefused
 from .tensorfold_qwen27 import TensorFoldQwen27Backend, validate_request
 
@@ -231,7 +232,7 @@ class TensorFoldRequestProvider:
         supplied_ids = kwargs.get("prompt_token_ids")
         if supplied_ids is None:
             with app.tokenizer_lock:
-                prompt_ids = [int(x) for x in tokenizer.encode(prompt)]
+                prompt_ids = [int(x) for x in encode_prompt(tokenizer, prompt)]
         else:
             prompt_ids = supplied_ids
         ignore_eos = bool(kwargs.get("ignore_eos", False))

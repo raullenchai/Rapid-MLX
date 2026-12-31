@@ -17,6 +17,7 @@ where prefix-leak bugs (#444/#480) live.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -861,3 +862,135 @@ async def test_image_mode_keeps_muse_control_text_out_of_the_answer():
     output = await engine.generate("prompt", max_tokens=8)
 
     assert output.text == "Checking now."
+
+
+# ---------------------------------------------------------------------------
+# Dotted tool names (ported from the community fork ``ximyro/Rapid-MLX``)
+# ---------------------------------------------------------------------------
+
+
+def _merged(name: str, value: str, rest: str = "") -> str:
+    return _block(
+        f'<atem:invoke name="{name}">{value}</atem:parameter>\n{rest}</atem:invoke>'
+    )
+
+
+def _parse(text: str, streaming: bool, request: dict | None):
+    parser = _tool_parser()
+    if not streaming:
+        result = parser.extract_tool_calls(text, request=request)
+        calls = [(c["name"], json.loads(c["arguments"])) for c in result.tool_calls]
+        return calls, result.content or ""
+    calls, content, seen = [], "", ""
+    for char in text:
+        event = parser.extract_tool_calls_streaming(
+            seen, seen + char, char, request=request
+        )
+        seen += char
+        for call in (event or {}).get("tool_calls", []):
+            fn = call["function"]
+            calls.append((fn["name"], json.loads(fn["arguments"])))
+        content += (event or {}).get("content") or ""
+    return calls, content + parser.flush_held_content(seen)
+
+
+@BOTH_MODES
+@pytest.mark.parametrize(
+    "emitted, registered, expected",
+    [
+        ("glob.glob", "glob", "glob"),
+        ("functions.glob", "glob", "glob"),
+        ("glob.search", "glob", "glob"),
+        ("fs.read", "fs.read", "fs.read"),
+        ("a.b", "other", "a.b"),
+    ],
+)
+def test_namespaced_name_maps_only_to_a_registered_tool(
+    streaming, emitted, registered, expected
+):
+    request = _request(registered, {"limit": {"type": "integer"}})
+    calls, _ = _parse(_block(_invoke(emitted, {"limit": "5"})), streaming, request)
+    value = 5 if expected == registered else "5"
+    assert calls == [(expected, {"limit": value})]
+
+
+def test_dotted_name_without_request_tools_is_untouched():
+    for request in (None, {}, {"tools": [None, {"function": {"name": 3}}]}):
+        calls, _ = _parse(
+            _block(_invoke("glob.glob", {"p": "x"})), streaming=False, request=request
+        )
+        assert calls == [("glob.glob", {"p": "x"})]
+
+
+@BOTH_MODES
+def test_merged_first_parameter_is_recovered(streaming):
+    # Shape observed from Muse-Glimmer-30B-4bit: the first parameter's opener
+    # is merged into the invoke tag, later parameters are canonical.
+    request = _request(
+        "bash", {"command": {"type": "string"}, "timeout": {"type": "integer"}}
+    )
+    text = _merged(
+        "bash.command",
+        " ls a</atem:parameter>b",
+        '<atem:parameter name="timeout">30</atem:parameter>\n',
+    )
+    calls, content = _parse(text, streaming, request)
+    assert calls == [("bash", {"command": " ls a</atem:parameter>b", "timeout": 30})]
+    assert content == ""
+
+
+@pytest.mark.parametrize("registered", ["command", "bash.command", "bash"])
+def test_merged_name_never_runs_a_tool_that_lacks_the_parameter(registered):
+    # ``command`` is not the tool that was called, ``bash.command`` does not
+    # take ``command``, nor does this ``bash``: keep the emitted name and value.
+    request = _request(registered, {"path": {"type": "string"}})
+    calls, _ = _parse(_merged("bash.command", "ls"), False, request)
+    assert calls == [("bash.command", {"command": "ls"})]
+
+
+@BOTH_MODES
+def test_merged_shape_that_never_closes_stays_content(streaming):
+    for text in (
+        _merged("skill", "no dot, no parameter name"),
+        '<atem:function_calls>\n<atem:invoke name="skill.name">cut off',
+    ):
+        assert _parse(text, streaming, None) == ([], text)
+
+
+@BOTH_MODES
+def test_quoted_dotted_opener_does_not_swallow_a_later_call(streaming):
+    quoted = '<atem:function_calls>\n<atem:invoke name="a.b"> is the syntax. '
+    real = _block(_invoke("glob", {"pattern": "*"}))
+    calls, content = _parse(quoted + real, streaming, None)
+    assert calls == [("glob", {"pattern": "*"})]
+    assert content == quoted
+
+
+def test_merged_name_that_is_itself_registered_is_never_redirected():
+    request = _request("bash", {"command": {"type": "string"}})
+    request["tools"] += _request("bash.command", {"command": {}})["tools"]
+    calls, _ = _parse(_merged("bash.command", "ls"), False, request)
+    assert calls == [("bash.command", {"command": "ls"})]
+
+
+def test_malformed_first_opener_is_not_a_merged_value():
+    text = _merged("echo.text", '<atem:parameter name="">x')
+    assert _parse(text, False, None) == ([], text)
+
+
+def test_merged_shapes_scan_in_linear_time():
+    invoke = '<atem:invoke name="echo.text">{}</atem:invoke>'
+    many_closers = _merged("echo.text", "x</atem:parameter>x" * 40_000)
+    many_merged = _block(invoke.format("x</atem:parameter>") * 40_000)
+    many_empty = _block(invoke.format("") * 40_000)
+    many_quoted = '<atem:function_calls><atem:invoke name="a.b"> or ' * 40_000
+    started = time.perf_counter()
+    for text, count in (
+        (many_closers, 1),
+        (many_merged, 40_000),
+        (many_empty, 40_000),
+        (many_quoted, 0),
+    ):
+        calls, _ = _parse(text, streaming=False, request=None)
+        assert len(calls) == count
+    assert time.perf_counter() - started < 10

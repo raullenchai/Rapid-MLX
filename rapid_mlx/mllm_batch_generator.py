@@ -71,6 +71,7 @@ from .mllm_prefill import (  # noqa: E402
     effective_mllm_prefill_chunk,
 )
 from .multimodal_processor import MultimodalProcessor  # noqa: E402
+from .prompt_tokenization import encode_prompt  # noqa: E402
 from .request import ClientRequestError  # noqa: E402
 from .vision_embedding_cache import (  # noqa: E402
     VisionEmbeddingCache,
@@ -1846,13 +1847,13 @@ class MLLMBatchGenerator:
         ``len(expanded_ids) - marker_width``. Anything unexpected returns
         None and the request stays on the cold path.
         """
-        if request.prefix_boundary <= 0 or not request.prompt:
+        if request.prefix_boundary <= 0 or not isinstance(request.prompt, str):
             return None
         tok = self._media_resolve_tokenizer()
         if tok is None:
             return None
         try:
-            rendered_tokens = len(tok.encode(request.prompt))
+            rendered_tokens = len(encode_prompt(tok, request.prompt))
         except Exception:
             return None
         if not 0 < request.prefix_boundary < rendered_tokens:
