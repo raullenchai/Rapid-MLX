@@ -2663,6 +2663,33 @@ flow_download_progress() {
     wait_selected Quickstart.Choice.lfm2.5-2.6b-4bit "$OUT/download-chooser-restored.json"
     assert_tree_text "$OUT/download-chooser-restored.json" "Download & start"
     cleanup_persona
+    start_chatting_in_one_press
+}
+
+# First run in one press: Chat opens at once, the download carries on behind
+# it, and the message typed meanwhile is answered with no further action.
+start_chatting_in_one_press() {
+    log "  Start chatting: one press from the welcome screen to a first reply"
+    start_persona start-chatting FAKE_INCLUDE_STARTER=1 FAKE_PULL_SECONDS=10 \
+        RAPID_GUI_HARDWARE_FIXTURE=1 RAPID_HARDWARE_RAM_GB=$GOLDEN_RAM_GB \
+        RAPID_HARDWARE_BRAND="$GOLDEN_BRAND"
+    wait_identifier Quickstart.StartChatting "$OUT/welcome.json"
+    assert_tree_text "$OUT/welcome.json" "in the background. You can type right away."
+    press "$OUT/welcome.json" Quickstart.StartChatting "$OUT/start.json"
+    wait_identifier rapid.chat.compose "$OUT/chat.json"
+    "$AX_DRIVER" set-value "$APP_PID" rapid.chat.compose "first message" > "$OUT/type.json"
+    see_main "$OUT/draft.json"
+    press "$OUT/draft.json" ChatView.SendOrStopButton "$OUT/send.json"
+    wait_identifier Composer.CancelQueuedSend "$OUT/queued.json"
+    wait_fake_event '.event == "chat_request" and .request_origin == "conversation"' \
+        "the first message was never sent after the background download"
+    wait_send_idle "$OUT/answered.json"
+    assert_tree_text "$OUT/answered.json" "first message"
+    jq -e -s '(map(select(.event == "server_started")) | length) == 1
+              and (map(select(.event == "chat_request" and .request_origin == "conversation")) | length) == 1' \
+        "$OUT/fake-events.jsonl" >/dev/null \
+        || die "background setup started the model or sent the message more than once"
+    cleanup_persona
 }
 
 flow_settings_persistence() {

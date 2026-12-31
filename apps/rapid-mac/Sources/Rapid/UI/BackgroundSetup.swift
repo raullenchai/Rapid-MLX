@@ -69,21 +69,21 @@ struct BackgroundSetupDriver: ViewModifier {
         guard let setup = key.setup else { return }
         if key.download != oldDownload { reportDownload(key.download, alias: setup.choice.alias) }
         switch setup.step(selectedAlias: key.selectedAlias, download: key.download, server: key.server) {
-        case .wait: break
-        case .finish: coordinator.endBackgroundSetup(served: true)
-        case .abandon: coordinator.endBackgroundSetup(served: false)
+        case .wait:
+            if case .starting = key.server { coordinator.backgroundStartReported() }
+        case .finish: coordinator.finishBackgroundSetup()
+        case .abandon: coordinator.abandonBackgroundSetup()
         case .start:
-            coordinator.backgroundSetupStartedEngine()
             let token = coordinator.done ? nil : coordinator.desktopFunnelFlowToken
             let hint = catalogEntry.map {
                 ServerManager.CatalogEntryHint(entry: $0, generation: catalogGeneration)
             }
-            Task { @MainActor in
+            coordinator.backgroundSetupStartedEngine(Task { @MainActor in
                 await QuickstartView.startOnboardingEngine(
                     server: server, flowToken: token, alias: setup.choice.alias,
                     hfPath: setup.choice.hfRepo, catalogEntryHint: hint
                 )
-            }
+            })
         }
     }
 

@@ -42,6 +42,36 @@ struct BackgroundSetupTests {
         #expect(BackgroundSetup(choice: choice, isCached: false, engineStarted: true).startsModel(alias))
     }
 
+    @Test("Choosing another model cancels a start that has not launched; a launched one is left alone")
+    @MainActor
+    func abandonCancelsPendingStart() async {
+        for launched in [false, true] {
+            let coordinator = QuickstartCoordinator()
+            defer { coordinator._testingReset() }
+            coordinator.beginBackgroundSetup(isCached: true)
+            let start = Task<Void, Never> { while !Task.isCancelled { await Task.yield() } }
+            coordinator.backgroundSetupStartedEngine(start)
+            if launched { coordinator.backgroundStartReported() }
+            coordinator.abandonBackgroundSetup()
+            #expect(start.isCancelled == !launched)
+            #expect(coordinator.backgroundSetup == nil)
+            #expect(!coordinator.done)
+            start.cancel()
+        }
+    }
+
+    @Test("Setup counts as done only once the model is ready")
+    @MainActor
+    func finishingMarksDone() {
+        let coordinator = QuickstartCoordinator()
+        defer { coordinator._testingReset() }
+        coordinator.beginBackgroundSetup(isCached: false)
+        #expect(!coordinator.done)
+        coordinator.finishBackgroundSetup()
+        #expect(coordinator.done)
+        #expect(coordinator.backgroundSetup == nil)
+    }
+
     @Test("The welcome screen says what it will download, or that nothing is needed")
     func detail() {
         let download = QuickstartView.startChattingDetail(for: choice, isCached: false)

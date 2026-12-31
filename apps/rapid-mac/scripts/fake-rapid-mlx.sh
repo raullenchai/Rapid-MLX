@@ -1557,6 +1557,11 @@ def main():
                     stream.write(f"{args.alias}\n")
             sys.exit(0)
         if args.subcommand == "pull":
+            # Long enough for a journey to act while the download is running.
+            hold = float(_setting("FAKE_PULL_SECONDS", "0"))
+            if hold:
+                print("[bytes] 1000000000/1601175552", flush=True)
+                time.sleep(hold)
             state_path = _setting("FAKE_PULL_STATE")
             if state_path:
                 with open(state_path, "a") as stream:
