@@ -54,6 +54,7 @@ from ..parsing.token_ids import (
     extract_tool_calls,
     supports_token_method,
 )
+from ..prompt_tokenization import adds_special_tokens
 from ..tool_call_authorization import declared_names, log_drop, resolve_tool_names
 from ..tool_parsers import ToolParserManager
 from ..utils.chat_template import (
@@ -5619,8 +5620,7 @@ def count_prompt_tokens(engine, prompt, *, prompt_tokens=None) -> int:
     if tokenizer is None:
         return 0
     try:
-        bos = getattr(tokenizer, "bos_token", None)
-        add_special_tokens = bos is None or not prompt.startswith(bos)
+        add_special_tokens = adds_special_tokens(tokenizer, prompt)
         # The engine's own encoder caches this exact prompt for the scheduler,
         # which tokenizes it again at admission. Looked up on the class so a
         # dynamic proxy or mock never stands in for the real method.
@@ -5629,7 +5629,7 @@ def count_prompt_tokens(engine, prompt, *, prompt_tokens=None) -> int:
         def encode():
             token_ids = (
                 encode_prompt_text(engine, prompt)
-                if add_special_tokens and callable(encode_prompt_text)
+                if callable(encode_prompt_text)
                 else None
             )
             if token_ids is None:
@@ -5643,7 +5643,7 @@ def count_prompt_tokens(engine, prompt, *, prompt_tokens=None) -> int:
                 tokenizer,
                 prompt,
                 add_special_tokens=add_special_tokens,
-                encode=encode if add_special_tokens else None,
+                encode=encode,
             )
             if prompt_tokens is not None
             else encode()

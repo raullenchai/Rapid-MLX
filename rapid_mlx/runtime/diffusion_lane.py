@@ -44,6 +44,7 @@ from typing import Any
 
 from ..engine.base import BaseEngine, GenerationOutput
 from ..model_aliases import resolve_profile
+from ..prompt_tokenization import encode_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -1523,7 +1524,7 @@ class DiffusionEngine(BaseEngine):
             tokenizer.stopping_criteria.reset(eos_id)
 
         # mlx-vlm expects ``input_ids`` as an mx.array of shape [1, N].
-        ids = tokenizer.encode(prompt)
+        ids = encode_prompt(tokenizer, prompt)
         input_ids = mx.array(ids)[None]
 
         # ``cfg.has_tools`` was set by ``stream_chat`` based on

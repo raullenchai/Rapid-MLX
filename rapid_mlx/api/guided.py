@@ -32,6 +32,7 @@ from collections.abc import Callable
 from typing import Any
 
 from rapid_mlx.connect import package_install_command
+from rapid_mlx.prompt_tokenization import encode_prompt
 
 # ``GuidedSchemaCompileError`` originally lived in THIS module; it now lives in
 # the dependency-free ``errors`` module (so the app-startup exception handler
@@ -551,7 +552,9 @@ class GuidedGenerator:
         bitmask = allocate_token_bitmask(1, vocab)
 
         prompt_ids = (
-            list(prompt) if isinstance(prompt, list) else tokenizer.encode(prompt)
+            list(prompt)
+            if isinstance(prompt, list)
+            else encode_prompt(tokenizer, prompt)
         )
 
         # Empty-prompt guard. When ``encode`` yields ``[]`` (e.g. an empty

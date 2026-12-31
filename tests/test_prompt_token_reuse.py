@@ -24,6 +24,7 @@ from rapid_mlx.prompt_token_reuse import (
     common_prefix_length,
     encode_sharing_head,
 )
+from rapid_mlx.prompt_tokenization import encode_prompt
 from rapid_mlx.service import helpers
 
 _MARKERS = ("<|im_start|>", "<|im_end|>", "<think>")
@@ -113,7 +114,7 @@ class _FakeScheduler:
         cached = self.host_cache.get_tokens(fingerprint)
         if cached is not None:
             return cached
-        tokens = list(self.tokenizer.encode(prompt))
+        tokens = encode_prompt(self.tokenizer, prompt)
         self.host_cache.put_tokens(fingerprint, tokens)
         return tokens
 
@@ -662,7 +663,7 @@ def test_engines_without_a_text_scheduler_keep_their_tokenizer_calls():
     assert tokenizer.kwargs == [{"add_special_tokens": True}]
 
 
-def test_count_prompt_tokens_keeps_direct_path_for_bos_prefixed_prompts():
+def test_count_prompt_tokens_shares_the_admission_encode_for_bos_prefixed_prompts():
     class _BosTokenizer(_SectionTokenizer):
         bos_token = "<s>"
 
@@ -672,7 +673,9 @@ def test_count_prompt_tokens_keeps_direct_path_for_bos_prefixed_prompts():
     assert helpers.count_prompt_tokens(engine, prompt) == len(
         tokenizer.encode(prompt, add_special_tokens=False)
     )
-    assert engine._prompt_host_cache.stats()["stores"] == 0
+    # The scheduler applies the same single-BOS rule, so the count and the
+    # admission encode are one and the same.
+    assert engine._prompt_host_cache.stats()["stores"] == 1
 
 
 def test_token_list_generation_prompt_keeps_full_variant_encodes():
@@ -1133,10 +1136,10 @@ def test_request_reuses_both_bos_policies_without_reencoding(monkeypatch):
     from rapid_mlx.prompt_token_reuse import RequestPromptTokens
 
     tokenizer = _fast_tokenizer(bos=True)
-    prompt = "<bos><|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n"
-    expected_count_ids = tokenizer.encode(prompt, add_special_tokens=False)
+    prompt = "<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n"
+    expected_mllm_ids = tokenizer.encode(prompt, add_special_tokens=False)
     expected_model_ids = tokenizer.encode(prompt)
-    assert expected_count_ids != expected_model_ids
+    assert expected_mllm_ids != expected_model_ids
     calls = []
 
     def spy(text, *args, **kwargs):
@@ -1146,14 +1149,44 @@ def test_request_reuses_both_bos_policies_without_reencoding(monkeypatch):
     encode_plus = _spy_backend_encodes(monkeypatch, tokenizer, spy)
     engine = _engine(tokenizer, scheduler=False)
     state = RequestPromptTokens()
-    assert helpers.count_prompt_tokens(engine, prompt, prompt_tokens=state) == len(
-        expected_count_ids
-    )
-    assert engine._request_prompt_ids(prompt, state) == expected_model_ids
-    assert (
-        engine._request_prompt_ids(prompt, state, mllm_step=True) == expected_count_ids
+    assert engine._request_prompt_ids(prompt, state, mllm_step=True) == (
+        expected_mllm_ids
     )
     assert calls == [prompt]
+    assert state.encode(tokenizer, prompt) == expected_model_ids
+    assert calls == [prompt]
+
+
+@pytest.mark.parametrize("scheduler", [False, True])
+def test_template_bos_is_never_doubled(scheduler):
+    """Count, admission and prefix boundary agree on the template's own BOS."""
+    from rapid_mlx.prompt_token_reuse import RequestPromptTokens
+
+    tokenizer = _fast_tokenizer(bos=True)
+    engine = _engine(tokenizer, scheduler=scheduler)
+    prompt = "<bos><|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n"
+    reference = tokenizer.encode(prompt, add_special_tokens=False)
+    assert reference.count(tokenizer.bos_token_id) == 1
+    assert tokenizer.encode(prompt).count(tokenizer.bos_token_id) == 2
+
+    for state in (None, RequestPromptTokens()):
+        count = helpers.count_prompt_tokens(engine, prompt, prompt_tokens=state)
+        assert count == len(reference)
+    assert engine._request_prompt_ids(prompt, RequestPromptTokens()) == reference
+    assert engine._encode_rendered(tokenizer, prompt) == reference
+    engine._is_mllm = True
+    assert engine._encode_rendered(tokenizer, prompt) == reference
+
+
+@pytest.mark.parametrize("bos_token", [None, "", 7])
+def test_text_without_bos_keeps_the_tokenizer_defaults(bos_token):
+    class Tokenizer:
+        def encode(self, text):  # No keyword: the default call must stay bare.
+            return [0, len(text)]
+
+    tokenizer = Tokenizer()
+    tokenizer.bos_token = bos_token
+    assert encode_prompt(tokenizer, "hello") == [0, 5]
 
 
 @pytest.mark.asyncio

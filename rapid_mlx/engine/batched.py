@@ -48,6 +48,7 @@ from ..prompt_token_reuse import (
     encode_sharing_head,
     run_prompt_work,
 )
+from ..prompt_tokenization import adds_special_tokens, encode_prompt
 from ..utils.chat_template import apply_chat_template as shared_apply_chat_template
 from .base import BaseEngine, GenerationOutput
 from .routed_stop_buffer import RoutedStopBuffer
@@ -3142,8 +3143,7 @@ class BatchedEngine(BaseEngine):
         if assistant_prefix_ids is None or suffix_ids is None:
             return prompt, None
 
-        bos = getattr(tokenizer, "bos_token", None)
-        add_special_tokens = bos is None or not prompt.startswith(bos)
+        add_special_tokens = adds_special_tokens(tokenizer, prompt)
         try:
             prompt_ids = (
                 prompt_tokens.encode(
@@ -3363,9 +3363,14 @@ class BatchedEngine(BaseEngine):
 
         def encode():
             cached = self.encode_prompt_text(prompt)
-            return cached if cached is not None else tokenizer.encode(prompt)
+            return cached if cached is not None else encode_prompt(tokenizer, prompt)
 
-        return tokens.encode(tokenizer, prompt, encode=encode)
+        return tokens.encode(
+            tokenizer,
+            prompt,
+            add_special_tokens=adds_special_tokens(tokenizer, prompt),
+            encode=encode,
+        )
 
     def build_prompt(
         self,
@@ -4658,6 +4663,12 @@ class BatchedEngine(BaseEngine):
         except (TypeError, ValueError):
             return False
 
+    def _encode_rendered(self, tokenizer, rendered: str) -> list[int]:
+        """Encode a rendered chat prompt the way this engine's admission does."""
+        if self._is_mllm:
+            return list(tokenizer.encode(rendered, add_special_tokens=False))
+        return encode_prompt(tokenizer, rendered)
+
     def _shared_system_tools_prompt(
         self,
         messages: list[dict[str, Any]],
@@ -4676,7 +4687,7 @@ class BatchedEngine(BaseEngine):
                 chat_template_kwargs=chat_template_kwargs,
             )
             probes.append(
-                tokenizer.encode(rendered, add_special_tokens=not self._is_mllm)
+                self._encode_rendered(tokenizer, rendered)
                 if isinstance(rendered, str)
                 else list(rendered)
             )
@@ -4793,13 +4804,14 @@ class BatchedEngine(BaseEngine):
                     (
                         tokenizer.encode(warm, add_special_tokens=False)
                         if self._is_mllm
-                        else self.encode_prompt_text(warm) or tokenizer.encode(warm)
+                        else self.encode_prompt_text(warm)
+                        or encode_prompt(tokenizer, warm)
                     )
                     if isinstance(warm, str)
                     else list(warm)
                 )
                 next_tokens = (
-                    tokenizer.encode(next_turn, add_special_tokens=not self._is_mllm)
+                    self._encode_rendered(tokenizer, next_turn)
                     if isinstance(next_turn, str)
                     else list(next_turn)
                 )
@@ -4837,6 +4849,7 @@ class BatchedEngine(BaseEngine):
             real_text: str | None
             if isinstance(real_prompt, str):
                 real_text = real_prompt
+                add_special = adds_special_tokens(tokenizer, real_prompt)
                 if request_prompt_tokens is not None:
                     encoded = self.encode_prompt_text(real_prompt)
                     if encoded is not None:
@@ -4845,18 +4858,23 @@ class BatchedEngine(BaseEngine):
                             self.tokenizer,
                             real_prompt,
                             encoded,
-                            add_special_tokens=True,
+                            add_special_tokens=add_special,
                         )
-                    # Without a text scheduler this is ``tokenizer.encode`` with
-                    # default special tokens; the shared Rust encoding also
+                    # Without a text scheduler this is the tokenizer's own
+                    # encode, never doubling BOS; the shared Rust encoding also
                     # serves the MLLM admission's no-special-token IDs.
                     real_tokens = (
-                        request_prompt_tokens.encode(self.tokenizer, real_prompt)
+                        request_prompt_tokens.encode(
+                            self.tokenizer,
+                            real_prompt,
+                            add_special_tokens=add_special,
+                        )
                         if encoded is not None or tokenizer is self.tokenizer
                         else request_prompt_tokens.encode(
                             self.tokenizer,
                             real_prompt,
-                            encode=lambda: tokenizer.encode(real_prompt),
+                            add_special_tokens=add_special,
+                            encode=lambda: encode_prompt(tokenizer, real_prompt),
                         )
                     )
                 else:
@@ -4864,7 +4882,7 @@ class BatchedEngine(BaseEngine):
                     real_tokens = (
                         encoded
                         if encoded is not None
-                        else tokenizer.encode(real_prompt)
+                        else encode_prompt(tokenizer, real_prompt)
                     )
             else:
                 real_text = None
@@ -4888,7 +4906,7 @@ class BatchedEngine(BaseEngine):
                         markers=markers,
                     )
                 )
-                return reused if reused is not None else tokenizer.encode(text)
+                return reused if reused is not None else encode_prompt(tokenizer, text)
 
             if transient_message_start is not None:
                 future_prompt = self._apply_chat_template(

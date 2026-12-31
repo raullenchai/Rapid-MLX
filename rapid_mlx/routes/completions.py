@@ -26,6 +26,7 @@ from ..api.protocol_mapping import is_cancellation_finish_reason
 from ..api.utils import extract_json_from_response
 from ..config import get_config
 from ..middleware.auth import check_rate_limit, verify_api_key
+from ..prompt_tokenization import encode_prompt
 from ..service.helpers import (
     SSE_RESPONSE_HEADERS,
     _admission_aware_stream,
@@ -553,7 +554,9 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
             def validate_prompt_offsets():
                 for prompt in prompts:
                     prompt_token_spans(
-                        prompt, engine.tokenizer, engine.tokenizer.encode(prompt)
+                        prompt,
+                        engine.tokenizer,
+                        encode_prompt(engine.tokenizer, prompt),
                     )
 
             try:
