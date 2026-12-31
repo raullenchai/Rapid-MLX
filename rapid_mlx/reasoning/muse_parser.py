@@ -151,6 +151,13 @@ class MuseReasoningParser(ReasoningParser):
     # GptOssReasoningParser pattern.
     # ------------------------------------------------------------------
 
+    def is_open_in_think(self, accumulated_text: str) -> bool:
+        """True while the last segment is an unfinished ``to=self`` thought."""
+        if accumulated_text.rstrip().endswith(_TERMINATORS):
+            return False
+        segments = _segments(accumulated_text)
+        return bool(segments) and segments[-1][0] == "self"
+
     def extract_reasoning_streaming(
         self,
         previous_text: str,
