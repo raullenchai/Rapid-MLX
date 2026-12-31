@@ -23,14 +23,23 @@ from typing import Any
 
 import mlx.core as mx
 import mlx.nn as nn
-from mlx_lm.models.base import (
+
+from .. import _mlx_compat as _mlx_compat
+
+_mlx_compat.install()  # must run before anything imports mlx_lm
+
+from mlx_lm.models.base import (  # noqa: E402
     BaseModelArgs,
     create_attention_mask,
     create_ssm_mask,
 )
-from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
-from mlx_lm.models.gated_delta import compute_g, gated_delta_ops
-from mlx_lm.models.switch_layers import SwitchLinear, _gather_sort, _scatter_unsort
+from mlx_lm.models.cache import ArraysCache, CacheList, KVCache  # noqa: E402
+from mlx_lm.models.gated_delta import compute_g, gated_delta_ops  # noqa: E402
+from mlx_lm.models.switch_layers import (  # noqa: E402
+    SwitchLinear,
+    _gather_sort,
+    _scatter_unsort,
+)
 
 
 @dataclass
