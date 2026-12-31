@@ -441,7 +441,10 @@ struct ChatView: View {
             Divider()
             composeBar
         }
-        .artifactPanel(model: artifactPanel, messages: messages)
+        .artifactPanel(
+            model: artifactPanel, messages: messages,
+            onRepair: viewModel.isStreaming ? nil : { sendSuggestion($0) }
+        )
         .background(RapidTheme.surfaceCanvas)
         .onChange(of: viewModel.successfulReplyCount, initial: true) { _, count in
             if count > 0 { nextStepHint.replySucceeded(containsCode: viewModel.lastSuccessfulReplyHasCode) }

@@ -511,6 +511,10 @@ class StreamingPostProcessor:
         # plain content instead of wedging behind SSE keepalives.
         self._tool_suppressed_buffer: str = ""
         self._tool_suppression_released: bool = False
+        # Length of ``tool_accumulated_text`` already sent as content without
+        # the parser reporting it. ``finalize`` has nothing to release when
+        # this reaches the end of the text.
+        self._tool_text_forwarded = 0
         self.tool_markup_possible = False
         # R10-C8 (Mira r10-R1): tool-prose-prefix hold-back. When the
         # request declares ``tools`` and the model emits a UI-TARS-style
@@ -2524,6 +2528,7 @@ class StreamingPostProcessor:
         # processor doesn't carry a prior turn's released state into a new stream.
         self._tool_suppressed_buffer = ""
         self._tool_suppression_released = False
+        self._tool_text_forwarded = 0
         self.tool_markup_possible = False
         # R10-C8: clear the tool-prose hold-back so a re-used processor
         # doesn't ship the prior turn's buffered preamble bytes.
@@ -4337,6 +4342,7 @@ class StreamingPostProcessor:
         # ``finalize_streaming(accumulated_text)``: that older hook may
         # reclassify or re-parse an entire response and is not safe to call
         # generically.
+        reasoning_tail = ""
         if self.reasoning_parser is not None:
             try:
                 finish_stream = getattr(self.reasoning_parser, "finish_stream", None)
@@ -4357,7 +4363,7 @@ class StreamingPostProcessor:
                     )
                 final_content = getattr(final_msg, "content", None)
                 if isinstance(final_content, str) and final_content:
-                    events.append(StreamEvent(type="content", content=final_content))
+                    reasoning_tail = final_content
 
         # Dogfood F-R1-04 (codex r5 BLOCKING): UI-TARS reasoning
         # parser-specific EOF flush. The opener-prefix hold-back
@@ -4409,9 +4415,11 @@ class StreamingPostProcessor:
         # parser cluster PR). When a tool call DID fire, the held
         # bytes are part of the tool-call body and stay suppressed.
         marker_tail = self._tool_marker_buffer.flush()
+        # Text sent around the parser is not held. A parser that counts what it
+        # emitted does not know about it and would return the reply again.
         if (
             self.tool_parser
-            and self.tool_accumulated_text
+            and len(self.tool_accumulated_text) > self._tool_text_forwarded
             and (not self.tool_calls_detected or self._preserve_post_tool_content)
         ):
             # After a call, only the parser can distinguish visible suffixes
@@ -4432,6 +4440,14 @@ class StreamingPostProcessor:
             # Queue for the shared sanitizer pass below; do not emit directly.
             # Its older held bytes must precede this later marker suffix.
             events.append(StreamEvent(type="content", content=marker_tail))
+
+        if reasoning_tail and (
+            not self.tool_calls_detected or self._preserve_post_tool_content
+        ):
+            # These bytes never reached the tool parser, so they follow
+            # everything it was still holding, and are dropped after a call
+            # like the text before them.
+            events.append(StreamEvent(type="content", content=reasoning_tail))
 
         # Every EOF content release (reasoning-parser tails, parser-held
         # bytes) is later in the same content stream than the sanitizer's
@@ -4556,6 +4572,7 @@ class StreamingPostProcessor:
             # suppression budget; tool detection is disabled for the rest of
             # this turn so content streams instead of wedging behind keepalives.
             self.tool_accumulated_text += content
+            self._tool_text_forwarded = len(self.tool_accumulated_text)
             return {"content": content}
 
         if (
@@ -4590,6 +4607,7 @@ class StreamingPostProcessor:
                         pending = False
             if not pending:
                 self.tool_accumulated_text += content
+                self._tool_text_forwarded = len(self.tool_accumulated_text)
                 return {"content": content}
             # Parser sees in-flight markup with non-``<``/``[`` opener
             # (the gemma4 stripped form). Fall through to the full
@@ -4631,6 +4649,7 @@ class StreamingPostProcessor:
                 if len(self._tool_suppressed_buffer) > _MAX_TOOL_SUPPRESSION_BYTES:
                     released = self._tool_suppressed_buffer
                     self._tool_suppression_released = True
+                    self._tool_text_forwarded = len(self.tool_accumulated_text)
                     self._tool_suppressed_buffer = ""
                     logger.warning(
                         "Tool-call streaming suppression exceeded %d bytes "

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Tool-call parser for DeepSeek-V4.1-Flash-1214's spaced DSML."""
 
+import contextlib
 import json
 import re
 import uuid
@@ -56,15 +57,13 @@ class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
                 parameter = _PARAM.match(text, cursor)
                 if parameter is None or parameter["name"] in arguments:
                     return None
-                value = parameter["value"]
-                try:
-                    arguments[parameter["name"]] = (
-                        value
-                        if parameter["string"] == "true"
-                        else json.loads(value, parse_constant=_reject_constant)
-                    )
-                except ValueError:
-                    return None
+                value: Any = parameter["value"]
+                if parameter["string"] == "false":
+                    # A value the model mislabelled as JSON is still its
+                    # argument: keep the text, and the calls beside it.
+                    with contextlib.suppress(ValueError):
+                        value = json.loads(value, parse_constant=_reject_constant)
+                arguments[parameter["name"]] = value
                 cursor = _skip_whitespace(text, parameter.end())
             invokes.append((invoke["name"], arguments))
             cursor = _skip_whitespace(text, cursor + len(_INVOKE_END))

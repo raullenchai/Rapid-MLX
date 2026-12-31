@@ -1360,6 +1360,36 @@ class TestResolveServingLane:
             False, "vision_memory_insufficient", auto_text_fallback=True
         )
 
+    @pytest.mark.parametrize(
+        ("ram_gb", "expected"),
+        [
+            (24.0, (False, "vision_memory_insufficient", True)),
+            (32.0, (True, "vision_supported", False)),
+            (0.0, (True, "vision_supported", False)),
+        ],
+    )
+    @pytest.mark.parametrize("force_mllm", [False, True])
+    def test_memory_floor_also_covers_a_plain_attention_vision_model(
+        self, monkeypatch, ram_gb, expected, force_mllm
+    ):
+        """Muse's picture weights add 3.8 GB, too much for a 24 GB Mac."""
+        from rapid_mlx.api import utils as utils_mod
+        from rapid_mlx.models import mllm
+
+        self._patch_probes(monkeypatch, is_mllm=True, hybrid=False)
+        monkeypatch.setattr(utils_mod, "physical_ram_gb", lambda: ram_gb)
+        monkeypatch.setattr(
+            mllm, "vision_runtime_status", lambda: (mllm.VisionRuntimeStatus.OK, None)
+        )
+
+        decision = utils_mod.resolve_serving_lane_decision(
+            "muse-glimmer-1.5-30b-4bit", force_mllm=force_mllm
+        )
+
+        if force_mllm and expected[0]:
+            expected = (True, "vision_lane_forced", False)
+        assert decision == utils_mod.ServingLaneDecision(*expected)
+
     def test_hybrid_vlm_uses_vision_at_measured_memory_floor(self, monkeypatch):
         from rapid_mlx.api import utils as utils_mod
 

@@ -4,14 +4,18 @@ import SwiftUI
 extension View {
     /// Puts the artifact panel to the right of this view and lets the code
     /// blocks inside it open artifacts into the panel.
-    func artifactPanel(model: ArtifactPanelModel, messages: [ChatMessage]) -> some View {
-        modifier(ArtifactPanelHost(model: model, messages: messages))
+    /// `onRepair` sends a follow-up about a page that failed; nil hides it.
+    func artifactPanel(
+        model: ArtifactPanelModel, messages: [ChatMessage], onRepair: ((String) -> Void)? = nil
+    ) -> some View {
+        modifier(ArtifactPanelHost(model: model, messages: messages, onRepair: onRepair))
     }
 }
 
 private struct ArtifactPanelHost: ViewModifier {
     @Bindable var model: ArtifactPanelModel
     let messages: [ChatMessage]
+    let onRepair: ((String) -> Void)?
     @State private var containerWidth: CGFloat = 0
     /// The transcript's width the last time it was visible. Full screen keeps
     /// laying it out at this width while it takes no room, so a long
@@ -53,7 +57,7 @@ private struct ArtifactPanelHost: ViewModifier {
                 if !isFullScreen {
                     ArtifactPanelResizeHandle(model: model, effectiveWidth: panelWidth)
                 }
-                ArtifactPanelView(model: model)
+                ArtifactPanelView(model: model, onRepair: onRepair)
                     .frame(
                         minWidth: isFullScreen ? 0 : panelWidth,
                         maxWidth: isFullScreen ? .infinity : panelWidth

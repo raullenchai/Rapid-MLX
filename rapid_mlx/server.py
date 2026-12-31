@@ -164,7 +164,6 @@ from .service.helpers import (  # noqa: F401 — re-export for backward compat
     _disconnect_guard,
     _extract_token_logprob,
     _inject_json_instruction,
-    _maybe_pin_system_prompt,
     _parse_tool_calls_with_parser,
     _resolve_frequency_penalty,
     _resolve_max_tokens,
@@ -248,6 +247,10 @@ _telemetry_model_served_locks = {
 # that intentionally want the audio routes mounted (e.g. side-car patterns
 # where the audio backend lives in a separate process the routes proxy to).
 _enable_audio_lane: bool = False
+# Opt-in for the read-only web dashboard at /admin (``--admin``). The
+# dashboard router is attached by :func:`register_dashboard_router_if_enabled`
+# only when this is set; without the flag /admin answers the stock 404.
+_dashboard_enabled: bool = False
 _model_path: str | None = (
     None  # Actual model path (for cache dir, not affected by --served-model-name)
 )
@@ -385,7 +388,6 @@ _relocate_mid_conversation_system: bool = False
 
 # Pinned prefix cache (Tier 0 optimization)
 _pin_system_prompt: bool = False  # Auto-pin system prompt prefix cache blocks
-_pinned_system_prompt_hash: str | None = None  # Hash of pinned system prompt
 
 
 from . import disk_caches
@@ -3010,7 +3012,7 @@ def load_model(
 
     # Alias-declared ``is_text_only`` → the registered ``force_text``
     # routing kwarg. When an alias profile pins ``is_text_only=True``
-    # (e.g. Ternary-Bonsai-27B or Muse-Glimmer-1.5: a multimodal-config
+    # (e.g. Ternary-Bonsai-27B: a multimodal-config
     # checkpoint served through mlx-lm by default), fold that into the
     # effective ``force_text`` so the text-only mlx-lm lane is chosen with
     # no CLI flag. This is NOT a new routing surface: ``is_text_only`` is a
@@ -3556,6 +3558,12 @@ def load_model(
     # behaviour the Bo R13/R14 fuzz wave asked for.
     register_audio_routes_if_enabled()
 
+    # The dashboard router is attached only when the server was started
+    # with ``--admin``; without the flag /admin stays a stock 404. Calling
+    # the helper here keeps the decision close to the boot state that
+    # drives it, next to the audio gate above.
+    register_dashboard_router_if_enabled()
+
 
 async def _load_dynamic_resident_model(
     model_name: str,
@@ -3958,7 +3966,6 @@ def _sync_config() -> None:
     cfg.relocate_mid_conversation_system = _relocate_mid_conversation_system
     cfg.thinking_token_budget = _thinking_token_budget
     cfg.pin_system_prompt = _pin_system_prompt
-    cfg.pinned_system_prompt_hash = _pinned_system_prompt_hash
     cfg.mcp_executor = _mcp_executor
     cfg.mcp_init_error = _mcp_init_error
     cfg.mcp_rejected = _mcp_rejected
@@ -4196,6 +4203,24 @@ app.include_router(_mcp_admin_router)
 # stock 404 instead of advertising routes that 500 on first call.
 app.include_router(_cache_router)
 app.include_router(_prefill_router)
+# The read-only web dashboard at /admin is opt-in: it is attached by
+# register_dashboard_router_if_enabled() (called from load_model and the
+# serve entrypoints) only when the server is started with --admin.
+
+
+def register_dashboard_router_if_enabled() -> bool:
+    """Attach the ``/admin`` dashboard router only when ``--admin`` was passed.
+
+    Returns True when the router was attached on this call, False
+    otherwise. Idempotent: called from ``load_model`` and from the
+    ``rapid-mlx serve`` / ``python -m rapid_mlx.server`` entrypoints, and
+    guarded by an app-local sentinel in ``register_dashboard_router``.
+    """
+    if not _dashboard_enabled:
+        return False
+    from .web.dashboard import register_dashboard_router
+
+    return register_dashboard_router(app, lambda: _dashboard_enabled)
 
 
 def register_audio_routes_if_enabled() -> bool:
@@ -4721,6 +4746,16 @@ Examples:
             "this flag is only needed on text-mode boots."
         ),
     )
+    # Opt-in for the read-only web dashboard at /admin.
+    parser.add_argument(
+        "--admin",
+        action="store_true",
+        default=False,
+        help=(
+            "Mount the read-only web management dashboard at ``/admin``. "
+            "Off by default; without this flag /admin answers 404."
+        ),
+    )
 
     return parser
 
@@ -4861,6 +4896,7 @@ def main():
         _context_length
     global _default_temperature, _default_top_p, _default_top_k
     global _enable_audio_lane
+    global _dashboard_enabled
     # Task #292: forward ``--enable-audio`` to the gate that decides
     # whether ``load_model``'s post-load hook attaches the audio router.
     # Codex r2 NIT #2: assign from the parsed value directly so a second
@@ -4869,6 +4905,7 @@ def main():
     # without this the gate would silently advertise audio on the next
     # text-only boot.
     _enable_audio_lane = bool(getattr(args, "enable_audio", False))
+    _dashboard_enabled = bool(getattr(args, "admin", False))
     # Env-fallback for the bearer key: keep it out of argv where
     # ``ps -ef`` would leak it. ``_resolve_api_key`` is the single
     # SSOT for the policy (inline-wins, env-fallback) — see its

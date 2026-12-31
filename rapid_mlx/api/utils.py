@@ -1724,22 +1724,21 @@ def resolve_serving_lane_decision(
 
     if native_media_model_type(model_name):
         return ServingLaneDecision(True, "vision_supported")
-    cache_mode = mllm_backbone_cache_mode(model_name)
-    if cache_mode == "arrays":
-        if vision_min_memory_gb is None:
-            profile = resolve_profile(model_name)
-            vision_min_memory_gb = (
-                profile.vision_min_memory_gb if profile is not None else None
-            )
+    # The floor is catalog data, so it applies to every backbone that declares
+    # one, not only to hybrid caches: a vision tower can cost several GB that
+    # the text lane never loads.
+    if vision_min_memory_gb is None:
+        profile = resolve_profile(model_name)
+        vision_min_memory_gb = (
+            profile.vision_min_memory_gb if profile is not None else None
+        )
+    if vision_min_memory_gb is not None:
         available_gb = physical_ram_gb()
-        if (
-            vision_min_memory_gb is not None
-            and available_gb > 0
-            and available_gb < vision_min_memory_gb
-        ):
+        if 0 < available_gb < vision_min_memory_gb:
             return ServingLaneDecision(
                 False, "vision_memory_insufficient", auto_text_fallback=True
             )
+    cache_mode = mllm_backbone_cache_mode(model_name)
 
     # Explicit operator selection precedes automatic capability fallbacks. The
     # selected MLLM loader rejects unsupported checkpoints loudly; silently
@@ -2110,8 +2109,9 @@ def _starts_on_speculative_text_lane(profile) -> bool:
 def _profile_has_hybrid_backbone(profile) -> bool:
     """Catalog evidence of a hybrid backbone.
 
-    ``vision_min_memory_gb`` is only consulted for hybrid (``arrays``-cache)
-    backbones, so declaring it is catalog evidence of one, as is ``is_hybrid``.
+    Every hybrid vision alias declares ``vision_min_memory_gb``, but not every
+    one ``is_hybrid``. A plain-attention alias with a floor is also counted,
+    which only skips a suggestion on a vision runtime too old for hybrids.
     """
     return bool(profile.is_hybrid or profile.vision_min_memory_gb is not None)
 

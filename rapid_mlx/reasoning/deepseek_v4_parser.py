@@ -150,13 +150,17 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
             return None, None
         return parsed.reasoning, parsed.content
 
+    def finish_stream(self) -> DeltaMessage | None:
+        # A reply may end in text that could still have become a marker.
+        return self._consume("", final=True)
+
     def finalize_streaming(
         self,
         accumulated_text: str,
         **_kwargs,
     ) -> DeltaMessage | None:
         del accumulated_text
-        return self._consume("", final=True)
+        return self.finish_stream()
 
     def is_open_in_think(self, _accumulated_text: str) -> bool:
         return self._in_reasoning
