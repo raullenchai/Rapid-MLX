@@ -523,6 +523,15 @@ struct ChatStreamClient {
         // can still reuse the engine's on-disk prefix cache).
         encoder.outputFormatting = [.sortedKeys]
         req.httpBody = try encoder.encode(body)
+        try await stream(req, onEvent: onEvent)
+    }
+
+    /// Dispatch a prepared chat-completions request and deliver its events.
+    /// Shared with the cloud client, whose request body is its own.
+    func stream(
+        _ req: URLRequest,
+        onEvent: @escaping @MainActor (Event) -> Void
+    ) async throws {
 
         // URLSession.shared inherits app-level timeouts which can be
         // shorter than we want; we keep a process-wide shared
