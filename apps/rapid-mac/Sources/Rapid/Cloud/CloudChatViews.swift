@@ -57,7 +57,7 @@ struct CloudNoticeCard: View {
     ) -> Content {
         let model = CloudModel.standardName
         guard let state else {
-            return Content(title: String(localized: "Cloud answers aren't available."), actions: [.useThisMac])
+            return Content(title: String(localized: "Cloud answers are turned off."), actions: [.useThisMac])
         }
         var credit: CloudAccount.Credit?
         if case .signedIn(let account) = state { credit = account.credit }
@@ -100,7 +100,7 @@ struct CloudNoticeCard: View {
                 title: String(localized: "The cloud couldn't answer this message."),
                 detail: String(localized: "Reason: \(code)"), actions: [.retry, .useThisMac]
             )
-        case nil:
+        case .turnedOff, nil:
             return Content(title: String(localized: "This message has no answer yet."), actions: [.retry, .useThisMac])
         }
     }
@@ -118,7 +118,7 @@ struct CloudNoticeCard: View {
     }
 
     var body: some View {
-        let content = Self.content(for: problem, state: account?.state, creditWhenStopped: creditWhenStopped)
+        let content = Self.content(for: problem, state: account?.isOff == false ? account?.state : nil, creditWhenStopped: creditWhenStopped)
         VStack(alignment: .leading, spacing: RapidTheme.Space.sm) {
             Text(content.title).font(RapidFont.bodyEmphasis)
             if let detail = content.detail {

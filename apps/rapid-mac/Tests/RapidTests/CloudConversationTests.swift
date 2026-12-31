@@ -206,6 +206,53 @@ struct CloudConversationTests {
         #expect(chat.cloudProblem == .outOfCredit && chat.cloudCreditWhenStopped == left)
     }
 
+    @Test("Turning the cloud off sends nothing, keeps the sign-in and is remembered")
+    func turnedOff() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "cloud-off-\(UUID().uuidString)"))
+        _ = try store.existingOrNew()
+        let service = CloudAccountModelTests.Service([.success(try CloudAccountModelTests.account())])
+        func model() -> CloudAccountModel {
+            CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { _ in }, defaults: defaults)
+        }
+        let account = model()
+        await account.refresh()
+        #expect(QuickstartView.offersAccount(account, isCached: false) == false)
+        account.isOff = true
+        let cloud = Answers([.text("Hello", finish: "stop")])
+        let chat = chat(account, cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        await account.refresh()
+        await #expect(throws: CloudAccountError.notAvailableYet) { try await account.inferenceCredential() }
+        #expect(chat.cloudProblem == .turnedOff && cloud.sent.isEmpty && service.log == ["me"])
+        #expect(account.account != nil && model().isOff)
+        #expect(CloudNoticeCard.content(for: .turnedOff, state: .signedOut).actions == [.retry, .useThisMac])
+
+        account.isOff = false
+        chat.answerCloudMessageAgain()
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.messages.last?.content == "Hello" && !model().isOff)
+    }
+
+    @Test("Setup offers an account only where the cloud saves a wait")
+    func accountPage() throws {
+        let account = try account([.failure(.notConnected)], connected: false)
+        #expect(QuickstartView.offersAccount(account, isCached: false))
+        #expect(!QuickstartView.offersAccount(account, isCached: true))
+        #expect(!QuickstartView.offersAccount(nil, isCached: false))
+    }
+
+    @Test("Settings names the credit left and what stops a sign-in")
+    func settings() throws {
+        let us = Locale(identifier: "en_US")
+        #expect(CloudSettingsPanel.amount(try #require(Decimal(string: "0.05")), locale: us) == "$0.05")
+        #expect(CloudSettingsPanel.amount(0, locale: us) == "$0.00")
+        #expect(CloudSettingsPanel.amount(try #require(Decimal(string: "0.004")), locale: us).contains("$0.01"))
+        #expect(CloudSettingsPanel.reason(nil) == nil && CloudSettingsPanel.reason(.revoked) == nil)
+        #expect(CloudSettingsPanel.reason(.clockIsOff) != nil)
+    }
+
     @Test("The card knows about sign-in, a switched-off cloud and a missing trial")
     func cardStates() throws {
         #expect(CloudNoticeCard.content(for: .signIn, state: .signedOut).actions == [.signIn, .useThisMac])

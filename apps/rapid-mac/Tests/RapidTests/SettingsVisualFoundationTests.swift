@@ -83,7 +83,7 @@ struct SettingsVisualFoundationTests {
         // update this literal alongside the enum when a feature adds one.
         var expected: Set<String> = [
             "modelManagement", "instructions", "memory", "tools", "performance",
-            "experimentalFeatures", "appearance", "privacy", "app",
+            "cloud", "experimentalFeatures", "appearance", "privacy", "app",
         ]
         // `swift test` builds debug, so the debug-only category is present
         // here and absent from the shipped binary. Conditioning the literal
@@ -110,7 +110,7 @@ struct SettingsVisualFoundationTests {
     func categoryOrderIsStable() {
         var expectedOrder = [
             "modelManagement", "instructions", "memory", "tools", "performance",
-            "experimentalFeatures", "appearance", "privacy", "app",
+            "cloud", "experimentalFeatures", "appearance", "privacy", "app",
         ]
         #if DEBUG
         expectedOrder.append("developer")
@@ -121,6 +121,9 @@ struct SettingsVisualFoundationTests {
         #expect(SettingsView.category(.tools, movedBy: 1) == .performance)
         #expect(SettingsView.category(.performance, movedBy: 1) == .experimentalFeatures)
         #expect(SettingsView.category(.experimentalFeatures, movedBy: 1) == .appearance)
+        // Cloud has a row, and a place in ↑/↓ order, only where it exists.
+        #expect(!SettingsView.Category.listed(cloud: false).contains(.cloud))
+        #expect(SettingsView.category(.performance, movedBy: 1, in: SettingsView.Category.listed(cloud: true)) == .cloud)
         // The rail's ↑/↓ handler walks this order and clamps at the ends.
         #expect(SettingsView.category(.modelManagement, movedBy: -1) == nil)
         // Developer sits after App in debug, so App is only the last row in

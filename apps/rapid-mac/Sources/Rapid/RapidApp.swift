@@ -674,6 +674,7 @@ struct RapidApp: App {
                 }
                 .tint(RapidTheme.brandAmber)
                 .font(.rapid(.body))
+                .environment(cloudAccount)
                 .environment(chatViewModel)
                 .environment(sampling)
                 .environment(customInstructions)

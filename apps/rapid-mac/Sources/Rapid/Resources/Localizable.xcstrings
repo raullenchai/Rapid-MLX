@@ -2,6 +2,156 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Sign out" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出登录"
+          }
+        }
+      }
+    },
+    "Manage account" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理账户"
+          }
+        }
+      }
+    },
+    "Create account" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建账户"
+          }
+        }
+      }
+    },
+    "Not signed in" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未登录"
+          }
+        }
+      }
+    },
+    "Use cloud models" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用云端模型"
+          }
+        }
+      }
+    },
+    "Signed in on this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在这台 Mac 上登录"
+          }
+        }
+      }
+    },
+    "Credit left: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剩余额度：%@"
+          }
+        }
+      }
+    },
+    "less than %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不到 %@"
+          }
+        }
+      }
+    },
+    "Cloud conversations are answered by QuickSilver Pro and its model providers, not by this Mac. Only the text of conversations marked Cloud is sent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端对话由 QuickSilver Pro 及其模型供应商回答，不在这台 Mac 上运行。只会发送标有“云端”的对话文字。"
+          }
+        }
+      }
+    },
+    "When off, cloud options are hidden and nothing is sent. Your cloud conversations stay readable." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭后不再显示云端选项，也不会发送任何内容。已有的云端对话仍可查看。"
+          }
+        }
+      }
+    },
+    "Sign in or create an account" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录或创建账户"
+          }
+        }
+      }
+    },
+    "Use cloud models without waiting for the download." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用云端模型，不用等下载。"
+          }
+        }
+      }
+    },
+    "Cloud conversations are sent to QuickSilver Pro and its model providers. Everything else stays on this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端对话会发送给 QuickSilver Pro 及其模型供应商，其他内容都留在这台 Mac 上。"
+          }
+        }
+      }
+    },
+    "No account needed for models on this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用本机模型不需要账户。"
+          }
+        }
+      }
+    },
+    "Rapid-MLX is local-first. Models run on your Mac, and prompts, attachments, and responses stay here unless you use an online tool such as web search or browsing, or a conversation marked Cloud. Anonymous metadata telemetry is on by default; turn it off here, with rapid-mlx telemetry off, or at https://rapidmlx.com/docs/telemetry." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid-MLX 优先使用本地处理。模型在你的 Mac 上运行；除非使用网页搜索或浏览等在线工具，或使用标有“云端”的对话，否则提示词、附件和回复都会留在本机。匿名元数据遥测默认开启；你可以在此处关闭，运行 rapid-mlx telemetry off，或访问 https://rapidmlx.com/docs/telemetry 了解详情。"
+          }
+        }
+      }
+    },
     "Cloud" : {
       "localizations" : {
         "zh-Hans" : {
@@ -32,12 +182,12 @@
         }
       }
     },
-    "Cloud answers aren't available." : {
+    "Cloud answers are turned off." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "云端回答不可用。"
+            "value" : "云端回答已关闭。"
           }
         }
       }

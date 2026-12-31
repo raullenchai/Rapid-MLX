@@ -29,6 +29,17 @@ final class CloudAccountModel {
     /// The last thing that went wrong, until the next successful call.
     private(set) var problem: CloudAccountError?
 
+    /// The person's own switch. Off offers nothing and contacts nobody, but
+    /// keeps the sign-in, so turning it back on needs no browser.
+    var isOff: Bool {
+        didSet {
+            defaults.set(isOff, forKey: Self.offKey)
+            if isOff { cancelSignIn() }
+        }
+    }
+    static let offKey = "Rapid.cloudChatTurnedOff"
+
+    private let defaults: UserDefaults
     private let store: CloudDeviceKeyStore
     private let deviceName: @MainActor () -> String
     private let makeClient: (CloudDeviceKey) -> any CloudAccountServing
@@ -52,8 +63,11 @@ final class CloudAccountModel {
         openPage: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
         pause: @escaping @Sendable (TimeInterval) async throws -> Void = {
             try await Task.sleep(for: .seconds($0))
-        }
+        },
+        defaults: UserDefaults = .standard
     ) {
+        self.defaults = defaults
+        isOff = defaults.bool(forKey: Self.offKey)
         self.store = store
         self.deviceName = deviceName
         self.makeClient = makeClient
@@ -115,6 +129,7 @@ final class CloudAccountModel {
     /// Ask the service who this Mac belongs to. Called at launch, when the
     /// window becomes active again, and while waiting for the browser.
     func refresh() async {
+        guard !isOff else { return }
         let started = identity
         do {
             guard let client = try currentClient() else { return }
@@ -145,6 +160,7 @@ final class CloudAccountModel {
     func inferenceCredential(
         renewing: Bool = false, for expected: Int? = nil
     ) async throws -> CloudCredential {
+        guard !isOff else { throw CloudAccountError.notAvailableYet }
         guard expected == nil || expected == identity else { throw CloudAccountError.notConnected }
         if !renewing, let credential { return credential }
         credential = nil

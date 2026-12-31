@@ -1825,6 +1825,7 @@ final class ChatViewModel {
     /// that one is no longer offered.
     private func currentCloudModel(epoch: Int) async throws -> CloudModel {
         guard let cloudAccount else { throw CloudChatError.notAvailableYet }
+        guard !cloudAccount.isOff else { throw CloudChatError.turnedOff }
         if cloudAccount.account == nil { await cloudAccount.refresh() }
         try Task.checkCancellation()
         guard epoch == conversationEpoch else { throw CancellationError() }

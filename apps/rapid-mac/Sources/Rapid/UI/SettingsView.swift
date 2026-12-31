@@ -46,6 +46,8 @@ struct SettingsView: View {
     /// onboarding alerts" affordance that brings the prompt back.
     @Environment(DockVisibilityPromptStore.self) private var dockPromptStore
     @Environment(QuickstartCoordinator.self) private var quickstart
+    /// Present only when cloud answers are switched on.
+    @Environment(CloudAccountModel.self) private var cloud: CloudAccountModel?
     @State private var confirmingSearchRestart = false
     @State private var searchRestartAlias: String?
     @State private var confirmingSetupRestart = false
@@ -95,6 +97,9 @@ struct SettingsView: View {
         /// the same thing. Mixing them would invite the "I moved a slider and
         /// quality changed" confusion the issue is written to avoid.
         case performance
+        /// The cloud account and its off switch. Listed only while cloud
+        /// answers exist in this build (``Category/listed(cloud:)``).
+        case cloud
         /// Resource-intensive product surfaces that are still being validated
         /// on the range of Macs Rapid supports. Their opt-ins are explicit,
         /// persistent, and take effect immediately without restarting.
@@ -112,6 +117,8 @@ struct SettingsView: View {
         case developer
         #endif
 
+        static func listed(cloud: Bool) -> [Category] { allCases.filter { cloud || $0 != .cloud } }
+
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -120,6 +127,7 @@ struct SettingsView: View {
             case .memory: return String(localized: "Memory")
             case .tools: return String(localized: "Tools")
             case .performance: return String(localized: "Performance")
+            case .cloud: return String(localized: "Cloud")
             case .experimentalFeatures: return String(localized: "Experimental")
             case .appearance: return String(localized: "Appearance")
             case .privacy: return String(localized: "Privacy")
@@ -136,6 +144,7 @@ struct SettingsView: View {
             case .memory: return "brain"
             case .tools: return "wrench.and.screwdriver.fill"
             case .performance: return "speedometer"
+            case .cloud: return "cloud.fill"
             case .experimentalFeatures: return "flask.fill"
             case .appearance: return "paintpalette.fill"
             case .privacy: return "lock.shield.fill"
@@ -159,11 +168,12 @@ struct SettingsView: View {
 
     private struct CategoryRail: View {
         let selection: CategorySelection
+        let categories: [Category]
         @State private var hoveredCategory: Category?
 
         var body: some View {
             List {
-                ForEach(Category.allCases) { cat in
+                ForEach(categories) { cat in
                     Button {
                         selection.selected = cat
                     } label: {
@@ -205,7 +215,7 @@ struct SettingsView: View {
         }
 
         private func moveCategorySelection(by delta: Int) {
-            if let next = SettingsView.category(selection.selected, movedBy: delta) {
+            if let next = SettingsView.category(selection.selected, movedBy: delta, in: categories) {
                 selection.selected = next
             }
         }
@@ -408,7 +418,7 @@ struct SettingsView: View {
             // categories — the native macOS settings-sidebar behaviour
             // the tap-only implementation lacked, added without adopting
             // the native selection paint.
-            CategoryRail(selection: categorySelection)
+            CategoryRail(selection: categorySelection, categories: Category.listed(cloud: cloud != nil))
 
             Divider()
 
@@ -469,8 +479,9 @@ struct SettingsView: View {
     /// nil at the ends. No wrap-around — matches the native sidebar,
     /// where arrowing past the last row is a no-op. Static + pure so the
     /// clamping contract is unit-testable without the SwiftUI view.
-    static func category(_ current: Category, movedBy delta: Int) -> Category? {
-        let all = Category.allCases
+    static func category(
+        _ current: Category, movedBy delta: Int, in all: [Category] = Category.listed(cloud: false)
+    ) -> Category? {
         guard let idx = all.firstIndex(of: current) else { return nil }
         let next = idx + delta
         guard next >= 0, next < all.count else { return nil }
@@ -501,6 +512,8 @@ struct SettingsView: View {
             SettingsToolsPanel()
         case .performance:
             SettingsPerformancePanel()
+        case .cloud:
+            if let cloud { CloudSettingsPanel(account: cloud) }
         case .experimentalFeatures:
             experimentalFeaturesPanel
         case .appearance:
@@ -695,7 +708,9 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: RapidTheme.Space.xl) {
             SectionHeader(
                 String(localized: "Privacy"),
-                subtitle: String(localized: "Rapid-MLX is local-first. Models run on your Mac, and prompts, attachments, and responses stay here unless you use an online tool such as web search or browsing. Anonymous metadata telemetry is on by default; turn it off here, with rapid-mlx telemetry off, or at https://rapidmlx.com/docs/telemetry."),
+                subtitle: cloud == nil
+                    ? String(localized: "Rapid-MLX is local-first. Models run on your Mac, and prompts, attachments, and responses stay here unless you use an online tool such as web search or browsing. Anonymous metadata telemetry is on by default; turn it off here, with rapid-mlx telemetry off, or at https://rapidmlx.com/docs/telemetry.")
+                    : String(localized: "Rapid-MLX is local-first. Models run on your Mac, and prompts, attachments, and responses stay here unless you use an online tool such as web search or browsing, or a conversation marked Cloud. Anonymous metadata telemetry is on by default; turn it off here, with rapid-mlx telemetry off, or at https://rapidmlx.com/docs/telemetry."),
                 emphasis: .page
             )
 

@@ -835,7 +835,7 @@ struct ChatView: View {
 
     /// Offered while this Mac is still getting ready, never as a default.
     private var offersCloud: Bool {
-        cloud != nil && !isTemporary && !viewModel.isCloudChat && viewModel.folderChatScope == nil
+        cloud?.isOff == false && !isTemporary && !viewModel.isCloudChat && viewModel.folderChatScope == nil
             && !attachmentDraft.hasAttachments && !viewModel.isStreaming
     }
 

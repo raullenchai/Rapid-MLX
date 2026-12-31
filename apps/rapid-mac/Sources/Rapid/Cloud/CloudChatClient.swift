@@ -3,6 +3,8 @@ import Foundation
 /// Why a cloud answer did not arrive, in terms of what the person can do.
 enum CloudChatError: Error, Equatable, Sendable {
     case signIn
+    /// The person turned the cloud off in Settings.
+    case turnedOff
     case outOfCredit
     /// Too many requests, or the model is at capacity.
     case busy

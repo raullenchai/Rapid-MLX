@@ -1,6 +1,6 @@
 # Rapid-MLX Desktop — Privacy Policy
 
-Last updated: 2026-11-09.
+Last updated: 2026-12-31.
 
 Rapid-MLX Desktop ("the App") is a local-first SwiftUI Mac client for the
 `rapid-mlx` inference server. We designed it so that your prompts,
@@ -8,13 +8,15 @@ attachments, and model responses **never leave your Mac** unless you
 explicitly send them somewhere (e.g. via the web-search tool, which
 sends the search query to a third-party search provider — Keenable's
 keyless endpoint by default; you can switch the backend or add your
-own key in Settings → Tools).
+own key in Settings → Tools, or by starting a conversation marked
+"Cloud", described below).
 
 ## What stays on your Mac
 
 * Chat history (conversations, messages, attachments, folders) — stored
   under `~/Library/Application Support/Rapid/conversations.json` and
-  never transmitted off-device.
+  never transmitted off-device, except for the text of conversations marked
+  "Cloud".
 * Synthesized speech (the audio and the text it was made from) — the
   latest 50 are kept under `~/Library/Application Support/Rapid/AudioArtifacts/`
   so the Artifacts library can play them back, and are never transmitted
@@ -451,6 +453,17 @@ distributions are out of scope but we will help triage.
   Brave, or the DuckDuckGo scrape — or add your own key — in
   Settings → Tools. When Keenable is unreachable the tool retries the
   query against DuckDuckGo. Rapid-MLX Desktop is a passthrough.
+
+* **Cloud conversations (optional)** — in versions that offer cloud models,
+  a conversation you start in the cloud is marked "Cloud" throughout. When
+  you send a message there, the text of that conversation goes to QuickSilver
+  Pro (`quicksilverpro.io`) and the provider of the model you use, under their
+  privacy policies. Your other conversations, memories, custom instructions,
+  attachments and folders are not sent, and a conversation on this Mac never
+  moves to the cloud by itself. Signing in sends this Mac's name and a public
+  key; the matching private key stays in macOS Keychain. While you are signed
+  in, the App asks the service for your account's email and remaining credit.
+  Settings → Cloud signs you out or turns all of this off.
 
 ## Contact
 
