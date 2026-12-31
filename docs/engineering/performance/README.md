@@ -7,6 +7,7 @@ summary statistics, and limitations.
 ## Reports
 
 - [First-token latency after an idle unload (2026-12-09)](2026-12-09-idle-unload-reload-latency.md)
+- [Latent sparse attention for long prompts, not adopted (2026-11-04)](2026-11-04-latent-sparse-attention-prefill.md)
 - [Pika H3 Flex Ref2VA reference-video memory (2026-11-03)](2026-11-03-pika-ref2va-reference-video-memory.md)
 - [First-token prefill contention benchmark and findings (2026-10-12)](2026-10-12-first-token-prefill.md)
 
@@ -14,6 +15,7 @@ summary statistics, and limitations.
 - [Native MTP cold-loader repair on M5 Max (2026-10-09)](2026-10-09-m5-native-mtp-cold-loader.md)
 - [Mac mini model matrix: Qwen3.5 4B, Gemma 4 26B, and Qwen3.8 27B](2026-08-21-mac-mini-model-matrix.md)
 - [Long-context and service-prefill study (M2 Pro, 2026-08-22)](2026-08-22-long-context-service-prefill.md)
+- [Main versus v0.12.18 spot check (2026-08-23)](2026-08-23-main-vs-v0.12.18-spotcheck.md)
 - [Targeted validation of the August prefill changes](2026-08-23-prefill-pr-targeted-validation.md)
 - [MLLM text-prefix cache validation](2026-08-31-mllm-text-prefix-cache.md)
 - [Qwen3.5-family continuous MTP qualification](2026-08-31-qwen35-dense-continuous-mtp.md)
