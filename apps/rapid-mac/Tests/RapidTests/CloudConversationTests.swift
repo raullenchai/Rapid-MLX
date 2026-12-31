@@ -109,6 +109,91 @@ struct CloudConversationTests {
         #expect(!chat.isStreaming && cloud.sent.isEmpty && chat.cloudProblem == nil)
     }
 
+    @Test("Signing in never pays again for an answered message")
+    func deletedWhileSignedOut() async throws {
+        let cloud = Answers([.text("First", finish: "stop"), .refuse(.signIn)])
+        let account = try account([.success(CloudAccountModelTests.account())])
+        let chat = chat(account, cloud)
+        chat.startCloudConversation()
+        chat.send("A", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        chat.send("B", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.cloudProblem == .signIn)
+        #expect(chat.deleteMessage(id: try #require(chat.messages.last).id))
+        #expect(!chat.cloudMessageIsUnanswered)
+        chat.answerAfterSignIn()
+        #expect(!chat.isStreaming && cloud.sent.count == 2)
+        #expect(chat.messages.map(\.content) == ["A", "First"])
+    }
+
+    @Test("Moving to the cloud takes the draft, and sends it only if Send was pressed")
+    func moving() async throws {
+        let cloud = Answers([.text("Hello", finish: "stop")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.composerDraft = "Only typed"
+        chat.continueInCloud()
+        #expect(chat.isCloudChat && chat.composerDraft == "Only typed" && chat.messages.isEmpty)
+
+        chat.newConversation()
+        chat.composerDraft = "Sent"
+        chat.startAndSendIntent.begin(
+            conversationID: chat.activeConversationID, alias: "local-model", wait: .download
+        )
+        chat.continueInCloud()
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.messages.map(\.content) == ["Sent", "Hello"])
+        #expect(chat.composerDraft.isEmpty && chat.startAndSendIntent.pending == nil)
+        chat.continueOnThisMac()
+        #expect(!chat.isCloudChat && chat.composerDraft.isEmpty)
+    }
+
+    @Test("An unanswered message comes back to this Mac as a draft")
+    func back() async throws {
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), Answers([.refuse(.outOfCredit)]))
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        chat.continueOnThisMac()
+        #expect(!chat.isCloudChat && chat.messages.isEmpty && chat.composerDraft == "Hi")
+    }
+
+    @Test("The card offers what helps", arguments: [
+        (CloudChatError.outOfCredit, "0", "null", [CloudNoticeCard.Action.addCredit, .retry, .useThisMac]),
+        (.outOfCredit, "0.05", "null", [.retry]),
+        (.busy, "1", "null", [.retry]), (.temporary, "1", "null", [.retry, .useThisMac]),
+        (.modelUnavailable, "1", "null", [.retry, .useThisMac]), (.notAvailableYet, "1", "null", [.useThisMac]),
+        (.failed(code: "clock_skew"), "1", "null", [.retry]), (.failed(code: "x"), "1", "null", [.retry, .useThisMac]),
+    ])
+    func card(problem: CloudChatError, credit: String, reason: String, actions: [CloudNoticeCard.Action]) throws {
+        let state = CloudAccountModel.State.signedIn(try CloudAccountModelTests.account(credit: credit, trialReason: reason))
+        #expect(CloudNoticeCard.content(for: problem, state: state).actions == actions)
+    }
+
+    @Test("The card knows about sign-in, a switched-off cloud and a missing trial")
+    func cardStates() throws {
+        #expect(CloudNoticeCard.content(for: .signIn, state: .signedOut).actions == [.signIn, .useThisMac])
+        #expect(CloudNoticeCard.content(for: .signIn, state: .waiting).actions == [.signIn, .cancelSignIn])
+        #expect(CloudNoticeCard.content(for: nil, state: .signedOut).actions == [.retry, .useThisMac])
+        #expect(CloudNoticeCard.content(for: .signIn, state: nil).actions == [.useThisMac])
+        var notes: Set<String> = []
+        for reason in ["\"already_used\"", "\"domain\"", "\"ip_limit\"", "\"new_reason\""] {
+            let credit = try CloudAccountModelTests.account(credit: "0", trialReason: reason).credit
+            notes.insert(try #require(CloudNoticeCard.trialNote(for: credit)))
+        }
+        #expect(notes.count == 4)
+        #expect(CloudNoticeCard.trialNote(for: try CloudAccountModelTests.account(credit: "0").credit) == nil)
+    }
+
+    @Test("Cloud answers do not exist until they are switched on")
+    func feature() throws {
+        let defaults = try #require(UserDefaults(suiteName: "cloud-feature-\(UUID().uuidString)"))
+        #expect(CloudFeature.makeAccount(defaults: defaults) == nil)
+        #expect(CloudFeature.makeAnswers() == nil)
+        defaults.set(true, forKey: CloudFeature.enabledKey)
+        #expect(CloudFeature.makeAccount(defaults: defaults) != nil)
+    }
+
     @Test("A refused message stays and can be asked again")
     func refused() async throws {
         let cloud = Answers([.refuse(.outOfCredit), .text("Hello", finish: "stop")])

@@ -144,6 +144,8 @@ struct RapidApp: App {
     @State private var mcpTools: MCPToolRegistry
     /// The chat view's "Temporary chat" mode: a second, unsaved view model.
     @State private var temporaryChat: TemporaryChatController
+    /// Nil unless cloud answers are switched on.
+    @State private var cloudAccount: CloudAccountModel?
     /// Per-model performance overrides (issue #1717) — the KV-cache and
     /// prefix-cache flags the app hands the engine at spawn.
     @State private var perfConfig: ModelPerfConfigStore
@@ -328,6 +330,8 @@ struct RapidApp: App {
             }
         )
         _temporaryChat = State(initialValue: temporaryChatController)
+        let cloudAccount = CloudFeature.makeAccount()
+        _cloudAccount = State(initialValue: cloudAccount)
         let chat = ChatViewModel(
             chatBackendConfig: chatBackendConfig,
             tools: toolRegistry,
@@ -341,7 +345,9 @@ struct RapidApp: App {
             },
             onImageReplyDelivered: { [weak starPromptCoordinator] in
                 starPromptCoordinator?.productValueDelivered(.chatReply)
-            }
+            },
+            cloudAccount: cloudAccount,
+            cloudAnswers: CloudFeature.makeAnswers()
         )
         // Deterministic AX fixture for the otherwise release-only state where
         // Sparkle is already downloading in the background. Requiring both
@@ -484,6 +490,7 @@ struct RapidApp: App {
                 .environment(browseApproval)
                 .environment(chatBackendConfig)
                 .environment(temporaryChat)
+                .environment(cloudAccount)
                 .environment(mcpConfig)
                 .environment(mcpCatalog)
                 .environment(mcpApproval)
@@ -532,6 +539,7 @@ struct RapidApp: App {
                     updater.startRefreshing()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    Task { await cloudAccount?.refresh() }
                     Task { await updater.refreshIfNeeded() }
                     Task { await TelemetrySession.foregroundUsed() }
                 }

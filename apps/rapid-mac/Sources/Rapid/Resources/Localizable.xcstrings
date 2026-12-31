@@ -2,6 +2,366 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Cloud" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端"
+          }
+        }
+      }
+    },
+    "Cloud conversation: sent to QuickSilver Pro and its model providers. Your other chats stay on this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端对话：会发给 QuickSilver Pro 及其模型服务商。其他对话仍只在这台 Mac 上。"
+          }
+        }
+      }
+    },
+    "New chat on this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用本机开新对话"
+          }
+        }
+      }
+    },
+    "Cloud answers aren't available." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端回答不可用。"
+          }
+        }
+      }
+    },
+    "Finish signing in in your browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在浏览器里完成登录"
+          }
+        }
+      }
+    },
+    "Your message is sent as soon as this Mac is connected." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 连接成功后，消息会自动发出。"
+          }
+        }
+      }
+    },
+    "Sign in to use %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录后使用 %@"
+          }
+        }
+      }
+    },
+    "Signing up is free. Cloud models use credit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "注册免费。云端模型会消耗额度。"
+          }
+        }
+      }
+    },
+    "Your account has credit again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "账户又有额度了。"
+          }
+        }
+      }
+    },
+    "You're out of credit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "额度用完了"
+          }
+        }
+      }
+    },
+    "%@ is busy right now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 现在很忙。"
+          }
+        }
+      }
+    },
+    "The cloud couldn't be reached." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时连不上云端。"
+          }
+        }
+      }
+    },
+    "This cloud model is no longer offered." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个云端模型已不再提供。"
+          }
+        }
+      }
+    },
+    "Cloud answers aren't available yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端回答还没有开放。"
+          }
+        }
+      }
+    },
+    "This Mac's clock looks wrong." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 的时间好像不对。"
+          }
+        }
+      }
+    },
+    "Turn on automatic date and time in System Settings, then try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在系统设置里打开自动设置日期与时间，然后重试。"
+          }
+        }
+      }
+    },
+    "The cloud couldn't answer this message." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端没能回答这条消息。"
+          }
+        }
+      }
+    },
+    "Reason: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原因：%@"
+          }
+        }
+      }
+    },
+    "This message has no answer yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条消息还没有得到回答。"
+          }
+        }
+      }
+    },
+    "The free trial credit was already used." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "免费试用额度已经用过了。"
+          }
+        }
+      }
+    },
+    "This email provider doesn't get free trial credit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个邮箱服务商不提供免费试用额度。"
+          }
+        }
+      }
+    },
+    "Too many trials came from this network, so this account got no free credit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个网络领取的试用太多，所以这个账户没有免费额度。"
+          }
+        }
+      }
+    },
+    "This account didn't get free trial credit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个账户没有获得免费试用额度。"
+          }
+        }
+      }
+    },
+    "Open the page again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新打开网页"
+          }
+        }
+      }
+    },
+    "Add credit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "充值"
+          }
+        }
+      }
+    },
+    "The model on this Mac is ready." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机模型准备好了。"
+          }
+        }
+      }
+    },
+    "Answers come from the cloud, not from this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由云端回答，不在这台 Mac 上运行。"
+          }
+        }
+      }
+    },
+    "Message %@…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "给 %@ 发消息…"
+          }
+        }
+      }
+    },
+    "Don't want to wait?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不想等？"
+          }
+        }
+      }
+    },
+    "Answer in the cloud" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用云端回答"
+          }
+        }
+      }
+    },
+    "Cloud conversations are text only for now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端对话目前只支持文字。"
+          }
+        }
+      }
+    },
+    "Cloud conversations are text only for now. Remove the attachments to send." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端对话目前只支持文字。请移除附件后再发送。"
+          }
+        }
+      }
+    },
+    "No answer arrived." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有收到回答。"
+          }
+        }
+      }
+    },
+    "The answer was interrupted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答中断了。"
+          }
+        }
+      }
+    },
+    "The answer reached its length limit. Ask it to continue." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答到了长度上限。可以让它继续。"
+          }
+        }
+      }
+    },
+    "Sign in" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录"
+          }
+        }
+      }
+    },
     "Uses %@, already on this Mac." : {
       "localizations" : {
         "zh-Hans" : {

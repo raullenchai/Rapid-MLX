@@ -238,11 +238,18 @@ final class ChatViewModel {
     /// Mac can never be sent anywhere else.
     private(set) var cloudModelID: String?
     var isCloudChat: Bool { cloudModelID != nil }
-    /// Why the newest cloud message has no answer yet.
-    private(set) var cloudProblem: CloudChatError?
-    /// The conversation whose message was sent before signing in. Only that
-    /// message goes out by itself once the account is there.
-    private var cloudSendAwaitingSignIn: UUID?
+    /// Tied to the row it happened on, so deleting or branching away from that
+    /// row can never leave an instruction that acts on another one.
+    private var cloudStop: (row: UUID?, problem: CloudChatError)?
+    /// Why the newest cloud message has no complete answer.
+    var cloudProblem: CloudChatError? {
+        cloudStop.flatMap { $0.row == messages.last?.id ? $0.problem : nil }
+    }
+    /// The newest message has no answer: refused, waiting for sign-in, or left
+    /// over from an earlier launch.
+    var cloudMessageIsUnanswered: Bool {
+        isCloudChat && !isStreaming && (cloudProblem != nil || messages.last?.role == .user)
+    }
 
     func startCloudConversation(model: String = CloudModel.standardID) {
         newConversation()
@@ -250,9 +257,31 @@ final class ChatViewModel {
         cloudModelID = model
     }
 
-    /// Call when the account becomes available.
+    /// "Don't want to wait?": the text being written moves to a new cloud
+    /// conversation, and goes out only if Send was already pressed.
+    func continueInCloud() {
+        let wasSent = startAndSendIntent.pending?.conversationID == activeConversationID
+        let text = composerDraft
+        clearComposerDraft()
+        startCloudConversation()
+        if wasSent {
+            send(text, alias: "")
+        } else if !text.isEmpty {
+            composerDraft = text
+        }
+    }
+
+    /// The way back: an unanswered message comes along as a draft.
+    func continueOnThisMac() {
+        let text = messages.last.flatMap { $0.role == .user ? $0.content : nil }
+        newConversation()
+        if let text, composerDraft.isEmpty { composerDraft = text }
+    }
+
+    /// Call when the account becomes available. Only a message that was
+    /// refused for want of an account goes out by itself.
     func answerAfterSignIn() {
-        guard isCloudChat, cloudSendAwaitingSignIn == activeConversationID else { return }
+        guard cloudProblem == .signIn, messages.last?.role == .user else { return }
         answerCloudMessageAgain()
     }
 
@@ -1263,7 +1292,7 @@ final class ChatViewModel {
         folderChatScope = conv.folderChatScope
         folderChatTitle = conv.folderChatTitle
         cloudModelID = conv.cloudModel
-        cloudProblem = nil
+        cloudStop = nil
         activeConversationID = id
         lastError = nil
         lastFailureKind = nil
@@ -1305,7 +1334,7 @@ final class ChatViewModel {
             folderChatScope = nil
             folderChatTitle = nil
             cloudModelID = nil
-            cloudProblem = nil
+            cloudStop = nil
             activeConversationID = UUID()
             isStreaming = false          // messages now empty → persistActive no-ops
             lastError = nil
@@ -1495,7 +1524,7 @@ final class ChatViewModel {
         folderChatScope = nil
         folderChatTitle = nil
         cloudModelID = nil
-        cloudProblem = nil
+        cloudStop = nil
         activeConversationID = UUID()
         if isUnsentChat { startAndSendIntent = queued.following(emptyChatTo: activeConversationID) }
         lastError = nil
@@ -1665,8 +1694,7 @@ final class ChatViewModel {
 
         let epoch = conversationEpoch
         if isCloudChat {
-            cloudProblem = nil
-            cloudSendAwaitingSignIn = nil
+            cloudStop = nil
             inflight = Task { [weak self] in
                 await self?.sendViaCloud(placeholderIndex: placeholderIndex, epoch: epoch)
             }
@@ -1818,9 +1846,8 @@ final class ChatViewModel {
                     : String(localized: "The answer was interrupted.")
                 updateMessage(at: placeholderIndex, with: row)
             }
-            cloudProblem = problem ?? .temporary
+            cloudStop = (messages.last?.id, problem ?? .temporary)
         }
-        if cloudProblem == .signIn { cloudSendAwaitingSignIn = activeConversationID }
         isStreaming = false
         inflight = nil
     }
