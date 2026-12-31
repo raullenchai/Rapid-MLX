@@ -1826,8 +1826,16 @@ final class ChatViewModel {
     private func currentCloudModel(epoch: Int) async throws -> CloudModel {
         guard let cloudAccount else { throw CloudChatError.notAvailableYet }
         guard !cloudAccount.isOff else { throw CloudChatError.turnedOff }
+        let identity = cloudAccount.identity
         if cloudAccount.account == nil { await cloudAccount.refresh() }
         try Task.checkCancellation()
+        // The account changed meanwhile, and whoever signs in next did not send
+        // this message. Not `.signIn`, which would send it by itself then.
+        guard identity == cloudAccount.identity else {
+            // Unless the service just disconnected this Mac: then nobody
+            // changed accounts, and signing in is what helps.
+            throw cloudAccount.problem == .revoked ? CloudChatError.signIn : .temporary
+        }
         guard epoch == conversationEpoch else { throw CancellationError() }
         guard let account = cloudAccount.account else {
             throw cloudAccount.problem.map(CloudChatClient.reason(for:)) ?? .signIn

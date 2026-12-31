@@ -109,6 +109,42 @@ struct CloudConversationTests {
         #expect(!chat.isStreaming && cloud.sent.isEmpty && chat.cloudProblem == nil)
     }
 
+    @Test("A message waiting for one account is not sent under the next one", arguments: [true, false])
+    func accountChangedWhileWaiting(nextIsAlreadyIn: Bool) async throws {
+        final class Slow: CloudAccountServing, @unchecked Sendable {
+            var whileAsked: (@MainActor () async -> Void)?
+            func account() async throws -> CloudAccount {
+                if let change = whileAsked { whileAsked = nil; await change() }
+                return try await CloudAccountModelTests.account()
+            }
+            func credential() async throws -> CloudCredential { throw CloudAccountError.offline }
+            func disconnect() async throws {}
+        }
+        _ = try store.existingOrNew()
+        let service = Slow()
+        let account = CloudAccountModel(
+            store: store, makeClient: { _ in service }, openPage: { _ in }, pause: { _ in throw CancellationError() }
+        )
+        service.whileAsked = {
+            await account.signOut()
+            guard nextIsAlreadyIn else { return }
+            account.signIn()
+            await account.refresh()
+        }
+        let cloud = Answers([.text("Hello", finish: "stop")])
+        let chat = chat(account, cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        if !nextIsAlreadyIn {
+            account.signIn()
+            await account.refresh()
+        }
+        chat.answerAfterSignIn()
+        #expect(account.account != nil && cloud.sent.isEmpty && !chat.isStreaming)
+        #expect(chat.cloudProblem == .temporary && chat.messages.map(\.content) == ["Hi"])
+    }
+
     @Test("Signing in never pays again for an answered message")
     func deletedWhileSignedOut() async throws {
         let cloud = Answers([.text("First", finish: "stop"), .refuse(.signIn)])

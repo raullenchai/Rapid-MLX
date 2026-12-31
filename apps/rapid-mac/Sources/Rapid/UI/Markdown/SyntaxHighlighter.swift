@@ -498,8 +498,11 @@ enum SyntaxHighlighter {
 
             // --- number ---
             // Only at a token boundary, so the `1` in `utf8_1` stays part
-            // of the identifier.
-            if chars[i].isNumber && (i == 0 || !isIdentifierChar(chars[i - 1])) {
+            // of the identifier. `isNumber` alone also accepts characters the
+            // loop below never consumes (`一`, `½`, `①`), which would leave
+            // `i` in place and hang the main thread for good.
+            if chars[i].isNumber, isNumberChar(chars[i]),
+               i == 0 || !isIdentifierChar(chars[i - 1]) {
                 let start = i
                 while i < chars.count && isNumberChar(chars[i]) {
                     let c = chars[i]
