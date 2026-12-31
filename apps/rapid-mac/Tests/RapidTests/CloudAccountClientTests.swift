@@ -258,6 +258,16 @@ struct CloudAccountClientTests {
         #expect(try store.existing()?.publicKey == second)
     }
 
+    @Test("First sign-ins at the same moment share one key")
+    func concurrentCreation() async throws {
+        let store = CloudDeviceKeyStore(keychain: InMemoryKeychain())
+        let keys = try await withThrowingTaskGroup(of: String.self) { group in
+            for _ in 0..<20 { group.addTask { try store.existingOrNew().publicKey } }
+            return try await group.reduce(into: Set<String>()) { $0.insert($1) }
+        }
+        #expect(keys == [try #require(try store.existing()).publicKey])
+    }
+
     @Test("A locked Keychain never costs the saved key")
     func lockedKeychain() {
         let store = CloudDeviceKeyStore(keychain: LockedKeychain())

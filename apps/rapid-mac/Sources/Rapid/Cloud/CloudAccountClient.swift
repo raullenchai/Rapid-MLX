@@ -283,7 +283,7 @@ actor CloudAccountClient {
         status: Int, detail: ServiceFailure.Detail?, response: HTTPURLResponse
     ) -> CloudAccountError {
         let wait = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-        let delay = min(max(wait ?? 5, 1), 300)
+        let delay = max(wait ?? 5, 1)
         switch detail?.code {
         case "device_not_connected": return .notConnected
         case "device_revoked": return .revoked

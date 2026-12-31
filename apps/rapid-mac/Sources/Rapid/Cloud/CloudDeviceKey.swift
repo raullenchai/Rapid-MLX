@@ -70,6 +70,9 @@ struct CloudDeviceKeyStore: Sendable {
         case keychainUnavailable
     }
 
+    /// Two first sign-ins at once must end up with the same key.
+    private static let creation = NSLock()
+
     let keychain: any KeychainStoring
 
     init(keychain: any KeychainStoring = SystemKeychain()) { self.keychain = keychain }
@@ -84,8 +87,10 @@ struct CloudDeviceKeyStore: Sendable {
     }
 
     func existingOrNew() throws -> CloudDeviceKey {
-        if let key = try existing() { return key }
-        return try replace()
+        try Self.creation.withLock {
+            if let key = try existing() { return key }
+            return try replace()
+        }
     }
 
     /// A revoked key can never be connected again, so the next sign-in needs
