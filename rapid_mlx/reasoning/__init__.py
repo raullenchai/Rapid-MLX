@@ -100,6 +100,7 @@ def _register_builtin_parsers():
     from .inkling_parser import InklingReasoningParser
     from .k2_horizon_parser import K2HorizonReasoningParser
     from .minimax_parser import MiniMaxReasoningParser
+    from .mistral_parser import MistralReasoningParser
     from .muse_parser import MuseReasoningParser
     from .qwen3_parser import Qwen3ReasoningParser
     from .ui_tars_parser import UiTarsReasoningParser
@@ -132,6 +133,7 @@ def _register_builtin_parsers():
     register_parser("gpt_oss", GptOssReasoningParser)
     register_parser("harmony", HarmonyReasoningParser)
     register_parser("minimax", MiniMaxReasoningParser)
+    register_parser("mistral", MistralReasoningParser)
     # ``muse`` — Meta Muse Glimmer recipient-routed channels
     # (``to=self`` -> reasoning). Pairs with the ``muse`` tool parser.
     register_parser("muse", MuseReasoningParser)

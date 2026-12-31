@@ -2265,6 +2265,9 @@ def detect_native_reasoning_effort_levels(
         levels = _native_reasoning_effort_levels_for_source(source)
         if levels:
             return levels
+        if '[MODEL_SETTINGS]{"reasoning_effort"' in source:
+            # Mistral 5 writes any name into the prompt; it knows these three.
+            return ("low", "high", "max")
     return None
 
 

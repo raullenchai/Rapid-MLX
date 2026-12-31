@@ -10,15 +10,15 @@ from __future__ import annotations
 
 from .base import DeltaMessage, ReasoningParser
 
-_THINK_START = "<think>"
-_THINK_END = "</think>"
-
 
 class DeepSeekV4ReasoningParser(ReasoningParser):
     """Incremental DeepSeek V4 ``<think>``/DSML state machine."""
 
+    _THINK_START = "<think>"
+    _THINK_END = "</think>"
     _TOOL_STARTS: tuple[str, ...] = ("<｜DSML｜tool_calls>", "<｜DSML｜r:tool_calls>")
-    _TOOL_END = "</｜DSML｜tool_calls>"
+    # ``None``: everything after the first call opener belongs to the calls.
+    _TOOL_END: str | None = "</｜DSML｜tool_calls>"
     _PARAMETER_TOKENS: tuple[str, ...] = ()
 
     # Unlike generic reasoning parsers, this parser must remain active in chat
@@ -80,9 +80,11 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
             if self._in_tool_parameter:
                 tokens = self._PARAMETER_TOKENS[1:]
             elif self._in_tool_call:
-                tokens = (self._TOOL_END, *self._PARAMETER_TOKENS[:1])
+                tokens = self._PARAMETER_TOKENS[:1]
+                if self._TOOL_END is not None:
+                    tokens = (self._TOOL_END, *tokens)
             else:
-                tokens = (_THINK_START, _THINK_END, *self._TOOL_STARTS)
+                tokens = (self._THINK_START, self._THINK_END, *self._TOOL_STARTS)
             matches = [
                 (idx, token) for token in tokens if (idx := pending.find(token)) >= 0
             ]
@@ -102,14 +104,14 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
             elif token == self._TOOL_END:
                 content.append(token)
                 self._in_tool_call = False
-            elif token == _THINK_START:
+            elif token == self._THINK_START:
                 # With thinking explicitly disabled both markers are only
                 # sanitizers; never create a reasoning channel the request
                 # opted out of. Otherwise absorb duplicate openers while
                 # remaining in reasoning mode.
                 self._suppress_reasoning = not self._thinking_enabled
                 self._in_reasoning = self._thinking_enabled
-            elif token == _THINK_END:
+            elif token == self._THINK_END:
                 # Absorb a bare closer even in content state.
                 self._suppress_reasoning = False
                 self._in_reasoning = False
