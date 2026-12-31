@@ -94,6 +94,12 @@ struct CloudChatClientTests {
         await #expect(throws: CloudChatError.temporary) { try await send([(200, start)]) }
     }
 
+    @Test("A lost connection is reported, not sent again")
+    func lostConnection() async {
+        await #expect(throws: CloudChatError.temporary) { try await send([(0, ""), (200, Self.answer)]) }
+        #expect(InferenceStub.sent.count == 1)
+    }
+
     @Test("Account problems reach the conversation in the same terms", arguments: [
         (CloudAccountError.revoked, CloudChatError.signIn), (.notConnected, .signIn),
         (.notAvailableYet, .notAvailableYet), (.offline, .temporary), (.tryAgain(after: 5), .temporary),
@@ -131,6 +137,10 @@ private final class InferenceStub: URLProtocol, @unchecked Sendable {
         }
         Self.sent.append((request, body))
         let (status, text) = Self.replies.isEmpty ? (500, "") : Self.replies.removeFirst()
+        guard status != 0 else {
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil
         )!

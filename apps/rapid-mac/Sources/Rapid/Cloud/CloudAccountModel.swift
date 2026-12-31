@@ -38,9 +38,9 @@ final class CloudAccountModel {
     private var client: (publicKey: String, serving: any CloudAccountServing)?
     private var credential: CloudCredential?
     private var polling: Task<Void, Never>?
-    /// Raised whenever the identity changes, so a late answer for the
-    /// previous one is dropped.
-    private var generation = 0
+    /// Raised whenever this Mac's identity changes, so a late answer for the
+    /// previous one is dropped and its conversation never reaches the next.
+    private(set) var identity = 0
 
     static let pollInterval: TimeInterval = 3
     static let pollLimit = 200 // ten minutes
@@ -84,7 +84,9 @@ final class CloudAccountModel {
     func cancelSignIn() {
         polling?.cancel()
         polling = nil
-        if state == .waiting { state = .signedOut }
+        guard state == .waiting else { return }
+        identity += 1
+        state = .signedOut
     }
 
     private func startPolling() {
@@ -113,15 +115,15 @@ final class CloudAccountModel {
     /// Ask the service who this Mac belongs to. Called at launch, when the
     /// window becomes active again, and while waiting for the browser.
     func refresh() async {
-        let started = generation
+        let started = identity
         do {
             guard let client = try currentClient() else { return }
             let account = try await client.account()
-            guard started == generation, !Task.isCancelled else { return }
+            guard started == identity, !Task.isCancelled else { return }
             problem = nil
             state = .signedIn(account)
         } catch {
-            guard started == generation, !(error is CancellationError) else { return }
+            guard started == identity, !(error is CancellationError) else { return }
             note(error)
         }
     }
@@ -138,19 +140,23 @@ final class CloudAccountModel {
     // MARK: - Inference key
 
     /// The key for cloud answers. `renewing` asks again after the inference
-    /// service refused the one we have.
-    func inferenceCredential(renewing: Bool = false) async throws -> CloudCredential {
+    /// service refused the one we have. `expected` is the identity the
+    /// conversation was sent under: another account must never pay for it.
+    func inferenceCredential(
+        renewing: Bool = false, for expected: Int? = nil
+    ) async throws -> CloudCredential {
+        guard expected == nil || expected == identity else { throw CloudAccountError.notConnected }
         if !renewing, let credential { return credential }
         credential = nil
-        let started = generation
+        let started = identity
         do {
             guard let client = try currentClient() else { throw CloudAccountError.notConnected }
             let fresh = try await client.credential()
-            guard started == generation else { throw CloudAccountError.notConnected }
+            guard started == identity else { throw CloudAccountError.notConnected }
             credential = fresh
             return fresh
         } catch {
-            if started == generation, !(error is CancellationError) { note(error) }
+            if started == identity, !(error is CancellationError) { note(error) }
             throw error
         }
     }
@@ -182,7 +188,7 @@ final class CloudAccountModel {
     }
 
     private func forget() {
-        generation += 1
+        identity += 1
         polling?.cancel()
         polling = nil
         store.remove()
