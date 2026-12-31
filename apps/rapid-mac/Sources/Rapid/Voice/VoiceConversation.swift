@@ -23,6 +23,10 @@ final class VoiceConversation {
         /// one is sent.
         var lastSent: @MainActor () -> UUID?
         var isReplying: @MainActor () -> Bool
+        /// The reply cannot go on until the user answers a question on screen.
+        var isAsking: @MainActor () -> Bool
+        /// Says that out loud: the user may not be looking at the screen.
+        var announceQuestion: @MainActor () -> Void
         /// Starts reading the finished reply; false when there is none.
         var read: @MainActor () -> Bool
         var isReading: @MainActor () -> Bool
@@ -68,7 +72,13 @@ final class VoiceConversation {
             guard !chat.isListening() else { return chat.stopListening() }
             guard chat.lastSent() != before else { return }
             phase = .waiting
-            guard await wait(while: chat.isReplying), chat.read() else { return }
+            while chat.isReplying() {
+                guard await wait(while: { chat.isReplying() && !chat.isAsking() }) else { return }
+                guard chat.isReplying() else { break }
+                chat.announceQuestion()
+                guard await wait(while: { chat.isReplying() && chat.isAsking() }) else { return }
+            }
+            guard chat.read() else { return }
             phase = .speaking
             // Also ends when the user cuts the reading short to answer.
             guard await wait(while: chat.isReading), !chat.isTakenOver() else { return }

@@ -9,8 +9,8 @@ struct VoiceConversationTests {
     @MainActor
     private final class Window {
         let talk = VoiceConversation()
-        var listens = 0, reads = 0
-        var listening = false, replying = false, reading = false, hasReply = true, takenOver = false
+        var listens = 0, reads = 0, announcements = 0
+        var listening = false, replying = false, reading = false, hasReply = true, takenOver = false, asking = false
         var microphoneWorks = true
         var lastSent: UUID?
 
@@ -21,6 +21,8 @@ struct VoiceConversationTests {
                 stopListening: { self.listening = false },
                 lastSent: { self.lastSent },
                 isReplying: { self.replying },
+                isAsking: { self.asking },
+                announceQuestion: { self.announcements += 1 },
                 read: {
                     guard self.hasReply else { return false }
                     self.reads += 1
@@ -103,6 +105,27 @@ struct VoiceConversationTests {
         window.reading = false
         try await window.until { !window.talk.isOn }
         #expect(window.listens == 1)
+    }
+
+    @Test("A question on screen is announced once each time, and the reply is still read")
+    func questionOnScreen() async throws {
+        let window = Window()
+        window.start()
+        try await window.until { window.listens == 1 }
+        window.say()
+        try await window.until { window.talk.phase == .waiting }
+        for count in 1...2 {
+            window.asking = true
+            try await window.until { window.announcements == count }
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(window.announcements == count && window.reads == 0 && !window.listening)
+            window.asking = false
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        window.replying = false
+        try await window.until { window.talk.phase == .speaking }
+        #expect(window.reads == 1 && window.announcements == 2)
+        window.talk.stop()
     }
 
     @Test("Nothing goes on after the user ends it, and it can start again")
