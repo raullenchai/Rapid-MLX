@@ -27,6 +27,15 @@ curl http://localhost:8000/v1/chat/completions \
   -d '{"model":"default","messages":[{"role":"user","content":"Say hello"}]}'
 ```
 
+## For app developers
+
+If your app talks to local OpenAI-compatible servers, these details let it work with Rapid-MLX without a dedicated integration:
+
+- **No API key.** The server needs no key unless authentication is enabled. Do not require one for a custom local base URL, and do not fall back to a hosted provider's key from the environment.
+- **Base URL.** Accept `http://localhost:8000` and `http://localhost:8000/v1`, with or without a trailing slash, without producing `/v1/v1/...` or `//chat/completions`.
+- **Context window.** Each loaded model in `GET /v1/models` reports `max_model_len` (the context that fits on this Mac, or the operator's chosen window) and `context_window` (the model's native window). Read `max_model_len` first, then `context_window`.
+- **Detection.** Models list `owned_by: "rapid-mlx"`. Use it to tell Rapid-MLX apart from other servers on port 8000.
+
 ## Other clients
 
 Apps and frameworks that let you set a local compatible endpoint can use the same server address. [Aider](../agents/aider.md) and [Qwen Code](../agents/qwen-code.md) have short setup guides. Consult the [server guide](server.md) for authentication and network options and the [CLI reference](../reference/cli.md) for flags.

@@ -8,3 +8,6 @@ here. Do not include credentials, private infrastructure data, or personal data.
 - [Stateful SwiftUI extraction inventory](stateful-swiftui-inventory.md):
   evidence-backed ROI order for moving non-rendering behavior into testable
   boundaries.
+- [External integrations](external-integrations.md): what kinds of outside
+  pull requests get merged, the checklist before opening one, and the ledger
+  of merged integrations.
