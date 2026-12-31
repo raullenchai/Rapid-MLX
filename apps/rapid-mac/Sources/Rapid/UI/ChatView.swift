@@ -331,6 +331,8 @@ struct ChatView: View {
     @State private var photoCapabilityNotice = PhotoCapabilityNotice()
     /// Speaking into the draft. The button is absent in a build without the engine.
     @State var voice = VoiceInputSession.live()
+    /// Reading a reply aloud.
+    @State private var speaker = ReplySpeaker()
     @State private var isAttachmentDropTarget = false
     @State private var composeFocusToken: Int = 0
     /// Incremented every time the user tries to send while gated. Drives
@@ -499,6 +501,11 @@ struct ChatView: View {
         .onChange(of: draft) { _, _ in photoCapabilityNotice.dismiss() }
         .modifier(VoiceInputLifecycle(
             session: voice, draft: draft, conversationID: viewModel.activeConversationID
+        ))
+        .modifier(ReplySpeakerLifecycle(
+            speaker: speaker,
+            isReplyShown: speaker.messageID.map { id in viewModel.messages.contains { $0.id == id } } ?? true,
+            isListening: voice.isActive
         ))
     }
 
@@ -709,6 +716,12 @@ struct ChatView: View {
                         branchPosition: viewModel.branchPosition(of: message.id),
                         onSelectBranch: { delta in
                             _ = viewModel.stepBranch(from: message.id, by: delta)
+                        },
+                        isBeingRead: speaker.messageID == message.id,
+                        onReadAloud: {
+                            // Or the microphone would write the reply into the draft.
+                            voice.finish()
+                            speaker.toggle(message.id, text: $0)
                         },
                         // Deleting removes content the model already produced,
                         // so like the branch switcher it stays available with
@@ -2051,6 +2064,9 @@ private struct MessageRow: View {
     /// Step to the previous / next alternative. The argument is the signed
     /// offset, so one callback covers both arrows.
     var onSelectBranch: (Int) -> Void = { _ in }
+    /// Whether this reply is being read aloud, and how to start or stop that.
+    var isBeingRead = false
+    var onReadAloud: (String) -> Void = { _ in }
     /// How many turns deleting this message would remove, including
     /// everything on branches the user cannot currently see. ``nil`` disables
     /// the delete affordance entirely (the dev-snapshot harness and previews
@@ -2482,6 +2498,7 @@ private struct MessageRow: View {
             branchSwitcher
             copyButton(text: assistantCopyText, label: String(localized: "Copy response"))
             selectTextButton(text: assistantCopyText)
+            readAloudButton
             QuietIconButton(
                 symbol: "arrow.clockwise",
                 label: String(localized: "Retry response"),
@@ -2495,6 +2512,18 @@ private struct MessageRow: View {
             .accessibilityIdentifier(actionIdentifier("Retry"))
             deleteButton
         }
+    }
+
+    private var readAloudButton: some View {
+        QuietIconButton(
+            symbol: isBeingRead ? "stop.fill" : "speaker.wave.2",
+            label: isBeingRead ? String(localized: "Stop reading") : String(localized: "Read aloud"),
+            size: RapidTheme.ControlHeight.mini
+        ) {
+            onReadAloud(assistantCopyText)
+        }
+        .disabled(assistantCopyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .accessibilityIdentifier(actionIdentifier("ReadAloud"))
     }
 
     /// `‹ 2/3 ›` — steps between the alternative answers at this point in the

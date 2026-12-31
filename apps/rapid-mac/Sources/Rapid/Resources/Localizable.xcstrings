@@ -12,6 +12,26 @@
         }
       }
     },
+    "Read aloud" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗读"
+          }
+        }
+      }
+    },
+    "Stop reading" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止朗读"
+          }
+        }
+      }
+    },
     "Text appears as soon as you stop talking. Included with Rapid, nothing to download." : {
       "localizations" : {
         "zh-Hans" : {
@@ -138,6 +158,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "结束语音输入"
+          }
+        }
+      }
+    },
+    "This reply has nothing to read aloud." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条回复没有可以朗读的内容。"
           }
         }
       }
