@@ -5,6 +5,8 @@ prerequisites, verification, observability, rollback, and authorization gates.
 
 - [Merge on green](merge-on-green.md) — exact-head authorization, full main
   validation, freezes, recovery and rollback.
+- [Desktop hands-on check](desktop-hands-on-check.md) — using a build of `main`
+  like a user before a release is proposed, and what to capture when it freezes.
 - [Image release dogfood matrix](image-release-dogfood-matrix.md) — exact-candidate
   real-weight, API, recovery, and Desktop acceptance for every built-in image
   alias.
