@@ -169,6 +169,13 @@ private final class ArtifactHarness {
         return await wait { $0 == .ready }
     }
 
+    func waitForPageError(seconds: Double = 5) async -> ArtifactPageError? {
+        for _ in 0..<Int(seconds * 20) where controller.pageError == nil {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return controller.pageError
+    }
+
     func evaluate(_ script: String) async throws -> Any? {
         try await controller.webView?.evaluateJavaScript(script)
     }
@@ -270,7 +277,9 @@ struct ArtifactSandboxWebKitTests {
         #expect(first.websiteDataStore !== second.websiteDataStore)
         #expect(!first.preferences.javaScriptCanOpenWindowsAutomatically)
         let scripts = first.userContentController.userScripts
-        #expect(scripts.count == 1, "only the isolation script, nothing that talks to the app")
+        #expect(scripts.count == 2, "isolation and the error note, nothing that talks to the app")
+        #expect(scripts.last?.source == ArtifactSandbox.monitorScript)
+        #expect(scripts.last?.isForMainFrameOnly == true)
         #expect(scripts.first?.source == isolation.script)
         #expect(scripts.first?.injectionTime == .atDocumentStart)
         #expect(scripts.first?.isForMainFrameOnly == false)
@@ -487,6 +496,54 @@ struct ArtifactSandboxWebKitTests {
         #expect(await harness.wait(until: { $0 == .ready }))
         #expect(harness.controller.webViewsCreated == 2)
         #expect(harness.controller.hostView.subviews.count == 1)
+    }
+
+    @Test("The first script error is reported with its line", arguments: [
+        ("<script>\nmissing();\nother();</script>", "missing", 2),
+        ("<script>\nlet a = ;</script>", "SyntaxError", 2),
+        ("<script>setTimeout(function () {\nnull.x; }, 50)</script>", "TypeError", 2),
+    ])
+    func reportsPageError(_ body: String, _ text: String, _ line: Int) async throws {
+        let harness = ArtifactHarness(source: page(body))
+        #expect(await harness.loadAndWaitUntilReady())
+        let error = try #require(await harness.waitForPageError())
+        #expect(error.text.contains(text), "\(error)")
+        #expect(error.line == line)
+        #expect(!error.blockedResource)
+        #expect(error.repairPrompt(title: "Snake").contains(error.summary))
+    }
+
+    @Test("A library blocked by the sandbox is named as a cause")
+    func reportsBlockedLibrary() async throws {
+        let harness = ArtifactHarness(
+            source: page("<script src='https://example.invalid/three.js'></script><script>new THREE.Scene()</script>")
+        )
+        #expect(await harness.loadAndWaitUntilReady())
+        let error = try #require(await harness.waitForPageError())
+        #expect(error.text.contains("THREE"))
+        #expect(error.blockedResource)
+    }
+
+    @Test("A page that works reports nothing, and cannot see or fake the monitor")
+    func noFalseReport() async throws {
+        let harness = ArtifactHarness(source: page(
+            "<script>window.rapidArtifactReport = function () { return '{\"text\":\"fake\",\"line\":1,\"blocked\":true}' };"
+                + "try { nope() } catch (e) {} console.error('x')</script>"
+        ))
+        #expect(await harness.loadAndWaitUntilReady())
+        #expect(await harness.waitForPageError(seconds: 2) == nil)
+        #expect(harness.controller.state == .ready)
+    }
+
+    @Test("Reloading clears the last error, then finds it again")
+    func reloadClearsPageError() async throws {
+        let harness = ArtifactHarness(source: page("<script>missing()</script>"))
+        #expect(await harness.loadAndWaitUntilReady())
+        #expect(await harness.waitForPageError() != nil)
+        harness.controller.reload()
+        #expect(harness.controller.pageError == nil)
+        #expect(await harness.wait(until: { $0 == .ready }))
+        #expect(await harness.waitForPageError() != nil)
     }
 
     @Test("Starting twice does not build two views")

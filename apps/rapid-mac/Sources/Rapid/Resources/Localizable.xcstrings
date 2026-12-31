@@ -2,6 +2,16 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "I ran “%@” and it failed with this error: %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我运行了“%1$@”，出现了这个错误：%2$@。"
+          }
+        }
+      }
+    },
     "Text appears as soon as you stop talking. Included with Rapid, nothing to download." : {
       "localizations" : {
         "zh-Hans" : {
@@ -48,6 +58,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在添加%@…"
+          }
+        }
+      }
+    },
+    "%@ (line %lld)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@（第 %2$lld 行）"
           }
         }
       }
@@ -599,6 +619,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rapid 需要权限才能读取 %@ 上的模型"
+          }
+        }
+      }
+    },
+    "The page also loads a file from the internet, which isn't available here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页面还从网络加载了文件，而这里无法联网加载。"
           }
         }
       }
@@ -7041,6 +7071,16 @@
         }
       }
     },
+    "This page has an error: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页面出错：%@"
+          }
+        }
+      }
+    },
     "Three are already\nhere." : {
       "localizations" : {
         "zh-Hans" : {
@@ -13136,6 +13176,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "修正并记住"
+          }
+        }
+      }
+    },
+    "Fix it and reply with the complete corrected page as one HTML file that loads nothing from the internet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请修复，并回复完整的修正后页面：单个 HTML 文件，不从网络加载任何内容。"
           }
         }
       }
@@ -25976,6 +26026,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切换到 Qwen 3.5 4B"
+          }
+        }
+      }
+    },
+    "Ask for a fix" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让模型修复"
           }
         }
       }
