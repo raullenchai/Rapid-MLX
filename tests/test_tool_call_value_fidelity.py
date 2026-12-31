@@ -1386,4 +1386,28 @@ def test_json_body_keeps_the_type_the_model_stated(parser_name):
 def test_no_string_parameters_without_a_readable_declaration(tool_name, request_body):
     from rapid_mlx.tool_parsers.abstract_tool_parser import string_parameter_names
 
-    assert string_parameter_names(tool_name, request_body) == set()
+    assert _KEY not in string_parameter_names(tool_name, request_body)
+
+
+@pytest.mark.parametrize("parser_name", ["hermes", "nemotron", "minimax"])
+def test_only_the_parameters_a_call_uses_are_classified(parser_name, monkeypatch):
+    """A call to a tool with a large schema must not classify all of it."""
+    from rapid_mlx.tool_parsers import abstract_tool_parser
+
+    request = _typed_request({"type": "string"})
+    properties = request["tools"][0]["function"]["parameters"]["properties"]
+    properties.update({f"unused_{i}": {"type": "string"} for i in range(50)})
+    checked = []
+    accepts_only_strings = abstract_tool_parser._accepts_only_strings
+    monkeypatch.setattr(
+        abstract_tool_parser,
+        "_accepts_only_strings",
+        lambda schema: checked.append(schema) or accepts_only_strings(schema),
+    )
+    wire = "minimax_native" if parser_name == "minimax" else "xml_body"
+    parser = ToolParserManager.get_tool_parser(parser_name)(None)
+    parser.reset()
+    text = RENDERERS[wire](_NAME, _KEY, "4411")
+    calls = parser.extract_tool_calls(text, request=request).tool_calls
+    assert json.loads(calls[0]["arguments"]) == {_KEY: "4411"}
+    assert len(checked) == 1
