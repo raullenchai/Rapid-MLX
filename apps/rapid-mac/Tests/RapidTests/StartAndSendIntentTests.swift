@@ -291,6 +291,36 @@ struct StartAndSendIntentTests {
         #expect(composer.model.startAndSendIntent.pending == nil)
     }
 
+    @Test("Coming back through New Chat keeps a queued first message and its draft")
+    func newChatReturnKeepsQueue() {
+        let composer = Composer()
+        composer.model.composerDraft = "first"
+        composer.press(wait: .download)
+        composer.model.startAndSendIntent.composerDisappeared(hasAttachments: false)
+        composer.model.newConversation()
+        #expect(composer.model.composerDraft == "first")
+        #expect(composer.observe(.downloading(alias: alias, detail: nil, fraction: nil)) == .wait)
+        #expect(composer.observe(.needsStart(alias: alias), download: .completed) == .start)
+        #expect(composer.observe(.ready(alias: alias)) == .send)
+        #expect(composer.sent == ["first"])
+    }
+
+    @Test("A model loaded and unloaded while Chat was off screen is not started again")
+    func unloadedElsewhereStaysUnloaded() {
+        for loaded in [ModelReadiness.starting(alias: alias, detail: nil), .ready(alias: alias)] {
+            let composer = Composer()
+            composer.model.composerDraft = "keep"
+            composer.press(wait: .download)
+            composer.model.startAndSendIntent.composerDisappeared(hasAttachments: false)
+            composer.model.startAndSendIntent.modelBecame(.downloading(alias: alias, detail: nil, fraction: nil))
+            composer.model.startAndSendIntent.modelBecame(.ready(alias: "other"))
+            #expect(composer.model.startAndSendIntent.pending?.wait == .download)
+            composer.model.startAndSendIntent.modelBecame(loaded)
+            #expect(composer.observe(.needsStart(alias: alias), download: .completed) == .cancel)
+            #expect(composer.model.composerDraft == "keep")
+        }
+    }
+
     @Test("Only needsStart offers Start & Send; other readiness gates and tooltips are unchanged")
     func predicateAndTooltip() {
         let states: [ModelReadiness] = [

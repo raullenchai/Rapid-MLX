@@ -396,6 +396,7 @@ struct ContentView: View {
         displayedModelSwitch: ServerManager.PendingModelSwitch?
     ) -> some View {
         content
+        .onChange(of: readiness) { _, new in activeChat.startAndSendIntent.modelBecame(new) }
         .onChange(of: server.state) { oldState, newState in
             // A chat-model replacement can keep the process or respawn it.
             // Dictation owns the same reconciliation entry point for both so

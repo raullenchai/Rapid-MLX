@@ -817,9 +817,11 @@ struct StartAndSendIntent: Equatable {
 
     struct Pending: Equatable {
         let id: UUID
-        let conversationID: UUID
+        var conversationID: UUID
         let alias: String
         var wait: Wait = .start
+        /// Chat is off screen while the message waits, so it is text only.
+        var composerAway = false
         var startAttemptFinished = false
     }
 
@@ -842,6 +844,29 @@ struct StartAndSendIntent: Equatable {
     /// that has any is taken back rather than sent without them.
     mutating func composerDisappeared(hasAttachments: Bool) {
         if hasAttachments || pending?.wait == .start { pending = nil }
+        pending?.composerAway = true
+    }
+
+    /// Someone with no history yet can only come back through New Chat, which
+    /// hands the same unsent draft to a new conversation. The queue goes with
+    /// it. New Chat pressed inside Chat still starts clean.
+    func following(emptyChatTo conversationID: UUID) -> StartAndSendIntent {
+        guard var moved = pending, moved.composerAway else { return StartAndSendIntent() }
+        moved.conversationID = conversationID
+        var intent = StartAndSendIntent()
+        intent.pending = moved
+        return intent
+    }
+
+    /// Told by the window even while Chat is off screen. Once the model has
+    /// begun loading for any reason, finding it stopped again means someone
+    /// stopped it, and the queue must not start it a second time.
+    mutating func modelBecame(_ readiness: ModelReadiness) {
+        guard let pending, pending.wait == .download, readiness.alias == pending.alias else { return }
+        switch readiness {
+        case .starting, .ready: self.pending?.wait = .load
+        default: break
+        }
     }
 
     mutating func finishStartAttempt(_ id: UUID, served: Bool) {
@@ -858,6 +883,7 @@ struct StartAndSendIntent: Equatable {
         isStreaming: Bool, isImportingFiles: Bool,
         downloadStatus: DownloadManager.Job.Status? = nil
     ) -> Resolution {
+        pending?.composerAway = false
         guard let pending else { return .wait }
         guard pending.conversationID == conversationID, pending.alias == selectedAlias else {
             self.pending = nil
@@ -872,7 +898,7 @@ struct StartAndSendIntent: Equatable {
             return .wait
         case .starting(let alias, _) where alias == pending.alias:
             // From here a return to ``needsStart`` means the load was declined.
-            if pending.wait == .download { self.pending?.wait = .load }
+            modelBecame(readiness)
             return .wait
         case .needsStart(let alias) where alias == pending.alias && pending.wait == .download:
             // ``needsStart`` also covers a catalog that is being re-read, so
