@@ -107,7 +107,7 @@ struct VoiceInputNotice: View {
     }
 }
 
-private struct VoiceLevelMeter: View {
+struct VoiceLevelMeter: View {
     let level: Float
 
     var body: some View {

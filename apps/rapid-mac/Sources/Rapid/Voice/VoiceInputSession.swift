@@ -52,6 +52,7 @@ final class VoiceInputSession {
     private var written = ""
     private var heard = ""
     private var afterFinish: (() -> Void)?
+    private var pause: (limit: Duration, action: () -> Void)?
     private var deadline: Task<Void, Never>?
 
     init(
@@ -72,7 +73,13 @@ final class VoiceInputSession {
     ///   - read: the chat box's text, or nil once it shows another chat. The
     ///     spoken words go after what it holds now.
     ///   - write: replaces the chat box's text.
-    func start(read: @escaping () -> String?, write: @escaping (String) -> Void) {
+    ///   - pause: once something was said, that long without a new word
+    ///     finishes and runs the action, as pressing Send would.
+    func start(
+        read: @escaping () -> String?,
+        write: @escaping (String) -> Void,
+        pause: (limit: Duration, action: () -> Void)? = nil
+    ) {
         guard isAvailable, phase == .idle, let draft = read() else { return }
         recording += 1
         let id = recording
@@ -84,6 +91,7 @@ final class VoiceInputSession {
         level = 0
         self.read = read
         self.write = write
+        self.pause = pause
         Task {
             guard await microphone.requestAccess() else {
                 if id == recording { end(.microphoneDenied) }
@@ -175,7 +183,12 @@ final class VoiceInputSession {
             }
             guard text != heard else { return }
             put(text)
-            if phase != .finishing { expire(after: silenceLimit) { $0.finish() } }
+            guard phase != .finishing else { return }
+            if let pause, !text.isEmpty {
+                expire(after: pause.limit) { $0.finish(then: pause.action) }
+            } else {
+                expire(after: silenceLimit) { $0.finish() }
+            }
         case .finished(let text):
             put(text)
             let next = afterFinish
@@ -211,6 +224,7 @@ final class VoiceInputSession {
         read = nil
         write = nil
         afterFinish = nil
+        pause = nil
         fetching = nil
         level = 0
         phase = .idle

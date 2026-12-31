@@ -55,8 +55,10 @@ struct VoiceInputSessionTests {
             }
         }()
 
-        func listen() async throws {
-            session.start(read: { [weak self] in self?.draft }, write: { [weak self] in self?.draft = $0 })
+        func listen(pause: (limit: Duration, action: () -> Void)? = nil) async throws {
+            session.start(
+                read: { [weak self] in self?.draft }, write: { [weak self] in self?.draft = $0 }, pause: pause
+            )
             try await until { self.onSamples != nil && self.micOpen }
             sound()
             try await until { self.session.phase == .listening }
@@ -117,6 +119,35 @@ struct VoiceInputSessionTests {
         try await f.hear(.finished("Hello, world."))
         #expect(f.draft == "Note: Hello, world.")
         #expect(f.session.phase == .idle && f.session.notice == nil)
+    }
+
+    @Test("In a conversation a pause after words sends them, and silence before any does not")
+    func pauseSends() async throws {
+        let f = Fixture()
+        var sent: [String] = []
+        try await f.listen(pause: (.milliseconds(100), { sent.append(f.draft) }))
+        try await f.hear(.text(""))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(f.session.phase == .listening)
+        try await f.hear(.text("what is the"))
+        try await f.until { f.session.phase == .finishing }
+        try await f.hear(.finished("What is the time?"))
+        #expect(sent == ["What is the time?"])
+
+        // Cancelling after the pause keeps the words and sends nothing.
+        f.draft = ""
+        try await f.listen(pause: (.milliseconds(100), { sent.append(f.draft) }))
+        try await f.hear(.text("not this"))
+        try await f.until { f.session.phase == .finishing }
+        f.session.cancel()
+        try await f.hear(.finished("not this"))
+        #expect(sent.count == 1 && f.draft == "not this")
+
+        // The next plain recording does not inherit it.
+        try await f.listen()
+        try await f.hear(.text("more"))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(f.session.phase == .listening)
     }
 
     @Test("Send while speaking waits for the last words")

@@ -83,8 +83,9 @@ struct ComposerLayoutBoundsTests {
                 "ModelPickerBar.ModelMenu",
                 "ModelPickerBar.ModelInfo",
                 "ChatView.VoiceInput",
+                "ChatView.VoiceConversation",
                 "ChatView.SendOrStopButton",
-            ]
+            ].filter { name != "ready" || $0 != "ChatView.VoiceConversation" }  // One of the two while listening.
             var frames: [CGRect] = []
             for id in ids {
                 let frame = try #require(stage.frame(of: id), "\(name) @\(width): no frame for \(id)")

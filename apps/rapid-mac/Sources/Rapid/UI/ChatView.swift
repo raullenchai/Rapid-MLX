@@ -333,6 +333,8 @@ struct ChatView: View {
     @State var voice = VoiceInputSession.live()
     /// Reading a reply aloud.
     @State private var speaker = ReplySpeaker()
+    /// Taking turns by voice, on top of the two above.
+    @State private var talk = VoiceConversation()
     @State private var isAttachmentDropTarget = false
     @State private var composeFocusToken: Int = 0
     /// Incremented every time the user tries to send while gated. Drives
@@ -506,6 +508,10 @@ struct ChatView: View {
             speaker: speaker,
             isReplyShown: speaker.messageID.map { id in viewModel.messages.contains { $0.id == id } } ?? true,
             isListening: voice.isActive
+        ))
+        .modifier(VoiceConversationLifecycle(
+            conversationID: viewModel.activeConversationID, alias: alias,
+            canSend: readiness.sendAllowed, end: endVoiceConversation
         ))
     }
 
@@ -1068,12 +1074,15 @@ struct ChatView: View {
                     text: draftBinding,
                     conversationIdentity: viewModel.activeConversationID,
                     focusToken: composeFocusToken,
-                    isStreaming: viewModel.isStreaming || voice.isActive,
+                    isStreaming: viewModel.isStreaming || voice.isActive || talk.isOn,
                     placeholder: voice.phase == .listening
                         ? String(localized: "Speak now…") : loadStatus?.phase == .stopped
                         ? String(localized: "Resume the download to chat…") : readiness.composerPlaceholder,
                     onSubmit: send,
-                    onCancel: { if voice.isActive { voice.finish() } else { viewModel.stop() } },
+                    onCancel: {
+                        endVoiceConversation()
+                        if voice.isActive { voice.finish() } else { viewModel.stop() }
+                    },
                     onPasteAttachments: pasteAttachmentsFromClipboard,
                     onDropAttachments: addAttachmentURLs,
                     onComposingBegan: { voice.cancel() },
@@ -1280,19 +1289,68 @@ struct ChatView: View {
                     .fixedSize()
             }
             if voice.isAvailable {
-                VoiceInputButton(session: voice) {
-                    composeFocusToken &+= 1
-                    let conversationID = viewModel.activeConversationID
-                    voice.start(
-                        read: { viewModel.activeConversationID == conversationID ? viewModel.composerDraft : nil },
-                        write: { viewModel.composerDraft = $0 }
-                    )
+                if !talk.isOn {
+                    VoiceInputButton(session: voice) { startVoiceInput() }
+                        .fixedSize()
                 }
-                .fixedSize()
+                if talk.isOn || !voice.isActive {
+                    VoiceConversationButton(
+                        conversation: talk,
+                        level: voice.level,
+                        // Words typed before would be sent with the first
+                        // spoken ones, before the user pressed Send.
+                        hasDraft: !draft.isEmpty,
+                        start: startVoiceConversation,
+                        end: endVoiceConversation
+                    )
+                    .disabled(!talk.isOn && (!readiness.sendAllowed || viewModel.isStreaming || !draft.isEmpty))
+                    .fixedSize()
+                }
             }
             sendOrStopButton
                 .fixedSize()
         }
+    }
+
+    private func startVoiceInput(pause: (limit: Duration, action: () -> Void)? = nil) {
+        composeFocusToken &+= 1
+        let conversationID = viewModel.activeConversationID
+        voice.start(
+            read: { viewModel.activeConversationID == conversationID ? viewModel.composerDraft : nil },
+            write: { viewModel.composerDraft = $0 },
+            pause: pause
+        )
+    }
+
+    private func startVoiceConversation() {
+        speaker.stop()
+        let conversationID = viewModel.activeConversationID
+        talk.start(.init(
+            listen: { startVoiceInput(pause: (VoiceConversation.pause, { send() })) },
+            isListening: { voice.isActive },
+            stopListening: { voice.cancel() },
+            lastSent: { viewModel.messages.last { $0.role == .user }?.id },
+            isReplying: { viewModel.isStreaming },
+            read: {
+                // Sources may follow the answer as rows of their own.
+                let latest = viewModel.messages.last { $0.role == .assistant || $0.role == .user }
+                guard viewModel.activeConversationID == conversationID, let reply = latest,
+                      reply.role == .assistant, reply.status == .complete else { return false }
+                speaker.toggle(reply.id, text: SelectTextSheet.selectableText(for: reply.content))
+                return true
+            },
+            isReading: { speaker.messageID != nil },
+            isTakenOver: { viewModel.activeConversationID != conversationID || !viewModel.composerDraft.isEmpty }
+        ))
+    }
+
+    /// Goes quiet at once and sends nothing more. What was said so far stays
+    /// in the draft, and a reply that is still being written goes on.
+    private func endVoiceConversation() {
+        guard talk.isOn else { return }
+        talk.stop()
+        voice.cancel()
+        speaker.stop()
     }
 
     /// A discoverable release valve beside the model it affects. The engine's
@@ -1421,7 +1479,10 @@ struct ChatView: View {
     @ViewBuilder
     private var sendOrStopButton: some View {
         if viewModel.isStreaming {
-            Button(action: { viewModel.stop() }) {
+            Button(action: {
+                endVoiceConversation()
+                viewModel.stop()
+            }) {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(RapidTheme.sendButtonIcon)
