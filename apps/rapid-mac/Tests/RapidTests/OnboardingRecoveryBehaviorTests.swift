@@ -1055,7 +1055,6 @@ struct OnboardingRecoveryBehaviorTests {
         let coord = makeCoordinator()
         #expect(!coord.setupBegun)
         #expect(!coord.isResumingIncompleteSetup)
-        #expect(QuickstartView.welcomePrimaryTitle(resuming: false) == "Get started")
     }
 
     @Test("Relaunch after an unfinished setup says so, and carries nothing over")
@@ -1072,7 +1071,6 @@ struct OnboardingRecoveryBehaviorTests {
         defer { relaunched._testingReset() }
 
         #expect(relaunched.isResumingIncompleteSetup)
-        #expect(QuickstartView.welcomePrimaryTitle(resuming: true) == "Continue setup")
         // Never a restored transfer, and never a restored pick.
         #expect(relaunched.phase == .idle, "a relaunch must not resurrect an in-flight phase")
         #expect(relaunched.step == .welcome)

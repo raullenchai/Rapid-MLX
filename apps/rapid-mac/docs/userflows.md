@@ -45,17 +45,20 @@ Chat, Images, Audio, and Launch surfaces from the sidebar
 
 1. A first-run **Quickstart** wizard short-circuits the chat surface, owned by
    `QuickstartCoordinator` (constructed at `RapidApp.swift:245`) and rendered by
-   `QuickstartView`. It has a welcome step (**Get started** /
-   **Set up for coding agents** / **Skip**), a model-choice step (a recommended starter plus trade-up cards and
+   `QuickstartView`. It has a welcome step (**Start chatting** /
+   **Choose a model** / **Set up for coding agents** / **Skip**), a model-choice step (a recommended starter plus trade-up cards and
    **Browse all models**), and a download/starting/ready progress step, with
    low-disk, low-memory, and failure branches.
 2. The model-choice UI is built from `OnboardingComponents.swift` and
    `OnboardingModelSelection.swift`; the "Direction D" wide/compact layouts live
    in `OnboardingDirectionD.swift`.
 3. The welcome step records an intent (`OnboardingIntent`, persisted under
-   `rapid.onboarding.intent`): **Get started** = chat, **Set up for coding
-   agents** (`Quickstart.AgentIntent`) = agents. Both take the same
-   model-choice path; on completion chat lands on Chat, agents lands on the
+   `rapid.onboarding.intent`): **Start chatting** and **Choose a model**
+   (`Quickstart.GetStarted`) = chat, **Set up for coding
+   agents** (`Quickstart.AgentIntent`) = agents. **Start
+   chatting** skips the wizard: Chat opens at once, `BackgroundSetup` downloads
+   the recommended model and starts it, and a message sent meanwhile goes out
+   when it is ready. The other two take the same model-choice path; on completion chat lands on Chat, agents lands on the
    Launch section (`ContentView.handoffSection(for:)`).
 4. Low-memory recovery: when the live-memory guard rejects the starter, a
    sub-1B fallback is offered and **Switch to low-memory** appears only when the
