@@ -7,6 +7,7 @@ from rapid_mlx.api.utils import clean_output_text
 from rapid_mlx.config import get_config, reset_config
 from rapid_mlx.engine.base import GenerationOutput
 from rapid_mlx.reasoning import get_parser
+from rapid_mlx.service.helpers import _is_open_in_think
 from tests.test_tool_call_finish_reason import ReplayEngine, client_for
 
 THOUGHTS = {
@@ -90,3 +91,12 @@ def test_a_reply_the_model_ended_inside_a_thought_is_still_shown(route):
 )
 def test_muse_knows_when_a_thought_is_open(text, is_open):
     assert get_parser("muse")().is_open_in_think(text) is is_open
+
+
+def test_a_parser_without_a_working_probe_is_never_open():
+    class Broken:
+        def is_open_in_think(self, text):
+            raise ValueError(text)
+
+    assert _is_open_in_think(object(), "why") is False
+    assert _is_open_in_think(Broken(), "why") is False
