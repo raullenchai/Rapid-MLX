@@ -527,9 +527,12 @@ struct ChatStreamClient {
     }
 
     /// Dispatch a prepared chat-completions request and deliver its events.
-    /// Shared with the cloud client, whose request body is its own.
+    /// Shared with the cloud client, whose request body is its own. A paid
+    /// request must not be repeated: a lost connection does not say whether
+    /// the service already started, and charged for, the answer.
     func stream(
         _ req: URLRequest,
+        retriesLostConnection: Bool = true,
         onEvent: @escaping @MainActor (Event) -> Void
     ) async throws {
 
@@ -555,10 +558,9 @@ struct ChatStreamClient {
         // already hold partial bytes and the server has no resume
         // semantic, so we ONLY retry the initial `session.bytes`
         // dispatch.
-        let (bytes, response) = try await Self.openBytesWithRetry(
-            session: session,
-            request: req
-        )
+        let (bytes, response) = retriesLostConnection
+            ? try await Self.openBytesWithRetry(session: session, request: req)
+            : try await session.bytes(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw ChatStreamError.transport("non-HTTP response")
         }

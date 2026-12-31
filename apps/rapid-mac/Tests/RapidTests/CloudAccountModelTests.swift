@@ -193,6 +193,20 @@ struct CloudAccountModelTests {
         #expect(try store.existing() == nil)
     }
 
+    @Test("A conversation sent under one account never gets the next account's key")
+    func identityChange() async throws {
+        _ = try store.existingOrNew()
+        let model = model(Service([.success(try Self.account())], credentials: [.success(Self.key("one"))]))
+        let sentUnder = model.identity
+        #expect(try await model.inferenceCredential(for: sentUnder).apiKey == "one")
+        await model.signOut()
+        _ = try store.existingOrNew() // someone else signs in
+        await #expect(throws: CloudAccountError.notConnected) {
+            try await model.inferenceCredential(renewing: true, for: sentUnder)
+        }
+        #expect(try await model.inferenceCredential(for: model.identity).apiKey == "one")
+    }
+
     @Test("The account says why there is no trial credit")
     func trialReason() throws {
         #expect(try Self.account().credit.trialWithheldReason == nil)

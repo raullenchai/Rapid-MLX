@@ -48,13 +48,14 @@ struct CloudChatClient {
         _ turns: [Turn], model: CloudModel,
         onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
     ) async throws {
-        let credential = try await credential(renewing: false)
+        let identity = account.identity
+        let credential = try await credential(renewing: false, for: identity)
         do {
             try await attempt(turns, model: model, credential: credential, onEvent: onEvent)
         } catch let refused as CloudChatError where refused == .signIn {
             // The key ran out or was replaced. One new one, then its answer
             // stands. A refusal comes before any text, so nothing is repeated.
-            let renewed = try await self.credential(renewing: true)
+            let renewed = try await self.credential(renewing: true, for: identity)
             try await attempt(turns, model: model, credential: renewed, onEvent: onEvent)
         }
     }
@@ -73,7 +74,9 @@ struct CloudChatClient {
             reasoning_effort: model.requestDefaults.reasoningEffort
         ))
         do {
-            try await ChatStreamClient(session: session).stream(request, onEvent: onEvent)
+            try await ChatStreamClient(session: session).stream(
+                request, retriesLostConnection: false, onEvent: onEvent
+            )
         } catch let error as ChatStreamError {
             throw Self.reason(for: error)
         } catch let error as URLError where error.code != .cancelled {
@@ -81,9 +84,9 @@ struct CloudChatClient {
         }
     }
 
-    private func credential(renewing: Bool) async throws -> CloudCredential {
+    private func credential(renewing: Bool, for identity: Int) async throws -> CloudCredential {
         do {
-            return try await account.inferenceCredential(renewing: renewing)
+            return try await account.inferenceCredential(renewing: renewing, for: identity)
         } catch let error as CloudAccountError {
             switch error {
             case .notConnected, .revoked: throw CloudChatError.signIn
