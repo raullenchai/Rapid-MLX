@@ -7,9 +7,12 @@ thinking/reasoning content from model outputs (e.g., <think>...</think> tags).
 """
 
 import inspect
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -253,6 +256,27 @@ class ReasoningParser(ABC):
         """
         del accumulated_text  # noqa: F841 — default is no-think
         return False
+
+
+def release_held_text(parser: ReasoningParser) -> DeltaMessage | None:
+    """The end of a stream that ``parser`` still held back, or ``None``.
+
+    Call it once, before :func:`finalize_streaming_compat`, and skip that call
+    if this returned something: some parsers release the same text from both.
+    """
+    finish_stream = getattr(parser, "finish_stream", None)
+    if not callable(finish_stream):
+        return None
+    try:
+        held: DeltaMessage | None = finish_stream()
+        return held
+    except Exception:
+        logger.warning(
+            "%s.finish_stream raised; held text is lost",
+            type(parser).__name__,
+            exc_info=True,
+        )
+        return None
 
 
 def finalize_streaming_compat(
