@@ -10,7 +10,7 @@ import json
 import re
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any
@@ -97,9 +97,30 @@ def _accepts_only_strings(schema: Any) -> bool:
     return types is not None and types - {"null"} == {"string"}
 
 
+# What a parser needs from a set of names: whether it holds one.
+ParameterNames = Container[str]
+
+
+class _TextOnlyParameters(Container[str]):
+    """The names in ``properties`` that accept only strings, checked on demand.
+
+    Parsers ask once per parsed call, about the few names the call uses.
+    Classifying the tool's whole schema each time made replies with many
+    calls slow.
+    """
+
+    def __init__(self, properties: dict[str, Any]) -> None:
+        self._properties = properties
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._properties and _accepts_only_strings(
+            self._properties[name]
+        )
+
+
 def string_parameter_names(
     tool_name: str | None, request: dict[str, Any] | None
-) -> set[str]:
+) -> ParameterNames:
     """Parameters of ``tool_name`` that the request declared as text only.
 
     ``<parameter=id>4411</parameter>`` carries no type, so a parser has to
@@ -112,12 +133,12 @@ def string_parameter_names(
         if isinstance(fn, dict) and fn.get("name") == tool_name:
             props = (fn.get("parameters") or {}).get("properties")
             if isinstance(props, dict):
-                return {name for name, s in props.items() if _accepts_only_strings(s)}
+                return _TextOnlyParameters(props)
     return set()
 
 
 def keep_declared_string(
-    raw: str, decoded: Any, name: str, string_names: set[str]
+    raw: str, decoded: Any, name: str, string_names: ParameterNames
 ) -> Any:
     """``decoded``, or the model's own text when a string parameter was guessed
     to be a number, boolean, list or object.
