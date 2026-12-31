@@ -642,4 +642,27 @@ struct SyntaxHighlighterTests {
         #expect(runs(code, "kotlin", kind: .comment).isEmpty)
         #expect(runs(code, "kotlin", kind: .keyword).contains("val"))
     }
+
+    // MARK: - Numeric characters that are not number literals
+
+    /// `Character.isNumber` is true for `一`, `½` and `①`, none of which can
+    /// start a number literal. The scanner used to enter its number branch for
+    /// them, consume nothing, and loop forever on the main thread.
+    @Test(
+        "Every numeric character advances in every kind of language",
+        arguments: ["html", "python", "swift", "css", "shell", "sql", "yaml", "diff"]
+    )
+    func numericCharactersAdvance(language: String) {
+        let numeric = (0...0x10FFFF).compactMap(Unicode.Scalar.init).map(Character.init)
+            .filter(\.isNumber)
+        #expect(numeric.contains("一") && numeric.contains("½") && numeric.contains("①"))
+        let code = numeric.map { "\($0) x\($0)" }.joined(separator: "\n")
+        let highlighted = SyntaxHighlighter.highlight(code, language: language)
+        #expect(String(highlighted.characters) == code)
+    }
+
+    @Test("Text that starts with a Chinese numeral is plain, digits still colour")
+    func chineseNumeralIsPlainText() {
+        #expect(runs("<p>一个 12 三</p>", "html", kind: .number) == ["12"])
+    }
 }
