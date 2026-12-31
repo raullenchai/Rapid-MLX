@@ -279,6 +279,20 @@ def get_default_root() -> str:
     )
 
 
+def _make_private_root(root: str) -> None:
+    """Create ``root``, or tighten it, so that only its owner can open it.
+
+    A checkpoint holds the conversation it was taken from. Nothing below a
+    closed folder can be reached, so this also covers the checkpoints that
+    earlier versions left readable by other accounts on the machine.
+    """
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(root, 0o700)
+    except OSError as exc:
+        logger.warning("[disk_kv_checkpoint] cannot protect %s: %s", root, exc)
+
+
 def resolve_max_disk_bytes(default: int = DEFAULT_MAX_DISK_BYTES) -> int:
     """Resolve the disk cap, honouring the env override.
 
@@ -531,7 +545,8 @@ def write_checkpoint(
             return None
 
         dst_dir = os.path.join(root, req_hash)
-        os.makedirs(dst_dir, exist_ok=True)
+        _make_private_root(root)
+        os.makedirs(dst_dir, mode=0o700, exist_ok=True)
         dst_path = checkpoint_path(root, req_hash, token_offset)
         meta_path = metadata_path(root, req_hash, token_offset)
         # See ``_TMP_INFIX`` comment: the tmp path must end in

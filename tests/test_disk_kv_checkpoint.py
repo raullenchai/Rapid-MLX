@@ -666,3 +666,46 @@ def test_request_checkpoint_state_default_interval():
     assert state.last_checkpoint_at == 0
     assert state.requires_full_checkpoint is False
     assert state.kv_dtype == "bf16"
+
+
+# ---------------------------------------------------------------------------
+# Privacy — checkpoints hold conversations
+# ---------------------------------------------------------------------------
+
+
+def _write_one(root: str) -> str | None:
+    return _dkc.write_checkpoint(
+        _seed_kv_cache(),
+        root=root,
+        req_hash="private",
+        token_offset=32,
+        kv_dtype="bf16",
+    )
+
+
+def test_checkpoint_folder_is_closed_to_other_accounts(root: str) -> None:
+    path = _write_one(root)
+
+    assert path is not None
+    assert os.stat(root).st_mode & 0o777 == 0o700
+    assert os.stat(os.path.dirname(path)).st_mode & 0o777 == 0o700
+
+
+def test_an_existing_open_folder_is_closed_on_the_next_write(root: str) -> None:
+    os.makedirs(root)
+    os.chmod(root, 0o755)
+
+    assert _write_one(root) is not None
+    assert os.stat(root).st_mode & 0o777 == 0o700
+
+
+def test_a_folder_that_cannot_be_closed_still_takes_checkpoints(
+    root: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("not permitted on this volume")
+
+    monkeypatch.setattr(_dkc.os, "chmod", refuse)
+
+    assert _write_one(root) is not None
+    assert "cannot protect" in caplog.text
