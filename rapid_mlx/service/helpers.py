@@ -479,8 +479,13 @@ def _finalize_content_and_reasoning(
         token_ids=output_token_ids if text == raw_text else None,
         **extract_kwargs,
     )
+    # Later cleanup only knows ``<think>``. A parser with other markers says
+    # that its own split leaves nothing to clean.
+    content_is_final = getattr(reasoning_parser, "parsed_content_is_final", False)
     if tool_calls:
         reasoning_text, _ = extract(raw_text)
+        if content_is_final and cleaned_text:
+            cleaned_text = extract(cleaned_text)[1] or ""
     else:
         # Preserve raw reasoning boundaries; suffix cleanup runs on the visible
         # content after this extraction in each buffered route.
@@ -605,8 +610,8 @@ def _finalize_content_and_reasoning(
         # clobbered cleaned_text whenever the parser returned
         # ``(reasoning, None)`` — same regression by a different
         # route.)
-        if new_cleaned is not None:
-            cleaned_text = new_cleaned
+        if new_cleaned is not None or content_is_final:
+            cleaned_text = new_cleaned or ""
         # r5-D shared finalize-on-truncation plug (F-DGF-V080-B-7 /
         # F-DGF-V080-B-9, 2026-06-21). When the model was cut by
         # ``finish_reason="length"`` AND the parser's first pass

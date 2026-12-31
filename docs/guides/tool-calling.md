@@ -86,7 +86,7 @@ Use `--tool-call-parser` to select a parser for your model family:
 | `llama` | `llama3`, `llama4` | Llama 3.x, 4.x | `<function=name>` tags |
 | `minicpm` | | MiniCPM | `<function name=...><param name=...>` XML |
 | `minimax` | `minimax_m2` | MiniMax-M2 | `<minimax:tool_call>` with `<invoke>`/`<parameter>` XML |
-| `mistral` | | Mistral, Devstral | `[TOOL_CALLS]` JSON array |
+| `mistral` | | Mistral, Devstral, NemoChonk (Mistral 5) | `[TOOL_CALLS]` JSON array or `[TOOL_CALLS]name[ARGS]{...}` |
 | `muse` | | Muse Glimmer | `<atem:function_calls>` blocks in channel messages |
 | `nemotron` | `nemotron3` | NVIDIA Nemotron | `<tool_call><function=...><parameter=...>` |
 | `pythonic` | | Gemma 3 12B/27B | Python-list call syntax: `[get_weather(city='Paris')]` |

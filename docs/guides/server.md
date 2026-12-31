@@ -105,7 +105,7 @@ flag visible in `rapid-mlx serve --help`, grouped by category — lives in the
 | `--default-top-p` | Default top_p when not specified | None |
 | `--stream-interval` | Tokens per stream chunk | 1 |
 | `--mcp-config` | Path to MCP config file | None |
-| `--reasoning-parser` | Reasoning parser (`qwen3`, `deepseek_r1`, `deepseek_r1_distill`, `deepseek_v4`, `gemma4`, `glm4`, `gpt_oss`, `harmony`, `hy3`/`hy_v3`, `minimax`, `muse`, `ui_tars`, `vibethinker`). Auto-detected from the alias profile; explicit flag overrides. There is no literal `auto` value — omit the flag for auto-detection. | None (auto-detected) |
+| `--reasoning-parser` | Reasoning parser (`qwen3`, `deepseek_r1`, `deepseek_r1_distill`, `deepseek_v4`, `gemma4`, `glm4`, `gpt_oss`, `harmony`, `hy3`/`hy_v3`, `minimax`, `mistral`, `muse`, `ui_tars`, `vibethinker`). Auto-detected from the alias profile; explicit flag overrides. There is no literal `auto` value — omit the flag for auto-detection. | None (auto-detected) |
 | `--enable-local-search` | Enable [local folder search](local-search.md) for documents, images and sampled video frames; no automatic model downloads | Off |
 | `--local-search-dir` | Local-search SQLite index directory | State directory / local-search |
 | `--embedding-max-inputs` | Maximum inputs per `/v1/embeddings` request; excess returns HTTP 400 `too_many_inputs`. 0 or negative disables the limit. | 2048 |

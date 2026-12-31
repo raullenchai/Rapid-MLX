@@ -1432,6 +1432,7 @@ _VENDORED_TEXT_FALLBACK_MODEL_TYPES = (
     "qwen4_moe_text",
     "lfm3",
     "inkling2_loop",
+    "mistral_large5",
 )
 
 

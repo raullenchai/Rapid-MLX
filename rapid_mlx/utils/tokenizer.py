@@ -1106,6 +1106,27 @@ def _register_vendored_archs() -> None:
     elif sys.modules.get("mlx_lm.models.k2_horizon") is not None:
         _VENDORED_MODEL_TYPES.add("k2_horizon")
 
+    for _arch in ("nemochonk", "mistral_large5"):
+        if f"mlx_lm.models.{_arch}" in sys.modules:
+            continue
+        # Defer to mlx-lm as soon as it ships the architecture, as above.
+        import importlib as _importlib
+        import importlib.util as _importlib_util
+
+        try:
+            _arch_native = _importlib_util.find_spec(f"mlx_lm.models.{_arch}")
+        except (ImportError, ValueError):
+            _arch_native = None
+        if _arch_native is None:
+            try:
+                sys.modules[f"mlx_lm.models.{_arch}"] = _importlib.import_module(
+                    f"rapid_mlx.models.{_arch}"
+                )
+            except Exception as e:
+                logger.warning("%s vendored module failed to register: %s", _arch, e)
+            else:
+                _VENDORED_MODEL_TYPES.add(_arch)
+
 
 def _is_vendored_arch_model(model_name: str) -> bool:
     """Return True if model's config.json declares a model_type we vendor."""

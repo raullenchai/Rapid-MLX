@@ -8,18 +8,24 @@ Inside a DSML tool-call block, reasoning markers are literal argument text.
 
 from __future__ import annotations
 
-from .base import DeltaMessage, ReasoningParser
+import re
 
-_THINK_START = "<think>"
-_THINK_END = "</think>"
+from .base import DeltaMessage, ReasoningParser
 
 
 class DeepSeekV4ReasoningParser(ReasoningParser):
     """Incremental DeepSeek V4 ``<think>``/DSML state machine."""
 
+    _THINK_START = "<think>"
+    _THINK_END = "</think>"
     _TOOL_STARTS: tuple[str, ...] = ("<｜DSML｜tool_calls>", "<｜DSML｜r:tool_calls>")
-    _TOOL_END = "</｜DSML｜tool_calls>"
+    # ``None``: everything after the first call opener belongs to the calls.
+    _TOOL_END: str | None = "</｜DSML｜tool_calls>"
     _PARAMETER_TOKENS: tuple[str, ...] = ()
+    # What must follow an opener inside a thought for it to be a call, and the
+    # text that may still become that. ``None``: the opener alone is enough.
+    _TOOL_SHAPE: re.Pattern[str] | None = None
+    _TOOL_SHAPE_PREFIX: re.Pattern[str] | None = None
 
     # Unlike generic reasoning parsers, this parser must remain active in chat
     # mode to absorb the protocol's bare ``</think>`` control token.
@@ -80,9 +86,11 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
             if self._in_tool_parameter:
                 tokens = self._PARAMETER_TOKENS[1:]
             elif self._in_tool_call:
-                tokens = (self._TOOL_END, *self._PARAMETER_TOKENS[:1])
+                tokens = self._PARAMETER_TOKENS[:1]
+                if self._TOOL_END is not None:
+                    tokens = (self._TOOL_END, *tokens)
             else:
-                tokens = (_THINK_START, _THINK_END, *self._TOOL_STARTS)
+                tokens = (self._THINK_START, self._THINK_END, *self._TOOL_STARTS)
             matches = [
                 (idx, token) for token in tokens if (idx := pending.find(token)) >= 0
             ]
@@ -96,20 +104,36 @@ class DeepSeekV4ReasoningParser(ReasoningParser):
             index, token = min(matches, key=lambda match: match[0])
             emit(pending[:index])
             pending = pending[index + len(token) :]
+            if (
+                token in self._TOOL_STARTS
+                and self._TOOL_SHAPE is not None
+                and (self._in_reasoning or self._suppress_reasoning)
+                and not self._TOOL_SHAPE.match(pending)
+            ):
+                if (
+                    not final
+                    and self._TOOL_SHAPE_PREFIX is not None
+                    and self._TOOL_SHAPE_PREFIX.fullmatch(pending)
+                ):
+                    self._buffer = token + pending
+                    break
+                # The thought only mentions the marker.
+                emit(token)
+                continue
             if token in self._PARAMETER_TOKENS:
                 self._in_tool_parameter = token == self._PARAMETER_TOKENS[0]
                 content.append(token)
             elif token == self._TOOL_END:
                 content.append(token)
                 self._in_tool_call = False
-            elif token == _THINK_START:
+            elif token == self._THINK_START:
                 # With thinking explicitly disabled both markers are only
                 # sanitizers; never create a reasoning channel the request
                 # opted out of. Otherwise absorb duplicate openers while
                 # remaining in reasoning mode.
                 self._suppress_reasoning = not self._thinking_enabled
                 self._in_reasoning = self._thinking_enabled
-            elif token == _THINK_END:
+            elif token == self._THINK_END:
                 # Absorb a bare closer even in content state.
                 self._suppress_reasoning = False
                 self._in_reasoning = False
