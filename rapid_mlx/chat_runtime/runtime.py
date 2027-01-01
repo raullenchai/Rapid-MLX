@@ -41,7 +41,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 from rapid_mlx.api.models import LocalSearchGroundingRequest
 
-from .cloud import cloud_error_code, is_cloud
+from .cloud import cloud_error_code, is_cloud, local_error_code
 from .context import (
     ContextManager,
     ContextSynthesisUnavailableError,
@@ -973,7 +973,7 @@ class Runtime:
                 usage=combined_usage(),
                 error_code=error.code
                 if isinstance(error, FolderChatError)
-                else service_error or "generation_failed",
+                else service_error or local_error_code(error) or "generation_failed",
             )
         finally:
             await self.delegation.cancel_turn(tid)

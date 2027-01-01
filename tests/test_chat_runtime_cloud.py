@@ -8,7 +8,11 @@ import pytest
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 
-from rapid_mlx.chat_runtime.cloud import cloud_error_code, cloud_url
+from rapid_mlx.chat_runtime.cloud import (
+    cloud_error_code,
+    cloud_url,
+    local_error_code,
+)
 from rapid_mlx.chat_runtime.model_client import ModelClients, turn_endpoint
 from rapid_mlx.chat_runtime.runtime import Runtime, TurnRequest
 from rapid_mlx.chat_runtime.store import Store
@@ -341,6 +345,24 @@ def test_offline_and_unrelated_errors():
     late = ModelHTTPError(401, "m", {"error": {"code": "invalid_api_key"}})
     late.in_stream = True
     assert cloud_error_code(late) == "cloud_unavailable"
+
+
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (ModelAPIError("m", "lost"), "model_unreachable"),
+        (httpx.ReadError("x"), "model_unreachable"),
+        (
+            ModelHTTPError(400, "m", {"error": {"code": "context_length_exceeded"}}),
+            "context_length_exceeded",
+        ),
+        (ModelHTTPError(500, "m", {"error": {"code": "secret: abc"}}), None),
+        (ModelHTTPError(500, "m", None), None),
+        (ValueError("x"), None),
+    ],
+)
+def test_a_model_on_this_mac_names_its_failure(error, expected):
+    assert local_error_code(error) == expected
 
 
 def test_image_support_is_asked_of_the_service():

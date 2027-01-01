@@ -879,7 +879,8 @@ final class ChatViewModel {
     /// no other affordance. Adds one clause of its own — a turn the reader
     /// stopped is one they did not want more of.
     nonisolated static func settledTurn(_ messages: [ChatMessage]) -> SettledTurn? {
-        guard let last = messages.last,
+        // Sources and notices follow an answer without being part of it.
+        guard let last = messages.last(where: { $0.wireVisibility == .model }),
               last.role == .assistant,
               last.status == .complete,
               // ``finaliseCancellation`` marks a stopped turn this way.
@@ -1921,6 +1922,7 @@ final class ChatViewModel {
                 treeShapeVersion += 1
             } else {
                 var row = messages[failed]
+                row.failureKind = nil
                 row.errorMessage = hasAnswer
                     ? String(localized: "The answer was interrupted.")
                     : String(localized: "No answer arrived.")
@@ -1990,8 +1992,17 @@ final class ChatViewModel {
         let id = messages[placeholderIndex].id
         let target = OwnerChatSession.Target(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias, settings: settings)
         do {
-            try await ownerTurn(text: text, target: target, placeholderIndex: placeholderIndex, epoch: epoch)
+            let terminal = try await ownerTurn(text: text, target: target, placeholderIndex: placeholderIndex, epoch: epoch)
             guard epoch == conversationEpoch else { return }
+            if terminal?.outcome == .error, let kind = ownerFailureKind(terminal?.errorCode) {
+                lastFailureKind = kind
+                lastFailureAlias = alias
+                lastError = ownerFailureMessage(terminal?.errorCode, alias: alias)
+            } else if terminal?.outcome == .completed, messages.last(where: { $0.role == .assistant })?.content.isEmpty == false {
+                // Same signal as the built-in loop: an image counts on its own.
+                if messages[..<placeholderIndex].contains(where: { !$0.imageAttachments.isEmpty }) { onImageReplyDelivered() }
+                else { onProductValueDelivered(.chatReply) }
+            }
         } catch {
             guard epoch == conversationEpoch else { return }
             if error is CancellationError {
@@ -2250,7 +2261,7 @@ final class ChatViewModel {
                 if case OwnerChatSession.SessionError.permissionUnavailable = error { return }
                 let snapshot = await session.snapshot()
                 guard id == activeConversationID, !snapshot.unavailablePermissions.contains(opID) else { return }
-                lastError = "Couldn't send your approval — try again."
+                lastError = String(localized: "Couldn't send your answer. Try again.")
             }
         }
     }
@@ -2427,7 +2438,7 @@ final class ChatViewModel {
                 do { try await session.stop() }
                 catch {
                     guard id == activeConversationID else { return }
-                    lastError = "Couldn't confirm the stop — the harness may still be running this turn."
+                    lastError = String(localized: "Couldn't confirm the stop. The answer may still be running.")
                 }
             }
             return

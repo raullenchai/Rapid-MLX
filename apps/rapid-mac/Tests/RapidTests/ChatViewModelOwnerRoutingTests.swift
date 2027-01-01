@@ -222,7 +222,7 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(assistant().map(\.status) == [.complete, .complete, .streaming])
         projection.terminal = try JSONDecoder().decode(ChatWireTurnTerminal.self, from: Data(#"{"type":"turn.terminal","outcome":"error","error_code":"x"}"#.utf8))
         #expect(assistant().map(\.status) == [.complete, .complete, .failed])
-        #expect(assistant().map(\.errorMessage) == [nil, nil, "x"])
+        #expect(assistant().map(\.errorMessage) == [nil, nil, ownerFailureMessage("generation_failed")])
     }
 
     @Test func aTurnThatEndsWhileThinkingKeepsTheThought() throws {
@@ -378,7 +378,7 @@ struct ChatViewModelOwnerRoutingTests {
         else { Issue.record("Expected turn submission after uploads") }
     }
     @Test func imageTerminalErrorsShowMessage() async throws {
-        for (code, message) in [("image_model_unsupported", "The selected model can't read images. Choose a vision model or remove the image."), ("image_capability_unknown", "Could not determine whether the selected model can read images. Please retry.")] {
+        for (code, message) in [("image_model_unsupported", "This model can't read images. Choose one that can, or remove the image."), ("image_capability_unknown", "Couldn't tell whether this model can read images. Try again.")] {
             let config = config(); config.chatBackend = .ownerV1
             let client = try await fake()
             let frame = Data("id: turn-1:1\nevent: turn.terminal\ndata: {\"turn_id\":\"turn-1\",\"seq\":1,\"event\":{\"type\":\"turn.terminal\",\"outcome\":\"error\",\"error_code\":\"\(code)\"}}\n\n".utf8)
@@ -389,6 +389,48 @@ struct ChatViewModelOwnerRoutingTests {
             #expect(model.messages.last?.status == .failed)
             #expect(model.messages.last?.errorMessage == message)
         }
+    }
+    @Test("A failed answer says what would help", arguments: [
+        ("model_unreachable", FailureDiagnosis.Kind.engineNotRunning), ("model_out_of_memory", .modelOutOfMemory),
+        ("context_length_exceeded", .promptTooLong), ("generation_failed", .requestFailed),
+        ("empty_final_answer", .requestFailed), ("local_search_unavailable", nil)
+    ])
+    func failuresAreDiagnosed(code: String, kind: FailureDiagnosis.Kind?) async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let events = OwnerChatSessionTests()
+        await client.setFrames([
+            events.frame(#"{"type":"text.delta","part_id":"fallback","text":"I couldn't complete this answer."}"#, 1),
+            events.frame(#"{"type":"turn.terminal","outcome":"error","error_code":"\#(code)"}"#, 2)
+        ])
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        model.send("hello", alias: "model")
+        await model._testingWaitForCurrentTurn()
+        let row = try #require(model.messages.last)
+        #expect(row.status == .failed && row.failureKind == kind && model.lastFailureKind == kind)
+        // Only the harness's own explanation is worth keeping as text.
+        #expect(row.content.isEmpty == (kind != nil))
+        #expect(row.errorMessage?.contains(code) == false)
+        #expect((model.lastError == nil) == (kind == nil))
+    }
+    @Test func answersCountOnceAsDelivered() async throws {
+        let image = try ChatImageAttachment(filename: "a.png", mimeType: "image/png", data: Data([1]))
+        for images in [[], [image]] {
+            let config = config(); config.chatBackend = .ownerV1
+            let client = try await fake()
+            await play(client, user: "u", answer: "a")
+            var chats = 0, pictures = 0
+            let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false,
+                                      onProductValueDelivered: { if $0 == .chatReply { chats += 1 } }, onImageReplyDelivered: { pictures += 1 })
+            model.send("hello", alias: "model", supportsImageInput: true, imageAttachments: images)
+            await model._testingWaitForCurrentTurn()
+            #expect(chats == (images.isEmpty ? 1 : 0) && pictures == images.count)
+        }
+    }
+    @Test func sourcesDoNotHideTheAnswerTheyFollow() {
+        let answer = ChatMessage(role: .assistant, content: "Sunny", status: .complete)
+        let source = ChatMessage(role: .system, content: "Forecast", wireVisibility: .transcriptOnly)
+        #expect(ChatViewModel.settledTurn([ChatMessage(role: .user, content: "Weather?"), answer, source])?.assistantID == answer.id)
     }
     @Test func uploadFailureFailsPlaceholder() async throws {
         let config = config(); config.chatBackend = .ownerV1
@@ -474,7 +516,7 @@ struct ChatViewModelOwnerRoutingTests {
             if model.lastError != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(model.lastError == "Couldn't confirm the stop — the harness may still be running this turn.")
+        #expect(model.lastError == "Couldn't confirm the stop. The answer may still be running.")
         #expect(await client.calls.filter { if case .cancel = $0 { true } else { false } }.count == 3)
         #expect(model.isStreaming)
     }
@@ -560,12 +602,12 @@ struct ChatViewModelOwnerRoutingTests {
         await client.setOperationError(.beforeHeaders)
         model.resolveOwnerPermission(opID: "op", allow: true)
         for _ in 0..<100 { if model.lastError != nil { break }; try await Task.sleep(for: .milliseconds(10)) }
-        #expect(model.lastError == "Couldn't send your approval — try again.")
+        #expect(model.lastError == "Couldn't send your answer. Try again.")
         #expect(model.ownerApprovals["op"]?.unavailable == false)
         await client.setOperationError(nil); await client.setResponseError(.beforeHeaders)
         model.resolveOwnerPermission(opID: "op", allow: false)
         for _ in 0..<100 { if model.lastError != nil { break }; try await Task.sleep(for: .milliseconds(10)) }
-        #expect(model.lastError == "Couldn't send your approval — try again.")
+        #expect(model.lastError == "Couldn't send your answer. Try again.")
         #expect(model.ownerApprovals["op"]?.unavailable == false)
     }
 

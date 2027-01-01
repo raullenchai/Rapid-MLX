@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit
 
 import httpx
@@ -58,6 +59,18 @@ def _service_code(error: BaseException) -> str | None:
         code = (nested if isinstance(nested, dict) else body).get("code")
         if isinstance(code, str):
             return code
+    return None
+
+
+def local_error_code(error: BaseException) -> str | None:
+    """Name a model server's failure, so a client can say what would help."""
+    code = _service_code(error)
+    if code and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+        return code
+    if isinstance(error, httpx.HTTPError) or (
+        isinstance(error, ModelAPIError) and not isinstance(error, ModelHTTPError)
+    ):
+        return "model_unreachable"
     return None
 
 

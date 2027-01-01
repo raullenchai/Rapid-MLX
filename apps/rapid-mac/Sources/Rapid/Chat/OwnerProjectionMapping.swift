@@ -20,6 +20,27 @@ func ownerProjectionApprovals(_ projection: ChatTurnProjection, unavailable: Set
     return approvals
 }
 
+/// What would help after a failed answer. Nil when the harness already says it,
+/// as it does for folders, images and the cloud service.
+func ownerFailureKind(_ code: String?) -> FailureDiagnosis.Kind? {
+    if let kind = FailureDiagnoser.kind(forEngineCode: code) { return kind }
+    return switch code {
+    case "model_unreachable": .engineNotRunning
+    case "generation_failed", "empty_final_answer", "owner_restarted": .requestFailed
+    default: nil
+    }
+}
+
+func ownerFailureMessage(_ code: String?, alias: String? = nil) -> String {
+    switch code {
+    case "owner_restarted": return String(localized: "The answer was interrupted because Rapid-MLX restarted. Try again.")
+    case "empty_final_answer": return String(localized: "The model stopped before writing an answer. Try again, or start a new chat.")
+    case "image_model_unsupported": return String(localized: "This model can't read images. Choose one that can, or remove the image.")
+    case "image_capability_unknown": return String(localized: "Couldn't tell whether this model can read images. Try again.")
+    default: return FailureDiagnoser.diagnosis(for: ownerFailureKind(code) ?? .requestFailed, modelAlias: alias).message
+    }
+}
+
 /// Converts sanitized owner state to transcript rows; reasoning is never copied.
 func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: String] = [:], assistantID: UUID, createdAt: Date, generation: SavedGenerationMetrics? = nil) -> [ChatMessage] {
     func rowID(_ key: String) -> UUID {
@@ -32,12 +53,10 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: S
     let status: ChatMessage.Status = terminal == nil ? .streaming : (terminal?.outcome == .completed ? .complete : .failed)
     let error: String? = terminal.flatMap { event in
         guard event.outcome != .completed else { return nil }
-        if event.errorCode == "owner_restarted" { return "Interrupted: the chat owner restarted." }
-        if event.errorCode == "image_model_unsupported" { return "The selected model can't read images. Choose a vision model or remove the image." }
-        if event.errorCode == "image_capability_unknown" { return "Could not determine whether the selected model can read images. Please retry." }
-        if event.outcome == .cancelled { return "Interrupted." }
-        return event.errorCode ?? "The turn failed."
+        if event.outcome == .cancelled { return String(localized: "Interrupted.") }
+        return ownerFailureMessage(event.errorCode)
     }
+    let failureKind = terminal?.outcome == .error ? ownerFailureKind(terminal?.errorCode) : nil
     var rows: [ChatMessage] = []
     // Thoughts with no words yet; a turn that ends here keeps them.
     let next = projection.parts.count
@@ -51,7 +70,9 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: S
         // Stable from the first thought to the last word of the same step.
         let id = rows.isEmpty ? assistantID : rowID("part:\(index)")
         switch part {
-        case .text(_, let text):
+        case .text(let partID, let text):
+            // The harness's stand-in for an answer. The row says what went wrong.
+            let text = partID == "fallback" && failureKind != nil ? "" : text
             rows.append(ChatMessage(id: id, role: .assistant, content: text, reasoning: reasoning, status: status, errorMessage: error, createdAt: createdAt))
         case .tool(let tool):
             var args = tool.started?.args ?? [:]
@@ -68,6 +89,7 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: S
     if rows.isEmpty || isThinkingAhead {
         rows.append(ChatMessage(id: rows.isEmpty ? assistantID : rowID("part:\(next)"), role: .assistant, content: "", reasoning: thinking[next] ?? "", status: status, errorMessage: error, createdAt: createdAt))
     }
+    if let index = rows.lastIndex(where: { $0.role == .assistant }) { rows[index].failureKind = failureKind }
     if let index = rows.lastIndex(where: { $0.role == .assistant }) { rows[index].ownerMessageID = terminal?.finalMessageID }
     for permission in projection.pendingPermissions {
         rows.append(ChatMessage(id: rowID("permission:" + permission.opID), role: .tool, content: "Waiting for approval", status: .streaming, toolCallID: permission.opID, createdAt: createdAt))
