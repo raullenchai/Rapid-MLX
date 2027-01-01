@@ -380,7 +380,6 @@ class CacheStats:
     allocated_blocks: int = 0
     free_blocks: int = 0
     shared_blocks: int = 0  # Blocks with ref_count > 1
-    total_tokens_cached: int = 0
     cache_hits: int = 0
     cache_misses: int = 0
     evictions: int = 0
@@ -543,7 +542,6 @@ class PagedCacheManager:
 
                 self.stats.allocated_blocks -= 1
                 self.stats.free_blocks += 1
-                self.stats.total_tokens_cached -= block.token_count
 
                 return True
 
@@ -866,7 +864,6 @@ class PagedCacheManager:
                 "allocated_blocks": stats.allocated_blocks,
                 "free_blocks": stats.free_blocks,
                 "shared_blocks": stats.shared_blocks,
-                "total_tokens_cached": stats.total_tokens_cached,
                 "utilization": stats.allocated_blocks / self.max_blocks,
                 "cache_hit_rate": (
                     stats.cache_hits / (stats.cache_hits + stats.cache_misses)

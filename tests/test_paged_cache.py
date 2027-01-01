@@ -438,7 +438,6 @@ class TestStatistics:
         assert usage["allocated_blocks"] == 26  # null block + 25
         assert usage["free_blocks"] == 74  # 99 - 25
         assert usage["utilization"] == 0.26  # 26/100
-        assert usage["total_tokens_cached"] == 0  # No stored prefix yet
 
     def test_reset_stats(self):
         """Test resetting statistics."""

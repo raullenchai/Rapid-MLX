@@ -46,40 +46,15 @@ Speculative modes depend on the model and its matching draft checkpoint. Check t
 
 Use `rapid-mlx serve --help` for settings with environment equivalents. Keep API keys outside scripts and check the [server guide](../guides/server.md) before exposing a server beyond loopback.
 
-### Rejected tool-call diagnostics
+### Calls to tools the request did not declare
 
-Chat Completions keeps undeclared tool names out of executable `tool_calls`.
-The marker-delimited call scanner and GLM-style parser also report complete
-undeclared calls in an optional top-level `rejected_tool_calls` response field:
+When the model calls a tool name that is not in the request's `tools`, the
+server returns that call in `tool_calls` like any other, streaming or not.
+Check the name before you run anything. Answer an unknown name with an
+unknown-tool error in the `tool` message, and the model can correct itself.
+`tool_choice: "none"` and a named `tool_choice` are still enforced.
 
-```json
-{
-  "rejected_tool_calls": [
-    {
-      "name": "write_file",
-      "raw_arguments": "<arg_key>path</arg_key><arg_value>hello.py</arg_value>",
-      "reason": "undeclared_tool"
-    }
-  ]
-}
-```
-
-This is a Rapid-MLX extension, separate from executable calls. The argument
-string is the rejected parser input, not necessarily JSON; it is untrusted model
-output, including any claimed results. Never execute these records. Streaming
-responses attach the field to the terminal completion chunk. The field is absent
-when there are no recorded rejections. Normal content, accepted calls and finish
-reasons retain their existing behavior. Incomplete or otherwise unparseable
-markup is outside this diagnostic; absence of metadata is not proof that the
-model attempted no call.
-
-Warnings include the rejected name and reason, but omit arguments. The
-process-local `/metrics` counter `rapid_mlx_rejected_tool_calls_total` counts
-observations at these rejection sites. Within a chat request, identical
-`(name, raw_arguments)` observations are deduplicated across streaming reparses
-and fallbacks; this counts unique rejected records, not execution attempts.
-Outside a request, each parser observation counts separately. The counter resets
-on process restart and has no model- or tool-name labels.
+### Tool grammar logs
 
 Tool grammar admission logs `armed` or `skipped:<cause>` with a per-request
 identifier and model. Causes distinguish operator opt-out, absent tools/parser,

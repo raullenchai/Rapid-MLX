@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Undeclared calls remain non-executable and observable on both chat wires."""
+"""Undeclared calls reach the client; grammar admission logs its outcome."""
 
-import asyncio
 import json
 from types import SimpleNamespace
 
@@ -9,8 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from rapid_mlx import tool_call_diagnostics as diagnostics
-from rapid_mlx.api.models import ChatCompletionRequest, ChatCompletionResponse
+from rapid_mlx.api.models import ChatCompletionRequest
 from rapid_mlx.config import reset_config
 from rapid_mlx.engine.base import GenerationOutput
 from rapid_mlx.routes import chat
@@ -84,20 +82,16 @@ def client():
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
-    "raw, rejected",
+    "raw, undeclared",
     [
         (RAW, True),
         ("ordinary prose", False),
         (RAW.replace("write_file", "run_shell_command"), False),
     ],
 )
-def test_http_unknown_calls_are_forwarded_without_rejection_diagnostics(
-    client, stream, raw, rejected, caplog
-):
-    caplog.set_level("WARNING", logger="rapid_mlx.tool_call_diagnostics")
+def test_http_unknown_calls_are_forwarded(client, stream, raw, undeclared):
     http, cfg = client
     cfg.engine = Engine(raw)
-    before = diagnostics.rejected_tool_calls_total()
     response = http.post(
         "/v1/chat/completions",
         json={
@@ -122,9 +116,7 @@ def test_http_unknown_calls_are_forwarded_without_rejection_diagnostics(
         assert response.text.count("[DONE]") == 1
     else:
         body = response.json()
-    assert "rejected_tool_calls" not in body
-    assert diagnostics.rejected_tool_calls_total() == before
-    if rejected:
+    if undeclared:
         calls = [
             tc
             for p in (payloads if stream else [body])
@@ -135,16 +127,12 @@ def test_http_unknown_calls_are_forwarded_without_rejection_diagnostics(
         assert body["choices"][0]["finish_reason"] == "tool_calls"
 
 
-def test_scanner_unknown_calls_and_literal_safety(caplog):
-    caplog.set_level("WARNING", logger="rapid_mlx.tool_call_diagnostics")
-    before = diagnostics.rejected_tool_calls_total()
+def test_scanner_unknown_calls_and_literal_safety():
     text = "<function=unknown><parameter=x>raw</parameter></function>"
     calls = split_marked_calls(
         text, r"<function=(\w+)>", "</function>", valid_names={"known"}
     )
     assert [call[0] for call in calls] == ["unknown"]
-    assert diagnostics.rejected_tool_calls_total() == before
-    assert "name='unknown'" not in caplog.text
     assert (
         split_marked_calls(
             "<function=unknown>partial",
@@ -159,57 +147,6 @@ def test_scanner_unknown_calls_and_literal_safety(caplog):
         literal, r"<function=(\w+)>", "</function>", valid_names={"known"}
     )
     assert len(parsed) == 1 and "<function=unknown>" in parsed[0][1]
-    assert diagnostics.rejected_tool_calls_total() == before
-
-
-@pytest.mark.asyncio
-async def test_request_isolation_errors_and_stream_close():
-    @diagnostics.observe_tool_rejections
-    async def handler(name):
-        diagnostics.record_rejected_tool_call(name, "raw")
-        await asyncio.sleep(0)
-        return ChatCompletionResponse(
-            model="test",
-            choices=[],
-            rejected_tool_calls=diagnostics.current_rejected_tool_calls(),
-        )
-
-    first, second = await asyncio.gather(handler("first"), handler("second"))
-    assert first.rejected_tool_calls[0]["name"] == "first"
-    assert second.rejected_tool_calls[0]["name"] == "second"
-    assert diagnostics._rejections.get() is None
-
-    @diagnostics.observe_tool_rejections
-    async def failing():
-        raise ValueError("failed")
-
-    with pytest.raises(ValueError):
-        await failing()
-    assert diagnostics._rejections.get() is None
-    closed = []
-
-    async def events():
-        try:
-            diagnostics.record_rejected_tool_call("aborted", "raw")
-            yield 'data: {"choices":[]}\n\n'
-        finally:
-            closed.append(True)
-
-    stream = diagnostics._observe_stream(events(), {})
-    await anext(stream)
-    assert diagnostics._rejections.get() is None
-    await stream.aclose()
-    assert closed == [True]
-
-
-def test_counter_exported_without_engine():
-    from rapid_mlx.routes.metrics import _render_prometheus
-
-    cfg = reset_config()
-    assert (
-        f"rapid_mlx_rejected_tool_calls_total {diagnostics.rejected_tool_calls_total()}"
-        in _render_prometheus(cfg)
-    )
 
 
 @pytest.mark.parametrize(
@@ -355,26 +292,8 @@ async def test_grammar_offload_failures_are_observable(status, monkeypatch, capl
     assert "admission=skipped:" + status in caplog.text
 
 
-@pytest.mark.asyncio
-async def test_stream_bytes_and_error_frames_keep_their_wire_type():
-    async def events():
-        diagnostics.record_rejected_tool_call("bad", "raw")
-        for event in [
-            b'data: {"error":"failed"}\n\n',
-            b'data: {"object":"chat.completion.chunk","choices":[{"finish_reason":"stop"}]}\n\n',
-            b"data: [DONE]\n\n",
-        ]:
-            yield event
-
-    output = [event async for event in diagnostics._observe_stream(events(), {})]
-    assert all(isinstance(event, bytes) for event in output)
-    assert output[0] == b'data: {"error":"failed"}\n\n'
-    assert json.loads(output[1][6:])["rejected_tool_calls"][0]["name"] == "bad"
-    assert output[2] == b"data: [DONE]\n\n"
-
-
 @pytest.mark.parametrize("stream", [False, True])
-def test_optional_sdk_accepts_diagnostic_extension(client, stream):
+def test_optional_sdk_accepts_undeclared_calls(client, stream):
     sdk = pytest.importorskip("openai.types.chat")
     http, cfg = client
     cfg.engine = Engine(RAW)
@@ -396,60 +315,12 @@ def test_optional_sdk_accepts_diagnostic_extension(client, stream):
         sdk.ChatCompletion.model_validate(response.json())
 
 
-@pytest.mark.parametrize(
-    "frame",
-    [
-        "data: {not json}\n\n",
-        b'data: {"value":"\xff"}\n\n',
-        "event: custom\ndata: {}\n\n",
-        'data: {"custom":true}\n\n',
-        'data: {"object":"chat.completion.chunk","choices":null}\n\n',
-        'data: {"object":"chat.completion.chunk","choices":[null,{}]}\n\n',
-        memoryview(b"custom"),
-    ],
-)
-def test_custom_frames_pass_through_unchanged(frame):
-    assert (
-        diagnostics._annotate_terminal_event(frame, {"key": {"name": "bad"}}) is frame
-    )
-
-
-@pytest.mark.asyncio
-async def test_async_iterator_without_aclose_preserves_completion_and_errors():
-    class Events:
-        def __init__(self, fail):
-            self.started = False
-            self.fail = fail
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            if self.started:
-                if self.fail:
-                    raise RuntimeError("original stream error")
-                raise StopAsyncIteration
-            self.started = True
-            diagnostics.record_rejected_tool_call("bad", "raw")
-            return "data: [DONE]\n\n"
-
-    assert [x async for x in diagnostics._observe_stream(Events(False), {})] == [
-        "data: [DONE]\n\n"
-    ]
-    with pytest.raises(RuntimeError, match="original stream error"):
-        async for _ in diagnostics._observe_stream(Events(True), {}):
-            pass
-    assert diagnostics._rejections.get() is None
-
-
 def test_unknown_scanner_calls_are_bounded_and_require_outer_wrapper():
-    before = diagnostics.rejected_tool_calls_total()
     opener = r"<function=(\w+)>"
     # Adjacent undeclared names have separate, bounded raw arguments.
     text = "<function=first>a</function></tool_call><function=second>b</function></tool_call>"
     calls = split_marked_calls(text, opener, "</function>", "</tool_call>", {"known"})
     assert [call[0] for call in calls] == ["first", "second"]
-    assert diagnostics.rejected_tool_calls_total() == before
     assert (
         split_marked_calls(
             "<function=bad>x</function>",
@@ -460,11 +331,9 @@ def test_unknown_scanner_calls_are_bounded_and_require_outer_wrapper():
         )
         == []
     )
-    assert diagnostics.rejected_tool_calls_total() == before
     # The last close does not turn every earlier unclosed marker into a huge
     # overlapping rejected argument span. Only the last candidate is complete.
     text = "<function=bad>" * 4000 + "last</function>"
     assert (
         len(split_marked_calls(text, opener, "</function>", valid_names={"known"})) == 1
     )
-    assert diagnostics.rejected_tool_calls_total() == before
