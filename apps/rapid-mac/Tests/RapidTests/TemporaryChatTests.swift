@@ -399,7 +399,7 @@ struct TemporaryChatTests {
         controller.toggle()
         defer { controller.toggle() }
         shared = backend == .legacy ? .ownerV1 : .legacy
-        #expect(controller.session?.chat.folderChatAvailable == (backend == .ownerV1))
+        #expect(controller.session?.chat.isOwnerBackedChat == (backend == .ownerV1))
     }
 
     @Test("Its chat process gets a private directory that closing takes away")

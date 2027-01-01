@@ -587,14 +587,14 @@ struct SettingsView: View {
                     Text(String(localized: "The running model will restart. Other resident models will unload. Your conversations and files stay untouched."))
                 }
                 SettingsRowDivider()
-                Toggle(isOn: $chatBackendConfig.harnessEnabled) {
+                Toggle(isOn: $chatBackendConfig.usesPreviousEngine) {
                     SettingsRowLabel(
-                        title: String(localized: "Built-in Agent Harness (Experimental)"),
-                        description: String(localized: "New chats use the built-in agent harness with web, file and terminal tools. Existing chats keep their current engine.")
+                        title: String(localized: "Use the Previous Chat Engine"),
+                        description: String(localized: "Turn this on only if chats stop working after an update. Chats that already use the new engine, cloud chats and folder chats stay on it.")
                     )
                 }
                 .toggleStyle(TrailingSettingsToggleStyle())
-                .accessibilityIdentifier("Settings.Experimental.AgentHarnessToggle")
+                .accessibilityIdentifier("Settings.Experimental.PreviousChatEngineToggle")
                 SettingsRowDivider()
                 if ComputerUseFeatureConfig.isOffered {
                     Toggle(isOn: $computerUseEnabled) {

@@ -1599,7 +1599,7 @@ struct ChatView: View {
         if viewModel.isCloudChat { return hasDraft }
         return hasDraft && (readiness.sendAllowed || readiness.startAndSendAlias != nil || queuedSendWait != nil)
             && viewModel.startAndSendIntent.pending == nil && !attachmentDraft.isImportingFiles
-            && (viewModel.isOwnerBackedChat || attachmentDraft.images.isEmpty || supportsImageInput)
+            && (attachmentDraft.images.isEmpty || supportsImageInput)
     }
 
     private var hasDraft: Bool {

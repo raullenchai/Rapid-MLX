@@ -203,7 +203,6 @@ final class ChatViewModel {
     private let ownerEnvironment: [String: String]
     private(set) var folderChatScope: FolderChatScope?
     private(set) var folderChatTitle: String?
-    var folderChatAvailable: Bool { chatBackendConfig.harnessEnabled }
 
     func folderSourcePreview(_ source: ChatWireSource) async throws -> FolderSourcePreview {
         guard let id = conversations.first(where: { $0.id == activeConversationID })?.ownerConversationID,
@@ -220,7 +219,6 @@ final class ChatViewModel {
     }
 
     func startFolderChat(folderID: String, title: String) {
-        guard folderChatAvailable else { return }
         newConversation()
         folderChatScope = FolderChatScope(folderIDs: [folderID])
         folderChatTitle = title
@@ -598,7 +596,7 @@ final class ChatViewModel {
 
     init(
         client: ChatStreamClient = ChatStreamClient(),
-        chatBackendConfig: ChatBackendConfig? = nil,
+        chatBackendConfig: ChatBackendConfig = ChatBackendConfig(pinnedTo: .legacy),
         ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)? = nil,
         ownerWorkspace: URL? = nil,
         ownerEnvironment: [String: String] = ProcessInfo.processInfo.environment,
@@ -619,7 +617,7 @@ final class ChatViewModel {
     ) {
         self.client = client
         self.cloudAccount = cloudAccount
-        self.chatBackendConfig = chatBackendConfig ?? ChatBackendConfig()
+        self.chatBackendConfig = chatBackendConfig
         self.ownerClientFactory = ownerClientFactory
         self.ownerWorkspace = ownerWorkspace
         self.ownerEnvironment = ownerEnvironment
@@ -749,8 +747,6 @@ final class ChatViewModel {
                 conversation.folderChatScope = folderChatScope
                 conversation.folderChatTitle = folderChatTitle
                 conversation.cloudModel = cloudModelID
-                // One begun before the harness answered for the cloud moves over.
-                if isCloudChat { conversation.backend = .ownerV1 }
                 conversation.messages = messages
                 conversation.branches = branchedAway
                 conversation.activeLeafID = leaf
@@ -1631,17 +1627,17 @@ final class ChatViewModel {
         }
     }
 
+    /// Whether the harness answers the next message. A chat begun with the
+    /// previous engine moves over with that message; one the harness has
+    /// answered never moves back, whatever the setting says by then.
+    var isOwnerBackedChat: Bool {
+        isCloudChat || folderChatScope != nil || chatBackendConfig.chatBackend == .ownerV1
+            || conversations.first(where: { $0.id == activeConversationID })?.backend == .ownerV1
+    }
+
     /// Append the user message, open a placeholder assistant row, and
     /// kick off the streaming task. The text field clears immediately on
     /// the caller's side.
-    var isOwnerBackedChat: Bool {
-        guard !isCloudChat else { return true }
-        if let conversation = conversations.first(where: { $0.id == activeConversationID }) {
-            return conversation.backend == .ownerV1
-        }
-        return chatBackendConfig.chatBackend == .ownerV1
-    }
-
     func send(
         _ text: String,
         alias: String,
@@ -1658,10 +1654,6 @@ final class ChatViewModel {
         }
         if folderChatScope != nil && (!imageAttachments.isEmpty || !fileAttachments.isEmpty) {
             lastError = String(localized: "Folder chat uses saved folder passages. Remove attachments before sending.")
-            return
-        }
-        if isOwnerBackedChat && !isCloudChat && !chatBackendConfig.harnessEnabled {
-            lastError = "Turn on the experimental harness in Settings to continue this chat."
             return
         }
 
@@ -1725,6 +1717,9 @@ final class ChatViewModel {
         lastTurnAlias = alias
         isStreaming = true
 
+        if isOwnerBackedChat, let index = conversations.firstIndex(where: { $0.id == activeConversationID }) {
+            conversations[index].backend = .ownerV1
+        }
         let epoch = conversationEpoch
         if isCloudChat {
             cloudStop = nil
@@ -1984,15 +1979,6 @@ final class ChatViewModel {
     }
 
     private func sendViaOwner(text: String, alias: String, settings: OwnerChatSession.Settings, placeholderIndex: Int, epoch: Int) async {
-        chatBackendConfig.onDisabled = { [weak self] in
-            guard let self else { return }
-            self.cancelInflightWork()
-            self.finaliseInterruptedLiveTurn()
-            self.persistActive()
-            self.conversationEpoch &+= 1
-            self.isStreaming = false
-            self.discardOwnerSessions()
-        }
         let id = messages[placeholderIndex].id
         let target = OwnerChatSession.Target(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias, settings: settings)
         do {

@@ -348,7 +348,7 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(plain.modelContent.contains(expected))
         #expect(!plain.modelContent.contains("\u{0000}"))
 
-        let config = config(); config.harnessEnabled = true
+        let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
         model.send("Read this", alias: "model", fileAttachments: [attachment])
@@ -455,18 +455,18 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(await client.calls.contains { if case .submit = $0 { true } else { false } })
         #expect(!model.isStreaming)
     }
-    @Test func disabledHarnessBlocksExistingOwnerConversation() async throws {
-        let config = config(); config.harnessEnabled = true
+    @Test func previousEngineKeepsExistingHarnessConversation() async throws {
+        let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
         model.send("first", alias: "model"); await model._testingWaitForCurrentTurn()
-        let calls = await client.calls.count
-        let messages = model.messages.count
-        config.harnessEnabled = false
-        model.send("second", alias: "model")
-        #expect(model.lastError == "Turn on the experimental harness in Settings to continue this chat.")
-        #expect(model.messages.count == messages)
-        #expect(await client.calls.count == calls)
+        config.chatBackend = .legacy
+        #expect(model.isOwnerBackedChat)
+        model.send("second", alias: "model"); await model._testingWaitForCurrentTurn()
+        #expect(model.lastError == nil)
+        #expect(await client.calls.filter { if case .submit = $0 { true } else { false } }.count == 2)
+        model.newConversation()
+        #expect(!model.isOwnerBackedChat)
     }
     @Test func unavailableIsVisible() async {
         let config = config(); config.chatBackend = .ownerV1
@@ -476,20 +476,23 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(model.messages.last?.errorMessage == ChatOwnerConnectionError.ownerUnavailable.localizedDescription)
         #expect(!model.isStreaming)
     }
-    @Test func existingLegacyRemainsLegacyAfterToggle() async throws {
-        let config = config()
+    @Test func chatFromPreviousEngineMovesOverWithItsNextMessage() async throws {
+        let config = config(); config.chatBackend = .legacy
         let client = try await fake()
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
         model.send("first", alias: "model")
         await model._testingWaitForCurrentTurn()
         #expect(model.conversations.first?.backend == nil)
         config.chatBackend = .ownerV1
-        model.send("second", alias: "model")
-        await model._testingWaitForCurrentTurn()
         #expect(model.conversations.first?.backend == nil)
         #expect(await client.calls.isEmpty)
+        model.send("second", alias: "model")
+        await model._testingWaitForCurrentTurn()
+        #expect(model.conversations.first?.backend == .ownerV1)
+        let request = try #require(await client.calls.compactMap { call -> ChatTurnRequest? in if case .submit(let request, _) = call { request } else { nil } }.first)
+        #expect(request.earlier?.contains { $0.text == "first" } == true)
     }
-    @Test func discardsSessionsOnSwitchAndToggle() async throws {
+    @Test func discardsSessionsOnSwitch() async throws {
         let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
@@ -499,8 +502,6 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(model._testingOwnerSessionCount == 0)
         model.send("two", alias: "model"); await model._testingWaitForCurrentTurn()
         #expect(model._testingOwnerSessionCount == 1)
-        config.harnessEnabled = false
-        #expect(model._testingOwnerSessionCount == 0)
     }
     @Test func failedStopRemainsAttached() async throws {
         let config = config(); config.chatBackend = .ownerV1

@@ -49,7 +49,7 @@ struct OpenedCheckpointRealUserTests {
         try await wide.waitForIdentifier("Settings.ModelManagement.RemoveCheckpoint.\(path)")
         try wide.writeScreenshot(to: artifacts.appendingPathComponent("registered-900.png"))
 
-        let backend = ChatBackendConfig(defaults: prefs); backend.harnessEnabled = false
+        let backend = ChatBackendConfig(defaults: prefs); backend.chatBackend = .legacy
         let sampling = SamplingConfig(defaults: prefs); sampling.maxTokens = 256
         let model = ChatViewModel(chatBackendConfig: backend, toolDefaults: prefs, sampling: sampling,
             customInstructions: CustomInstructionsConfig(defaults: prefs), server: server, persistsConversations: false)
