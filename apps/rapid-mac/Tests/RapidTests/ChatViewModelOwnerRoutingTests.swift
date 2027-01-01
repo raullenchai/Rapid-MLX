@@ -60,6 +60,156 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(text.contains("Keep it to one line."))
         #expect(!text.contains("Current date"))
     }
+    /// Plays one turn whose question and answer the harness calls `user` and `answer`.
+    private func play(_ client: FakeChatTurnClient, user: String, answer: String) async {
+        let events = OwnerChatSessionTests()
+        await client.setFrames([
+            events.frame(#"{"type":"turn.started","message_id":"\#(user)","parent_message_id":null,"branch_id":"b","model":"m","thinking":false}"#, 1),
+            events.frame(#"{"type":"text.delta","part_id":"p","text":"\#(answer)"}"#, 2),
+            events.frame(#"{"type":"turn.terminal","outcome":"completed","final_message_id":"\#(answer)"}"#, 3)
+        ])
+    }
+    private func lastRequest(_ client: FakeChatTurnClient) async -> ChatTurnRequest? {
+        await client.calls.compactMap { if case .submit(let request, _) = $0 { request } else { nil } }.last
+    }
+
+    @Test func editRetryAndSwitchFollowTheAnswersOnScreen() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+
+        await play(client, user: "u1", answer: "a1")
+        model.send("one", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.fromMessageID == nil)
+        #expect(await client.workspaces == [nil])
+
+        await play(client, user: "u2", answer: "a2")
+        model.send("two", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.fromMessageID == "a1")
+
+        // Ask the first question again.
+        await play(client, user: "u1", answer: "a3")
+        let first = try #require(model.messages.first { $0.content == "a1" })
+        #expect(model.retryAssistantMessage(id: first.id, alias: "m")); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.mode == .regenerate)
+        #expect(await lastRequest(client)?.fromMessageID == "u1")
+        #expect(model.messages.map(\.content) == ["one", "a3"])
+
+        // Back to the older answer, with everything under it, and continue there.
+        let newer = try #require(model.messages.last)
+        #expect(model.branchPosition(of: newer.id)?.count == 2)
+        #expect(model.stepBranch(from: newer.id, by: -1))
+        #expect(model.messages.map(\.content) == ["one", "a1", "two", "a2"])
+        await play(client, user: "u4", answer: "a4")
+        model.send("three", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.mode == .append)
+        #expect(await lastRequest(client)?.fromMessageID == "a2")
+
+        // Edit the very first question: a new start of the same chat.
+        await play(client, user: "u5", answer: "a5")
+        #expect(model.editUserMessage(id: model.messages[0].id, newContent: "ONE", alias: "m")); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.fromMessageID == "")
+        #expect(await lastRequest(client)?.text == "ONE")
+        #expect(model.messages.map(\.content) == ["ONE", "a5"])
+    }
+
+    @Test func aStoppedAnswerIsNotForgotten() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        let events = OwnerChatSessionTests()
+        await client.setFrames([
+            events.frame(#"{"type":"turn.started","message_id":"u1","parent_message_id":null,"branch_id":"b","model":"m","thinking":false}"#, 1),
+            events.frame(#"{"type":"text.delta","part_id":"p","text":"half an answer"}"#, 2),
+            events.frame(#"{"type":"turn.terminal","outcome":"cancelled"}"#, 3)
+        ])
+        model.send("one", alias: "m"); await model._testingWaitForCurrentTurn()
+        await play(client, user: "u2", answer: "a2")
+        model.send("go on", alias: "m"); await model._testingWaitForCurrentTurn()
+        let request = try #require(await lastRequest(client))
+        #expect(request.fromMessageID == "u1")
+        #expect(request.earlier == [.init(role: "assistant", text: "half an answer", attachmentIDs: [])])
+        // Stored now, so it is not sent again.
+        await play(client, user: "u3", answer: "a3")
+        model.send("more", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.fromMessageID == "a2")
+        #expect(await lastRequest(client)?.earlier == nil)
+    }
+
+    /// A new harness conversation must still know what the old one had read.
+    @Test func rowsQuotingFilesAreMarked() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        for quotes in [true, false] {
+            let client = try await fake()
+            let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+            var passage = ChatMessage(role: .system, content: "Contract", wireVisibility: .transcriptOnly)
+            passage.ownerSource = try JSONDecoder().decode(ChatWireSource.self, from: Data(#"{"source_id":"\#(quotes ? "local-search:t:1" : "1")","call_id":"c","title":"Contract"}"#.utf8))
+            model.devSeedMessages([.init(role: .user, content: "what does it say"), .init(role: .assistant, content: "it says 42"), passage])
+            await play(client, user: "u1", answer: "a1")
+            model.send("go on", alias: "m"); await model._testingWaitForCurrentTurn()
+            let earlier = try #require(await lastRequest(client)?.earlier)
+            #expect(earlier.map(\.text) == ["what does it say", "it says 42"])
+            #expect(earlier.allSatisfy { $0.localOnly == (quotes ? true : nil) })
+        }
+    }
+
+    @Test func aChatFromBeforeIdsKeepsTheHistoryTheHarnessHas() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        await play(client, user: "u1", answer: "a1")
+        model.send("one", alias: "m"); await model._testingWaitForCurrentTurn()
+        model._testingForgetOwnerMessageIDs()
+        await client.alreadyAnswered()
+        await play(client, user: "u2", answer: "a2")
+        model.send("two", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.fromMessageID == nil)
+        #expect(await lastRequest(client)?.earlier == nil)
+    }
+
+    @Test func changingAChatFromBeforeIdsFollowsTheScreen() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        for edits in [true, false] {
+            let client = try await fake()
+            let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+            for n in 1...3 {
+                await play(client, user: "u\(n)", answer: "a\(n)")
+                model.send("q\(n)", alias: "m"); await model._testingWaitForCurrentTurn()
+            }
+            model._testingForgetOwnerMessageIDs()
+            await client.alreadyAnswered()
+            await play(client, user: "u4", answer: "a4")
+            if edits { #expect(model.editUserMessage(id: model.messages[2].id, newContent: "Q2", alias: "m")) }
+            else { model.regenerateLast(alias: "m") }
+            await model._testingWaitForCurrentTurn()
+            let request = try #require(await lastRequest(client))
+            #expect(request.fromMessageID == "")
+            #expect(request.text == (edits ? "Q2" : "q3"))
+            #expect(request.earlier?.map(\.text) == (edits ? ["q1", "a1"] : ["q1", "a1", "q2", "a2"]))
+        }
+    }
+
+    @Test func askingAgainDoesNotUploadTwice() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        let file = try ChatFileAttachment(filename: "a.txt", kind: .txt, extractedText: "hello", sourceByteCount: 5)
+        await play(client, user: "u1", answer: "a1")
+        model.send("read", alias: "m", fileAttachments: [file]); await model._testingWaitForCurrentTurn()
+        model.regenerateLast(alias: "m"); await model._testingWaitForCurrentTurn()
+        let uploads = await client.calls.filter { if case .upload = $0 { true } else { false } }
+        #expect(uploads.count == 1)
+        #expect(await lastRequest(client)?.attachmentIDs == [])
+        #expect(await lastRequest(client)?.mode == .regenerate)
+    }
+
+    @Test func messageIDsSurviveSaving() throws {
+        var row = ChatMessage(role: .assistant, content: "x")
+        row.ownerMessageID = "a1"
+        let saved = try JSONDecoder().decode(ChatMessage.self, from: JSONEncoder().encode(row))
+        #expect(saved.ownerMessageID == "a1")
+    }
+
     @Test func untouchedLimitLeavesRoomForThinking() async throws {
         let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()
@@ -271,18 +421,6 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(model.lastError == "Couldn't confirm the stop — the harness may still be running this turn.")
         #expect(await client.calls.filter { if case .cancel = $0 { true } else { false } }.count == 3)
         #expect(model.isStreaming)
-    }
-    @Test func ownerBranchNavigationDisabled() async throws {
-        let config = config(); config.chatBackend = .ownerV1
-        let client = try await fake()
-        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
-        model.send("hello", alias: "model"); await model._testingWaitForCurrentTurn()
-        let user = try #require(model.messages.first)
-        let count = model.messages.count
-        #expect(!model.editUserMessage(id: user.id, newContent: "changed", alias: "model"))
-        #expect(!model.selectBranch(at: 0, forSiblingOf: user.id))
-        model.regenerateLast(alias: "model")
-        #expect(model.messages.count == count)
     }
     @Test func stopSendsCancel() async throws {
         let config = config(); config.chatBackend = .ownerV1

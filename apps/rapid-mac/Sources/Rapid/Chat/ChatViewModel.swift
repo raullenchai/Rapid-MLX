@@ -197,7 +197,7 @@ final class ChatViewModel {
     private var client: ChatStreamClient
     private let chatBackendConfig: ChatBackendConfig
     let ownerDeletions: OwnerConversationDeletion
-    private let ownerWorkspace: URL
+    private let ownerWorkspace: URL?
     private let ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)?
     private(set) var folderChatScope: FolderChatScope?
     private(set) var folderChatTitle: String?
@@ -596,7 +596,7 @@ final class ChatViewModel {
         client: ChatStreamClient = ChatStreamClient(),
         chatBackendConfig: ChatBackendConfig? = nil,
         ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)? = nil,
-        ownerWorkspace: URL = FileManager.default.homeDirectoryForCurrentUser,
+        ownerWorkspace: URL? = nil,
         tools: any ToolRegistry = EmptyToolRegistry(),
         toolDefaults: UserDefaults = .standard,
         sampling: SamplingConfig? = nil,
@@ -1909,6 +1909,35 @@ final class ChatViewModel {
         }
     }
 
+    /// The harness row this turn follows, read off the answers on screen.
+    private func ownerPosition(beforePlaceholder index: Int) -> OwnerChatSession.Position? {
+        guard messages.indices.contains(index - 1) else { return nil }
+        if let asked = messages[index - 1].ownerMessageID { return .init(message: asked, answersAgain: true) }
+        return .init(message: messages[..<(index - 1)].last { $0.ownerMessageID != nil }?.ownerMessageID ?? "", branched: !branchedAway.isEmpty)
+    }
+
+    /// Rows after the last one the harness stored, so it answers what is on screen.
+    /// Without any stored id that is the whole chat: one begun before the harness.
+    private func rowsOwnerNeverSaw(beforePlaceholder index: Int) throws -> [OwnerChatSession.Earlier] {
+        guard messages.indices.contains(index - 1), messages[index - 1].ownerMessageID == nil else { return [] }
+        let before = messages[..<(index - 1)]
+        let start = before.lastIndex { $0.ownerMessageID != nil }.map { $0 + 1 } ?? before.startIndex
+        // An answer may quote a passage found turns ago, so one marks them all.
+        let quotesFiles = liveTree().contains { $0.ownerSource?.sourceID.hasPrefix("local-search:") == true }
+        return try before[start...].filter {
+            ($0.role == .user || $0.role == .assistant) && $0.wireVisibility == .model
+        }.map {
+            .init(role: $0.role, text: String($0.content.prefix(200_000)), attachments: $0.role == .user ? try Self.ownerUploads($0) : [], localOnly: quotesFiles)
+        }.filter { !$0.attachments.isEmpty || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.suffix(4096)
+    }
+
+    private static func ownerUploads(_ message: ChatMessage) throws -> [OwnerChatSession.Upload] {
+        try message.imageAttachments.enumerated().map { try $1.ownerUpload(index: $0 + 1) }
+            + message.fileAttachments.map { file in
+                (name: file.kind == .txt || file.kind == .csv ? file.filename : file.filename + ".txt", data: Data(file.extractedText.utf8))
+            }
+    }
+
     private func sendViaOwner(text: String, alias: String, settings: OwnerChatSession.Settings, placeholderIndex: Int, epoch: Int) async {
         chatBackendConfig.onDisabled = { [weak self] in
             guard let self else { return }
@@ -1940,16 +1969,13 @@ final class ChatViewModel {
                 ownerSessions[conversationID] = session
             }
             let target = OwnerChatSession.Target(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias, settings: settings)
-            let userFiles = messages.indices.contains(placeholderIndex - 1) ? messages[placeholderIndex - 1].fileAttachments : []
-            let userImages = messages.indices.contains(placeholderIndex - 1) ? messages[placeholderIndex - 1].imageAttachments : []
-            let images = try userImages.enumerated().map { index, image in
-                try image.ownerUpload(index: index + 1)
-            }
-            let attachments = images + userFiles.map { file in
-                (name: file.kind == .txt || file.kind == .csv ? file.filename : file.filename + ".txt", data: Data(file.extractedText.utf8))
-            }
+            let position = ownerPosition(beforePlaceholder: placeholderIndex)
+            // A question asked again keeps the attachments it was first sent with.
+            let attachments = messages.indices.contains(placeholderIndex - 1) && position?.answersAgain != true
+                ? try Self.ownerUploads(messages[placeholderIndex - 1]) : []
+            let earlier = try rowsOwnerNeverSaw(beforePlaceholder: placeholderIndex)
             ownerDeletions.scheduleRetry()
-            try await session.submit(text: text, target: target, attachments: attachments, localSearch: folderChatScope, onAuthority: { [weak self] id, store, turn in
+            try await session.submit(text: text, target: target, position: position, earlier: earlier, attachments: attachments, localSearch: folderChatScope, onAuthority: { [weak self] id, store, turn in
                 try await self?.captureOwnerAuthority(localID: conversationID, ownerID: id, store: store, turn: turn)
             })
             if Task.isCancelled { try? await session.stop() }
@@ -1969,6 +1995,7 @@ final class ChatViewModel {
                 for i in rows.indices.dropFirst() { rows[i].parentID = rows[i - 1].id }
                 guard let index = messages.firstIndex(where: { $0.id == placeholder.id }) else { break }
                 messages.replaceSubrange(index..<messages.count, with: rows)
+                if let asked = projection.started?.messageID, index > 0 { messages[index - 1].ownerMessageID = asked }
                 treeShapeVersion += 1
                 if snapshot.state == .finished {
                     if !Task.isCancelled,
@@ -2030,6 +2057,7 @@ final class ChatViewModel {
         }
     }
 
+    func _testingForgetOwnerMessageIDs() { for index in messages.indices { messages[index].ownerMessageID = nil } }
     var _testingOwnerSessionCount: Int { ownerSessions.count }
 
     func _testingOwnerProjection() async -> ChatTurnProjection? {
@@ -2862,7 +2890,6 @@ final class ChatViewModel {
         alias: String,
         supportsImageInput: Bool? = nil
     ) -> Bool {
-        guard !isOwnerBackedChat else { return false }
         guard !isStreaming else { return false }
         guard let idx = messages.firstIndex(where: { $0.id == id && $0.role == .user }) else { return false }
         let imageAttachments = messages[idx].imageAttachments
@@ -2895,7 +2922,7 @@ final class ChatViewModel {
         alias: String,
         supportsImageInput: Bool? = nil
     ) {
-        guard !isOwnerBackedChat, !isStreaming, messages.indices.contains(userIndex) else { return }
+        guard !isStreaming, messages.indices.contains(userIndex) else { return }
         let userMessage = messages[userIndex]
         guard !userMessage.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !userMessage.imageAttachments.isEmpty
@@ -2939,7 +2966,6 @@ final class ChatViewModel {
         alias: String,
         supportsImageInput: Bool? = nil
     ) -> Bool {
-        guard !isOwnerBackedChat else { return false }
         guard !isStreaming else { return false }
         guard let assistantIndex = messages.firstIndex(where: {
             $0.id == id && $0.role == .assistant
@@ -3014,7 +3040,6 @@ final class ChatViewModel {
     /// are — exactly what the `‹ 2/3 ›` control renders. ``nil`` when the
     /// turn has no alternatives.
     func branchPosition(of id: UUID) -> (index: Int, count: Int)? {
-        guard !isOwnerBackedChat else { return nil }
         let tree = treeSnapshot()
         guard let anchor = branchAnchor(for: id, in: tree) else { return nil }
         let group = tree.childGroup(of: anchor.parentID)
@@ -3032,7 +3057,6 @@ final class ChatViewModel {
     /// wrong branch. The UI disables the control for the same reason.
     @discardableResult
     func selectBranch(at offset: Int, forSiblingOf id: UUID) -> Bool {
-        guard !isOwnerBackedChat else { return false }
         guard !isStreaming else { return false }
         let snapshot = treeSnapshot()
         // Resolve to the fork this row belongs to before indexing, so a tool
@@ -3180,7 +3204,6 @@ final class ChatViewModel {
     /// model. Surfaces a friendly error and bails without dropping the
     /// transcript tail if the new model fails to load.
     func regenerateLast(usingAlias newAlias: String) async {
-        guard !isOwnerBackedChat else { return }
         guard !isStreaming else { return }
         let trimmed = ModelReference.normalized(newAlias)
         guard !trimmed.isEmpty else { return }

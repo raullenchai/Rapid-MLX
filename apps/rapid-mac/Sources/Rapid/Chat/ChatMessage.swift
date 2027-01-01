@@ -349,6 +349,8 @@ struct ChatImageAttachment: Codable, Equatable, Hashable, Identifiable, Sendable
 /// store for indexed mutation while a stream is in flight.
 struct ChatMessage: Identifiable, Codable, Equatable, Hashable {
     var ownerSource: ChatWireSource? = nil
+    /// What the chat harness calls this row, so a later turn can follow it.
+    var ownerMessageID: String? = nil
     var generationMetrics: GenerationMetrics? = nil
     enum Role: String, Codable, Sendable {
         case user
@@ -675,7 +677,7 @@ struct ChatMessage: Identifiable, Codable, Equatable, Hashable {
     /// for that one key and defers all other fields to the standard
     /// container shape.
     enum CodingKeys: String, CodingKey {
-        case id, role, content, imageAttachments, imageDeliveryStatus, ownerSource, generationMetrics
+        case id, role, content, imageAttachments, imageDeliveryStatus, ownerSource, ownerMessageID, generationMetrics
         case fileAttachments, reasoning, status
         case errorMessage, failureKind, toolCalls, toolCallID
         case stats, reasoningTruncated, contentTruncated
@@ -709,6 +711,7 @@ struct ChatMessage: Identifiable, Codable, Equatable, Hashable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(ownerSource, forKey: .ownerSource)
+        try c.encodeIfPresent(ownerMessageID, forKey: .ownerMessageID)
         try c.encodeIfPresent(generationMetrics, forKey: .generationMetrics)
         try c.encode(id, forKey: .id)
         try c.encode(role, forKey: .role)
@@ -740,6 +743,7 @@ struct ChatMessage: Identifiable, Codable, Equatable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.ownerSource = try c.decodeIfPresent(ChatWireSource.self, forKey: .ownerSource)
+        self.ownerMessageID = try c.decodeIfPresent(String.self, forKey: .ownerMessageID)
         self.generationMetrics = try? c.decodeIfPresent(GenerationMetrics.self, forKey: .generationMetrics)
         self.id = try c.decode(UUID.self, forKey: .id)
         self.role = try c.decode(Role.self, forKey: .role)
