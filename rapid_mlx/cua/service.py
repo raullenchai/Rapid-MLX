@@ -14,16 +14,28 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
-from rapid_mlx.computer_use import backend
 from rapid_mlx.cua.config import CUAConfig, PlannerConfig, load_config, resolve_planner
-from rapid_mlx.cua.loop import run as run_loop
 from rapid_mlx.cua.planner import assert_loopback_url, validate_planner_url
 
 MAX_CONCURRENT_RUNS = 1
 MAX_RETAINED_RUNS = 100
+
+
+def _backend():
+    # Loads the macOS UI frameworks, so only when a run needs them: every
+    # server imports this module, and most never control the computer.
+    from rapid_mlx.computer_use import backend
+
+    return backend
+
+
+def run_loop(*args: Any, **kwargs: Any) -> Any:
+    from rapid_mlx.cua.loop import run
+
+    return run(*args, **kwargs)
 
 
 def _normalize_allowed_domain(value: str) -> str:
@@ -472,7 +484,7 @@ class CUAService:
                 expected_start_time,
             ) in requested_targets:
                 selection = await asyncio.to_thread(
-                    backend.validate_window, selector, requested_window
+                    _backend().validate_window, selector, requested_window
                 )
                 app_info = dict(selection["app"])
                 if int(app_info.get("pid", -1)) != pid:
@@ -523,7 +535,9 @@ class CUAService:
             selected_app = active["expected_app"]
             app = active["app"]
         elif window_id is not None:
-            selection = await asyncio.to_thread(backend.validate_window, app, window_id)
+            selection = await asyncio.to_thread(
+                _backend().validate_window, app, window_id
+            )
             selected_window_id = str(selection["window_id"])
             selected_app = dict(selection["app"])
             if (
