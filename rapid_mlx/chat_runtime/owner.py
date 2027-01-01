@@ -96,6 +96,10 @@ def _temporary_for() -> psutil.Process | None:
 
 def _private_directory(path: Path, *, parents: bool = True) -> None:
     path.mkdir(mode=0o700, parents=parents, exist_ok=True)
+    _check_private_directory(path)
+
+
+def _check_private_directory(path: Path) -> None:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
         raise RuntimeError("Chat profile directory must be owned by the current user")
@@ -218,10 +222,9 @@ def _retire_older(run: Path, lifetime: int, deadline: float) -> None:
 def discover(profile: str = "default") -> dict | None:
     """Return a verified owner and its in-memory credential, or no live owner."""
     run = profile_directory(profile) / "run"
-    if not run.exists():
-        return None
-    _private_directory(run)
     try:
+        # Looking never creates: the chat may be closed at this very moment.
+        _check_private_directory(run)
         discovery = json.loads(_read_private(run / "discovery.json"))
         if discovery.get("format_version") != FORMAT_VERSION:
             raise RuntimeError("Chat owner discovery requires an upgrade")

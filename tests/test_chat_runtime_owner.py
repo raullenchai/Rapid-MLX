@@ -360,6 +360,14 @@ async def test_temporary_chat_closed_during_startup_stays_gone(tmp_path, monkeyp
     assert not home.exists()
 
 
+def test_looking_for_an_owner_creates_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path / "chat"))
+    # As when the chat closes right after its directory was seen.
+    monkeypatch.setattr("pathlib.Path.exists", lambda self, **_: True)
+    assert discover() is None
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_ensure_bootstrap_is_credential_silent(tmp_path):
     environment = {
         **os.environ,
