@@ -171,6 +171,8 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         "RAPID_MLX_CHAT_ACTION_TOOLS",  # harness action tool availability
         "RAPID_MLX_CHAT_HARNESS",  # select the chat interface
         "RAPID_MLX_CHAT_IDLE_SECONDS",  # harness owner idle timeout
+        # Names the app process a temporary chat belongs to; its data stays in memory.
+        "RAPID_MLX_CHAT_TEMPORARY_FOR",
         "RAPID_MLX_CHAT_HOME",  # harness state directory
         "RAPID_MLX_CHAT_WEB_TOOLS",  # harness web tool availability
         "RAPID_MLX_WEB_SEARCH_PROVIDER",  # harness web search provider
