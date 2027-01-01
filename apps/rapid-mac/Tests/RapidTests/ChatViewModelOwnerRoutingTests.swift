@@ -189,6 +189,53 @@ struct ChatViewModelOwnerRoutingTests {
         }
     }
 
+    @Test func thinkingStaysWithTheStepItLedTo() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        let events = OwnerChatSessionTests()
+        await client.setFrames([
+            events.frame(#"{"type":"turn.started","message_id":"u","parent_message_id":null,"branch_id":"b","model":"m","thinking":true}"#, 1),
+            events.frame(#"{"type":"reasoning.delta","part_id":"0:0","text":"look it "}"#, 2),
+            events.frame(#"{"type":"reasoning.delta","part_id":"0:0","text":"up"}"#, 3),
+            events.frame(#"{"type":"tool.started","call_id":"c","name":"web_search","args":{}}"#, 4),
+            events.frame(#"{"type":"tool.result","call_id":"c","result":"found"}"#, 5),
+            events.frame(#"{"type":"reasoning.delta","part_id":"1:0","text":"now answer"}"#, 6),
+            events.frame(#"{"type":"text.delta","part_id":"1:1","text":"done"}"#, 7),
+            events.frame(#"{"type":"turn.terminal","outcome":"completed","final_message_id":"a","usage":{"input_tokens":9,"output_tokens":4,"requests":2}}"#, 8)
+        ])
+        model.send("go", alias: "m"); await model._testingWaitForCurrentTurn()
+        let answers = model.messages.filter { $0.role == .assistant }
+        #expect(answers.map(\.reasoning) == ["look it up", "now answer"])
+        #expect(answers.map(\.content) == ["", "done"])
+        #expect(answers.allSatisfy { $0.status == .complete })
+        // Two requests: their summed tokens say nothing about this answer's speed.
+        #expect(answers.last?.stats != nil && answers.last?.stats?.completionTokens == nil)
+    }
+
+    @Test func onlyTheStepThatFailedIsMarkedFailed() throws {
+        var projection = ChatTurnProjection(turnID: "t")
+        projection.parts = [.text(id: "a", text: "Let me look."), .tool(.init(callID: "c")), .text(id: "b", text: "Half")]
+        func assistant() -> [ChatMessage] {
+            ownerProjectionMessages(projection, assistantID: UUID(), createdAt: Date()).filter { $0.role == .assistant }
+        }
+        #expect(assistant().map(\.status) == [.complete, .complete, .streaming])
+        projection.terminal = try JSONDecoder().decode(ChatWireTurnTerminal.self, from: Data(#"{"type":"turn.terminal","outcome":"error","error_code":"x"}"#.utf8))
+        #expect(assistant().map(\.status) == [.complete, .complete, .failed])
+        #expect(assistant().map(\.errorMessage) == [nil, nil, "x"])
+    }
+
+    @Test func aThoughtKeepsItsRowWhenTheAnswerStarts() {
+        var projection = ChatTurnProjection(turnID: "t")
+        projection.parts = [.tool(.init(callID: "c"))]
+        let id = UUID(), date = Date()
+        let before = ownerProjectionMessages(projection, thinking: [1: "hm"], assistantID: id, createdAt: date).last
+        projection.parts.append(.text(id: "b", text: "Yes"))
+        let after = ownerProjectionMessages(projection, thinking: [1: "hm"], assistantID: id, createdAt: date).last
+        #expect(before?.id == after?.id && before?.reasoning == "hm" && after?.reasoning == "hm")
+        #expect(before?.status == .streaming && after?.content == "Yes")
+    }
+
     @Test func askingAgainDoesNotUploadTwice() async throws {
         let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()

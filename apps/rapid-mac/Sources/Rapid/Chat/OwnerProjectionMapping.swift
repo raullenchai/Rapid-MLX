@@ -11,7 +11,7 @@ func ownerProjectionApprovals(_ projection: ChatTurnProjection, unavailable: Set
 }
 
 /// Converts sanitized owner state to transcript rows; reasoning is never copied.
-func ownerProjectionMessages(_ projection: ChatTurnProjection, assistantID: UUID, createdAt: Date, generation: SavedGenerationMetrics? = nil) -> [ChatMessage] {
+func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: String] = [:], assistantID: UUID, createdAt: Date, generation: SavedGenerationMetrics? = nil) -> [ChatMessage] {
     func rowID(_ key: String) -> UUID {
         let bytes = Array(SHA256.hash(data: Data("\(projection.turnID):\(key)".utf8)).prefix(16))
         return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
@@ -29,23 +29,33 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, assistantID: UUID
         return event.errorCode ?? "The turn failed."
     }
     var rows: [ChatMessage] = []
-    for part in projection.parts {
+    for (index, part) in projection.parts.enumerated() {
+        // Only the newest part is still being written, or is where the turn failed.
+        let isNewest = index == projection.parts.count - 1 && (terminal != nil || thinking[index + 1] == nil)
+        let status = isNewest ? status : .complete
+        let error = isNewest ? error : nil
+        let reasoning = thinking[index] ?? ""
+        // Stable from the first thought to the last word of the same step.
+        let id = rows.isEmpty ? assistantID : rowID("part:\(index)")
         switch part {
-        case .text(let id, let text):
-            rows.append(ChatMessage(id: rows.isEmpty ? assistantID : rowID("text:" + id), role: .assistant, content: text, status: status, errorMessage: error, createdAt: createdAt))
+        case .text(_, let text):
+            rows.append(ChatMessage(id: id, role: .assistant, content: text, reasoning: reasoning, status: status, errorMessage: error, createdAt: createdAt))
         case .tool(let tool):
             var args = tool.started?.args ?? [:]
             args.removeValue(forKey: "op_id")
             let data = (try? encoder.encode(args)) ?? Data("{}".utf8)
             let call = ToolCall(id: tool.callID, name: tool.started?.name ?? "", arguments: String(decoding: data, as: UTF8.self))
-            rows.append(ChatMessage(id: rows.isEmpty ? assistantID : rowID("call:" + tool.callID), role: .assistant, content: "", status: status, errorMessage: error, toolCalls: [call], createdAt: createdAt))
+            rows.append(ChatMessage(id: id, role: .assistant, content: "", reasoning: reasoning, status: status, errorMessage: error, toolCalls: [call], createdAt: createdAt))
             let output = tool.result.map { tool.output.isEmpty || tool.output == $0.result ? $0.result : tool.output + "\n" + $0.result } ?? tool.output
             if !output.isEmpty || tool.result != nil {
                 rows.append(ChatMessage(id: rowID("tool:" + tool.callID), role: .tool, content: output, status: tool.result == nil ? .streaming : (tool.result?.outcome == .error ? .failed : .complete), toolCallID: tool.callID, createdAt: createdAt))
             }
         }
     }
-    if rows.isEmpty { rows.append(ChatMessage(id: assistantID, role: .assistant, content: "", status: status, errorMessage: error, createdAt: createdAt)) }
+    let next = projection.parts.count
+    if rows.isEmpty || (terminal == nil && thinking[next] != nil) {
+        rows.append(ChatMessage(id: rows.isEmpty ? assistantID : rowID("part:\(next)"), role: .assistant, content: "", reasoning: thinking[next] ?? "", status: status, errorMessage: error, createdAt: createdAt))
+    }
     if let index = rows.lastIndex(where: { $0.role == .assistant }) { rows[index].ownerMessageID = terminal?.finalMessageID }
     for permission in projection.pendingPermissions {
         rows.append(ChatMessage(id: rowID("permission:" + permission.opID), role: .tool, content: "Waiting for approval", status: .streaming, toolCallID: permission.opID, createdAt: createdAt))

@@ -41,6 +41,7 @@ actor OwnerChatSession {
     enum SessionError: Error { case busy, invalidConversation, permissionUnavailable }
     struct Snapshot: Sendable {
         let projection: ChatTurnProjection?
+        var thinking: [Int: String] = [:]
         let state: State
         let unavailablePermissions: Set<String>
     }
@@ -81,7 +82,7 @@ actor OwnerChatSession {
         observers.removeAll()
     }
     func ownerConversationID() -> String? { conversationID }
-    func snapshot() -> Snapshot { Snapshot(projection: reducer?.projection, state: state, unavailablePermissions: Set((reducer?.projection.pendingPermissions ?? []).filter { unavailable[$0.opID] == $0.revision }.map(\.opID))) }
+    func snapshot() -> Snapshot { Snapshot(projection: reducer?.projection, thinking: reducer?.thinking ?? [:], state: state, unavailablePermissions: Set((reducer?.projection.pendingPermissions ?? []).filter { unavailable[$0.opID] == $0.revision }.map(\.opID))) }
     func snapshots() -> AsyncStream<Snapshot> {
         let id = UUID()
         return AsyncStream { continuation in

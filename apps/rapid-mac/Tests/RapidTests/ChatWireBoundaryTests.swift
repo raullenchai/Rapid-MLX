@@ -4,19 +4,19 @@ import Testing
 
 @Suite("Owner wire-v1 boundaries")
 struct ChatWireBoundaryTests {
-    @Test("Reasoning is transient even before terminal, omitted replay is inert")
+    @Test("Reasoning never enters the encoded projection, omitted replay is inert")
     func reasoningPrivacy() throws {
         var reducer = ChatTurnReducer(turnID: "t")
         let live = try ChatWireFixtures.envelope(#"{"type":"reasoning.delta","part_id":"p","text":"PRIVATE_SENTINEL"}"#)
         #expect(try reducer.apply(live) == .applied)
-        #expect(reducer.liveReasoning["p"] == "PRIVATE_SENTINEL")
+        #expect(reducer.thinking[0] == "PRIVATE_SENTINEL")
         let settled = String(decoding: try JSONEncoder().encode(reducer.settledProjection), as: UTF8.self)
         #expect(!settled.contains("PRIVATE_SENTINEL"))
         let omitted = try ChatWireFixtures.envelope(#"{"type":"reasoning.delta","part_id":"p","text":"DO_NOT_DISPLAY","omitted":true}"#, seq: 2)
         _ = try reducer.apply(omitted)
-        #expect(reducer.liveReasoning["p"] == "PRIVATE_SENTINEL")
+        #expect(reducer.thinking[0] == "PRIVATE_SENTINEL")
         _ = try reducer.apply(ChatWireFixtures.envelope(#"{"type":"turn.terminal","outcome":"completed"}"#, seq: 3))
-        #expect(reducer.liveReasoning.isEmpty)
+        #expect(reducer.thinking[0] == "PRIVATE_SENTINEL")
         #expect(!String(decoding: try JSONEncoder().encode(reducer.settledProjection), as: UTF8.self).contains("PRIVATE_SENTINEL"))
     }
 

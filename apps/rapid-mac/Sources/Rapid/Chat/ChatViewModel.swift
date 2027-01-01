@@ -321,7 +321,7 @@ final class ChatViewModel {
     private var ownerTurnIsRunning = false
     private var ownerStopRequested = false
     private var ownerConnections: [UUID: ChatOwnerConnection] = [:]
-    struct OwnerApproval {
+    struct OwnerApproval: Equatable {
         let opID: String
         let title: String
         let summary: String
@@ -2041,26 +2041,53 @@ final class ChatViewModel {
             saveConversations()
         }
         var terminal: ChatWireTurnTerminal?
+        // Timed from the last tool result, so tools never count as typing speed.
+        var stepStart = client.now()
+        var firstTokenAt: ContinuousClock.Instant?
+        let voiceOverActive = NSWorkspace.shared.isVoiceOverEnabled
+        var announcer = AssistantStreamAnnouncer()
         var completedGeneration: (CompletedGenerationReader, UUID)?
         for await snapshot in snapshots {
             guard !Task.isCancelled, epoch == conversationEpoch else { break }
             guard let projection = snapshot.projection else { continue }
             terminal = projection.terminal
-            ownerApprovals = ownerProjectionApprovals(projection, unavailable: snapshot.unavailablePermissions)
-            var rows = ownerProjectionMessages(projection, assistantID: placeholder.id, createdAt: placeholder.createdAt)
+            let approvals = ownerProjectionApprovals(projection, unavailable: snapshot.unavailablePermissions)
+            if approvals != ownerApprovals { ownerApprovals = approvals }
+            var rows = ownerProjectionMessages(projection, thinking: snapshot.thinking, assistantID: placeholder.id, createdAt: placeholder.createdAt)
             if case .failed(let message) = snapshot.state { rows[0].status = .failed; rows[0].errorMessage = message }
             rows[0].parentID = placeholder.parentID
             for i in rows.indices.dropFirst() { rows[i].parentID = rows[i - 1].id }
             guard let index = messages.firstIndex(where: { $0.id == placeholder.id }) else { break }
-            messages.replaceSubrange(index..<messages.count, with: rows)
-            if let asked = projection.started?.messageID, index > 0 { messages[index - 1].ownerMessageID = asked }
-            treeShapeVersion += 1
+            let text = rows.last { $0.role == .assistant }?.content ?? ""
+            if !text.isEmpty || snapshot.thinking[projection.parts.count] != nil {
+                if firstTokenAt == nil { firstTokenAt = client.now() }
+            } else if case .tool = projection.parts.last {
+                (stepStart, firstTokenAt) = (client.now(), nil)
+            }
+            let completed = snapshot.state == .finished && terminal?.outcome == .completed
+            if completed, let last = rows.lastIndex(where: { $0.role == .assistant && !$0.content.isEmpty }) {
+                rows[last].stats = MessageStats(
+                    elapsedSeconds: stepStart.duration(to: client.now()).seconds, charCount: text.count,
+                    promptTokens: projection.usage.requests == 1 ? projection.usage.inputTokens : nil,
+                    completionTokens: projection.usage.requests == 1 ? projection.usage.outputTokens : nil,
+                    timeToFirstTokenSeconds: firstTokenAt.map { stepStart.duration(to: $0).seconds },
+                    reasoningEmitted: !rows[last].reasoning.isEmpty
+                )
+            }
+            showOwnerRows(rows, at: index)
+            if let asked = projection.started?.messageID, index > 0, messages[index - 1].ownerMessageID != asked { messages[index - 1].ownerMessageID = asked }
+            if voiceOverActive {
+                let cue = terminal == nil
+                    ? announcer.firstTokenCue(fullContent: text) ?? announcer.onDelta(fullContent: text, now: Date())
+                    : announcer.onTerminal(completed ? .complete : .failed, errorMessage: rows.last { $0.role == .assistant }?.errorMessage)
+                if let cue { VoiceOverAnnouncer.announce(cue) }
+            }
             if snapshot.state == .finished {
-                if !Task.isCancelled,
+                if completed, !Task.isCancelled,
                    let reply = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                     noteSuccessfulReply(reply.content)
                 }
-                if let row = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.isEmpty }),
+                if completed, let row = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.isEmpty }),
                    let reader = await session.completedGenerationReader() { completedGeneration = (reader, row.id) }
                 break
             }
@@ -2077,6 +2104,19 @@ final class ChatViewModel {
             }
         }
         return terminal
+    }
+
+    /// A streamed word that only lengthens the newest row must not redraw the
+    /// whole transcript, so rows are replaced only when their number changes.
+    private func showOwnerRows(_ rows: [ChatMessage], at index: Int) {
+        guard messages[index...].map(\.id) == rows.map(\.id) else {
+            messages.replaceSubrange(index..., with: rows)
+            treeShapeVersion += 1
+            return
+        }
+        for (offset, row) in rows.enumerated() where messages[index + offset] != row {
+            updateMessage(at: index + offset, with: row)
+        }
     }
 
     /// An answer can span text, tool and source rows: none may keep running.

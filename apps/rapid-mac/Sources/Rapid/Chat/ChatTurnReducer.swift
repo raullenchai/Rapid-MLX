@@ -1,7 +1,7 @@
 import Foundation
 
 /// Sanitized presentation data only. No event archive or reasoning is retained
-/// here, so a settled turn can be encoded without leaking live reasoning.
+/// here, so a settled turn can be encoded without leaking reasoning.
 struct ChatTurnProjection: Codable, Equatable, Sendable {
     enum Part: Codable, Equatable, Sendable {
         case text(id: String, text: String)
@@ -43,7 +43,9 @@ struct ChatTurnReducer: Sendable {
     static let maxReasoningCharacters = 65_536
     private(set) var projection: ChatTurnProjection
     private(set) var lastApplied = 0
-    private(set) var liveReasoning: [String: String] = [:]
+    /// Thinking, by the index of the part it led to. In memory only, next to the
+    /// projection and never in it.
+    private(set) var thinking: [Int: String] = [:]
 
     init(turnID: String) {
         projection = ChatTurnProjection(turnID: turnID)
@@ -71,8 +73,8 @@ struct ChatTurnReducer: Sendable {
             }
         case .reasoningDelta(let event):
             if !event.omitted {
-                liveReasoning[event.partID] = String(
-                    (liveReasoning[event.partID, default: ""] + event.text)
+                thinking[projection.parts.count] = String(
+                    (thinking[projection.parts.count, default: ""] + event.text)
                         .suffix(Self.maxReasoningCharacters)
                 )
             }
@@ -126,7 +128,6 @@ struct ChatTurnReducer: Sendable {
             projection.terminal = event
             projection.usage = event.usage
             projection.pendingPermissions.removeAll()
-            liveReasoning.removeAll()
         case .unknown:
             break
         }
