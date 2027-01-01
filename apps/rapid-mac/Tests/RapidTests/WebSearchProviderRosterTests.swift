@@ -8,11 +8,11 @@ import Testing
 
 @Suite("Web-search provider descriptor table")
 struct WebSearchProviderDescriptorTests {
-    @Test("Roster order is the Settings radio order: default first, recommended second, backstop last")
+    @Test("Roster order is the Settings radio order: default first, recommended second")
     func rosterOrder() {
         #expect(WebSearchProvider.allCases.first == .keenable)
         #expect(WebSearchProvider.allCases[1] == .parallel)
-        #expect(WebSearchProvider.allCases.last == .duckduckgo)
+        #expect(WebSearchProvider.allCases.count == 4)
     }
 
     @Test("Keychain accounts are unique and present exactly for the key-accepting providers")
@@ -31,12 +31,10 @@ struct WebSearchProviderDescriptorTests {
         }
     }
 
-    @Test("Keenable is keyless-capable but key-accepting; DuckDuckGo is neither")
+    @Test("Keenable is keyless-capable but key-accepting")
     func keylessMatrix() {
         #expect(!WebSearchProvider.keenable.requiresKey)
         #expect(WebSearchProvider.keenable.acceptsKey)
-        #expect(!WebSearchProvider.duckduckgo.requiresKey)
-        #expect(!WebSearchProvider.duckduckgo.acceptsKey)
     }
 
     @Test("Only the optional-key backend advertises rejected-key keyless recovery")
@@ -76,7 +74,6 @@ struct WebSearchProviderDescriptorTests {
         // These strings are persisted in UserDefaults on existing
         // installs; renaming a case would silently reset users to
         // the default.
-        #expect(WebSearchProvider(rawValue: "duckduckgo") == .duckduckgo)
         #expect(WebSearchProvider(rawValue: "brave") == .brave)
         #expect(WebSearchProvider(rawValue: "tavily") == .tavily)
     }
@@ -101,23 +98,22 @@ struct WebSearchConfigRosterTests {
     @Test("An explicit pre-existing choice survives the default flip")
     func persistedChoiceWins() {
         let defaults = freshDefaults()
-        defaults.set("duckduckgo", forKey: "rapid.webSearch.provider")
+        defaults.set("tavily", forKey: "rapid.webSearch.provider")
         let config = WebSearchConfig(defaults: defaults, keychain: RosterInMemoryKeychain())
-        #expect(config.provider == .duckduckgo)
+        #expect(config.provider == .tavily)
     }
 
-    @Test("A corrupted stored value falls back to the Keenable default")
-    func corruptedValueFallsBack() {
+    @Test("A removed or corrupted stored value falls back to the Keenable default", arguments: ["duckduckgo", "altavista"])
+    func corruptedValueFallsBack(stored: String) {
         let defaults = freshDefaults()
-        defaults.set("altavista", forKey: "rapid.webSearch.provider")
+        defaults.set(stored, forKey: "rapid.webSearch.provider")
         let config = WebSearchConfig(defaults: defaults, keychain: RosterInMemoryKeychain())
         #expect(config.provider == .keenable)
     }
 
-    @Test("Pasting a keyed-provider key promotes from either keyless backend", arguments: [WebSearchProvider.keenable, .duckduckgo])
-    func autoPromoteFromKeyless(start: WebSearchProvider) {
+    @Test("Pasting a keyed-provider key promotes from the keyless default")
+    func autoPromoteFromKeyless() {
         let config = WebSearchConfig(defaults: freshDefaults(), keychain: RosterInMemoryKeychain())
-        config.provider = start
         #expect(config.setAPIKey("pk-123", for: .parallel))
         #expect(config.provider == .parallel)
     }
@@ -163,10 +159,10 @@ struct WebSearchDispatchPlanTests {
         #expect(note.contains("Settings → Tools"))
     }
 
-    @Test("Keyless providers run as themselves with no note", arguments: [WebSearchProvider.keenable, .duckduckgo])
-    func keylessRunsDirect(provider: WebSearchProvider) {
-        let plan = WebSearchTool.dispatchPlan(provider: provider, hasKey: false)
-        #expect(plan.effective == provider)
+    @Test("Keenable runs as itself with no note")
+    func keylessRunsDirect() {
+        let plan = WebSearchTool.dispatchPlan(provider: .keenable, hasKey: false)
+        #expect(plan.effective == .keenable)
         #expect(plan.fallbackNote == nil)
     }
 
@@ -268,6 +264,45 @@ struct KeenableClientTests {
         )
         #expect(result.isError)
         #expect(result.failureKind == .webSearchKeyRejected)
+    }
+
+    @Test("The used-up free pool says so, and keeps the missing-key note")
+    func keylessLimit() async {
+        let result = await WebSearchTool.runKeenable(
+            query: "current news", apiKey: nil, fallbackNote: "Note: no key is set.",
+            transport: { _ in (Data(), Self.response(statusCode: 429)) }
+        )
+        #expect(result.isError)
+        #expect(result.failureKind == .webSearchRateLimited)
+        #expect(result.content.contains("web_search tool is enabled and working"))
+        #expect(result.content.contains("Settings → Tools"))
+        #expect(result.content.contains("Note: no key is set."))
+    }
+
+    @Test("An outage or a broken answer is an error, never an empty result", arguments: [500, 200])
+    func keylessOutage(statusCode: Int) async {
+        let result = await WebSearchTool.runKeenable(
+            query: "current news", apiKey: nil, fallbackNote: nil,
+            transport: { _ in (Data("not json".utf8), Self.response(statusCode: statusCode)) }
+        )
+        #expect(result.isError)
+        #expect(FailureDiagnoser.toolFailureKind(
+            toolName: "web_search", content: result.content, isError: true
+        ) == .webSearchUnavailable)
+    }
+
+    @Test("Searching without a connection reads as offline")
+    func keylessOffline() async {
+        let result = await WebSearchTool.runKeenable(
+            query: "current news", apiKey: nil, fallbackNote: nil,
+            transport: { _ in throw NSError(
+                domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet,
+                userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."]
+            ) }
+        )
+        #expect(FailureDiagnoser.toolFailureKind(
+            toolName: "web_search", content: result.content, isError: true
+        ) == .webSearchOffline)
     }
 
     @Test("Keyless request is a single JSON-RPC tools/call POST with the snippet cap clamped to the server minimum")

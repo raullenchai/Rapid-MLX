@@ -270,7 +270,7 @@ struct SettingsToolsPanel: View {
                                 .font(RapidFont.body)
                                 .tag(provider)
                                 // Per-radio identifier keyed on the provider's
-                                // stable raw value (duckduckgo / brave /
+                                // stable raw value (keenable / brave /
                                 // tavily), so a flow selects a backend by what
                                 // it IS rather than by its marketing name.
                                 .accessibilityIdentifier(

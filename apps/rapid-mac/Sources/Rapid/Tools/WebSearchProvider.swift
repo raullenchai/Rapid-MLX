@@ -19,7 +19,7 @@ struct WebSearchProviderDescriptor: Sendable {
     let keyDashboardURL: URL?
     /// The provider cannot run without a key. At dispatch a
     /// requiresKey provider with no stored key falls back to the
-    /// keyless chain (Keenable → DuckDuckGo).
+    /// keyless Keenable pool.
     let requiresKey: Bool
     /// The provider can use a key at all. True for every
     /// requiresKey provider, and for Keenable — where the key is
@@ -53,10 +53,6 @@ struct WebSearchProviderDescriptor: Sendable {
 ///     card-free tier in Feb 2026: every plan now requires a card on
 ///     file and auto-bills overage (issue #2043), so it is no longer
 ///     pitched as a free upgrade.
-///   * **DuckDuckGo** — the original v0.3 scrape backend, demoted to
-///     backstop: its free HTML endpoint throttles per IP after a
-///     handful of searches (measured 2026-08-05) and result quality
-///     is poor. Kept because it needs nothing and never bills.
 ///
 /// Keys are stored in the macOS Keychain, NOT UserDefaults — leaking
 /// a search key reads as a real privacy bug (the key is
@@ -68,7 +64,6 @@ enum WebSearchProvider: String, CaseIterable, Codable, Identifiable, Sendable {
     case parallel
     case tavily
     case brave
-    case duckduckgo
 
     var id: String { rawValue }
 
@@ -125,22 +120,6 @@ enum WebSearchProvider: String, CaseIterable, Codable, Identifiable, Sendable {
                 recoversRejectedKeyKeylessly: false,
                 keychainAccount: "rapid.web-search.brave"
             )
-        case .duckduckgo:
-            // The subtitle used to end "works out of the box." It
-            // doesn't: the free HTML endpoint throttles per IP after
-            // a handful of searches (measured 2026-08-05 — one 200,
-            // then 202 non-results pages for every query after it).
-            // A user who hits that throttle and comes here looking
-            // for the problem must not be told the backend is fine.
-            return WebSearchProviderDescriptor(
-                displayName: "DuckDuckGo",
-                subtitle: "No key required. Backstop only — throttled after a few searches, and result quality is poor.",
-                keyDashboardURL: nil,
-                requiresKey: false,
-                acceptsKey: false,
-                recoversRejectedKeyKeylessly: false,
-                keychainAccount: nil
-            )
         }
     }
 
@@ -170,10 +149,9 @@ final class WebSearchConfig {
     /// Backed by ``UserDefaults`` under a single stable key so a
     /// reset-defaults action (or a corrupted prefs file) doesn't
     /// need to sweep multiple keys. The default is ``.keenable``
-    /// (#2041): zero-setup like DuckDuckGo was, but with usable
-    /// result quality and no per-handful-of-searches throttle. A
-    /// user who ever picked a provider explicitly has a stored raw
-    /// value and keeps their choice.
+    /// (#2041): zero setup and usable result quality. An explicit
+    /// choice is stored and kept; a stored name that is no longer
+    /// offered (``duckduckgo``) reads as the default.
     var provider: WebSearchProvider {
         didSet {
             guard oldValue != provider else { return }
@@ -229,7 +207,7 @@ final class WebSearchConfig {
     // MARK: - Key access
 
     /// Returns the stored key for ``provider`` (if it needs one
-    /// and one has been entered). DuckDuckGo always returns nil.
+    /// and one has been entered). Nil when none is stored.
     ///
     /// Cached after first read — subsequent calls do **not** hit
     /// the keychain. ``setAPIKey`` invalidates and refreshes the
@@ -275,9 +253,8 @@ final class WebSearchConfig {
     /// an empty record that pretends to be a key).
     ///
     /// **Auto-promote on first key paste.** If the user is on a
-    /// keyless backend (the install-default ``.keenable``, or
-    /// ``.duckduckgo``) and pastes a key for a key-REQUIRING
-    /// provider, we silently flip ``provider`` to the keyed backend.
+    /// keyless backend (the install-default ``.keenable``) and pastes a
+    /// key for a key-REQUIRING provider, we silently flip ``provider`` to the keyed backend.
     ///
     /// Why: a user who goes to the trouble of pasting a
     /// Parallel/Tavily/Brave key has explicitly opted into that
@@ -330,7 +307,7 @@ final class WebSearchConfig {
             // provider (would leave defaults pointing at a paid
             // backend with no usable key; ``currentProviderUsable``
             // flips to false at dispatch and the user lands on a
-            // confusing "selected Brave, getting DDG" state on next
+            // confusing "selected Brave, getting Keenable" state on next
             // launch), AND NOT mark probed — codex r2 P2: negative-
             // caching a failed write would short-circuit
             // ``apiKey(for:)`` to nil for the rest of the process
