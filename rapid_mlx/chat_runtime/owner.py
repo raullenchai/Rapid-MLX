@@ -78,8 +78,24 @@ def profile_directory(profile: str = "default") -> Path:
     return root / profile
 
 
-def _private_directory(path: Path) -> None:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+def _temporary_for() -> psutil.Process | None:
+    """The app whose temporary chat this is, when the profile holds only that.
+
+    Such an owner keeps the chat in memory and lives exactly as long as the app
+    process and the directory the app made for the chat: deleting that
+    directory, quitting and crashing all end it.
+    """
+    value = os.environ.get("RAPID_MLX_CHAT_TEMPORARY_FOR", "")
+    if not value:
+        return None
+    try:
+        return psutil.Process(int(value))
+    except (ValueError, psutil.Error):
+        raise RuntimeError("The app this temporary chat belongs to is gone") from None
+
+
+def _private_directory(path: Path, *, parents: bool = True) -> None:
+    path.mkdir(mode=0o700, parents=parents, exist_ok=True)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
         raise RuntimeError("Chat profile directory must be owned by the current user")
@@ -243,7 +259,8 @@ def discover(profile: str = "default") -> dict | None:
 def discover_or_start(profile: str = "default", *, timeout: float = 20.0) -> dict:
     """Serialize launch; a held lifetime lock always prevents replacement."""
     directory = profile_directory(profile)
-    _private_directory(directory)
+    # A closed temporary chat must not get its deleted directory back.
+    _private_directory(directory, parents=_temporary_for() is None)
     run = directory / "run"
     _private_directory(run)
     deadline = time.monotonic() + timeout
@@ -343,7 +360,8 @@ async def run_owner(profile: str) -> None:
     from rapid_mlx.chat_runtime.store import Store
 
     directory = profile_directory(profile)
-    _private_directory(directory)
+    app_process = _temporary_for()
+    _private_directory(directory, parents=app_process is None)
     run = directory / "run"
     _private_directory(run)
     lifetime = _open_private(run / "owner.lock", create=True)
@@ -352,7 +370,7 @@ async def run_owner(profile: str) -> None:
             fcntl.flock(lifetime, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        store = await Store.open(directory)
+        store = await Store.open(directory, temporary=app_process is not None)
         runtime = Runtime(store)
         leases = ClientLeases()
         epoch = str(uuid.uuid4())
@@ -395,7 +413,11 @@ async def run_owner(profile: str) -> None:
         async def watch_idle():
             while not server.should_exit:
                 await asyncio.sleep(min(1.0, max(0.05, idle_seconds / 4)))
-                if leases.idle(idle_seconds, bool(runtime.active_turns)):
+                if app_process is not None:
+                    done = not (run.exists() and app_process.is_running())
+                else:
+                    done = leases.idle(idle_seconds, bool(runtime.active_turns))
+                if done:
                     server.should_exit = True
 
         watcher = None

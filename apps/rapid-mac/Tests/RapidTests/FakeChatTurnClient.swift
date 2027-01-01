@@ -78,7 +78,9 @@ actor FakeChatTurnClient: ChatTurnClient {
     func setFrames(_ value: [Data]) { frames = value }
     func setReceipt(_ value: ChatWireJSON) { receipt = value }
     func createConversation(workspace: String?) async throws -> ChatWireJSON { workspaces.append(workspace); if malformedConversation { return .object(["id": .string("c")]) }; return .object(["id": .string("c"), "branch_id": .string("b"), "branches": .array([.object(["id": .string("b"), "revision": .integer(revision)])])]) }
-    func conversation(id: String) async throws -> ChatWireJSON { try await createConversation(workspace: "") }
+    private var conversationIsGone = false
+    func forgetConversation() { conversationIsGone = true }
+    func conversation(id: String) async throws -> ChatWireJSON { if conversationIsGone { throw ChatTurnClientError.http(status: 404) }; return try await createConversation(workspace: "") }
     private(set) var workspaces: [String?] = []
     private(set) var calls: [Call] = []
     var frames: [Data]

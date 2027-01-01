@@ -20,6 +20,8 @@ struct TemporaryChatTests {
         storageRoot: URL = TemporaryChatStorage.root(),
         id: UUID = UUID(),
         sampling: SamplingConfig? = nil,
+        backend: ChatBackend = .legacy,
+        ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)? = nil,
         protocolClass: AnyClass = TemporaryChatCaptureProtocol.self,
         makeTools: @escaping (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry = { _, _, _ in
             EmptyToolRegistry()
@@ -33,10 +35,12 @@ struct TemporaryChatTests {
             storageRoot: storageRoot,
             server: nil,
             sampling: sampling,
+            backend: backend,
             client: ChatStreamClient(
                 baseURL: URL(string: "fake://temporary-chat")!,
                 session: URLSession(configuration: config)
             ),
+            ownerClientFactory: ownerClientFactory,
             makeTools: makeTools
         )
     }
@@ -167,11 +171,11 @@ struct TemporaryChatTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var seenDocuments: DocumentContentCache?
         var seenPages: BrowseContentCache?
-        let session = makeSession(storageRoot: root) { documents, pages, _ in
+        let session = makeSession(storageRoot: root, makeTools: { documents, pages, _ in
             seenDocuments = documents
             seenPages = pages
             return BuiltinToolRegistry(documentCache: documents, browseCache: pages)
-        }
+        })
         defer { session.close() }
         #expect(seenDocuments === session.documentCache)
         #expect(seenPages != nil)
@@ -197,7 +201,7 @@ struct TemporaryChatTests {
         let root = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let probe = NetworkSessionProbe()
-        let session = makeSession(storageRoot: root) { documents, pages, network in
+        let session = makeSession(storageRoot: root, makeTools: { documents, pages, network in
             BuiltinToolRegistry(
                 webSearchRunner: { _, _, _ in
                     probe.seen = ToolNetworkSession.current
@@ -207,7 +211,7 @@ struct TemporaryChatTests {
                 browseCache: pages,
                 networkSession: network
             )
-        }
+        })
         defer { session.close() }
 
         let configuration = session.networkSession.configuration
@@ -383,26 +387,63 @@ struct TemporaryChatTests {
         #expect(UserDefaults.standard.string(forKey: key) == before)
     }
 
-    @Test("The backend is pinned to legacy whatever the shared setting says")
-    func backendIsPinnedToLegacy() throws {
-        let suite = "rapid-temp-chat-backend-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let shared = ChatBackendConfig(defaults: defaults)
-        shared.chatBackend = .ownerV1
-        let key = ChatBackendConfig.storageKey
-        let before = UserDefaults.standard.string(forKey: key)
-
+    @Test("A temporary chat uses the engine the other chats use, and keeps it", arguments: [ChatBackend.legacy, .ownerV1])
+    func followsTheSharedBackend(backend: ChatBackend) throws {
         let root = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let session = makeSession(storageRoot: root)
-        defer { session.close() }
-        let pinned = ChatBackendConfig(pinnedTo: .legacy)
-        pinned.chatBackend = .ownerV1
+        var shared = backend
+        let controller = TemporaryChatController(
+            server: nil, sampling: nil, backend: { shared }, storageRoot: root,
+            makeTools: { _, _, _ in EmptyToolRegistry() }
+        )
+        controller.toggle()
+        defer { controller.toggle() }
+        shared = backend == .legacy ? .ownerV1 : .legacy
+        #expect(controller.session?.chat.folderChatAvailable == (backend == .ownerV1))
+    }
 
-        #expect(!session.chat.isOwnerBackedChat)
-        #expect(shared.chatBackend == .ownerV1)
-        #expect(UserDefaults.standard.string(forKey: key) == before)
+    @Test("Its chat process gets a private directory that closing takes away")
+    func processDirectoryGoesWithTheChat() throws {
+        let root = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = makeSession(storageRoot: root, backend: .ownerV1)
+        let directory = TemporaryChatStorage.directory(for: session.id, in: root)
+        let environment = TemporaryChatStorage.ownerEnvironment(in: directory, base: ["HOME": "/h"])
+        let home = try #require(environment["RAPID_MLX_CHAT_HOME"])
+        #expect(home == directory.appendingPathComponent("chat").path)
+        #expect(environment["RAPID_MLX_CHAT_TEMPORARY_FOR"] == String(ProcessInfo.processInfo.processIdentifier))
+        #expect(environment["HOME"] == "/h")
+        #expect(try FileManager.default.attributesOfItem(atPath: home)[.posixPermissions] as? Int == 0o700)
+
+        session.close()
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    @Test("When its process was replaced, the chat continues from what is on screen")
+    func continuesAfterItsProcessWasReplaced() async throws {
+        let root = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await ChatViewModelOwnerRoutingTests().fake()
+        let events = OwnerChatSessionTests()
+        await client.setFrames([
+            events.frame(#"{"type":"text.delta","part_id":"p","text":"An answer"}"#, 1),
+            events.frame(#"{"type":"turn.terminal","outcome":"completed"}"#, 2),
+        ])
+        let session = makeSession(storageRoot: root, backend: .ownerV1, ownerClientFactory: { client })
+        defer { session.close() }
+        session.chat.send("First question", alias: "test-model")
+        try await waitForTurn(session.chat)
+        #expect(session.chat.messages.last?.content == "An answer")
+
+        await client.forgetConversation()
+        session.chat.send("Second question", alias: "test-model")
+        try await waitForTurn(session.chat)
+
+        #expect(session.chat.messages.last?.content == "An answer")
+        let sent = await client.calls.compactMap { if case .submit(let request, _) = $0 { request } else { nil } }
+        #expect(sent.map(\.text) == ["First question", "Second question"])
+        #expect(sent.last?.earlier?.map(\.text) == ["First question", "An answer"])
+        #expect(sent.allSatisfy { $0.instructions == nil })
     }
 
     // MARK: - Toggle and exit warning

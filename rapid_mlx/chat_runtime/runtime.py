@@ -327,7 +327,9 @@ class Runtime:
     ):
         self.store = store
         self.actions = ActionTools(store)
-        self.clients = ModelClients()
+        self.clients = ModelClients(
+            cache_persist=not getattr(store, "temporary", False)
+        )
         self.model_override = model
         # Parent turns have no default iteration/tool-count ceiling. Embedders
         # may supply a finite limit; result bytes and context remain bounded.

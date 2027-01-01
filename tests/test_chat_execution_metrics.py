@@ -1,10 +1,12 @@
 """Generation-local metrics survive SDK parsing and owned transactional replay."""
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from openai.types.chat import ChatCompletion
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 
@@ -367,3 +369,37 @@ async def test_successful_legacy_turn_has_no_inferred_generation(tmp_path):
         assert await store.execution_metrics(conversation["id"], "legacy") is None
     finally:
         await store.close()
+
+
+@pytest.mark.parametrize("temporary", [False, True])
+async def test_temporary_chat_never_reaches_the_disk_cache(temporary):
+    from rapid_mlx.chat_runtime.model_client import ModelClients
+    from rapid_mlx.chat_runtime.runtime import Runtime
+
+    bodies = []
+
+    def answer(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(500)
+
+    runtime = Runtime(SimpleNamespace(temporary=temporary))
+    clients = ModelClients(
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+        cache_persist=runtime.clients._cache_persist,
+    )
+    kwargs = {"enable_thinking": False}
+    try:
+        model = clients.model("http://localhost:18000", "alias")
+        for settings in (None, {"extra_body": {"chat_template_kwargs": kwargs}}):
+            with pytest.raises(ModelHTTPError):
+                await model.request(
+                    [ModelRequest(parts=[UserPromptPart("question")])],
+                    settings,
+                    ModelRequestParameters(),
+                )
+    finally:
+        await clients.close()
+        await runtime.clients.close()
+    expected = [False, False] if temporary else [None, None]
+    assert [body.get("cache_persist") for body in bodies] == expected
+    assert bodies[1]["chat_template_kwargs"] == kwargs

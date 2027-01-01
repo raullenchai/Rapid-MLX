@@ -28,6 +28,39 @@ private actor RealProjection {
 }
 
 @Suite(.serialized) struct ChatOwnerRealTests {
+    @Test("A temporary chat's process writes none of it down and ends with it", .enabled(if: realOwnerPythonAvailable()))
+    @MainActor func temporaryChatProcess() async throws {
+        let python = try #require(ProcessInfo.processInfo.environment["RAPID_MLX_CHAT_OWNER_PYTHON"])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rapid-temp-owner-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let directory = TemporaryChatStorage.directory(for: id, in: root)
+        let environment = TemporaryChatStorage.ownerEnvironment(in: directory)
+        let connection = try ChatOwnerConnection(
+            runtime: ChatOwnerRuntime(interpreter: URL(fileURLWithPath: python), baseEnvironment: environment),
+            environment: environment
+        )
+        let session = TemporaryChatSession(
+            id: id, storageRoot: root, server: nil, sampling: nil, backend: .ownerV1,
+            client: ChatStreamClient(baseURL: URL(string: "http://127.0.0.1:9/v1")!),
+            ownerClientFactory: { try await connection.turnClient() },
+            makeTools: { _, _, _ in EmptyToolRegistry() }
+        )
+        session.chat.send("private words", alias: "fixture")
+        await session.chat._testingWaitForCurrentTurn()
+        #expect(session.chat.messages.last?.status == .failed)
+        let owner = try await connection.status()
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        #expect(files.contains { $0.lastPathComponent == "discovery.json" })
+        for file in files { #expect((try? Data(contentsOf: file))?.range(of: Data("private words".utf8)) == nil, "\(file)") }
+
+        session.close()
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        for _ in 0..<200 where ChatOwnerDiscovery.liveProcessStartTime(owner.pid) != nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(ChatOwnerDiscovery.liveProcessStartTime(owner.pid) == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
     @Test(.enabled(if: realOwnerPythonAvailable()))
     @MainActor func realOwnerLifecycle() async throws {
         let python = try #require(ProcessInfo.processInfo.environment["RAPID_MLX_CHAT_OWNER_PYTHON"])
@@ -80,6 +113,8 @@ s.serve_forever()
         let port = try #require(Int(String(decoding: portBytes, as: UTF8.self)))
         var env = ProcessInfo.processInfo.environment
         env["RAPID_MLX_CHAT_HOME"] = root.path; env["RAPID_MLX_CHAT_IDLE_SECONDS"] = "2"
+        // Plain files in the chosen folder are written without a question by default.
+        env["RAPID_MLX_CHAT_APPROVALS"] = "always"
         let runtime = ChatOwnerRuntime(interpreter: URL(fileURLWithPath: python), baseEnvironment: env)
         let a = try ChatOwnerConnection(runtime: runtime, environment: env)
         let b = try ChatOwnerConnection(runtime: runtime, environment: env)

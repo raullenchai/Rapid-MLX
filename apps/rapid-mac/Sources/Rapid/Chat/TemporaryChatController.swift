@@ -10,6 +10,7 @@ import Observation
 final class TemporaryChatController {
     private let server: ServerManager?
     private let sampling: SamplingConfig?
+    private let backend: () -> ChatBackend
     private let storageRoot: URL
     private let makeTools: (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry
 
@@ -20,11 +21,13 @@ final class TemporaryChatController {
     init(
         server: ServerManager?,
         sampling: SamplingConfig?,
+        backend: @escaping () -> ChatBackend = { .legacy },
         storageRoot: URL = TemporaryChatStorage.root(),
         makeTools: @escaping (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry
     ) {
         self.server = server
         self.sampling = sampling
+        self.backend = backend
         self.storageRoot = storageRoot
         self.makeTools = makeTools
     }
@@ -42,6 +45,7 @@ final class TemporaryChatController {
                 storageRoot: storageRoot,
                 server: server,
                 sampling: sampling,
+                backend: backend(),
                 makeTools: makeTools
             )
         }

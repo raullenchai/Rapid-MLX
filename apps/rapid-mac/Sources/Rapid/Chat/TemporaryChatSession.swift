@@ -16,6 +16,23 @@ enum TemporaryChatStorage {
         root.appendingPathComponent(windowID.uuidString, isDirectory: true)
     }
 
+    /// Gives one temporary chat its own chat process. That process keeps the
+    /// chat in memory and ends when this app or the directory is gone.
+    static func ownerEnvironment(
+        in directory: URL,
+        base: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        let home = directory.appendingPathComponent("chat", isDirectory: true)
+        // The process never creates this itself, so a closed chat stays gone.
+        try? FileManager.default.createDirectory(
+            at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        return base.merging([
+            "RAPID_MLX_CHAT_HOME": home.path,
+            "RAPID_MLX_CHAT_TEMPORARY_FOR": String(ProcessInfo.processInfo.processIdentifier),
+        ]) { $1 }
+    }
+
     static func remove(windowID: UUID, in root: URL = root()) {
         try? FileManager.default.removeItem(at: directory(for: windowID, in: root))
     }
@@ -50,7 +67,9 @@ final class TemporaryChatSession {
         storageRoot: URL = TemporaryChatStorage.root(),
         server: ServerManager?,
         sampling: SamplingConfig?,
+        backend: ChatBackend,
         client: ChatStreamClient = ChatStreamClient(),
+        ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)? = nil,
         makeTools: (DocumentContentCache, BrowseContentCache, URLSession) -> any ToolRegistry
     ) {
         self.id = id
@@ -68,7 +87,10 @@ final class TemporaryChatSession {
         self.networkSession = network
         self.chat = ChatViewModel(
             client: client,
-            chatBackendConfig: ChatBackendConfig(pinnedTo: .legacy),
+            chatBackendConfig: ChatBackendConfig(pinnedTo: backend),
+            ownerClientFactory: ownerClientFactory,
+            ownerEnvironment: backend == .ownerV1
+                ? TemporaryChatStorage.ownerEnvironment(in: directory) : ProcessInfo.processInfo.environment,
             tools: makeTools(documents, pages, network),
             sampling: sampling,
             customInstructions: .ephemeral(),
@@ -97,7 +119,7 @@ final class TemporaryChatSession {
     func close() {
         guard !isClosed else { return }
         isClosed = true
-        chat.stop()
+        chat.stopAndPersist()
         networkSession.invalidateAndCancel()
         documentCache.close()
         pageCache.close()
