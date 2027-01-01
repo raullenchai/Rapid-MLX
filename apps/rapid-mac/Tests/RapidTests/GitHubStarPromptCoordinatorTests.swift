@@ -390,21 +390,26 @@ struct PromptSchedulerTests {
         )
 
         prompt.productValueDelivered(.dictationTranscript)
-        await Task.yield()
+        await settle { quietWindow.pendingCount == 1 }
         #expect(quietWindow.pendingCount == 1)
         prompt.stopMonitoringUserActivity()
         quietWindow.releaseNext()
-        await Task.yield()
+        for _ in 0..<50 { await Task.yield() }
         #expect(!prompt.isPresented, "an absent window cannot consume the quiet window offscreen")
 
         prompt.startMonitoringUserActivity()
-        await Task.yield()
+        await settle { quietWindow.pendingCount == 1 }
         #expect(quietWindow.pendingCount == 1)
         #expect(!prompt.isPresented, "reopening must start a fresh quiet window")
         quietWindow.releaseNext()
-        await Task.yield()
+        await settle { prompt.isPresented }
         #expect(prompt.isPresented)
         prompt.stopMonitoringUserActivity()
+    }
+
+    /// One yield does not promise that the scheduler's own task has run.
+    private func settle(until done: () -> Bool) async {
+        for _ in 0..<1_000 where !done() { await Task.yield() }
     }
 
     private func isolatedDefaults() -> UserDefaults {
