@@ -1842,3 +1842,12 @@ def agent_setup_host(tmp_path, monkeypatch, agent_discovery_defaults):
 
     monkeypatch.setattr(urllib.request, "urlopen", refused)
     return real_urlopen
+
+
+@pytest.fixture(autouse=True)
+def _video_jobs_reopen_after_a_server_shutdown():
+    """A test that runs the whole server lifespan leaves the lane closed."""
+    yield
+    video = sys.modules.get("rapid_mlx.routes.video")
+    if video is not None:
+        video._accepting_jobs = True
