@@ -382,11 +382,15 @@ jobs:
         env:
           COVERAGE_FILE: coverage-linux-${{ matrix.python-version }}-${{ matrix.shard }}.data
           CI_TEST_SHARD: ${{ matrix.shard }}
+          # Coverage through sys.monitoring records the same lines as the
+          # default tracer at a fraction of the cost (no branch coverage here).
+          COVERAGE_CORE: sysmon
         # Ordinary unit tests are discovered by directory. MLX-bound modules
         # own a requires_mlx marker + collection guard. Tests that deliberately
         # consume a real HF cache or network are non-hermetic and stay outside
         # this hosted lane; live/integration tests and the isolated fake-MLX
-        # process have stable directory boundaries.
+        # process have stable directory boundaries. `loadfile` keeps each file
+        # on one worker, so module fixtures behave as in a serial run.
         run: |
           set -euo pipefail
           ordinary_plan="$RUNNER_TEMP/ordinary-ignores.txt"
@@ -402,6 +406,7 @@ jobs:
             --ignore=tests/headless_mlx \
             -m "not requires_mlx and not real_hf_cache and not requires_network and not slow and not integration and not needle" \
             -o faulthandler_timeout=180 \
+            -n 4 --dist loadfile \
             -v --tb=short --durations=30 \
             --cov=rapid_mlx \
             --cov=scripts.sidecar_macho_inventory \
