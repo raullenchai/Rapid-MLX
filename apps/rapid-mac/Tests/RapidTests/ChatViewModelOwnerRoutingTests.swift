@@ -492,6 +492,18 @@ struct ChatViewModelOwnerRoutingTests {
         let request = try #require(await client.calls.compactMap { call -> ChatTurnRequest? in if case .submit(let request, _) = call { request } else { nil } }.first)
         #expect(request.earlier?.contains { $0.text == "first" } == true)
     }
+    @Test func aChatTheHarnessNeverStoredCanUseThePreviousEngine() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { throw ChatOwnerConnectionError.ownerUnavailable }, persistsConversations: false)
+        model.send("hello", alias: "model")
+        await model._testingWaitForCurrentTurn()
+        #expect(model.conversations.first?.backend == .ownerV1)
+        config.chatBackend = .legacy
+        #expect(!model.isOwnerBackedChat)
+        model.send("again", alias: "model")
+        await model._testingWaitForCurrentTurn()
+        #expect(model.messages.last?.errorMessage != ChatOwnerConnectionError.ownerUnavailable.localizedDescription)
+    }
     @Test func discardsSessionsOnSwitch() async throws {
         let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()

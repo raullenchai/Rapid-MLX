@@ -1629,10 +1629,12 @@ final class ChatViewModel {
 
     /// Whether the harness answers the next message. A chat begun with the
     /// previous engine moves over with that message; one the harness has
-    /// answered never moves back, whatever the setting says by then.
+    /// stored never moves back, whatever the setting says by then. One it
+    /// could not be reached for can, which is when the setting is needed.
     var isOwnerBackedChat: Bool {
-        isCloudChat || folderChatScope != nil || chatBackendConfig.chatBackend == .ownerV1
-            || conversations.first(where: { $0.id == activeConversationID })?.backend == .ownerV1
+        if isCloudChat || folderChatScope != nil || chatBackendConfig.chatBackend == .ownerV1 { return true }
+        let row = conversations.first { $0.id == activeConversationID }
+        return row?.backend == .ownerV1 && row?.ownerConversationID != nil
     }
 
     /// Append the user message, open a placeholder assistant row, and
@@ -1717,7 +1719,8 @@ final class ChatViewModel {
         lastTurnAlias = alias
         isStreaming = true
 
-        if isOwnerBackedChat, let index = conversations.firstIndex(where: { $0.id == activeConversationID }) {
+        let answeredByOwner = isOwnerBackedChat
+        if answeredByOwner, let index = conversations.firstIndex(where: { $0.id == activeConversationID }) {
             conversations[index].backend = .ownerV1
         }
         let epoch = conversationEpoch
@@ -1793,7 +1796,7 @@ final class ChatViewModel {
                 client.baseURL = ChatStreamClient.loopbackURL(port: server.activePort)
             }
 
-            if conversations.first(where: { $0.id == activeConversationID })?.backend == .ownerV1 {
+            if answeredByOwner {
                 // Read only now: a model that was just started brings its own limits.
                 let settings = ownerTurnSettings(global: globalInstruction, conversation: chatInstruction, memoryContext: memoryContext)
                 await sendViaOwner(text: messages[placeholderIndex - 1].content, alias: alias, settings: settings, placeholderIndex: placeholderIndex, epoch: epoch)
