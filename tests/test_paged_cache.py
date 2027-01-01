@@ -1878,10 +1878,8 @@ class TestReallocatedSlotIdentity:
         block.token_count = 4
         block.cache_data = [object()]  # stands in for a resident KV slice
         block.cache_class_name = "KVCache"
-        # store_cache registers full blocks exactly like this: identity +
-        # legacy map only, no chain ``block_hash``.
+        # store_cache registers full blocks exactly like this.
         manager.register_block_hash_value(block, old_hash)
-        assert block.block_hash is None
         assert manager.find_cached_block_by_hash(old_hash, record_stats=False) is block
 
         assert manager.free_block(block.block_id) is True

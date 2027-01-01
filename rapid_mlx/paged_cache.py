@@ -8,7 +8,6 @@ architecture (vllm/v1/core/block_pool.py), adapted for MLX on Apple Silicon.
 Key components:
 - KVCacheBlock: Metadata for each cache block with doubly linked list pointers
 - FreeKVCacheBlockQueue: O(1) doubly linked list for LRU block allocation
-- BlockHashToBlockMap: Hash-to-block cache for prefix caching
 - PagedCacheManager: Main manager with block allocation, prefix caching, and COW
 
 Features:
@@ -16,7 +15,7 @@ Features:
 - Reference counting for shared blocks
 - Copy-on-Write (COW) for efficient prefix sharing
 - LRU eviction using doubly linked list (O(1) operations)
-- Chain hashing for prefix caching (hash depends on parent block)
+- Cumulative prefix hashing (a block's identity covers all tokens before it)
 
 Reference: vLLM v1 - vllm/v1/core/block_pool.py, vllm/v1/core/kv_cache_utils.py
 """
@@ -29,51 +28,9 @@ import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, NewType
+from typing import Any
 
 logger = logging.getLogger(__name__)
-
-# Type alias for block hash (content-based hash for prefix caching)
-BlockHash = NewType("BlockHash", bytes)
-
-
-def compute_block_hash(
-    parent_hash: BlockHash | None,
-    token_ids: list[int],
-    extra_keys: tuple[Any, ...] | None = None,
-) -> BlockHash:
-    """
-    Compute hash for a block based on its content and parent block.
-
-    This enables prefix caching by creating a chain of hashes where
-    each block's hash depends on all previous blocks (similar to vLLM).
-
-    Args:
-        parent_hash: Hash of the previous block, or None for first block
-        token_ids: Token IDs in this block
-        extra_keys: Additional keys (e.g., LoRA, multimodal)
-
-    Returns:
-        Content-based hash for this block
-    """
-    hasher = hashlib.sha256()
-
-    # Include parent hash for chain
-    if parent_hash:
-        hasher.update(parent_hash)
-    else:
-        # Use fixed seed for reproducibility (in-memory only, recomputed
-        # every run — value is arbitrary)
-        hasher.update(b"rapid-mlx-root")
-
-    # Include token content
-    hasher.update(bytes(str(tuple(token_ids)), "utf-8"))
-
-    # Include extra keys if present
-    if extra_keys:
-        hasher.update(bytes(str(extra_keys), "utf-8"))
-
-    return BlockHash(hasher.digest())
 
 
 class PrefixHasher:
@@ -116,7 +73,6 @@ class CacheBlock:
     Attributes:
         block_id: Physical block index (0 to num_blocks - 1)
         ref_count: Reference count for sharing (0 = can be evicted)
-        block_hash: Content hash for prefix caching (None if not cached)
         prev_free_block: Previous block in free list (doubly linked)
         next_free_block: Next block in free list (doubly linked)
         is_null: True if this is the null/placeholder block
@@ -126,7 +82,6 @@ class CacheBlock:
 
     block_id: int
     ref_count: int = 0
-    block_hash: BlockHash | None = None
 
     # Doubly linked list pointers for FreeKVCacheBlockQueue
     prev_free_block: CacheBlock | None = None
@@ -147,7 +102,7 @@ class CacheBlock:
 
     # Metadata
     token_count: int = 0
-    hash_value: str | None = None  # Legacy string hash for compatibility
+    hash_value: str | None = None  # Prefix identity (None if not registered)
     last_access: float = field(default_factory=time.time)
     access_count: int = 0  # Total times this block was touched/reused
 
@@ -161,7 +116,6 @@ class CacheBlock:
 
     def reset_hash(self) -> None:
         """Reset block hash when evicted from cache."""
-        self.block_hash = None
         self.hash_value = None
 
     def touch(self) -> None:
@@ -386,122 +340,6 @@ class FreeKVCacheBlockQueue:
 
         self.num_free_blocks += 1
 
-    def append_n(self, blocks: list[CacheBlock]) -> None:
-        """
-        Append multiple blocks to the end.
-
-        Args:
-            blocks: Blocks to append (in order)
-        """
-        if not blocks:
-            return
-
-        last = self.fake_tail.prev_free_block
-        assert last is not None
-
-        for block in blocks:
-            block.prev_free_block = last
-            last.next_free_block = block
-            last = block
-
-        last.next_free_block = self.fake_tail
-        self.fake_tail.prev_free_block = last
-
-        self.num_free_blocks += len(blocks)
-
-    def get_all_free_blocks(self) -> list[CacheBlock]:
-        """Get all free blocks (for testing)."""
-        result = []
-        curr = self.fake_head.next_free_block
-        while curr and curr is not self.fake_tail:
-            result.append(curr)
-            curr = curr.next_free_block
-        return result
-
-
-# =============================================================================
-# BlockHashToBlockMap - Hash-based prefix cache (vLLM style)
-# =============================================================================
-
-
-class BlockHashToBlockMap:
-    """
-    Cache mapping block hashes to blocks for prefix caching.
-
-    Follows vLLM's design where the same hash can map to multiple
-    blocks (for different KV cache groups in hybrid models).
-    """
-
-    def __init__(self) -> None:
-        self._cache: dict[BlockHash, CacheBlock | dict[int, CacheBlock]] = {}
-
-    def get_block(self, block_hash: BlockHash) -> CacheBlock | None:
-        """Get any block with the given hash."""
-        blocks = self._cache.get(block_hash)
-        if blocks is None:
-            return None
-        if isinstance(blocks, CacheBlock):
-            return blocks
-        if isinstance(blocks, dict):
-            return next(iter(blocks.values()))
-        return None
-
-    def get_best_block(self, block_hash: BlockHash) -> CacheBlock | None:
-        """Get block with highest access count for given hash.
-
-        When multiple blocks share the same hash (e.g., in hybrid models),
-        prefer the one with the highest reuse count for better cache
-        locality.
-        """
-        blocks = self._cache.get(block_hash)
-        if blocks is None:
-            return None
-        if isinstance(blocks, CacheBlock):
-            return blocks
-        if isinstance(blocks, dict):
-            return max(blocks.values(), key=lambda b: b.access_count)
-        return None
-
-    def insert(self, block_hash: BlockHash, block: CacheBlock) -> None:
-        """Insert a block into the cache."""
-        existing = self._cache.get(block_hash)
-        if existing is None:
-            self._cache[block_hash] = block
-        elif isinstance(existing, CacheBlock):
-            self._cache[block_hash] = {
-                existing.block_id: existing,
-                block.block_id: block,
-            }
-        elif isinstance(existing, dict):
-            existing[block.block_id] = block
-
-    def pop(self, block_hash: BlockHash, block_id: int) -> CacheBlock | None:
-        """Remove and return a specific block from the cache."""
-        blocks = self._cache.pop(block_hash, None)
-        if blocks is None:
-            return None
-
-        if isinstance(blocks, CacheBlock):
-            if blocks.block_id == block_id:
-                return blocks
-            # Wrong block ID, put it back
-            self._cache[block_hash] = blocks
-            return None
-
-        if isinstance(blocks, dict):
-            block = blocks.pop(block_id, None)
-            if blocks:  # Still has other blocks
-                self._cache[block_hash] = blocks
-            return block
-
-        return None
-
-    def __len__(self) -> int:
-        return len(self._cache)
-
-    def clear(self) -> None:
-        self._cache.clear()
-
 
 # =============================================================================
 # BlockTable - Per-request block mapping
@@ -525,11 +363,6 @@ class BlockTable:
     request_id: str
     block_ids: list[int] = field(default_factory=list)
     num_tokens: int = 0
-
-    def add_block(self, block_id: int, num_tokens: int) -> None:
-        """Add a block to the table."""
-        self.block_ids.append(block_id)
-        self.num_tokens += num_tokens
 
     def __len__(self) -> int:
         return len(self.block_ids)
@@ -574,7 +407,7 @@ class PagedCacheManager:
 
     Features:
     - Block allocation/deallocation with reference counting
-    - Prefix sharing via chain-based hash deduplication
+    - Prefix sharing via cumulative-prefix hash deduplication
     - Copy-on-Write for efficient forking
     - O(1) LRU eviction using doubly linked list
 
@@ -602,10 +435,7 @@ class PagedCacheManager:
         # Free block queue (doubly linked list for O(1) LRU)
         self.free_block_queue = FreeKVCacheBlockQueue(self.blocks)
 
-        # Hash-to-block cache for prefix caching
-        self.cached_block_hash_to_block = BlockHashToBlockMap()
-
-        # Legacy hash index for compatibility
+        # Prefix identity -> block id
         self.hash_to_block: dict[str, int] = {}
 
         # Request to block table mapping
@@ -720,36 +550,17 @@ class PagedCacheManager:
         if block.is_pinned:
             return False
 
-        if block.block_hash is None:
-            # Legacy-only registration (``register_block_hash`` sets
-            # ``hash_value`` but leaves the chain ``block_hash`` as None)
-            # must be cleaned on reallocation too: a surviving
-            # ``hash_to_block`` entry would resurrect this slot as a false
-            # hit for the OLD tokens after it is refilled with new KV.
-            if block.hash_value is not None:
-                if self.hash_to_block.get(block.hash_value) == block.block_id:
-                    del self.hash_to_block[block.hash_value]
-                block.hash_value = None
-                block.cache_data = None
-                block.cache_class_name = None
-                return True
+        if block.hash_value is None:
             return False
 
-        evicted = self.cached_block_hash_to_block.pop(block.block_hash, block.block_id)
-
-        if evicted:
-            # Also remove from legacy hash index
-            if block.hash_value and block.hash_value in self.hash_to_block:
-                if self.hash_to_block[block.hash_value] == block.block_id:
-                    del self.hash_to_block[block.hash_value]
-
-            block.reset_hash()
-            block.cache_data = None  # Free tensor memory
-            block.cache_class_name = None
-            self.stats.evictions += 1
-            return True
-
-        return False
+        # A surviving ``hash_to_block`` entry would resurrect this slot as a
+        # false hit for the OLD tokens after it is refilled with new KV.
+        if self.hash_to_block.get(block.hash_value) == block.block_id:
+            del self.hash_to_block[block.hash_value]
+        block.reset_hash()
+        block.cache_data = None
+        block.cache_class_name = None
+        return True
 
     def free_block(self, block_id: int) -> bool:
         """
@@ -832,134 +643,7 @@ class PagedCacheManager:
         return self.free_block(block_id)
 
     # =========================================================================
-    # Prefix Caching (vLLM chain-hash style)
-    # =========================================================================
-
-    def get_cached_block(self, block_hash: BlockHash) -> CacheBlock | None:
-        """
-        Get a cached block by its hash (vLLM style).
-
-        Args:
-            block_hash: Content hash of the block
-
-        Returns:
-            Cached block if found, None otherwise
-        """
-        if not self.enable_caching:
-            return None
-
-        with self._lock:
-            block = self.cached_block_hash_to_block.get_block(block_hash)
-            if block:
-                self.stats.cache_hits += 1
-            else:
-                self.stats.cache_misses += 1
-            return block
-
-    def cache_full_blocks(
-        self,
-        blocks: list[CacheBlock],
-        token_ids: list[int],
-        num_cached_blocks: int,
-        num_full_blocks: int,
-    ) -> None:
-        """
-        Cache full blocks for prefix caching (vLLM style).
-
-        Computes chain hashes and adds blocks to the cache.
-
-        Args:
-            blocks: All blocks for the request
-            token_ids: All token IDs for the request
-            num_cached_blocks: Number of blocks already cached
-            num_full_blocks: Number of full blocks to cache
-        """
-        if not self.enable_caching:
-            return
-
-        if num_cached_blocks >= num_full_blocks:
-            return
-
-        with self._lock:
-            # Get parent hash from last cached block
-            parent_hash = None
-            if num_cached_blocks > 0:
-                parent_hash = blocks[num_cached_blocks - 1].block_hash
-
-            for i in range(num_cached_blocks, num_full_blocks):
-                block = blocks[i]
-                if block.block_hash is not None:
-                    parent_hash = block.block_hash
-                    continue  # Already cached
-
-                # Get tokens for this block
-                start = i * self.block_size
-                end = start + self.block_size
-                block_tokens = token_ids[start:end]
-
-                # Compute chain hash
-                block_hash = compute_block_hash(parent_hash, block_tokens)
-                block.block_hash = block_hash
-                block.token_count = len(block_tokens)
-
-                # Add to cache
-                self.cached_block_hash_to_block.insert(block_hash, block)
-
-                # Also maintain legacy hash for compatibility
-                legacy_hash = self.compute_block_hash(block_tokens)
-                block.hash_value = legacy_hash
-                self.hash_to_block[legacy_hash] = block.block_id
-
-                parent_hash = block_hash
-
-    def get_computed_blocks(
-        self,
-        token_ids: list[int],
-    ) -> tuple[list[CacheBlock], int]:
-        """
-        Find cached blocks for a token prefix (vLLM style).
-
-        Args:
-            token_ids: Token IDs to look up
-
-        Returns:
-            Tuple of (cached_blocks, num_cached_tokens)
-        """
-        if not self.enable_caching:
-            return [], 0
-
-        with self._lock:
-            cached_blocks = []
-            parent_hash = None
-            num_cached_tokens = 0
-
-            num_full_blocks = len(token_ids) // self.block_size
-
-            for i in range(num_full_blocks):
-                start = i * self.block_size
-                end = start + self.block_size
-                block_tokens = token_ids[start:end]
-
-                # Compute expected hash
-                block_hash = compute_block_hash(parent_hash, block_tokens)
-
-                # Look up in cache (prefer highest-frequency block)
-                cached_block = self.cached_block_hash_to_block.get_best_block(
-                    block_hash
-                )
-                if cached_block is None:
-                    self.stats.cache_misses += 1
-                    break  # Cache miss, stop here
-
-                cached_blocks.append(cached_block)
-                parent_hash = block_hash
-                num_cached_tokens += self.block_size
-                self.stats.cache_hits += 1
-
-            return cached_blocks, num_cached_tokens
-
-    # =========================================================================
-    # Legacy hash methods (for backwards compatibility)
+    # Prefix Caching
     # =========================================================================
 
     @staticmethod
@@ -1052,13 +736,6 @@ class PagedCacheManager:
         """Get block table for a request."""
         with self._lock:
             return self.request_tables.get(request_id)
-
-    def get_or_create_block_table(self, request_id: str) -> BlockTable:
-        """Get or create block table for a request."""
-        with self._lock:
-            if request_id not in self.request_tables:
-                self.request_tables[request_id] = BlockTable(request_id=request_id)
-            return self.request_tables[request_id]
 
     def delete_block_table(self, request_id: str) -> None:
         """Delete block table and free associated blocks."""
@@ -1284,11 +961,9 @@ class PagedCacheManager:
         pressure tick cannot trash the entire prefix cache on a
         transient spike.
 
-        Safe for blocks with or without a chain hash: blocks WITHOUT a
-        hash never get released by ``_maybe_evict_cached_block`` (it
-        early-returns on ``block_hash is None``), so they are exactly
-        the ones that permanently pin Metal memory after
-        ``free_block`` — this sweep covers them too.
+        Blocks without a registered identity are released too:
+        ``_maybe_evict_cached_block`` returns early for them, so nothing
+        else frees the memory they keep after ``free_block``.
         """
         released = 0
         with self._lock:
@@ -1298,21 +973,11 @@ class PagedCacheManager:
                 if block.cache_data is not None and not block.is_pinned:
                     # Drop hash references first so a later prefix hit
                     # does not reconstruct from a now-empty block.
-                    # ``BlockHashToBlockMap.pop(hash, block_id)`` is a
-                    # custom method that removes only the mapping for THIS
-                    # block_id (not dict.pop — the block_id is a real
-                    # argument, not a default), so it is already safe when
-                    # the hash is shared across blocks.
-                    if block.block_hash is not None:
-                        self.cached_block_hash_to_block.pop(
-                            block.block_hash, block.block_id
-                        )
                     if (
                         block.hash_value is not None
-                        and block.hash_value in self.hash_to_block
+                        and self.hash_to_block.get(block.hash_value) == block.block_id
                     ):
-                        if self.hash_to_block[block.hash_value] == block.block_id:
-                            del self.hash_to_block[block.hash_value]
+                        del self.hash_to_block[block.hash_value]
                     block.reset_hash()
                     block.cache_data = None
                     block.cache_class_name = None
@@ -1454,29 +1119,6 @@ class PagedCacheManager:
             self.stats.cow_copies = 0
             self.stats.evictions = 0
 
-    def reset_prefix_cache(self) -> bool:
-        """Reset the prefix cache."""
-        with self._lock:
-            num_used = self.max_blocks - self.free_block_queue.num_free_blocks
-            if num_used > 1:  # null_block is always "used"
-                logger.warning(f"Cannot reset cache: {num_used - 1} blocks in use")
-                return False
-
-            self.cached_block_hash_to_block.clear()
-            self.hash_to_block.clear()
-
-            for block in self.blocks:
-                block.reset_hash()
-                block.cache_data = None
-                block.cache_class_name = None
-
-            self.stats.evictions = 0
-            self.stats.cache_hits = 0
-            self.stats.cache_misses = 0
-
-            logger.info("Prefix cache reset successfully")
-            return True
-
     def clear(self, *, reset_stats: bool = True) -> None:
         """Clear all cached data."""
         with self._lock:
@@ -1485,7 +1127,6 @@ class PagedCacheManager:
             self.blocks = [CacheBlock(block_id=i) for i in range(self.max_blocks)]
             self.free_block_queue = FreeKVCacheBlockQueue(self.blocks)
 
-            self.cached_block_hash_to_block.clear()
             self.hash_to_block.clear()
             self.request_tables.clear()
             self.allocated_blocks.clear()
