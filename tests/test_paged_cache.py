@@ -60,27 +60,6 @@ class TestCacheBlock:
         assert block.hash_value is None
         assert block.cache_data is None
 
-    def test_cache_block_is_full(self):
-        """Test is_full method."""
-        from rapid_mlx.paged_cache import CacheBlock
-
-        block = CacheBlock(block_id=0, token_count=64)
-        assert block.is_full(64) is True
-        assert block.is_full(128) is False
-
-        block.token_count = 32
-        assert block.is_full(64) is False
-
-    def test_cache_block_is_shared(self):
-        """Test is_shared method."""
-        from rapid_mlx.paged_cache import CacheBlock
-
-        block = CacheBlock(block_id=0, ref_count=1)
-        assert block.is_shared() is False
-
-        block.ref_count = 2
-        assert block.is_shared() is True
-
     def test_cache_block_touch(self):
         """Test touch updates last_access."""
         from rapid_mlx.paged_cache import CacheBlock
@@ -220,43 +199,6 @@ class TestPagedCacheManager:
         assert result is True
         assert block_id not in manager.allocated_blocks
 
-    def test_allocate_blocks_for_tokens(self):
-        """Test allocating blocks for a token count."""
-        from rapid_mlx.paged_cache import PagedCacheManager
-
-        manager = PagedCacheManager(block_size=64, max_blocks=100)
-
-        # 100 tokens should need 2 blocks (ceil(100/64) = 2)
-        blocks = manager.allocate_blocks_for_tokens(100)
-        assert len(blocks) == 2
-
-        # 64 tokens should need 1 block
-        blocks = manager.allocate_blocks_for_tokens(64)
-        assert len(blocks) == 1
-
-        # 65 tokens should need 2 blocks
-        blocks = manager.allocate_blocks_for_tokens(65)
-        assert len(blocks) == 2
-
-    def test_allocate_blocks_for_tokens_rollback(self):
-        """Test rollback when allocation fails."""
-        from rapid_mlx.paged_cache import PagedCacheManager
-
-        manager = PagedCacheManager(block_size=64, max_blocks=3)
-        # With null block, we have 2 allocatable blocks
-        initial_free = manager.free_blocks  # 2
-
-        # Try to allocate more than available (300 tokens needs 5 blocks)
-        # vLLM style: raises ValueError instead of returning empty list
-        try:
-            manager.allocate_blocks_for_tokens(300)
-            assert False, "Expected ValueError"
-        except ValueError:
-            pass
-
-        # All blocks should be unchanged (no rollback needed since allocation failed)
-        assert manager.free_blocks == initial_free
-
 
 class TestHashBasedDeduplication:
     """Test hash-based deduplication."""
@@ -286,15 +228,15 @@ class TestHashBasedDeduplication:
         tokens = list(range(64))
 
         # Initially not found
-        result = manager.find_cached_block(tokens)
+        result = manager.find_cached_block_by_hash(manager.compute_block_hash(tokens))
         assert result is None
 
         # Register a block
         block = manager.allocate_block()
-        manager.register_block_hash(block, tokens)
+        manager.register_block_hash_value(block, manager.compute_block_hash(tokens))
 
         # Now should find it
-        result = manager.find_cached_block(tokens)
+        result = manager.find_cached_block_by_hash(manager.compute_block_hash(tokens))
         assert result is not None
         assert result.block_id == block.block_id
 
@@ -337,8 +279,8 @@ class TestBlockTableManagement:
         table = manager.create_block_table("req-1")
         block1 = manager.allocate_block()
         block2 = manager.allocate_block()
-        manager.add_block_to_table(table, block1, 64)
-        manager.add_block_to_table(table, block2, 64)
+        table.block_ids.append(block1.block_id)
+        table.block_ids.append(block2.block_id)
 
         assert len(manager.allocated_blocks) == 3  # null block + 2
 
@@ -374,7 +316,9 @@ class TestPrefixSharing:
         first_block_tokens = list(range(64))
         block = manager.allocate_block()
         block.token_count = 64
-        manager.register_block_hash(block, first_block_tokens)
+        manager.register_block_hash_value(
+            block, manager.compute_block_hash(first_block_tokens)
+        )
 
         # Search with tokens that start with cached prefix
         tokens = list(range(128))  # 64 cached + 64 new
@@ -383,75 +327,6 @@ class TestPrefixSharing:
         assert len(shared_blocks) == 1
         assert shared_blocks[0] == block.block_id
         assert remaining == list(range(64, 128))
-
-    def test_fork_block_table(self):
-        """Test forking a block table (COW)."""
-        from rapid_mlx.paged_cache import PagedCacheManager
-
-        manager = PagedCacheManager(block_size=64, max_blocks=10)
-
-        # Create source table with blocks
-        source_table = manager.create_block_table("req-1")
-        block1 = manager.allocate_block()
-        block2 = manager.allocate_block()
-        manager.add_block_to_table(source_table, block1, 64)
-        manager.add_block_to_table(source_table, block2, 64)
-
-        # Fork to new request
-        forked_table = manager.fork_block_table(source_table, "req-2")
-
-        assert forked_table.request_id == "req-2"
-        assert forked_table.block_ids == source_table.block_ids
-        assert forked_table.num_tokens == source_table.num_tokens
-
-        # Blocks should now have ref_count = 2
-        assert block1.ref_count == 2
-        assert block2.ref_count == 2
-
-
-class TestCopyOnWrite:
-    """Test Copy-on-Write functionality."""
-
-    def test_get_blocks_no_cow_needed(self):
-        """Test getting blocks when no COW is needed."""
-        from rapid_mlx.paged_cache import PagedCacheManager
-
-        manager = PagedCacheManager(block_size=64, max_blocks=10)
-
-        table = manager.create_block_table("req-1")
-        block = manager.allocate_block()
-        manager.add_block_to_table(table, block, 64)
-
-        blocks, was_copied = manager.get_blocks_for_generation(table)
-
-        assert len(blocks) == 1
-        assert was_copied is False
-        assert blocks[0].block_id == block.block_id
-
-    def test_get_blocks_with_cow(self):
-        """Test getting blocks triggers COW for shared blocks."""
-        from rapid_mlx.paged_cache import PagedCacheManager
-
-        manager = PagedCacheManager(block_size=64, max_blocks=10)
-
-        # Create and fork table
-        source_table = manager.create_block_table("req-1")
-        block = manager.allocate_block()
-        manager.add_block_to_table(source_table, block, 64)
-
-        forked_table = manager.fork_block_table(source_table, "req-2")
-        assert block.ref_count == 2
-
-        # Get blocks for forked table - should trigger COW
-        blocks, was_copied = manager.get_blocks_for_generation(forked_table)
-
-        assert len(blocks) == 1
-        assert was_copied is True
-        assert blocks[0].block_id != block.block_id  # New block created
-        assert block.ref_count == 1  # Original block ref decreased
-
-        stats = manager.get_stats()
-        assert stats.cow_copies == 1
 
 
 class TestEviction:
@@ -496,16 +371,22 @@ class TestEviction:
         for block, held in ((freed, tokens), (in_use, [5, 6, 7, 8])):
             block.token_count = 4
             block.cache_data = [object()]
-            manager.register_block_hash(block, held)
+            manager.register_block_hash_value(block, manager.compute_block_hash(held))
         manager.free_block(freed.block_id)
 
         assert manager.release_pressure_blocks() == 1
 
         assert freed.cache_data is None
         assert freed.hash_value is None
-        assert manager.find_cached_block(tokens) is None
+        assert (
+            manager.find_cached_block_by_hash(manager.compute_block_hash(tokens))
+            is None
+        )
         assert in_use.cache_data is not None
-        assert manager.find_cached_block([5, 6, 7, 8]) is in_use
+        assert (
+            manager.find_cached_block_by_hash(manager.compute_block_hash([5, 6, 7, 8]))
+            is in_use
+        )
 
     def test_handle_memory_pressure(self):
         """Test handling memory pressure."""
@@ -557,7 +438,7 @@ class TestStatistics:
         assert usage["allocated_blocks"] == 26  # null block + 25
         assert usage["free_blocks"] == 74  # 99 - 25
         assert usage["utilization"] == 0.26  # 26/100
-        assert usage["total_tokens_cached"] == 0  # Not added via add_block_to_table
+        assert usage["total_tokens_cached"] == 0  # No stored prefix yet
 
     def test_reset_stats(self):
         """Test resetting statistics."""
@@ -566,14 +447,14 @@ class TestStatistics:
         manager = PagedCacheManager(block_size=64, max_blocks=10)
 
         # Generate some stats
-        manager.find_cached_block([1, 2, 3])  # Cache miss
-        manager.stats.cow_copies = 5
+        manager.find_cached_block_by_hash(
+            manager.compute_block_hash([1, 2, 3])
+        )  # Cache miss
 
         manager.reset_stats()
 
         assert manager.stats.cache_hits == 0
         assert manager.stats.cache_misses == 0
-        assert manager.stats.cow_copies == 0
 
     def test_clear(self):
         """Test clearing all cache."""
@@ -584,7 +465,7 @@ class TestStatistics:
         # Allocate and populate
         table = manager.create_block_table("req-1")
         block = manager.allocate_block()
-        manager.add_block_to_table(table, block, 64)
+        table.block_ids.append(block.block_id)
 
         manager.clear()
 
@@ -691,33 +572,6 @@ class TestBlockAwarePrefixCache:
         cache.release_cache("req-1")
 
         assert len(cache) == 0
-
-    def test_fork_cache(self):
-        """Test forking cache (COW)."""
-        from rapid_mlx.paged_cache import PagedCacheManager
-        from rapid_mlx.prefix_cache import BlockAwarePrefixCache
-
-        paged_manager = PagedCacheManager(block_size=64, max_blocks=100)
-        cache = BlockAwarePrefixCache(model=None, paged_cache_manager=paged_manager)
-
-        tokens = list(range(128))
-        cache.store_cache("req-1", tokens, _kv_layer_states(128))
-
-        # Fork to new request
-        forked_table = cache.fork_cache("req-1", "req-2")
-
-        assert forked_table is not None
-        assert len(cache) == 2
-
-        # Both should share the same blocks
-        stats = cache.get_stats()
-        assert stats["shared_blocks"] > 0
-
-        # Blocks are the source of truth: the forked table reconstructs the
-        # same KV state the source stored.
-        reconstructed = cache.reconstruct_cache(forked_table)
-        assert reconstructed is not None
-        assert reconstructed[0].offset == 128
 
     def test_stats(self):
         """Test statistics."""
@@ -924,28 +778,6 @@ class TestBlockAwarePrefixCache:
         for forbidden in ("ArraysCache", "RotatingKVCache", "QuantizedKVCache"):
             layer = dict(no_class_layer, class_name=forbidden)
             assert cache._extract_block_tensor_slice([layer], 0, 4) is None
-
-    def test_cow_copy_propagates_cache_class_name(self):
-        """``PagedCacheManager.copy_block`` must propagate
-        ``cache_class_name`` so the COW destination satisfies the
-        (cache_data, cache_class_name) invariant. Regression for codex
-        pr_validate round-2 finding on PR #392."""
-        import mlx.core as mx
-
-        from rapid_mlx.paged_cache import PagedCacheManager
-
-        manager = PagedCacheManager(block_size=4, max_blocks=10)
-        src = manager.allocate_block()
-        four_d = mx.zeros((1, 2, 4, 8))
-        src.cache_data = [(four_d, four_d)]
-        src.cache_class_name = "KVCache"
-        # Bump the source ref so copy_block treats it as shared (its COW
-        # contract decrements the source from a shared state).
-        manager.increment_ref(src.block_id)
-        dst = manager._cow_copy_block(src)
-        assert dst is not None
-        assert dst.cache_data == src.cache_data
-        assert dst.cache_class_name == "KVCache"
 
 
 # =============================================================================
@@ -1701,7 +1533,7 @@ class TestReusedRequestIdInvariants:
         manager = PagedCacheManager(block_size=4, max_blocks=8)
         table = manager.create_block_table("req-1")
         block = manager.allocate_block()
-        manager.add_block_to_table(table, block, 4)
+        table.block_ids.append(block.block_id)
         assert manager.allocated_blocks[block.block_id].ref_count == 1
 
         manager.create_block_table("req-1")  # reused id
@@ -1709,59 +1541,6 @@ class TestReusedRequestIdInvariants:
         # The old table's reference was released, not leaked.
         assert block.block_id not in manager.allocated_blocks
         assert manager.get_block_table("req-1").block_ids == []
-
-    def test_fork_onto_existing_id_does_not_leak(self):
-        cache, manager = _make_cache(block_size=4, max_blocks=16)
-        table_a = cache.store_cache("req-a", [1, 1, 1, 1], _kv_layer_states(4))
-        table_b = cache.store_cache("req-b", [2, 2, 2, 2], _kv_layer_states(4))
-        old_b_ids = list(table_b.block_ids)
-
-        forked = cache.fork_cache("req-a", "req-b")
-
-        assert forked is not None
-        # req-b's old blocks were released (their only ref was its entry).
-        for bid in old_b_ids:
-            assert bid not in manager.allocated_blocks
-        # req-a's blocks are now shared by its entry and the fork.
-        for bid in table_a.block_ids:
-            assert manager.allocated_blocks[bid].ref_count == 2
-
-    def test_self_fork_is_noop_and_does_not_leak(self):
-        """fork_cache(id, id) must not bump refs and then overwrite the
-        only owning entry — release afterwards must free everything."""
-        cache, manager = _make_cache(block_size=4, max_blocks=16)
-        table = cache.store_cache("same", [1, 2, 3, 4], _kv_layer_states(4))
-        assert table is not None
-        bid = table.block_ids[0]
-
-        forked = cache.fork_cache("same", "same")
-
-        # No-op: the existing table IS the fork; no reference was added.
-        assert forked is table
-        assert manager.allocated_blocks[bid].ref_count == 1
-
-        cache.release_cache("same")
-        assert bid not in manager.allocated_blocks
-        assert manager.get_block_table("same") is None
-
-    def test_paged_self_fork_block_table_is_noop(self):
-        """fork_block_table onto the id the table is registered under must
-        be a no-op at the paged layer too."""
-        from rapid_mlx.paged_cache import PagedCacheManager
-
-        manager = PagedCacheManager(block_size=4, max_blocks=8)
-        table = manager.create_block_table("same")
-        block = manager.allocate_block()
-        manager.add_block_to_table(table, block, 4)
-
-        forked = manager.fork_block_table(table, "same")
-
-        assert forked is table
-        assert manager.request_tables["same"] is table
-        assert manager.allocated_blocks[block.block_id].ref_count == 1
-
-        manager.delete_block_table("same")
-        assert block.block_id not in manager.allocated_blocks
 
 
 class TestStoredBlockBufferIndependence:
@@ -1942,30 +1721,6 @@ class TestReallocatedSlotIdentity:
         hits_before = manager.stats.cache_hits
         assert manager.find_cached_block_by_hash(second) is block
         assert manager.stats.cache_hits == hits_before + 1
-
-    def test_paged_fork_onto_reused_id_releases_old_table(self):
-        from rapid_mlx.paged_cache import PagedCacheManager
-
-        manager = PagedCacheManager(block_size=4, max_blocks=8)
-        source = manager.create_block_table("src")
-        src_block = manager.allocate_block()
-        manager.add_block_to_table(source, src_block, 4)
-        stale = manager.create_block_table("dst")
-        stale_block = manager.allocate_block()
-        manager.add_block_to_table(stale, stale_block, 4)
-        free_before = manager.free_blocks
-
-        forked = manager.fork_block_table(source, "dst")
-
-        assert forked is not stale and forked.request_id == "dst"
-        assert manager.request_tables["dst"] is forked
-        # The overwritten table's only reference was released, not leaked.
-        assert stale_block.block_id not in manager.allocated_blocks
-        assert manager.free_blocks == free_before + 1
-        # The source block is shared by both tables — exactly once.
-        assert manager.allocated_blocks[src_block.block_id].ref_count == 2
-        manager.delete_block_table("dst")
-        assert manager.allocated_blocks[src_block.block_id].ref_count == 1
 
 
 class TestStoreLayoutFailClosed:

@@ -412,54 +412,6 @@ def test_benefit_3_prefix_sharing():
     assert _benefit_3_prefix_sharing() > 0
 
 
-def test_copy_on_write_demo():
-    """
-    Bonus: Demonstrate Copy-on-Write behavior.
-    """
-    print_header("Bonus: Copy-on-Write (COW) Demonstration")
-
-    from rapid_mlx.paged_cache import PagedCacheManager
-    from rapid_mlx.prefix_cache import BlockAwarePrefixCache
-
-    print("\nScenario: Fork a conversation and modify independently")
-    print("COW ensures we only copy when actually modifying\n")
-
-    paged_manager = PagedCacheManager(block_size=64, max_blocks=100)
-    cache = BlockAwarePrefixCache(model=None, paged_cache_manager=paged_manager)
-
-    # Original conversation
-    original_tokens = list(range(128))  # 2 blocks
-    cache.store_cache("original", original_tokens, _kv(len(original_tokens)))
-
-    initial_blocks = paged_manager.stats.allocated_blocks
-    print(f"Original conversation: 128 tokens, {initial_blocks} blocks")
-
-    # Fork to new conversation (COW - no copy yet)
-    cache.fork_cache("original", "forked")
-
-    blocks_after_fork = paged_manager.stats.allocated_blocks
-    shared_after_fork = paged_manager.stats.shared_blocks
-
-    print("\nAfter fork (before modification):")
-    print(f"  Blocks allocated: {blocks_after_fork} (same as before)")
-    print(f"  Shared blocks: {shared_after_fork} (both point to same data)")
-
-    # Prepare the forked table for generation - triggers COW if shared
-    forked_entry = cache._request_tables["forked"]
-    _, was_copied = paged_manager.get_blocks_for_generation(forked_entry.block_table)
-
-    blocks_after_cow = paged_manager.stats.allocated_blocks
-    cow_copies = paged_manager.stats.cow_copies
-
-    print("\nAfter getting cache for generation (COW triggered):")
-    print(f"  Was copied: {was_copied}")
-    print(f"  Blocks allocated: {blocks_after_cow}")
-    print(f"  COW copies made: {cow_copies}")
-    print(f"  New blocks created: {blocks_after_cow - blocks_after_fork}")
-
-    print("\nCOW ensures memory is only used when modifications occur!")
-
-
 def main():
     """Run all benefit demonstrations."""
     print("\n" + "=" * 70)
@@ -472,7 +424,6 @@ def main():
     results["shared_prompts"] = _benefit_1_shared_system_prompts()
     results["memory_efficiency"] = _benefit_2_memory_efficiency()
     results["prefix_sharing"] = _benefit_3_prefix_sharing()
-    test_copy_on_write_demo()
 
     # Final summary
     print_header("FINAL SUMMARY")
@@ -491,7 +442,6 @@ def main():
     print("\nKey Features:")
     print("  - Block-based allocation (64 tokens/block)")
     print("  - Reference counting for safe sharing")
-    print("  - Copy-on-Write for efficient forking")
     print("  - LRU eviction under memory pressure")
     print("  - Hash-based deduplication")
 

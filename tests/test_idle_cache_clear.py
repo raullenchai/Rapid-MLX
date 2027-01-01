@@ -93,7 +93,6 @@ def test_idle_clear_preserves_block_cache_cumulative_counters():
     cache._tokens_saved = 40
     manager.stats.cache_hits = 5
     manager.stats.cache_misses = 2
-    manager.stats.cow_copies = 1
     manager.stats.evictions = 3
 
     cache.clear(reset_stats=False)
@@ -104,5 +103,4 @@ def test_idle_clear_preserves_block_cache_cumulative_counters():
     assert stats["tokens_saved"] == 40
     assert manager.stats.cache_hits == 5
     assert manager.stats.cache_misses == 2
-    assert manager.stats.cow_copies == 1
     assert manager.stats.evictions == 3

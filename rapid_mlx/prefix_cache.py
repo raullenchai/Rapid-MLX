@@ -541,7 +541,6 @@ class BlockAwarePrefixCache:
 
     Features:
     - Block-level prefix sharing (64 tokens per block)
-    - Copy-on-Write for efficient forking
     - Hash-based deduplication across requests
     - Reference counting for memory efficiency
 
@@ -1085,62 +1084,6 @@ class BlockAwarePrefixCache:
         self._request_tables.pop(request_id, None)
         self.paged_cache.delete_block_table(request_id)
         logger.debug(f"Released cache for {request_id}")
-
-    def fork_cache(
-        self,
-        source_request_id: str,
-        new_request_id: str,
-    ) -> BlockTable | None:
-        """
-        Fork cache from one request to another (COW).
-
-        Only the block table is forked (with reference counts bumped) —
-        blocks carry the KV state, so there is no snapshot to share.
-        Forking a request onto its own id is a no-op returning the
-        existing table (no reference counts change).
-
-        Args:
-            source_request_id: Source request ID
-            new_request_id: New request ID
-
-        Returns:
-            Forked BlockTable (the existing table for a self-fork), or
-            None if source not found
-        """
-        source_entry = self._request_tables.get(source_request_id)
-        if not source_entry:
-            return None
-
-        # Self-fork is a no-op returning the existing table: the entry
-        # already owns it, and a real fork would bump every block ref and
-        # then overwrite the only owning entry — leaking one reference per
-        # block forever.
-        if new_request_id == source_request_id:
-            source_entry.last_access = time.time()
-            return source_entry.block_table
-
-        # A reused target id must release its prior entry/refs first, or
-        # the overwrite below would leak them.
-        if (
-            new_request_id in self._request_tables
-            or self.paged_cache.get_block_table(new_request_id) is not None
-        ):
-            self.release_cache(new_request_id)
-
-        # Fork block table (increments ref counts)
-        forked_table = self.paged_cache.fork_block_table(
-            source_entry.block_table,
-            new_request_id,
-        )
-
-        self._request_tables[new_request_id] = BlockCacheEntry(
-            block_table=forked_table,
-            last_access=time.time(),
-        )
-
-        logger.debug(f"Forked cache: {source_request_id} -> {new_request_id}")
-
-        return forked_table
 
     def reconstruct_cache(
         self,
