@@ -336,6 +336,70 @@ def test_explicit_cors_does_not_disable_host_protection(monkeypatch):
     assert client.get("/probe", headers={"Host": "evil.example"}).status_code == 400
 
 
+_EXTENSION = "chrome-extension://" + "a" * 32
+
+
+@pytest.mark.parametrize("dedicated", [False, True])
+@pytest.mark.parametrize(
+    "allowed,origin,status",
+    [
+        (["https://a.example"], "https://a.example", 200),
+        (["https://a.example"], "https://evil.example", 403),
+        (["https://a.example"], "null", 403),
+        (["https://a.example"], "http://localhost", 200),
+        (["https://a.example"], None, 200),
+        (["chrome-extension://*"], _EXTENSION, 200),
+        (["chrome-extension://*"], _EXTENSION + ".evil.example", 403),
+        (["chrome-extension://*"], "https://evil.example", 403),
+        (["*"], "https://evil.example", 200),
+    ],
+)
+def test_allowing_one_origin_keeps_the_others_out(
+    dedicated, allowed, origin, status, monkeypatch
+):
+    """A simple POST runs without a preflight, so CORS alone cannot stop it."""
+    import rapid_mlx.server as server
+
+    app = FastAPI()
+    calls = []
+    app.post("/probe")(lambda: calls.append(True))
+    monkeypatch.setattr(security, "_configured_hosts", None)
+    monkeypatch.setattr(server, "app", app)
+    if dedicated:
+        security.install_browser_security(app, origins=allowed)
+    else:
+        server.configure_cors_from_env(allowed)
+    client = TestClient(app, base_url="http://localhost")
+    headers = {"Origin": origin} if origin else {}
+
+    response = client.post("/probe", headers=headers, content="{}")
+
+    assert response.status_code == status
+    assert calls == ([True] if status == 200 else [])
+    assert ("--cors-origins" in response.text) is (status == 403)
+
+
+def test_preflight_from_an_unlisted_origin_is_answered_by_cors(monkeypatch):
+    import rapid_mlx.server as server
+
+    app = FastAPI()
+    monkeypatch.setattr(security, "_configured_hosts", None)
+    monkeypatch.setattr(server, "app", app)
+    server.configure_cors(["https://a.example"])
+    security.install_browser_security(app, origins=["https://a.example"])
+
+    response = TestClient(app, base_url="http://localhost").options(
+        "/probe",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+
+    assert response.status_code == 200
+    assert "access-control-allow-origin" not in response.headers
+
+
 def test_cli_host_policy_is_shared_by_dedicated_servers(monkeypatch):
     import rapid_mlx.server as server
 

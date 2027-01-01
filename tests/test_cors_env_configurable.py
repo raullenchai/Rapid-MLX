@@ -137,10 +137,9 @@ def test_env_explicit_origin_matching(
         json={"messages": []},
         headers={"Origin": "https://evil.com"},
     )
-    # Starlette's CORSMiddleware lets the request through but omits the
-    # ACAO header on a non-matching origin (so the browser blocks the
-    # response).
-    assert bad.status_code == 200
+    # CORS alone lets the request run and only hides the response, so a
+    # non-matching origin is refused before the route.
+    assert bad.status_code == 403
     assert "access-control-allow-origin" not in {k.lower() for k in bad.headers}
 
 

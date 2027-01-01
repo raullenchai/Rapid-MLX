@@ -1581,6 +1581,8 @@ For a browser frontend, explicitly allow its origin:
 rapid-mlx serve qwen3.5-4b-4bit --cors-origins http://localhost:3000
 ```
 
+Origins that are not listed stay rejected.
+
 For browser extensions, opt in to an entire extension scheme without looking up
 each extension's ID:
 
