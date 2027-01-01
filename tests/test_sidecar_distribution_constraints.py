@@ -167,6 +167,37 @@ def test_find_errors_allows_only_qualified_tensorfold_conflict(
     )
 
 
+def test_every_package_ships_its_license(constraints, tmp_path):
+    site, notices = tmp_path / "site-packages", tmp_path / "licenses"
+    notices.mkdir()
+    for info, files in {
+        "has_one-1.0.dist-info": ["licenses/LICENSE.md"],
+        "logfire_api-5.4.0.dist-info": ["METADATA"],
+        "new.package-2.0.dist-info": ["METADATA"],
+    }.items():
+        for name in files:
+            path = site / info / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+    assert constraints.find_missing_notices(site, notices) == [
+        "logfire-api",
+        "new-package",
+    ]
+    (notices / "logfire-MIT.txt").touch()
+    assert constraints.find_missing_notices(site, notices) == ["new-package"]
+
+
+def test_staged_license_texts_exist(constraints):
+    folder = SCRIPT.parents[1] / "licenses"
+    build = SCRIPT.with_name("build-sidecar.sh").read_text()
+    for name in set(constraints.NOTICES.values()):
+        assert "Permission is hereby granted" in (
+            text := (folder / name).read_text()
+        ) or ("Apache License" in text)
+        assert name.removesuffix(".txt") in build
+    assert '--notices "$STAGE/licenses"' in build
+
+
 def test_tensorfold_repair_installs_pinned_source_without_dependencies(monkeypatch):
     import runpy
     import shlex

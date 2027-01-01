@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed on incompatible installed distributions in the Desktop sidecar."""
+"""Fail closed on incompatible or unlicensed distributions in the Desktop sidecar."""
 
 from __future__ import annotations
 
@@ -9,6 +9,15 @@ from importlib import metadata
 from pathlib import Path
 
 SIDECAR_CONSTRAINTS_FILE = Path(__file__).with_name("sidecar-constraints.txt")
+# Packages published without their license text, and the copy we ship for each.
+NOTICES = {
+    "logfire-api": "logfire-MIT.txt",
+    "mflux": "mflux-MIT.txt",
+    "pyobjc-core": "PyObjC-MIT.txt",
+    "pyobjc-framework-applicationservices": "PyObjC-MIT.txt",
+    "sentencepiece": "Apache-2.0.txt",
+    "tokenizers": "Apache-2.0.txt",
+}
 
 
 def emit_constraints() -> str:
@@ -53,6 +62,25 @@ def find_errors(site_packages: Path) -> list[str]:
     return sorted(errors)
 
 
+def find_missing_notices(site_packages: Path, notices: Path) -> list[str]:
+    """Bundled packages whose license text is nowhere in the app."""
+    from packaging.utils import canonicalize_name
+
+    missing = []
+    for info in sorted(site_packages.glob("*.dist-info")):
+        if any(
+            word in path.name.lower()
+            for path in info.rglob("*")
+            if path.is_file()
+            for word in ("licen", "copying", "notice")
+        ):
+            continue
+        name = canonicalize_name(info.name.removesuffix(".dist-info").rsplit("-", 1)[0])
+        if name not in NOTICES or not (notices / NOTICES[name]).is_file():
+            missing.append(name)
+    return missing
+
+
 def _allows_stale_tensorfold_mlx_cap(dist: metadata.Distribution, mlx: str) -> bool:
     from rapid_mlx.speculative import tensorfold_runtime as policy
 
@@ -91,6 +119,11 @@ def main() -> int:
         action="store_true",
         help="write the release-tested pip constraint set to stdout",
     )
+    parser.add_argument(
+        "--notices",
+        type=Path,
+        help="also require a license text for every package, here or in its metadata",
+    )
     args = parser.parse_args()
     if args.emit_constraints:
         if args.site_packages is not None:
@@ -105,6 +138,14 @@ def main() -> int:
     if errors:
         raise SystemExit(
             "incompatible bundled distributions:\n  " + "\n  ".join(errors)
+        )
+    missing = (
+        find_missing_notices(args.site_packages, args.notices) if args.notices else []
+    )
+    if missing:
+        raise SystemExit(
+            "bundled without their license text (add it to licenses/ and NOTICES):\n  "
+            + "\n  ".join(missing)
         )
     print("==> bundled distribution metadata constraints: OK")
     return 0
