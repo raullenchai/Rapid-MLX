@@ -732,22 +732,12 @@
         }
       }
     },
-    "Stop and keep the text" : {
+    "Stop and send" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "停止并保留文字"
-          }
-        }
-      }
-    },
-    "Finish voice input" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "结束语音输入"
+            "value" : "停止并发送"
           }
         }
       }

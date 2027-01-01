@@ -1,14 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// The chat box's microphone. While it listens, it becomes a meter with "Done".
+/// The chat box's microphone. While it listens, it becomes a meter with
+/// "Send", which sends what was said. Esc keeps it in the chat box instead.
 struct VoiceInputButton: View {
     let session: VoiceInputSession
     let start: () -> Void
+    let send: () -> Void
 
     var body: some View {
         Button {
-            if session.isActive { session.finish() } else { start() }
+            if session.isActive { session.finish(onlyIfHeard: true, then: send) } else { start() }
         } label: {
             if session.isActive {
                 HStack(spacing: 6) {
@@ -17,7 +19,7 @@ struct VoiceInputButton: View {
                     } else {
                         ProgressView().controlSize(.mini)
                     }
-                    Text("Done").font(.system(size: 12, weight: .semibold))
+                    Text("Send").font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(RapidTheme.onBrandPrimary)
                 .padding(.horizontal, 10)
@@ -34,9 +36,9 @@ struct VoiceInputButton: View {
         .buttonStyle(.plain)
         .disabled(session.phase == .finishing)
         .help(session.isActive
-            ? String(localized: "Stop and keep the text") : String(localized: "Speak instead of typing"))
+            ? String(localized: "Stop and send") : String(localized: "Speak instead of typing"))
         .accessibilityLabel(session.isActive
-            ? String(localized: "Finish voice input") : String(localized: "Voice input"))
+            ? String(localized: "Stop and send") : String(localized: "Voice input"))
         .accessibilityIdentifier("ChatView.VoiceInput")
         .onChange(of: session.phase) { old, new in
             if new == .listening { VoiceOverAnnouncer.announce(String(localized: "Listening")) }

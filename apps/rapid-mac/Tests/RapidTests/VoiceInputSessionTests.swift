@@ -172,6 +172,30 @@ struct VoiceInputSessionTests {
         #expect(sent == ["typed"] && f.session.notice == nil)
     }
 
+    @Test("Done sends what was said, but never typed text alone")
+    func doneSends() async throws {
+        let f = Fixture()
+        f.draft = "typed"
+        var sent: [String] = []
+        try await f.listen()
+        f.session.finish(onlyIfHeard: true) { sent.append(f.draft) }
+        try await f.hear(.finished(""))
+        #expect(sent.isEmpty && f.draft == "typed" && f.session.notice == .nothingHeard)
+
+        try await f.listen()
+        f.session.finish(onlyIfHeard: true) { sent.append(f.draft) }
+        try await f.hear(.finished("and said"))
+        #expect(sent == ["typed and said"])
+
+        // Pressing Send meanwhile sends the typed text as usual.
+        f.draft = "typed"
+        try await f.listen()
+        f.session.finish(onlyIfHeard: true) { sent.append("done") }
+        f.session.finish { sent.append(f.draft) }
+        try await f.hear(.finished(""))
+        #expect(sent.last == "typed")
+    }
+
     @Test("A failure keeps the words, says so, and does not send")
     func failure() async throws {
         let f = Fixture()
@@ -255,7 +279,7 @@ struct VoiceInputSessionTests {
         #expect(sent && !f.session.isActive)
     }
 
-    @Test("In the chat: press the microphone, watch the words arrive, press Done")
+    @Test("In the chat: press the microphone, watch the words arrive, and Send sends them")
     func journey() async throws {
         let f = Fixture()
         let alias = "qwen3.5-4b-4bit"
@@ -281,11 +305,12 @@ struct VoiceInputSessionTests {
         try await f.hear(.text("buy milk"))
         #expect(model.composerDraft == "Note: buy milk")
         #expect(f.session.isActive, "the words it wrote itself must not count as typing")
-        try await stage.wait(for: "the button to offer Done") { stage.label(of: "ChatView.VoiceInput") == "Finish voice input" }
+        try await stage.wait(for: "the button to offer Send") { stage.label(of: "ChatView.VoiceInput") == "Stop and send" }
 
         try stage.press("ChatView.VoiceInput")
         try await f.hear(.finished("Buy milk."))
-        #expect(model.composerDraft == "Note: Buy milk." && !f.micOpen)
+        #expect(model.messages.first?.content == "Note: Buy milk." && model.composerDraft.isEmpty && !f.micOpen)
+        model.stop()
 
         // Typing during the next recording ends it and wins.
         try stage.press("ChatView.VoiceInput")
