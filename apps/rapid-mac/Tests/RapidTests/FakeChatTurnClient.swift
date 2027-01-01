@@ -40,6 +40,7 @@ actor FakeChatTurnClient: ChatTurnClient {
     func pretendToBeOlder() { turnSettingsSupported = false }
     func supportsTurnSettings() async throws -> Bool { turnSettingsSupported }
     func supportsFromMessage() async throws -> Bool { turnSettingsSupported }
+    func supportsCloud() async throws -> Bool { turnSettingsSupported }
     private var revision = 0
     func alreadyAnswered() { revision = 1 }
     var folderChatSupported = false

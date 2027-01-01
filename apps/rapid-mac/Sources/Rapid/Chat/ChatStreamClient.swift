@@ -532,7 +532,6 @@ struct ChatStreamClient {
     /// the service already started, and charged for, the answer.
     func stream(
         _ req: URLRequest,
-        retriesLostConnection: Bool = true,
         onEvent: @escaping @MainActor (Event) -> Void
     ) async throws {
 
@@ -558,9 +557,7 @@ struct ChatStreamClient {
         // already hold partial bytes and the server has no resume
         // semantic, so we ONLY retry the initial `session.bytes`
         // dispatch.
-        let (bytes, response) = retriesLostConnection
-            ? try await Self.openBytesWithRetry(session: session, request: req)
-            : try await session.bytes(for: req)
+        let (bytes, response) = try await Self.openBytesWithRetry(session: session, request: req)
         guard let http = response as? HTTPURLResponse else {
             throw ChatStreamError.transport("non-HTTP response")
         }

@@ -598,6 +598,7 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
     let topP: Double?
     let repetitionPenalty: Double?
     let instructions: String?
+    let reasoningEffort: String?
     let maxTokens: Int
     let contextTokens: Int
     let mode: Mode
@@ -625,6 +626,7 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
         case topP = "top_p"
         case repetitionPenalty = "repetition_penalty"
         case instructions = "instructions"
+        case reasoningEffort = "reasoning_effort"
         case maxTokens = "max_tokens"
         case contextTokens = "context_tokens"
         case mode = "mode"
@@ -653,6 +655,7 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
         topP: Double? = nil,
         repetitionPenalty: Double? = nil,
         instructions: String? = nil,
+        reasoningEffort: String? = nil,
         maxTokens: Int = 32768,
         contextTokens: Int = 32768,
         mode: Mode = .append,
@@ -679,6 +682,7 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
         self.topP = topP
         self.repetitionPenalty = repetitionPenalty
         self.instructions = instructions
+        self.reasoningEffort = reasoningEffort
         self.maxTokens = maxTokens
         self.contextTokens = contextTokens
         self.mode = mode
@@ -689,7 +693,7 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        try checkWireKeys(decoder, allowed: ["v", "turn_id", "conversation_id", "workspace", "branch_id", "expected_revision", "text", "attachment_ids", "inference_url", "model", "surface", "thinking", "action_tools", "approvals", "temperature", "top_p", "repetition_penalty", "instructions", "max_tokens", "context_tokens", "mode", "from_message_id", "earlier", "inference_api_key", "local_search"])
+        try checkWireKeys(decoder, allowed: ["v", "turn_id", "conversation_id", "workspace", "branch_id", "expected_revision", "text", "attachment_ids", "inference_url", "model", "surface", "thinking", "action_tools", "approvals", "temperature", "top_p", "repetition_penalty", "instructions", "reasoning_effort", "max_tokens", "context_tokens", "mode", "from_message_id", "earlier", "inference_api_key", "local_search"])
         let c = try decoder.container(keyedBy: CodingKeys.self)
         v = try c.value(Int.self, forKey: .v, default: 1)
         guard v == 1 else { throw ChatWireError.invalidField("v") }
@@ -720,6 +724,7 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
         guard repetitionPenalty.map({ $0 >= 0.5 && $0 <= 2 }) ?? true else { throw ChatWireError.invalidField("repetition_penalty") }
         instructions = try c.decodeIfPresent(String.self, forKey: .instructions)
         guard (instructions?.unicodeScalars.count ?? 0) <= 65536 else { throw ChatWireError.invalidField("instructions") }
+        reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort)
         maxTokens = try c.value(Int.self, forKey: .maxTokens, default: 32768)
         guard maxTokens >= 1, maxTokens <= 32768 else { throw ChatWireError.invalidField("max_tokens") }
         contextTokens = try c.value(Int.self, forKey: .contextTokens, default: 32768)
