@@ -4428,6 +4428,14 @@ class StreamingPostProcessor:
             if self.tool_calls_detected:
                 parser_text += marker_tail
             held = self.tool_parser.flush_held_content(parser_text)
+            unsent = len(parser_text) - self._tool_text_forwarded
+            if (
+                isinstance(held, str)
+                and len(held) > unsent
+                and parser_text.endswith(held)
+            ):
+                # The start of the reply went out before the parser saw it.
+                held = held[-unsent:]
             # Strict-string check: ``flush_held_content`` is part of the
             # parser interface and must return a real ``str``. Defending
             # against accidental ``None`` / non-string returns avoids a

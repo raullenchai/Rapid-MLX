@@ -2344,6 +2344,13 @@ class Qwen3CoderToolParser(ToolParser):
             closed = close >= 0 and close + len(self.function_end_token) <= end
         else:
             closed = current_text.find(self.tool_call_end_token, candidate, end) >= 0
+            if not closed and current_text.startswith(
+                self.tool_call_start_token, candidate
+            ):
+                # A call opens its function next. Anything else inside the
+                # span shows that the tag was only mentioned.
+                after = candidate + len(self.tool_call_start_token)
+                closed = bool(current_text[after:end].strip())
         if not closed:
             # The backtick could still be in an unfinished call's argument.
             return None

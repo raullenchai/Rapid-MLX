@@ -19,6 +19,7 @@ from pydantic_ai.toolsets import (
 from .. import documents
 from ..file_worker import run_worker, serialized_read
 from .action_policy import Policy
+from .arguments import KnownArgumentsToolset
 from .web import WebTools, _safe_url
 
 
@@ -443,9 +444,10 @@ def toolset() -> AbstractToolset[TurnDeps]:
 
     return CombinedToolset(
         [
-            inventory.filtered(
-                lambda ctx, tool: tool.name in available_tools(ctx.deps)
-            ),
+            KnownArgumentsToolset(
+                inventory,
+                frozenset(spec.name for spec in REGISTRY if spec.risk == "read"),
+            ).filtered(lambda ctx, tool: tool.name in available_tools(ctx.deps)),
             DynamicToolset(
                 lambda ctx: FunctionToolset(connector_tools(ctx.deps)),
                 per_run_step=False,

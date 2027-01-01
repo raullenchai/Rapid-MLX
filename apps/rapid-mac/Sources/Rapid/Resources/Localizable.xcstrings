@@ -242,6 +242,26 @@
         }
       }
     },
+    "Your free credit is used up" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送你的免费额度用完了"
+          }
+        }
+      }
+    },
+    "Add credit to keep using cloud models. Models on this Mac stay free." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "充值后可以继续用云端模型。这台 Mac 上的模型一直免费。"
+          }
+        }
+      }
+    },
     "You're out of credit" : {
       "localizations" : {
         "zh-Hans" : {

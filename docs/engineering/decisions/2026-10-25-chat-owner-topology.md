@@ -54,7 +54,8 @@ bounded tools-disabled synthesis attempt is allowed. Owner restart records an
 error terminal for interrupted turns and never automatically repeats inference.
 
 Reasoning is live-only. Durable sequence placeholders retain replay continuity
-without reasoning text. Explicit uploads are extracted to UTF-8 text snapshots
+without reasoning text. The Desktop transcript on this Mac keeps the thinking it
+showed, as it does for every chat; it is never sent back to the owner. Explicit uploads are extracted to UTF-8 text snapshots
 in a private content-addressed store; `read_attachment` accepts only
 branch-authorized IDs. Migration 002 records the client-supplied canonical workspace
 on the conversation; missing v1 workspaces remain unset until a client supplies

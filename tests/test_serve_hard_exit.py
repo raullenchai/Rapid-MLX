@@ -286,6 +286,7 @@ def test_audio_serve_mode_hard_exits_immediately_after_uvicorn(
     stub_server._resolve_api_key = lambda _key: None
     stub_server.configure_cors_from_env = lambda _origins: None
     stub_server.configure_trusted_hosts = lambda _hosts: None
+    stub_server.register_dashboard_router_if_enabled = lambda: None
     stub_server.register_audio_routes_if_enabled = lambda: None
     stub_server._sync_config = lambda: None
     monkeypatch.setitem(sys.modules, "rapid_mlx.server", stub_server)

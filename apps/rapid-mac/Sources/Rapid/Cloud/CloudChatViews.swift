@@ -73,11 +73,13 @@ struct CloudNoticeCard: View {
         }
         var credit: CloudAccount.Credit?
         if case .signedIn(let account) = state { credit = account.credit }
-        switch problem {
+        // Credit is added to an account, so without one signing in comes first.
+        let needsAccount = credit == nil && (problem == .outOfCredit || problem == .needsAddedCredit)
+        switch needsAccount ? .signIn : problem {
         case .signIn where state == .waiting:
             return Content(
                 title: String(localized: "Finish signing in in your browser"),
-                detail: String(localized: "Your message is sent as soon as this Mac is connected."),
+                detail: needsAccount ? nil : String(localized: "Your message is sent as soon as this Mac is connected."),
                 actions: [.signIn, .cancelSignIn]
             )
         case .signIn:
@@ -89,9 +91,13 @@ struct CloudNoticeCard: View {
         case .outOfCredit where (credit?.availableUSD ?? 0) > (creditWhenStopped ?? 0):
             return Content(title: String(localized: "Your account has credit again."), actions: [.retry])
         case .outOfCredit:
+            let onlyHadFreeCredit = credit.map { !$0.hasPaid && $0.trialWithheldReason == nil } ?? false
             return Content(
-                title: String(localized: "You're out of credit"),
-                detail: credit.flatMap(trialNote), actions: [.addCredit, .retry, .useThisMac]
+                title: onlyHadFreeCredit
+                    ? String(localized: "Your free credit is used up") : String(localized: "You're out of credit"),
+                detail: credit.flatMap(trialNote)
+                    ?? String(localized: "Add credit to keep using cloud models. Models on this Mac stay free."),
+                actions: [.addCredit, .retry, .useThisMac]
             )
         case .needsAddedCredit:
             return Content(
@@ -187,7 +193,7 @@ struct CloudNoticeCard: View {
         switch action {
         case .signIn: account?.signIn()
         case .cancelSignIn: account?.cancelSignIn()
-        case .addCredit: (account?.account?.links.topUp).map { _ = NSWorkspace.shared.open($0) }
+        case .addCredit: NSWorkspace.shared.open(CloudAccountModel.topUpPage(for: account?.account))
         case .retry: onRetry()
         case .useThisMac: onUseThisMac()
         }

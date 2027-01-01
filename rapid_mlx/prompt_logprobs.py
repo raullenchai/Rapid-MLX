@@ -132,17 +132,23 @@ def prompt_token_spans(prompt: str, tokenizer: Any, ids: list[int]):
     base = getattr(tokenizer, "_tokenizer", tokenizer)
     offsets = None
     special = None
-    try:
-        encoded = base(
-            prompt, return_offsets_mapping=True, return_special_tokens_mask=True
-        )
-        if list(encoded["input_ids"]) == ids:
-            offsets = encoded["offset_mapping"]
-            special = encoded.get("special_tokens_mask")
-            if len(offsets) != len(ids):
-                offsets = None
-    except (TypeError, AttributeError, KeyError, NotImplementedError):
-        pass
+    # A prompt that already begins with BOS is scored without a second one.
+    for plain in ({}, {"add_special_tokens": False}):
+        try:
+            encoded = base(
+                prompt,
+                return_offsets_mapping=True,
+                return_special_tokens_mask=True,
+                **plain,
+            )
+            if list(encoded["input_ids"]) == ids:
+                offsets = encoded["offset_mapping"]
+                special = encoded.get("special_tokens_mask")
+                if len(offsets) != len(ids):
+                    offsets = None
+                break
+        except (TypeError, AttributeError, KeyError, NotImplementedError):
+            pass
     if special is None:
         # Slow tokenizers may provide the insertion mask without offsets.
         try:

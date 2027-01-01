@@ -321,8 +321,9 @@ final class ChatViewModel {
     private var ownerTurnIsRunning = false
     private var ownerStopRequested = false
     private var ownerConnections: [UUID: ChatOwnerConnection] = [:]
-    struct OwnerApproval {
+    struct OwnerApproval: Equatable {
         let opID: String
+        let tool: String
         let title: String
         let summary: String
         let preview: String
@@ -1826,6 +1827,10 @@ final class ChatViewModel {
                 var settings = OwnerChatSession.Settings()
                 settings.maxTokens = min(model.requestDefaults.maxTokens, settings.maxTokens)
                 settings.reasoningEffort = model.requestDefaults.reasoningEffort
+                settings.tools = ownerTools()
+                // Connectors can read this Mac, so they never answer to a cloud model.
+                settings.tools.connectors = []
+                settings.tools.approvedConnectors = []
                 return try await ownerTurn(
                     text: messages[placeholderIndex - 1].content,
                     target: .init(url: credential.baseURL, bearer: credential.apiKey, model: model.id, settings: settings, isCloud: true),
@@ -2041,26 +2046,59 @@ final class ChatViewModel {
             saveConversations()
         }
         var terminal: ChatWireTurnTerminal?
+        // Timed from the last tool result, so tools never count as typing speed.
+        var stepStart = client.now()
+        var firstTokenAt: ContinuousClock.Instant?
+        let voiceOverActive = NSWorkspace.shared.isVoiceOverEnabled
+        var announcer = AssistantStreamAnnouncer()
         var completedGeneration: (CompletedGenerationReader, UUID)?
         for await snapshot in snapshots {
             guard !Task.isCancelled, epoch == conversationEpoch else { break }
             guard let projection = snapshot.projection else { continue }
             terminal = projection.terminal
-            ownerApprovals = ownerProjectionApprovals(projection, unavailable: snapshot.unavailablePermissions)
-            var rows = ownerProjectionMessages(projection, assistantID: placeholder.id, createdAt: placeholder.createdAt)
+            let approvals = ownerProjectionApprovals(projection, unavailable: snapshot.unavailablePermissions, answered: snapshot.answeredPermissions)
+            if approvals != ownerApprovals {
+                ownerApprovals = approvals
+                // "Always allow" also covers what the same answer asks next.
+                for approval in approvals.values where !approval.unavailable && isAlwaysAllowed(approval) {
+                    resolveOwnerPermission(opID: approval.opID, allow: true)
+                }
+            }
+            var rows = ownerProjectionMessages(projection, thinking: snapshot.thinking, assistantID: placeholder.id, createdAt: placeholder.createdAt)
             if case .failed(let message) = snapshot.state { rows[0].status = .failed; rows[0].errorMessage = message }
             rows[0].parentID = placeholder.parentID
             for i in rows.indices.dropFirst() { rows[i].parentID = rows[i - 1].id }
             guard let index = messages.firstIndex(where: { $0.id == placeholder.id }) else { break }
-            messages.replaceSubrange(index..<messages.count, with: rows)
-            if let asked = projection.started?.messageID, index > 0 { messages[index - 1].ownerMessageID = asked }
-            treeShapeVersion += 1
+            let text = rows.last { $0.role == .assistant }?.content ?? ""
+            if !text.isEmpty || snapshot.thinking[projection.parts.count] != nil {
+                if firstTokenAt == nil { firstTokenAt = client.now() }
+            } else if case .tool = projection.parts.last {
+                (stepStart, firstTokenAt) = (client.now(), nil)
+            }
+            let completed = snapshot.state == .finished && terminal?.outcome == .completed
+            if completed, let last = rows.lastIndex(where: { $0.role == .assistant && !$0.content.isEmpty }) {
+                rows[last].stats = MessageStats(
+                    elapsedSeconds: stepStart.duration(to: client.now()).seconds, charCount: text.count,
+                    promptTokens: projection.usage.requests == 1 ? projection.usage.inputTokens : nil,
+                    completionTokens: projection.usage.requests == 1 ? projection.usage.outputTokens : nil,
+                    timeToFirstTokenSeconds: firstTokenAt.map { stepStart.duration(to: $0).seconds },
+                    reasoningEmitted: !rows[last].reasoning.isEmpty
+                )
+            }
+            showOwnerRows(rows, at: index)
+            if let asked = projection.started?.messageID, index > 0, messages[index - 1].ownerMessageID != asked { messages[index - 1].ownerMessageID = asked }
+            if voiceOverActive {
+                let cue = terminal == nil
+                    ? announcer.firstTokenCue(fullContent: text) ?? announcer.onDelta(fullContent: text, now: Date())
+                    : announcer.onTerminal(terminal?.outcome == .completed ? .complete : .failed, errorMessage: rows.last { $0.role == .assistant }?.errorMessage)
+                if let cue { VoiceOverAnnouncer.announce(cue) }
+            }
             if snapshot.state == .finished {
-                if !Task.isCancelled,
+                if completed, !Task.isCancelled,
                    let reply = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                     noteSuccessfulReply(reply.content)
                 }
-                if let row = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.isEmpty }),
+                if completed, let row = rows.last(where: { $0.role == .assistant && $0.status == .complete && !$0.content.isEmpty }),
                    let reader = await session.completedGenerationReader() { completedGeneration = (reader, row.id) }
                 break
             }
@@ -2077,6 +2115,19 @@ final class ChatViewModel {
             }
         }
         return terminal
+    }
+
+    /// A streamed word that only lengthens the newest row must not redraw the
+    /// whole transcript, so rows are replaced only when their number changes.
+    private func showOwnerRows(_ rows: [ChatMessage], at index: Int) {
+        guard messages[index...].map(\.id) == rows.map(\.id) else {
+            messages.replaceSubrange(index..., with: rows)
+            treeShapeVersion += 1
+            return
+        }
+        for (offset, row) in rows.enumerated() where messages[index + offset] != row {
+            updateMessage(at: index + offset, with: row)
+        }
     }
 
     /// An answer can span text, tool and source rows: none may keep running.
@@ -2125,6 +2176,7 @@ final class ChatViewModel {
     /// The same instruction layers and sampling the built-in loop sends.
     private func ownerTurnSettings(global: String, conversation: String, memoryContext: String?) -> OwnerChatSession.Settings {
         var settings = OwnerChatSession.Settings()
+        settings.tools = ownerTools()
         settings.instructions = Self.normalizedInstruction(Self.effectiveSystemPrompt(
             baseInstruction: nil, dateContext: "", memoryContext: memoryContext,
             global: global, conversation: conversation
@@ -2139,6 +2191,53 @@ final class ChatViewModel {
         // Left out until the person moves it, so the model's own default applies.
         settings.repetitionPenalty = sampling.repetitionPenaltyIsImplicitDefault ? nil : sampling.repetitionPenalty
         return settings
+    }
+
+    /// The tool switches, page approval, search service and connectors in
+    /// Settings, under the names the harness uses.
+    private func ownerTools() -> OwnerChatSession.Tools {
+        let harnessNames = ["web_search": "web_search", "browse": "web_fetch", "weather": "weather", "read_document": "read_attachment"]
+        var result = OwnerChatSession.Tools()
+        result.disabled = disabledTools.compactMap { harnessNames[$0] }.sorted()
+        guard let registry = tools as? CompositeToolRegistry else { return result }
+        result.askBeforeFetch = registry.builtin.browseApproval.mode == .ask
+        let search = registry.builtin.webSearch
+        result.searchProvider = search.provider.rawValue
+        result.searchKey = search.apiKey(for: search.provider)
+        result.connectors = registry.mcp.definitions.map(\.function.name).sorted()
+        result.approvedConnectors = result.connectors.filter(registry.mcp.approval.isGranted)
+        return result
+    }
+
+    enum StandingApproval { case webPages, connectorTool }
+
+    /// What "Always allow" would cover. Nil when each request needs its own answer.
+    func standingApproval(for approval: OwnerApproval) -> StandingApproval? {
+        guard let registry = tools as? CompositeToolRegistry else { return nil }
+        if approval.tool == "web_fetch" { return .webPages }
+        return registry.mcp.definitions.contains { $0.function.name == approval.tool } ? .connectorTool : nil
+    }
+
+    private func isAlwaysAllowed(_ approval: OwnerApproval) -> Bool {
+        guard let registry = tools as? CompositeToolRegistry else { return false }
+        return switch standingApproval(for: approval) {
+        case .webPages: registry.builtin.browseApproval.mode == .autoApproveAll
+        case .connectorTool: registry.mcp.approval.isGranted(approval.tool)
+        case nil: false
+        }
+    }
+
+    /// Keeps the same setting the Settings window shows, then allows this request.
+    func alwaysAllowOwnerTool(_ approval: OwnerApproval) {
+        guard let registry = tools as? CompositeToolRegistry else { return }
+        switch standingApproval(for: approval) {
+        case .webPages: registry.builtin.browseApproval.mode = .autoApproveAll
+        case .connectorTool: registry.mcp.approval.grant(approval.tool)
+        case nil: return
+        }
+        for waiting in ownerApprovals.values where !waiting.unavailable && isAlwaysAllowed(waiting) {
+            resolveOwnerPermission(opID: waiting.opID, allow: true)
+        }
     }
 
     func resolveOwnerPermission(opID: String, allow: Bool) {

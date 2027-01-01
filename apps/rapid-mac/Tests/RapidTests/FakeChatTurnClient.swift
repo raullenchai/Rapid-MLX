@@ -39,6 +39,9 @@ actor FakeChatTurnClient: ChatTurnClient {
     private(set) var turnSettingsSupported = true
     func pretendToBeOlder() { turnSettingsSupported = false }
     func supportsTurnSettings() async throws -> Bool { turnSettingsSupported }
+    private var turnToolsSupported = true
+    func withoutTurnTools() { turnToolsSupported = false }
+    func supportsTurnTools() async throws -> Bool { turnSettingsSupported && turnToolsSupported }
     func supportsFromMessage() async throws -> Bool { turnSettingsSupported }
     func supportsCloud() async throws -> Bool { turnSettingsSupported }
     private var revision = 0

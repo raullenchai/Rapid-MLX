@@ -160,6 +160,43 @@ def test_a_value_mislabelled_as_json_keeps_its_text(tool_parser, raw):
     ]
 
 
+@pytest.mark.parametrize(
+    ("raw", "kind", "expected"),
+    [
+        ("False", "boolean", False),
+        ("True", "boolean", True),
+        ("maybe", "boolean", "maybe"),
+        ("NaN", "number", "NaN"),
+        ("[Infinity]", "array", "[Infinity]"),
+        ("x y", "string", "x y"),
+    ],
+)
+def test_a_mislabelled_value_is_read_as_the_tool_declares_it(
+    tool_parser, raw, kind, expected
+):
+    wire = WIRE.replace('string="false">2', f'string="false">{raw}', 1)
+    name = tool_parser.extract_tool_calls(wire).tool_calls[1]["name"]
+    request = {
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"count": {"type": kind}},
+                    },
+                },
+            }
+        ]
+    }
+    call = tool_parser.extract_tool_calls(wire, request).tool_calls[1]
+    assert json.loads(call["arguments"])["count"] == expected
+    streamed = tool_parser.extract_tool_calls_streaming("", wire, wire, request=request)
+    sent = streamed["tool_calls"][1]["function"]["arguments"]
+    assert json.loads(sent)["count"] == expected
+
+
 def test_plain_text_and_partial_opener_flush(tool_parser):
     text = "No call here. Literal prefix <｜DSML｜ ca"
     reasoning = get_parser("deepseek_v41")()

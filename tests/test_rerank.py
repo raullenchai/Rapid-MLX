@@ -1919,6 +1919,7 @@ def test_retrieval_only_mode_loads_both_models(monkeypatch):
     stub_server._resolve_api_key = lambda key: key
     stub_server.configure_cors_from_env = lambda _origins: None
     stub_server.configure_trusted_hosts = lambda _hosts: None
+    stub_server.register_dashboard_router_if_enabled = lambda: None
     stub_server._sync_config = lambda: None
     stub_server.load_embedding_model = object()
     stub_server.load_rerank_model = object()

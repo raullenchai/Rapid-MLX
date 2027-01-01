@@ -360,3 +360,16 @@ def test_three_way_splits_around_markdown_and_xml_markers(text: str, cities: lis
             cities,
             [text[:first], text[first:second], text[second:]],
         )
+
+
+@pytest.mark.parametrize("size", [1, 30])
+def test_a_mentioned_tag_does_not_hide_a_large_call(size):
+    city = "x" * 70_000
+    text = "Use `<tool_call>` as the opening tag. " + _call(city)
+    chunks = [text[i : i + size] for i in range(0, len(text), size)]
+    if size == 1:
+        # Character by character only matters up to the real call.
+        cut = text.index(city)
+        chunks = list(text[:cut]) + [text[cut:]]
+    calls, _ = stream_chunks(text, REQUEST, chunks)
+    assert [json.loads(args)["city"] for _, args in calls] == [city]

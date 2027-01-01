@@ -16,6 +16,7 @@ struct CloudConversationTests {
         init(_ replies: [Reply]) { self.replies = replies }
 
         func supportsCloud() async throws -> Bool { true }
+        func supportsTurnTools() async throws -> Bool { true }
         func supportsFromMessage() async throws -> Bool { true }
         func createConversation(workspace: String?) async throws -> ChatWireJSON {
             #expect(workspace == nil)
@@ -75,6 +76,26 @@ struct CloudConversationTests {
 
     private func chat(_ account: CloudAccountModel?, _ answers: Answers) -> ChatViewModel {
         ChatViewModel(ownerClientFactory: { answers }, persistsConversations: false, cloudAccount: account)
+    }
+
+    @Test("A cloud model follows the tool settings and never gets connectors")
+    func toolSettings() async throws {
+        let registry = try await OwnerToolSettingsTests.registry()
+        let cloud = Answers([.text("Hello")])
+        let chat = ChatViewModel(
+            ownerClientFactory: { cloud }, tools: registry.tools, toolDefaults: registry.defaults,
+            persistsConversations: false, cloudAccount: try account([.success(CloudAccountModelTests.account())])
+        )
+        chat.setToolEnabled("weather", false)
+        #expect(!registry.tools.mcp.definitions.isEmpty)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "local-model")
+        await chat._testingWaitForCurrentTurn()
+        let request = try #require(cloud.sent.first)
+        #expect(request.disabledTools == ["weather"])
+        #expect(request.askBeforeFetch == true)
+        #expect(request.connectorTools == nil)
+        #expect(request.approvedConnectorTools == nil)
     }
 
     @Test("A cloud conversation is answered by the cloud with its own text only")
@@ -386,6 +407,36 @@ struct CloudConversationTests {
     func card(problem: CloudChatError, credit: String, reason: String, actions: [CloudNoticeCard.Action]) throws {
         let state = CloudAccountModel.State.signedIn(try CloudAccountModelTests.account(credit: credit, trialReason: reason))
         #expect(CloudNoticeCard.content(for: problem, state: state).actions == actions)
+    }
+
+    @Test("Running out says whether it was the free credit, and what still works")
+    func outOfCredit() throws {
+        func card(paid: Bool = false, reason: String = "null") throws -> CloudNoticeCard.Content {
+            let account = try CloudAccountModelTests.account(credit: "0", trialReason: reason, hasPaid: paid)
+            return CloudNoticeCard.content(for: .outOfCredit, state: .signedIn(account))
+        }
+        #expect(try card().title == "Your free credit is used up")
+        #expect(try card().detail == "Add credit to keep using cloud models. Models on this Mac stay free.")
+        // Nobody who paid, or never got free credit, is told about free credit.
+        #expect(try card(paid: true).title == "You're out of credit")
+        #expect(try card(reason: "\"domain\"").title == "You're out of credit")
+        #expect(try card(reason: "\"domain\"").detail == "This email provider doesn't get free trial credit.")
+    }
+
+    @Test("Signed out, credit cannot be added before signing in", arguments: [CloudChatError.outOfCredit, .needsAddedCredit])
+    func outOfCreditSignedOut(problem: CloudChatError) {
+        #expect(CloudNoticeCard.content(for: problem, state: .signedOut).actions == [.signIn, .useThisMac])
+        let waiting = CloudNoticeCard.content(for: problem, state: .waiting)
+        #expect(waiting.actions == [.signIn, .cancelSignIn])
+        // This message was already refused, so signing in does not send it.
+        #expect(waiting.detail == nil)
+    }
+
+    @Test("Adding credit always has a page to open")
+    func topUpPage() throws {
+        let account = try CloudAccountModelTests.account()
+        #expect(CloudAccountModel.topUpPage(for: account) == account.links.topUp)
+        #expect(CloudAccountClient.isTrusted(CloudAccountModel.topUpPage(for: nil)))
     }
 
     @Test("Credit counts as added only when there is more than at the refusal")
