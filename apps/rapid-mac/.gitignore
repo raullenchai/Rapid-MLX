@@ -1,7 +1,6 @@
 # Swift Package Manager
 .build/
 .swiftpm/
-Package.resolved
 
 # Xcode (in case we open the project)
 *.xcworkspace/xcuserdata/

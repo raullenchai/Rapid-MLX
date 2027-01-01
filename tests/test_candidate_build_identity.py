@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 import signal
@@ -95,6 +96,15 @@ def test_signed_release_overlaps_sidecar_with_swift_and_joins_before_staging() -
     )
     assert start < swift < join < assemble < stage
     assert "parallel build timing: Swift" in text
+
+
+def test_app_build_uses_only_the_committed_swift_revisions() -> None:
+    app = ROOT / "apps/rapid-mac"
+    pins = json.loads((app / "Package.resolved").read_text())["pins"]
+
+    assert "--force-resolved-versions" in BUILD.read_text()
+    assert "Package.resolved" not in (app / ".gitignore").read_text()
+    assert pins and all(len(pin["state"]["revision"]) == 40 for pin in pins)
 
 
 def test_parallel_sidecar_failure_and_early_app_exit_are_fail_closed() -> None:
