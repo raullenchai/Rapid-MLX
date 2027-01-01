@@ -1,0 +1,12 @@
+# Tools that build, check and gate a release. Jobs that produce published files
+# or hold release credentials install them from the hashed lock next to this file.
+#
+# To update, edit this file and run:
+#   uv pip compile --universal --python-version 3.12 --generate-hashes --no-annotate \
+#     --custom-compile-command "see config/release-build-requirements.in" \
+#     config/release-build-requirements.in -o config/release-build-requirements.txt
+build==1.6.1
+pyyaml==6.0.3
+setuptools==84.2.1
+twine==7.0.0
+wheel==0.48.0

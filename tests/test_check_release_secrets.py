@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import subprocess
+import sys
 import textwrap
 
 import pytest
+import yaml
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 _SCRIPT = _REPO_ROOT / "scripts" / "check_release_secrets.py"
@@ -165,7 +168,17 @@ def test_load_available_rejects_non_json(crs, monkeypatch):
 def _run_main(crs, monkeypatch, wf, secrets_json, vars_json) -> int:
     monkeypatch.setenv("AVAILABLE_SECRETS_JSON", secrets_json)
     monkeypatch.setenv("AVAILABLE_VARS_JSON", vars_json)
-    monkeypatch.setattr("sys.argv", ["check_release_secrets.py", str(wf)])
+    names = wf.parent / "names.json"
+    monkeypatch.setattr(
+        "sys.argv", ["check_release_secrets.py", "--write-names", str(names)]
+    )
+    assert crs.main() == 0
+    # The check itself runs without the contexts, as it does in the workflow.
+    monkeypatch.delenv("AVAILABLE_SECRETS_JSON")
+    monkeypatch.delenv("AVAILABLE_VARS_JSON")
+    monkeypatch.setattr(
+        "sys.argv", ["check_release_secrets.py", "--names", str(names), str(wf)]
+    )
     return crs.main()
 
 
@@ -217,3 +230,71 @@ def test_main_reports_a_missing_workflow_file(crs, tmp_path, monkeypatch, capsys
     rc = _run_main(crs, monkeypatch, tmp_path / "nope.yml", "{}", "{}")
     assert rc == 1
     assert "no such workflow" in capsys.readouterr().err
+
+
+def test_names_file_holds_no_value(crs, tmp_path, monkeypatch):
+    wf = _make_workflow(tmp_path, _WORKFLOW)
+    _run_main(crs, monkeypatch, wf, '{"A":"supersecret"}', '{"B":"v"}')
+    saved = (tmp_path / "names.json").read_text()
+    assert saved == '{"secrets": ["A"], "vars": ["B"]}'
+
+
+def test_names_are_listed_without_third_party_packages(tmp_path):
+    # -S leaves site-packages out, so any third-party import would fail.
+    names = tmp_path / "names.json"
+    subprocess.run(
+        [sys.executable, "-S", str(_SCRIPT), "--write-names", str(names)],
+        check=True,
+        env={"AVAILABLE_SECRETS_JSON": '{"A":"v"}', "AVAILABLE_VARS_JSON": "{}"},
+    )
+    assert names.is_file()
+
+
+def test_main_needs_a_workflow_to_check(crs, tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["check_release_secrets.py", "--names", "x"])
+    with pytest.raises(SystemExit):
+        crs.main()
+
+
+# ---------- workflow contract ------------------------------------------
+
+_WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
+
+
+def _steps(workflow: str, job: str) -> list[dict]:
+    doc = yaml.safe_load((_WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    return doc["jobs"][job]["steps"]
+
+
+def test_no_secret_is_in_reach_once_packages_are_installed():
+    steps = _steps("release-preflight.yml", "pf2-release-secrets")
+    install = next(
+        i for i, step in enumerate(steps) if "pip install" in step.get("run", "")
+    )
+    assert any("secrets" in str(step) for step in steps[:install])
+    for step in steps[install:]:
+        assert "${{" not in str(step)
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    ["release-preflight.yml", "publish.yml", "release-artifact-matrix.yml"],
+)
+def test_release_builds_use_only_hash_locked_tools(workflow):
+    doc = yaml.safe_load((_WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    builds = 0
+    for job in doc["jobs"].values():
+        script = "\n".join(step.get("run", "") for step in job.get("steps", []))
+        commands = [
+            line.strip()
+            for line in script.replace("\\\n", " ").splitlines()
+            if line.strip().startswith("python -m build")
+        ]
+        if not commands:
+            continue
+        builds += 1
+        assert commands == ["python -m build --no-isolation"]
+        assert "--require-hashes" in script
+        assert "config/release-build-requirements.txt" in script
+        assert "pip install build" not in script
+    assert builds == 1

@@ -175,22 +175,19 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: "3.12"
-      - name: Install PyYAML
-        run: python -m pip install --upgrade pip pyyaml
-      - name: PF-2 — release workflow secrets and vars are configured
+      # Every step that can see a credential comes before the install below and
+      # uses only the standard library. Code from a package index never runs in
+      # this job while a secret value is in reach.
+      - name: PF-2 — list the configured names
         env:
           # Actions exposes no way to enumerate configured names, so the whole
-          # context is passed as JSON. The script reads KEYS only and never
+          # context is passed as JSON. The script keeps the KEYS only and never
           # prints a value.
           AVAILABLE_SECRETS_JSON: ${{ toJSON(secrets) }}
           AVAILABLE_VARS_JSON: ${{ toJSON(vars) }}
         run: |
-          # Scan the tagged publishing lane AND the shared desktop-releasable
-          # composite action, so a secret the pre-tag candidate gate needs is
-          # discovered on the bump PR, not after a notarised build (#2301).
           python scripts/check_release_secrets.py \
-            .github/workflows/rapid-mac-release.yml \
-            .github/actions/desktop-releasable/action.yml
+            --write-names "$RUNNER_TEMP/release-names.json"
 
       - name: PF-2 — release credentials are usable, not just present
         env:
@@ -202,6 +199,20 @@ jobs:
           R2_BUCKET: ${{ vars.RAPID_MAC_DIST_R2_BUCKET }}
         run: |
           python scripts/probe_release_credentials.py --bucket "$R2_BUCKET"
+
+      - name: Install PyYAML
+        run: |
+          python -m pip install --require-hashes --only-binary :all: \
+            -r config/release-build-requirements.txt
+      - name: PF-2 — release workflow secrets and vars are configured
+        run: |
+          # Scan the tagged publishing lane AND the shared desktop-releasable
+          # composite action, so a secret the pre-tag candidate gate needs is
+          # discovered on the bump PR, not after a notarised build (#2301).
+          python scripts/check_release_secrets.py \
+            --names "$RUNNER_TEMP/release-names.json" \
+            .github/workflows/rapid-mac-release.yml \
+            .github/actions/desktop-releasable/action.yml
 
   pf3-tag-environment:
     # PF-3 — reads back the ACTUAL production tag environment (rapid-mac-tag)
@@ -281,9 +292,9 @@ jobs:
           python-version: "3.12"
       - name: G1 — build once and smoke the exact release distributions
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install build twine
-          python -m build
+          python -m pip install --require-hashes --only-binary :all: \
+            -r config/release-build-requirements.txt
+          python -m build --no-isolation
           twine check dist/*
           python scripts/verify_dependency_metadata.py dist/
           python scripts/release_smoke.py --dist-dir dist

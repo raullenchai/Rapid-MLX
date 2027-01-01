@@ -25,14 +25,17 @@ and passes this check just as it passes the ``[[ -n ... ]]`` guard in the
 release workflow. Catching that needs an authenticated probe, which needs a
 working token to write against first (see #1852).
 
-Available names arrive through the environment as the JSON of the ``secrets``
-and ``vars`` contexts, because Actions offers no way to enumerate them
-otherwise. Only the KEYS are ever read, and no value is printed or returned.
-
-Usage::
+Actions offers no way to enumerate configured names, so the ``secrets`` and
+``vars`` contexts have to be read whole. That happens in a separate step that
+runs before anything is installed and keeps only the names::
 
     AVAILABLE_SECRETS_JSON='{"FOO":"..."}' AVAILABLE_VARS_JSON='{"BAR":"..."}' \\
-        scripts/check_release_secrets.py .github/workflows/rapid-mac-release.yml
+        scripts/check_release_secrets.py --write-names names.json
+
+The check itself needs PyYAML, so it gets the names file and never a value::
+
+    scripts/check_release_secrets.py --names names.json \\
+        .github/workflows/rapid-mac-release.yml
 """
 
 from __future__ import annotations
@@ -43,8 +46,6 @@ import os
 import re
 import sys
 from pathlib import Path
-
-import yaml
 
 # Contents of every ``${{ ... }}`` expression. References are only read from
 # inside these, so prose in a ``run:`` block that happens to say "secrets.FOO"
@@ -94,6 +95,9 @@ def referenced_names(text: str) -> tuple[set[str], set[str]]:
     header comment documenting "requires CLOUDFLARE_API_TOKEN" must not count
     as a reference.
     """
+    # Imported here: --write-names must run without third-party packages.
+    import yaml
+
     doc = yaml.safe_load(text)
     secrets: set[str] = set()
     variables: set[str] = set()
@@ -124,18 +128,47 @@ def load_available(env_var: str) -> set[str]:
     return set(parsed)
 
 
+def write_names(path: Path) -> None:
+    """Save the configured names, without their values, to *path*."""
+    names = {
+        "secrets": sorted(load_available("AVAILABLE_SECRETS_JSON")),
+        "vars": sorted(load_available("AVAILABLE_VARS_JSON")),
+    }
+    path.write_text(json.dumps(names), encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--write-names",
+        type=Path,
+        metavar="FILE",
+        help="save the configured names from the environment to FILE and exit",
+    )
+    mode.add_argument(
+        "--names",
+        type=Path,
+        metavar="FILE",
+        help="check the workflows against the names saved in FILE",
+    )
     parser.add_argument(
         "workflows",
-        nargs="+",
+        nargs="*",
         type=Path,
         help="workflow files whose secret/var references must all exist",
     )
     args = parser.parse_args()
 
-    available_secrets = load_available("AVAILABLE_SECRETS_JSON")
-    available_vars = load_available("AVAILABLE_VARS_JSON")
+    if args.write_names:
+        write_names(args.write_names)
+        return 0
+    if not args.workflows:
+        parser.error("name at least one workflow to check")
+
+    names = json.loads(args.names.read_text(encoding="utf-8"))
+    available_secrets = set(names["secrets"])
+    available_vars = set(names["vars"])
 
     # file -> missing names, so the error names the workflow to fix.
     missing_secrets: dict[Path, set[str]] = {}
