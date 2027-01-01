@@ -250,6 +250,9 @@ async def _stays_local(store, conversation: dict) -> None:
         raise ValueError("a chat about a folder stays on this Mac")
     if await store.used_connectors(conversation["id"]):
         raise ValueError("a chat that used a connector stays on this Mac")
+    # Documents are part of the prompt, so no tool call would show them leaving.
+    if await store.has_attachments(conversation["id"]):
+        raise ValueError("a chat with attached files stays on this Mac")
 
 
 def _model_settings(request: TurnRequest) -> dict:

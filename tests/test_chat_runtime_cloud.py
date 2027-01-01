@@ -199,6 +199,28 @@ def test_chat_about_a_folder_never_goes_to_the_cloud(tmp_path, asked):
     asyncio.run(scenario())
 
 
+def test_chat_with_attached_files_never_goes_to_the_cloud(tmp_path):
+    async def scenario():
+        store = await Store.open(tmp_path / "profile")
+        chat = await store.create_conversation()
+        await store.put_attachment(chat["id"], "notes.txt", b"private")
+        runtime = Runtime(store, web_enabled=False)
+        try:
+            with pytest.raises(ValueError, match="attached files stays on this Mac"):
+                await runtime.submit(
+                    TurnRequest(
+                        **request_data(
+                            conversation_id=chat["id"], branch_id=chat["branch_id"]
+                        )
+                    )
+                )
+        finally:
+            await runtime.close()
+            await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_brought_along_folder_answers_stay_local(tmp_path):
     """The mark counts on the turn that brings them and on every later one."""
     earlier = [

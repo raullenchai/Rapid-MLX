@@ -1074,6 +1074,20 @@ class Store(ActionLedger, Subruns):
 
         return bool(await self.writer.call(read))
 
+    async def has_attachments(self, conversation_id) -> bool:
+        """Whether a file was ever added here."""
+
+        def read(db):
+            return (
+                db.execute(
+                    "SELECT 1 FROM attachments WHERE conversation_id=? LIMIT 1",
+                    (conversation_id,),
+                ).fetchone()
+                is not None
+            )
+
+        return bool(await self.writer.call(read))
+
     async def preview_attachment(self, conversation_id, attachment_id):
         """Bounded read of the saved excerpt, with the existing ownership check."""
 

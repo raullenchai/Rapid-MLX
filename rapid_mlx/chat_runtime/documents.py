@@ -104,14 +104,17 @@ def attached(attachment_id: str, name: str, shown: str, total: int) -> str:
 def outline(text: str, room: int) -> dict:
     """Section titles with the offsets that read them, from heading-like lines."""
     rows: list[dict] = []
-    offset, page = 0, None
+    offset, page, uncounted = 0, None, 0
     for line in text.split("\n"):
         title = line.strip()
         if label := _PAGE.match(title):
             page = int(label[1])
-        elif 3 <= len(title) <= 90 and len(rows) < MAX_HEADINGS * 2:
+        elif 3 <= len(title) <= 90:
             for pattern, depth in _HEADINGS:
                 if found := pattern.match(title):
+                    if len(rows) == MAX_HEADINGS * 2:
+                        uncounted += 1
+                        break
                     row = {"title": title[:MAX_TITLE], "depth": depth(found)}
                     if page is not None:
                         row["page"] = page
@@ -136,8 +139,8 @@ def outline(text: str, room: int) -> dict:
     while kept and not fits(kept):
         kept = kept[: len(kept) * 3 // 4]
     note = "Read a section by passing its offset. Headings are inferred from the text."
-    if len(kept) < len(rows):
-        note += f" {len(rows) - len(kept)} smaller or later headings are left out."
+    if left_out := len(rows) - len(kept) + uncounted:
+        note += f" {left_out} smaller or later headings are left out."
     return {"outline": kept, "note": note}
 
 
@@ -151,7 +154,7 @@ def find(text: str, pattern: str, room: int) -> dict:
     context = min(MATCH_CONTEXT, max(0, room) // 12)
     passages: list[dict] = []
     covered = 0
-    complete = True
+    complete, cut = True, False
     for match in expression.finditer(text):
         # Already readable in the passage before it.
         if match.end() <= covered:
@@ -159,6 +162,7 @@ def find(text: str, pattern: str, room: int) -> dict:
         start = max(0, match.start() - context)
         # A pattern can match most of the document; the passage stays bounded.
         shown = min(match.end(), match.start() + context)
+        cut = cut or shown < match.end()
         end = min(len(text), shown + context)
         passage = {
             "offset": start,
@@ -173,11 +177,13 @@ def find(text: str, pattern: str, room: int) -> dict:
         covered = end
     if not passages:
         note = "No match. Try a broader pattern, or read on with offset."
+    elif complete and cut:
+        note = "A match was longer than shown. Read on from it with its offset."
     elif complete:
         note = "Every match is in these passages. Read on from one with its offset."
     else:
         note = "There are more matches than shown. Narrow the pattern."
-    return {"passages": passages, "search_complete": complete, "note": note}
+    return {"passages": passages, "search_complete": complete and not cut, "note": note}
 
 
 if __name__ == "__main__":

@@ -262,3 +262,14 @@ def test_the_tool_describes_its_ways_of_reading():
 def test_the_answer_says_what_was_read(result, summary):
     shown = result_presentation("read_attachment", json.dumps(result))
     assert shown["summary"] == summary
+
+
+def test_nothing_left_out_goes_unmentioned():
+    text = "\n".join(f"{n}. Section" for n in range(1, 1001))
+    answer = documents.outline(text, 100_000)
+    left_out = 1000 - len(answer["outline"])
+    assert f" {left_out} smaller or later headings" in answer["note"]
+
+    answer = documents.find("x" * 10_000, "x+", 100_000)
+    assert answer["search_complete"] is False
+    assert "longer than shown" in answer["note"]
