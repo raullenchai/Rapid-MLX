@@ -8946,10 +8946,6 @@ class Scheduler:
                             and paged.hash_to_block.get(blk.hash_value) == blk.block_id
                         ):
                             del paged.hash_to_block[blk.hash_value]
-                        if blk.block_hash is not None:
-                            paged.cached_block_hash_to_block.pop(
-                                blk.block_hash, blk.block_id
-                            )
                         blk.reset_hash()
                         blk.cache_data = None
                         blk.cache_class_name = None

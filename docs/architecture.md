@@ -143,7 +143,7 @@ routes/chat.py: stream_chat_completion()
 ┌─────────────────────────────────────────────────────────────────┐
 │                      PagedCacheManager                          │
 ├─────────────────────────────────────────────────────────────────┤
-│  FreeKVCacheBlockQueue     │  BlockHashToBlockMap               │
+│  FreeKVCacheBlockQueue     │  hash_to_block                     │
 │  (O(1) doubly linked list) │  (hash → block for prefix caching) │
 │  ┌───┐ ┌───┐ ┌───┐ ┌───┐  │  {hash_0: block_5}                 │
 │  │ 3 │↔│ 7 │↔│ 2 │↔│ 9 │  │  {hash_1: block_12}                │
@@ -151,7 +151,7 @@ routes/chat.py: stream_chat_completion()
 │   LRU ───────────▶ MRU    │                                     │
 ├─────────────────────────────────────────────────────────────────┤
 │  CacheBlock[0..N]:                                              │
-│  - block_id, ref_count, block_hash                              │
+│  - block_id, ref_count, hash_value                              │
 │  - prev_free_block, next_free_block (doubly linked)             │
 │  - cache_data: List[(keys, values)] per layer                   │
 └─────────────────────────────────────────────────────────────────┘
@@ -172,16 +172,15 @@ Request Completion                    Cache Storage
                                   ┌─────────────────────┐
                                   │ Slice into fixed-   │
                                   │ size token blocks   │
-                                  │ + chain hash        │
+                                  │ + prefix hash       │
                                   └─────────────────────┘
                                             │
        New Request                          ▼
        │                          ┌─────────────────────┐
-       ▼                          │ BlockHashToBlockMap │
+       ▼                          │ hash_to_block       │
 ┌──────────────────┐              │ deduplicate & share │
-│ compute_block_   │ ◀─────────── └─────────────────────┘
-│ hash(parent,     │
-│ tokens)          │
+│ PrefixHasher     │ ◀─────────── └─────────────────────┘
+│ .update(tokens)  │
 └──────────────────┘
        │
        ▼
@@ -197,7 +196,7 @@ Key design points (following vLLM's paged-attention design):
 
 | Feature | Benefit |
 |---------|---------|
-| **vLLM-style structures** | FreeKVCacheBlockQueue, BlockHashToBlockMap, chain hashing |
+| **vLLM-style structures** | FreeKVCacheBlockQueue, cumulative prefix hashing |
 | **Real tensor storage** | Extracts actual KV data via mlx-lm's `KVCache.state` |
 | **Block deduplication** | Hash-based detection prevents duplicate storage |
 | **Copy-on-Write (COW)** | Shared blocks only copied when modified |
