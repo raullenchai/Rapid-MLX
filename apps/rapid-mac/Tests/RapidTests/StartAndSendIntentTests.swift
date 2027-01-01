@@ -27,11 +27,11 @@ struct StartAndSendIntentTests {
 
         @discardableResult
         func observe(_ readiness: ModelReadiness, streaming: Bool = false, importingFiles: Bool = false,
-                     download: DownloadManager.Job.Status? = nil) -> StartAndSendIntent.Resolution {
+                     download: DownloadManager.Job.Status? = nil, startsAfterDownload: Bool = false) -> StartAndSendIntent.Resolution {
             let result = model.startAndSendIntent.resolve(
                 readiness: readiness, conversationID: model.activeConversationID,
                 selectedAlias: alias, isStreaming: streaming, isImportingFiles: importingFiles,
-                downloadStatus: download
+                downloadStatus: download, startsAfterDownload: startsAfterDownload
             )
             if case .send = result {
                 model.submitComposerDraft(hasAttachments: hasAttachments, canSubmit: { true }) {
@@ -277,6 +277,44 @@ struct StartAndSendIntentTests {
         composer.press(wait: .download)
         composer.model.newConversation()
         #expect(composer.model.startAndSendIntent.pending == nil)
+    }
+
+    @Test("A download stopped while Chat is away takes its message with it")
+    func stoppedOffScreen() {
+        for end in [DownloadManager.Job.Status.cancelled, .failed(message: "x")] {
+            let composer = Composer()
+            composer.model.composerDraft = "keep"
+            composer.press(wait: .download)
+            composer.model.startAndSendIntent.downloadBecame(.running)
+            composer.model.startAndSendIntent.composerDisappeared(hasAttachments: false)
+            composer.model.startAndSendIntent.downloadBecame(end)
+            #expect(composer.model.startAndSendIntent.pending == nil)
+            #expect(composer.observe(.needsStart(alias: alias), download: .completed) == .wait)
+            #expect(composer.model.composerDraft == "keep")
+        }
+        // Removed and downloaded again: a different download.
+        let composer = Composer()
+        composer.press(wait: .download)
+        composer.model.startAndSendIntent.downloadBecame(.completed)
+        composer.model.startAndSendIntent.downloadBecame(.running)
+        #expect(composer.model.startAndSendIntent.pending == nil)
+    }
+
+    @Test("The message outlives the finished download's row while the model starts")
+    func finishedRowRemoved() {
+        for startsAfterDownload in [true, false] {
+            let composer = Composer()
+            composer.model.composerDraft = "hello"
+            composer.press(wait: .download)
+            composer.model.startAndSendIntent.downloadBecame(.running)
+            composer.model.startAndSendIntent.downloadBecame(.completed)
+            composer.model.startAndSendIntent.downloadBecame(nil)
+            #expect(composer.observe(.needsStart(alias: alias), startsAfterDownload: startsAfterDownload)
+                == (startsAfterDownload ? .wait : .start))
+            #expect(composer.observe(.starting(alias: alias, detail: nil)) == .wait)
+            #expect(composer.observe(.ready(alias: alias)) == .send)
+            #expect(composer.sent == ["hello"])
+        }
     }
 
     @Test("Leaving Chat still drops a start the composer owns")

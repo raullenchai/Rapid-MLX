@@ -399,3 +399,24 @@ def test_requests_do_not_describe_this_computer():
         await client.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("proxy", ["socks5://127.0.0.1:9", "nonsense://127.0.0.1:9"])
+def test_a_proxy_setting_never_stops_the_local_models(monkeypatch, proxy):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ALL_PROXY", proxy)
+    monkeypatch.setenv("all_proxy", proxy)
+
+    async def scenario():
+        clients = ModelClients()
+        assert clients.model("http://127.0.0.1:8000/v1", "local") is not None
+        if proxy.startswith("socks5"):
+            assert clients.model(SERVICE, "m", "k") is not None
+        else:
+            with pytest.raises(httpx.HTTPError) as error:
+                clients.model(SERVICE, "m", "k")
+            assert cloud_error_code(error.value) == "cloud_unavailable"
+        await clients.close()
+
+    asyncio.run(scenario())

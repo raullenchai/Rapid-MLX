@@ -444,6 +444,20 @@ struct DiskSpaceProbeTests {
 
     // MARK: - Coordinator state machine
 
+    @Test("Continue anyway goes into Chat when the press came from there, once")
+    func continueKeepsChatEntry() {
+        let coord = QuickstartCoordinator()
+        coord.chatAfterWarning = .inCloud
+        coord.enterLowDiskWarning(freeBytes: 1, requiredBytes: 2)
+        #expect(coord.takeChatEntry() == .inCloud)
+        #expect(coord.phase == .idle)
+        #expect(coord.takeChatEntry() == nil)
+        // The ordinary download keeps its warning until it begins.
+        coord.enterLowDiskWarning(freeBytes: 1, requiredBytes: 2)
+        #expect(coord.takeChatEntry() == nil)
+        #expect(coord.phase == .lowDiskWarning(freeBytes: 1, requiredBytes: 2))
+    }
+
     @Test("enterLowDiskWarning + cancel returns to .idle")
     func coordinatorLowDiskCancelReturnsIdle() {
         let coord = QuickstartCoordinator()

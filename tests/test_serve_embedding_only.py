@@ -454,6 +454,7 @@ def test_embedding_only_mode_configures_server_and_runs_uvicorn(monkeypatch, lis
     stub_server._resolve_api_key = lambda key: key
     stub_server.configure_cors_from_env = lambda _origins: events.append("cors")
     stub_server.configure_trusted_hosts = lambda _hosts: events.append("hosts")
+    stub_server.register_dashboard_router_if_enabled = lambda: None
     stub_server._sync_config = lambda: events.append("sync")
     stub_server.load_embedding_model = object()
     monkeypatch.setitem(sys.modules, "rapid_mlx.server", stub_server)
@@ -520,6 +521,7 @@ def test_engineless_security_applies_environment_limit_and_rate_limiter(
         _resolve_api_key=lambda key: key,
         configure_cors_from_env=mock.Mock(),
         configure_trusted_hosts=mock.Mock(),
+        register_dashboard_router_if_enabled=mock.Mock(),
     )
     args = Namespace(
         api_key="test-key",

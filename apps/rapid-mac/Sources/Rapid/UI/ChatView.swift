@@ -742,7 +742,7 @@ struct ChatView: View {
                         isBeingRead: speaker.messageID == message.id,
                         onReadAloud: {
                             // Or the microphone would write the reply into the draft.
-                            voice.finish()
+                            if voice.phase != .finishing { voice.finish() }
                             speaker.toggle(message.id, text: $0)
                         },
                         // Deleting removes content the model already produced,
