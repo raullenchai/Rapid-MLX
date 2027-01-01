@@ -156,6 +156,35 @@ async def test_delegation_isolated_history_subset_persistence_and_api(tmp_path):
         await reopened.close()
 
 
+async def test_helper_that_keeps_calling_a_tool_wrongly_fails_alone(tmp_path):
+    async def stream(messages, info):
+        if child_prompt(messages):
+            yield {
+                0: DeltaToolCall(
+                    name="read_file",
+                    json_args='{"path":"note.txt","language":"en_US"}',
+                    tool_call_id=f"read-{len(messages)}",
+                )
+            }
+        elif returns(messages):
+            result = json.loads(returns(messages)[-1].content)
+            assert result["status"] == "error"
+            yield "Answered without the helper"
+        else:
+            yield delegate_calls(["Summarize note"], ["read_file"])
+
+    store, runtime, request, _ = await setup(tmp_path, stream)
+    try:
+        events = await collect(runtime, request)
+        assert events[-1]["event"]["outcome"] == "completed"
+        assert [
+            e["event"]["text"] for e in events if e["event"]["type"] == "text.delta"
+        ] == ["Answered without the helper"]
+    finally:
+        await runtime.close()
+        await store.close()
+
+
 async def test_concurrency_is_capped_at_three(tmp_path):
     active = peak = finished = 0
 

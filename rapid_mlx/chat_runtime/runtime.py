@@ -46,7 +46,6 @@ from .execution_metrics import final_generation_metrics
 from .history import _project_messages
 from .model_client import ModelClients, inference_url
 from .presentation import ToolPresentation
-from .token_budget import tool_result_text
 from .tools import TurnDeps, available_tools, toolset, turn_result_byte_limit
 from .tools.action_tools import ActionTools
 from .tools.web import WebTools
@@ -749,7 +748,7 @@ class Runtime:
                     deps.result_budget_exhausted
                     or deps.context_compacted
                     or any(
-                        tool_result_text(part) is not None
+                        part.part_kind == "tool-return"
                         for message in new_messages
                         for part in message.parts
                     )
@@ -1291,7 +1290,7 @@ def _completed_messages(messages, prior_messages=()):
         p.tool_call_id
         for m in messages
         for p in m.parts
-        if tool_result_text(p) is not None
+        if p.part_kind == "tool-return"
     }
     paired = calls & returns
     result = []
@@ -1299,7 +1298,7 @@ def _completed_messages(messages, prior_messages=()):
         parts = [
             p
             for p in message.parts
-            if (p.part_kind != "tool-call" and tool_result_text(p) is None)
+            if p.part_kind not in {"tool-call", "tool-return"}
             or p.tool_call_id in paired
         ]
         if parts:
@@ -1324,13 +1323,13 @@ def _durable_messages(messages) -> list[dict]:
                         "args": part.args_as_dict(),
                     }
                 )
-            elif (result := tool_result_text(part)) is not None:
+            elif part.part_kind == "tool-return":
                 parts.append(
                     {
                         "type": "tool_result",
                         "call_id": part.tool_call_id,
                         "name": part.tool_name,
-                        "result": result,
+                        "result": part.model_response_str(),
                     }
                 )
         if parts:
