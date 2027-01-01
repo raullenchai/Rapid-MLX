@@ -34,6 +34,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 from rapid_mlx.api.models import LocalSearchGroundingRequest
 
+from .cloud import cloud_error_code, is_cloud
 from .context import (
     ContextManager,
     ContextSynthesisUnavailableError,
@@ -43,7 +44,7 @@ from .context import (
 from .events import Envelope
 from .execution_metrics import final_generation_metrics
 from .history import _project_messages
-from .model_client import ModelClients, inference_url
+from .model_client import ModelClients, turn_endpoint
 from .presentation import ToolPresentation
 from .tools import TurnDeps, available_tools, toolset, turn_result_byte_limit
 from .tools.action_tools import ActionTools
@@ -98,6 +99,8 @@ class TurnRequest(BaseModel):
     )
     # What the user asked for in Settings, this chat, or saved memory.
     instructions: str = Field(default="", max_length=65536)
+    # Cloud models only: the service names the effort each of them should use.
+    reasoning_effort: str | None = Field(default=None, pattern=r"^[a-z]{1,16}$")
     max_tokens: int = Field(default=32768, ge=1, le=32768)
     context_tokens: int = Field(default=32768, ge=512, le=131072)
     mode: Literal["append", "regenerate"] = "append"
@@ -106,6 +109,11 @@ class TurnRequest(BaseModel):
 
     @model_validator(mode="after")
     def folder_qa(self):
+        if is_cloud(self.inference_url):
+            if self.local_search is not None:
+                raise ValueError("folder chat only runs on this Mac")
+            if self.inference_api_key is None:
+                raise ValueError("a cloud turn requires its key")
         if self.local_search is not None:
             if self.attachment_ids or (
                 self.mode != "regenerate"
@@ -119,7 +127,7 @@ class TurnRequest(BaseModel):
     @field_validator("inference_url")
     @classmethod
     def local_endpoint(cls, value: str) -> str:
-        return inference_url(value)
+        return turn_endpoint(value)
 
 
 # Re-exported for callers that share the chat identity.
@@ -193,6 +201,13 @@ class BoundedHistory(AbstractCapability[TurnDeps]):
 
 def _model_settings(request: TurnRequest) -> dict:
     """Sampling the client chose; an omitted knob keeps the server's default."""
+    if is_cloud(request.inference_url):
+        # Several cloud models refuse sampling knobs, so only send what the
+        # service itself asked for.
+        cloud: dict = {"max_tokens": request.max_tokens}
+        if request.reasoning_effort:
+            cloud["extra_body"] = {"reasoning_effort": request.reasoning_effort}
+        return cloud
     extra: dict = {"chat_template_kwargs": {"enable_thinking": request.thinking}}
     if request.repetition_penalty is not None:
         extra["repetition_penalty"] = request.repetition_penalty
@@ -312,6 +327,13 @@ class Runtime:
             else:
                 existing, created = await self.store.begin_turn(request.model_dump())
                 return existing, created
+            if is_cloud(request.inference_url):
+                conversation = await self.store.get_conversation(
+                    request.conversation_id
+                )
+                if conversation["workspace"] is not None:
+                    # Its history may quote files the person never sent anywhere.
+                    raise ValueError("a chat with a work folder stays on this Mac")
             if request.local_search is not None:
                 from .folder_chat import text_history
 
@@ -532,6 +554,8 @@ class Runtime:
                         )
                     elif aid not in attachments:
                         attachments[aid] = (mime, None)
+        # A cloud model gets no tool that reads or changes this Mac.
+        cloud = is_cloud(request.inference_url)
         deps = TurnDeps(
             self.store,
             request.conversation_id,
@@ -543,12 +567,13 @@ class Runtime:
                 and not attachments[p["attachment_id"]][0].startswith("image/")
             ),
             lambda event: self._emit(request.turn_id, event),
-            workspace=conversation.get("workspace"),
+            workspace=None if cloud else conversation.get("workspace"),
             model=request.model,
             surface=request.surface,
             web=self.web_tools,
-            action_tools=request.action_tools,
-            delegation=self.delegation,
+            action_tools=request.action_tools and not cloud,
+            # Helpers ask at the same time; the service reserves cost per request.
+            delegation=None if cloud else self.delegation,
             turn_id=request.turn_id if running else "",
             actions=self.actions if running else None,
             approvals_always=request.approvals == "always",
@@ -801,6 +826,17 @@ class Runtime:
             logger.error("Chat generation failed: %s", type(error).__name__)
             from .folder_chat import CHINESE_ERRORS, FolderChatError
 
+            service_error = (
+                cloud_error_code(error) if is_cloud(request.inference_url) else None
+            )
+            if service_error and not new_messages:
+                # Nothing was answered: the question is still waiting, and the
+                # client can send it again once the cause is fixed.
+                await self.store.finish_turn(
+                    tid, "error", usage=combined_usage(), error_code=service_error
+                )
+                return
+
             fallback = (
                 _localized(
                     human_text,
@@ -832,7 +868,7 @@ class Runtime:
                 usage=combined_usage(),
                 error_code=error.code
                 if isinstance(error, FolderChatError)
-                else "generation_failed",
+                else service_error or "generation_failed",
             )
         finally:
             await self.delegation.cancel_turn(tid)

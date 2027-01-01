@@ -37,6 +37,7 @@ CAPABILITIES = {
     "grounded_folder_chat_v1": True,
     "generation_metrics_v1": True,
     "turn_settings_v1": True,
+    "cloud_inference_v1": True,
     "streaming": True,
     "replay": True,
     "branches": True,

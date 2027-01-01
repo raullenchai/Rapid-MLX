@@ -14,6 +14,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestParameters
 
+from .cloud import is_cloud
 from .history import _project_messages, active_messages, compact_tool_history
 from .token_budget import TokenCounter, context_tokens, estimate_text, text_value
 
@@ -356,11 +357,18 @@ class ContextManager:
             result = await agent.run(
                 prompt,
                 model=self.model,
-                model_settings={
-                    "max_tokens": output,
-                    "temperature": 0.2,
-                    "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
-                },
+                model_settings=(
+                    # Hidden thinking counts toward the limit there.
+                    {"max_tokens": 4096}
+                    if is_cloud(self.request.inference_url)
+                    else {
+                        "max_tokens": output,
+                        "temperature": 0.2,
+                        "extra_body": {
+                            "chat_template_kwargs": {"enable_thinking": False}
+                        },
+                    }
+                ),
             )
             for key in self.deps.child_usage:
                 self.deps.child_usage[key] += getattr(result.usage, key, 0)

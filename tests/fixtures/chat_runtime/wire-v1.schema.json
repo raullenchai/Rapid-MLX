@@ -947,6 +947,19 @@
           "title": "Instructions",
           "type": "string"
         },
+        "reasoning_effort": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z]{1,16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Effort"
+        },
         "max_tokens": {
           "default": 32768,
           "maximum": 32768,

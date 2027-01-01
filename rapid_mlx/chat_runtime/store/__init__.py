@@ -440,6 +440,7 @@ class Store(ActionLedger, Subruns):
             "top_p",
             "repetition_penalty",
             "instructions",
+            "reasoning_effort",
         )
         clean = {key: request[key] for key in names if key in request}
         if clean.get("workspace") is not None:
@@ -449,7 +450,12 @@ class Store(ActionLedger, Subruns):
             clean.pop("workspace", None)
         if clean.get("local_search") is None:
             clean.pop("local_search", None)  # Preserve existing v1 request hashes.
-        for key in ("top_p", "repetition_penalty", "instructions"):
+        for key in (
+            "top_p",
+            "repetition_penalty",
+            "instructions",
+            "reasoning_effort",
+        ):
             if not clean.get(key):
                 clean.pop(key, None)
         digest = fingerprint(clean)
