@@ -137,7 +137,8 @@ FFMPEG_BUILD_JOBS="${FFMPEG_BUILD_JOBS:-4}"
 # Re-locked at 206 on 2026-12-28: matplotlib's 11 extension modules are gone too.
 # Re-locked at 205 on 2027-01-01: hf_transfer's extension module is gone.
 # Re-locked at 105 on 2027-01-01: SciPy's 100 native libraries are gone.
-MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-105}"
+# Re-locked at 99 on 2027-01-01: fontTools' 6 extension modules are gone.
+MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-99}"
 # Allow modest drift without blocking — wheel updates sometimes shift
 # 1-2 .so files. Bigger drift means a new dependency, needs review.
 # Kept at 5 across the 51 → 77 baseline rebase to give Pillow and
@@ -555,7 +556,7 @@ rm -rf \
     "$STAGE/site-packages/"networkx-*.dist-info
 # mflux declares matplotlib (~27 MB with its exclusive dependencies) for a FLUX
 # attention heatmap the engine never calls; the only other use is a plotting
-# helper in mlx-vlm. fontTools stays: pypdf uses it to read some PDF fonts.
+# helper in mlx-vlm. fontTools goes further down, after pypdf is moved off it.
 rm -rf \
     "$STAGE/site-packages/matplotlib" \
     "$STAGE/site-packages/"matplotlib-*.dist-info \
@@ -945,6 +946,45 @@ for name, old, new, expected in patches:
 PY
 rm -rf "$STAGE/site-packages/scipy" "$STAGE/site-packages/"scipy-*.dist-info
 
+# pypdf uses fontTools for one thing when it reads text: the character encoding
+# inside an embedded CFF font. rapid_mlx.local_search.cff_encoding reads that
+# table, so point pypdf there and drop fontTools (14 MB and 6 native libraries).
+# Its other use, writing text into PDF forms, is never called here.
+"$STAGE/python/bin/python3.12" - "$STAGE/site-packages/pypdf/_cmap.py" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+patches = (
+    (
+        "    from .generic._font import HAS_FONTTOOLS  # noqa: PLC0415\n",
+        "    HAS_FONTTOOLS = True  # rapid_mlx.local_search.cff_encoding\n",
+    ),
+    (
+        "        from fontTools.cffLib import CFFFontSet  # noqa: PLC0415\n"
+        "        cff_set = CFFFontSet()\n"
+        "        cff_set.decompile(BytesIO(font_data), None)\n"
+        "        cff_font = cff_set.topDictIndex[0]\n"
+        "        cff_encoding = cff_font.Encoding\n",
+        "        from rapid_mlx.local_search.cff_encoding import read_encoding\n"
+        "        cff_encoding = read_encoding(font_data)\n",
+    ),
+    (
+        "        if isinstance(cff_encoding, str):\n",
+        "        if cff_encoding is None:\n",
+    ),
+)
+for old, new in patches:
+    if source.count(old) != 1:
+        raise SystemExit("ERR: pypdf uses fontTools differently; re-check PDF fonts")
+    source = source.replace(old, new)
+path.write_text(source, encoding="utf-8")
+PY
+rm -rf \
+    "$STAGE/site-packages/fontTools" \
+    "$STAGE/site-packages/"fonttools-*.dist-info
+
 # mlx-audio ships implementations for dozens of TTS families. The desktop
 # picker deliberately exposes only Qwen3 CustomVoice: it offers real named
 # preset speakers without the large Kokoro G2P or F5 cloning dependency
@@ -1298,9 +1338,15 @@ from rapid_mlx.image.sd35_runtime import SD35Large
 from rapid_mlx.image.sdxl_runtime import SDXL
 assert importlib.util.find_spec("torch") is None, "PyTorch must stay out of the DMG (size)"
 assert importlib.util.find_spec("matplotlib") is None, "matplotlib must stay out of the DMG (size)"
-for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", "scipy"):
+for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", "scipy", "fontTools"):
     assert importlib.util.find_spec(unused) is None, unused + " must stay out of the DMG (unused)"
-importlib.import_module("fontTools.ttLib")
+# The bundle reads CFF font encodings without fontTools: code 65 is glyph "B".
+from pypdf._cmap import _derive_character_map_from_cff_type1_font_file as cff_map
+cff_font = bytes.fromhex(
+    "010004010001010102460001010107a40fa710aa1100000000"
+    "0000230001410002010102030e0e"
+)
+assert cff_map(cff_font, {}, []) == ({"A": "B"}, [65])
 import transformers
 transformers.AutoImageProcessor.from_pretrained
 for family in ("Gemma3", "SmolVLM", "Idefics2", "Idefics3"):
