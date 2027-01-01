@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import sys
+from types import ModuleType, SimpleNamespace
+
 import httpx
 import pytest
 from fastapi import FastAPI, WebSocket
@@ -411,6 +414,15 @@ def test_module_entry_point_has_the_same_browser_defaults(
     """``python -m rapid_mlx.server`` used to start without either check."""
     from rapid_mlx import cli, server
     from rapid_mlx.config import get_config
+
+    # These two import MLX, which the Linux test machines do not have.
+    scheduler = ModuleType("rapid_mlx.scheduler")
+    scheduler.SchedulerConfig = SimpleNamespace
+    monkeypatch.setitem(sys.modules, "rapid_mlx.scheduler", scheduler)
+    turboquant = ModuleType("rapid_mlx.turboquant")
+    turboquant.resolve_turboquant_mode_default = lambda *_a, **_k: None
+    turboquant.turboquant_scheduler_kwargs = lambda *_a, **_k: {}
+    monkeypatch.setitem(sys.modules, "rapid_mlx.turboquant", turboquant)
 
     class LoadReachedError(Exception):
         pass
