@@ -13,14 +13,14 @@ enum ChatOwnerConnectionError: Error, Equatable, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .backendDisabled: "The shared chat owner is not enabled."
-        case .invalidProfile: "The chat profile name is invalid."
-        case .invalidRuntime: "The bundled chat runtime is unavailable."
-        case .invalidDiscovery: "The chat owner discovery record is invalid."
-        case .incompatibleOwner: "The chat owner requires a Desktop update."
+        case .backendDisabled: String(localized: "Chat could not start. Quit Rapid-MLX and open it again.")
+        case .invalidProfile: String(localized: "Chat could not start. Quit Rapid-MLX and open it again.")
+        case .invalidRuntime: String(localized: "Part of Rapid-MLX is missing or damaged. Install it again.")
+        case .invalidDiscovery: String(localized: "Chat could not start. Quit Rapid-MLX and open it again.")
+        case .incompatibleOwner: String(localized: "A newer copy of Rapid-MLX is running chat. Update this one, then try again.")
         case .olderOwner: String(localized: "An older copy of Rapid-MLX is still closing. Try again in a few minutes.")
-        case .ownerUnavailable: "The chat owner could not be started."
-        case .requestFailed(let status): "The chat owner request failed (HTTP \(status))."
+        case .ownerUnavailable: String(localized: "Chat could not start. Quit Rapid-MLX and open it again.")
+        case .requestFailed: String(localized: "Something went wrong while answering. Try again.")
         }
     }
 }

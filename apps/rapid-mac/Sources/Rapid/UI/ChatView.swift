@@ -2317,7 +2317,7 @@ private struct MessageRow: View {
             .task {
                 guard let source = message.ownerSource else { return }
                 do { sourcePreview = try await onFolderSource(source) }
-                catch { sourceError = String(localized: "Could not open this saved passage. Reconnect to the chat owner and try again.") }
+                catch { sourceError = String(localized: "Could not open this saved passage. Try again.") }
             }
         }
     }

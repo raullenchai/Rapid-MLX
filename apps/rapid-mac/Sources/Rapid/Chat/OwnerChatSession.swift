@@ -120,7 +120,7 @@ actor OwnerChatSession {
         self.client = client
         if localSearch != nil {
             guard attachments.isEmpty, try await client.supportsFolderChat() else {
-                throw ChatOwnerTurnRejection(message: String(localized: "Update the chat owner to use folder chat."))
+                throw ChatOwnerTurnRejection(message: String(localized: "An older copy of Rapid-MLX is still running chat. Quit it, then send again."))
             }
         }
         try checkPreparation()
@@ -218,7 +218,7 @@ actor OwnerChatSession {
                 failures = (reducer?.lastApplied ?? 0) > cursor ? 1 : failures + 1
                 if failures >= 4 {
                     _ = try? await client.cancel(turnID: request.turnID)
-                    state = .failed("Could not reconnect to chat owner."); publish(); break
+                    state = .failed(String(localized: "Lost the connection to this answer. Try again.")); publish(); break
                 }
                 state = .reconnecting; publish()
                 while !Task.isCancelled {
@@ -236,7 +236,7 @@ actor OwnerChatSession {
                         failures += 1
                         if failures >= 4 {
                             _ = try? await client.cancel(turnID: request.turnID)
-                            state = .failed("Could not reconnect to chat owner."); publish(); break
+                            state = .failed(String(localized: "Lost the connection to this answer. Try again.")); publish(); break
                         }
                     }
                 }

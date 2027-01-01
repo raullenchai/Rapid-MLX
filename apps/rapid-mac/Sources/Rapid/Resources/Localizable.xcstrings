@@ -26630,6 +26630,136 @@
         }
       }
     },
+    "Interrupted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已中断。"
+          }
+        }
+      }
+    },
+    "The answer was interrupted because Rapid-MLX restarted. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid-MLX 重新启动，回答中断了。请重试。"
+          }
+        }
+      }
+    },
+    "The model stopped before writing an answer. Try again, or start a new chat." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型没有写出答案就停止了。请重试，或新建一个对话。"
+          }
+        }
+      }
+    },
+    "This model can't read images. Choose one that can, or remove the image." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个模型看不了图片。请换一个能看图的模型，或移除图片。"
+          }
+        }
+      }
+    },
+    "Couldn't tell whether this model can read images. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确定这个模型能不能看图片。请重试。"
+          }
+        }
+      }
+    },
+    "Couldn't send your answer. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能送出你的选择。请重试。"
+          }
+        }
+      }
+    },
+    "Couldn't confirm the stop. The answer may still be running." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能确认已停止，回答可能还在继续。"
+          }
+        }
+      }
+    },
+    "Lost the connection to this answer. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这次回答的连接断开了。请重试。"
+          }
+        }
+      }
+    },
+    "Chat could not start. Quit Rapid-MLX and open it again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对话无法启动。请退出 Rapid-MLX 后重新打开。"
+          }
+        }
+      }
+    },
+    "Part of Rapid-MLX is missing or damaged. Install it again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid-MLX 有文件缺失或损坏。请重新安装。"
+          }
+        }
+      }
+    },
+    "A newer copy of Rapid-MLX is running chat. Update this one, then try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一个较新的 Rapid-MLX 正在处理对话。请更新这一个，再重试。"
+          }
+        }
+      }
+    },
+    "Something went wrong while answering. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答时出了点问题。请重试。"
+          }
+        }
+      }
+    },
+    "Could not open this saved passage. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打不开这段已保存的内容。请重试。"
+          }
+        }
+      }
+    },
     "An older copy of Rapid-MLX is still closing. Try again in a few minutes." : {
       "localizations" : {
         "zh-Hans" : {
@@ -26646,16 +26776,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还有一个旧版 Rapid-MLX 在处理聊天。请先退出它，再重新发送。"
-          }
-        }
-      }
-    },
-    "Update the chat owner to use folder chat." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请更新对话服务以使用文件夹对话。"
           }
         }
       }
@@ -26716,16 +26836,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "预览已缩短。"
-          }
-        }
-      }
-    },
-    "Could not open this saved passage. Reconnect to the chat owner and try again." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法打开此已保存的片段。请重新连接对话服务后重试。"
           }
         }
       }
