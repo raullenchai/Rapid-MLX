@@ -167,11 +167,13 @@ async def _stream_completion_prompts(engine, prompts, request, **kwargs):
     created = int(time.time())
     usage = None
     for index, prompt in enumerate(prompts):
+        prompt_done = False
         async with aclosing(
             stream_completion(engine, prompt, request, **kwargs)
         ) as stream:
             async for event in stream:
                 if event.strip() == "data: [DONE]":
+                    prompt_done = True
                     continue
                 if not event.startswith("data: "):
                     yield event
@@ -192,6 +194,10 @@ async def _stream_completion_prompts(engine, prompts, request, **kwargs):
                 for choice in data.get("choices", []):
                     choice["index"] = index
                 yield f"data: {json.dumps(data)}\n\n"
+        # A cancelled prompt ends without [DONE]. Do not start another
+        # prompt or advertise the preceding prompts' usage as the total.
+        if not prompt_done:
+            return
     if usage is not None:
         yield f"data: {json.dumps(usage)}\n\n"
     yield "data: [DONE]\n\n"
@@ -762,6 +768,9 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                     return Response(status_code=499)  # Client closed request
                 final_text = output.text
 
+            if is_cancellation_finish_reason(output.finish_reason):
+                return Response(status_code=499)
+
             # F-152: ``echo:true`` prepends the prompt to the response
             # text (legacy OpenAI behaviour — used by eval harnesses
             # like ``lm-evaluation-harness`` to score prompt-conditioned
@@ -871,9 +880,6 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                 output.prompt_tokens if hasattr(output, "prompt_tokens") else 0
             )
             total_cached_tokens += getattr(output, "cached_tokens", 0) or 0
-
-        if is_cancellation_finish_reason(output.finish_reason):
-            return Response(status_code=499)
 
         elapsed = time.perf_counter() - start_time
         tokens_per_sec = total_completion_tokens / elapsed if elapsed > 0 else 0
@@ -1097,6 +1103,8 @@ async def stream_completion(
         caller_client=caller_client,
     )
     async for output in _admission_aware_stream(_generation_stream):
+        if output.finished and is_cancellation_finish_reason(output.finish_reason):
+            return
         if scoring is not None:
             from ..prompt_logprobs import legacy_prompt_logprobs
 
@@ -1127,8 +1135,6 @@ async def stream_completion(
                 _final_metrics = _build_response_metrics(output)
                 _buffered_finish_reason = output.finish_reason
             continue
-        if output.finished and is_cancellation_finish_reason(output.finish_reason):
-            return
         choice = {
             "index": 0,
             "text": output.new_text,
@@ -1203,8 +1209,6 @@ async def stream_completion(
     # and clients consuming json-mode don't expect partial-JSON
     # streaming anyway.
     if _json_mode:
-        if is_cancellation_finish_reason(_buffered_finish_reason):
-            return
         cleaned = extract_json_from_response(_buffered_text) if _buffered_text else ""
         # Emit content + finish in a single chunk for symmetry with
         # the non-stream sync path; if the buffer is empty (model

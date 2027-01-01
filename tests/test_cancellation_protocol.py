@@ -230,6 +230,79 @@ async def test_completion_non_stream_cancellation_returns_client_closed(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["plain", "scored", "stream"])
+@pytest.mark.parametrize("cancel_at", [0, 1, 2, None])
+async def test_completion_prompt_list_stops_on_cancellation(mode, cancel_at):
+    from rapid_mlx.routes.completions import create_completion
+
+    prompts = ["a", "b", "c"]
+    started = []
+
+    class Engine:
+        supports_prompt_logprobs = True
+        tokenizer = SimpleNamespace(
+            encode=lambda text: [ord(text)],
+            _tokenizer=lambda text, **kw: {
+                "input_ids": [ord(text)],
+                "offset_mapping": [(0, 1)],
+            },
+        )
+
+        async def generate(self, prompt, **kwargs):
+            started.append(prompt)
+            if len(started) - 1 == cancel_at:
+                return GenerationOutput(text="", finish_reason="cancelled")
+            return GenerationOutput(text="", prompt_tokens=1, finish_reason="length")
+
+        async def stream_generate(self, prompt, _prompt_logprobs, **kwargs):
+            output = await self.generate(prompt)
+            if output.finish_reason != "cancelled":
+                _prompt_logprobs.token_ids = [ord(prompt)]
+                _prompt_logprobs.logprobs = [None]
+                _prompt_logprobs.top_logprobs = [None]
+            yield output
+
+    _test_config().engine = Engine()
+    request = CompletionRequest(
+        model="test-model",
+        prompt=prompts,
+        stream=mode == "stream",
+        stream_options={"include_usage": True},
+        echo=mode != "plain",
+        logprobs=0 if mode != "plain" else None,
+        max_tokens=0 if mode != "plain" else 1,
+    )
+    response = await create_completion(request, _RawRequest())
+    if request.stream:
+        frames = [
+            frame
+            async for frame in response.body_iterator
+            if frame.startswith("data: ")
+        ]
+        done = "data: [DONE]\n\n"
+        assert frames.count(done) == (1 if cancel_at is None else 0)
+        events = [
+            json.loads(frame.removeprefix("data: "))
+            for frame in frames
+            if frame != done
+        ]
+        choices = [choice for event in events for choice in event["choices"]]
+        assert [c["text"] for c in choices if c["text"]] == prompts[:cancel_at]
+        assert [c["index"] for c in choices if c["finish_reason"]] == list(
+            range(len(prompts[:cancel_at]))
+        )
+        usage = [event["usage"] for event in events if "usage" in event]
+        assert [u["total_tokens"] for u in usage] == ([3] if cancel_at is None else [])
+    elif cancel_at is not None:
+        assert response.status_code == 499
+    else:
+        body = json.loads(response.body)
+        assert [choice["index"] for choice in body["choices"]] == [0, 1, 2]
+        assert body["usage"]["total_tokens"] == 3
+    assert started == (prompts if cancel_at is None else prompts[: cancel_at + 1])
+
+
+@pytest.mark.asyncio
 async def test_anthropic_non_stream_cancellation_returns_client_closed(monkeypatch):
     from rapid_mlx.routes import anthropic
 
