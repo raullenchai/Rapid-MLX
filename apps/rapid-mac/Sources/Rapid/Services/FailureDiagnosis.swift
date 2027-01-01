@@ -23,10 +23,10 @@ struct FailureDiagnosis: Equatable, Sendable {
         case webSearchKeyQuotaExceeded
         /// The stored Keenable key hit its account/organisation rate cap.
         case webSearchKeyRateLimited
-        /// The free DuckDuckGo backend throttled this machine. Distinct from
+        /// The free search pool is used up for this network. Distinct from
         /// ``webSearchUnavailable`` because the remedy is different: nothing in
         /// Settings is misconfigured, so "check its settings" sends the user to
-        /// a dead end. The only real fix is a different backend.
+        /// a dead end. Waiting or adding a key is the fix.
         case webSearchRateLimited
         /// A browse fetch crossed the bounded response cap. The agent can
         /// normally recover by searching or choosing a narrower page.
@@ -325,14 +325,9 @@ enum FailureDiagnoser {
             action = .openWebSearchSettings
         case .webSearchRateLimited:
             // Deliberately NOT "check its settings": everything in Settings is
-            // already correct when this fires. DuckDuckGo rate-limits the free
-            // endpoint per IP within a handful of searches, so the honest
-            // remedy is a different backend, and the message has to say which
-            // ones and where. Kept to one sentence of situation + one of
-            // remedy so it still reads inside the tool card. Not Brave any
-            // more (#2043): Brave requires a card on file now, so pitching it
-            // as the free fix would steer the user into surprise billing.
-            message = "DuckDuckGo is rate-limiting web searches from this Mac. Switch to Keenable (no key) or add a free Parallel or Tavily key in Settings → Tools."
+            // already correct when this fires. Not Brave (#2043): it requires a
+            // card on file, so it is no free fix.
+            message = "Free web search has reached its limit for now. Try again later, or add a free Keenable, Parallel or Tavily key in Settings → Tools."
             action = .openWebSearchSettings
         case .browsePageTooLarge:
             message = "This page is too large for Rapid to read at once. Search it or open a smaller page instead."
@@ -473,10 +468,8 @@ enum FailureDiagnoser {
             }
             // ``WebSearchTool`` stamps ``.webSearchRateLimited`` on the result
             // directly, so this branch only matters for rows restored from an
-            // older transcript (no stored kind) — hence the narrow, DDG-anchored
-            // signals. A Brave/Tavily quota error must NOT land here: telling a
-            // Brave user to "switch to Brave" is the same dead end this fix is
-            // removing.
+            // older transcript (no stored kind), when searches could still go
+            // to DuckDuckGo. A Brave/Tavily quota error must NOT land here.
             if raw.contains("duckduckgo"), containsAny(raw, duckDuckGoThrottleSignals) {
                 return .webSearchRateLimited
             }
@@ -705,7 +698,7 @@ enum FailureDiagnoser {
         "connection reset", "dns", "offline", "timed out", "timeout",
     ]
 
-    /// Throttle wording DuckDuckGo results have carried across releases.
+    /// Throttle wording DuckDuckGo results carried in earlier releases.
     /// Only consulted together with a ``duckduckgo`` mention (see
     /// ``toolFailureKind``).
     nonisolated private static let duckDuckGoThrottleSignals = [

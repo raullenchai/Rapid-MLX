@@ -3679,7 +3679,7 @@ flow_no_dead_controls() {
     round_trip_toggle Settings.Tools.Browse.AutoApproveToggle dead-actions-auto-approve
     press_and_require_selected Settings.Tools.WebSearch.Backend.brave dead-actions-backend-brave
     press_and_require_selected Settings.Tools.WebSearch.Backend.tavily dead-actions-backend-tavily
-    press_and_require_selected Settings.Tools.WebSearch.Backend.duckduckgo dead-actions-backend-restore
+    press_and_require_selected Settings.Tools.WebSearch.Backend.keenable dead-actions-backend-restore
 
     see_main "$OUT/dead-actions-tools-done.json"
     press "$OUT/dead-actions-tools-done.json" Settings.Category.experimentalFeatures \

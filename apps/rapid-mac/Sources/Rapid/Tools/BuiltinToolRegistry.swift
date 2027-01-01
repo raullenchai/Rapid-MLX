@@ -6,7 +6,7 @@ import Foundation
 ///   * ``weather`` — no approval, hits Open-Meteo over HTTPS
 ///   * ``web_search`` — no approval, backend per ``WebSearchConfig``
 ///     (Keenable keyless by default; Parallel / Tavily / Brave with a
-///     key; DuckDuckGo backstop)
+///     key)
 ///   * ``browse`` — USER-approved per fetch (``BrowseApprovalStore``),
 ///     SSRF-guarded, byte-capped
 ///   * ``read_document`` — no approval, reads only documents the user

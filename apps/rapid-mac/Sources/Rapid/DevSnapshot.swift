@@ -1170,7 +1170,7 @@ enum DevSnapshot {
                          appearance: .aqua,
                          to: "\(dir)/tools-backend-\(provider.id).png")
         }
-        snapshotWebSearch.provider = .duckduckgo
+        snapshotWebSearch.provider = .keenable
 
         // Experimental with MCP Connectors ON — the state that reveals the
         // servers list, empty hint, and approvals card in its shipping home.

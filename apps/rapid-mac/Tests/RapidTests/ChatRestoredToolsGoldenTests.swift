@@ -36,7 +36,7 @@ struct ChatRestoredToolsGoldenTests {
             lock.unlock()
             return WebSearchTool.formatOutput(
                 query: "golden restored tools",
-                provider: .duckduckgo,
+                provider: .keenable,
                 results: [
                     WebSearchTool.Result(
                         title: "Golden technology story",

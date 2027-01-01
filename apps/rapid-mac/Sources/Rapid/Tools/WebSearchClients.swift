@@ -161,7 +161,7 @@ enum BraveSearchClient {
             if out.count >= cap { break }
             let url = item.url ?? ""
             // Filter out non-http(s) hits — same safety gate as
-            // the DDG path. Brave is well-behaved here but we
+            // the other services. Brave is well-behaved here but we
             // defend at the boundary anyway.
             guard WebSearchTool.isSafeHttpURL(url) else { continue }
             out.append(WebSearchTool.Result(
@@ -217,7 +217,7 @@ enum TavilySearchClient {
     /// ``{ "results": [{ "title", "url", "content" }] }``.
     /// ``content`` is the snippet — Tavily ships a pre-summarised
     /// extract rather than a raw description, which usually reads
-    /// better than DDG's HTML scrape but occasionally truncates a
+    /// better than a page's own text but occasionally truncates a
     /// useful fact. We don't second-guess.
     static func parseResults(_ data: Data, cap: Int) -> [WebSearchTool.Result]? {
         struct Envelope: Decodable {
@@ -327,7 +327,7 @@ enum KeenableSearchClient {
 
     /// Unwrap the JSON-RPC envelope (optionally SSE-framed) and parse
     /// the tool text. ``nil`` means "malformed / error envelope" —
-    /// the caller degrades to the DuckDuckGo backstop; an empty array
+    /// the caller reports a failed search; an empty array
     /// is a genuine zero-hit search.
     static func parseKeylessResults(_ data: Data, cap: Int) -> [WebSearchTool.Result]? {
         struct Envelope: Decodable {
