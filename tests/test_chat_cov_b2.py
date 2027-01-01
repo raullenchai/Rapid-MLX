@@ -189,7 +189,7 @@ async def test_summary_rejects_unusable_requests(monkeypatch, mode):
     monkeypatch.setattr(context, "TokenCounter", Counter)
     manager = context.ContextManager(
         SimpleNamespace(model_override=True),
-        SimpleNamespace(context_tokens=256),
+        SimpleNamespace(context_tokens=256, inference_url="http://127.0.0.1:8000/v1"),
         SimpleNamespace(child_usage={}),
         [row],
         FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart(" ")])),

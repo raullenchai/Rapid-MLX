@@ -363,6 +363,7 @@ async def test_summary_and_manual_checkpoint():
         branch_id="b",
         expected_revision=3,
         turn_id="t",
+        inference_url="http://127.0.0.1:8000/v1",
     )
     deps = SimpleNamespace(
         child_usage={"input_tokens": 0, "output_tokens": 0, "requests": 0}

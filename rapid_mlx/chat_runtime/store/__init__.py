@@ -440,6 +440,7 @@ class Store(ActionLedger, Subruns):
             "top_p",
             "repetition_penalty",
             "instructions",
+            "reasoning_effort",
         )
         clean = {key: request[key] for key in names if key in request}
         if clean.get("workspace") is not None:
@@ -449,7 +450,12 @@ class Store(ActionLedger, Subruns):
             clean.pop("workspace", None)
         if clean.get("local_search") is None:
             clean.pop("local_search", None)  # Preserve existing v1 request hashes.
-        for key in ("top_p", "repetition_penalty", "instructions"):
+        for key in (
+            "top_p",
+            "repetition_penalty",
+            "instructions",
+            "reasoning_effort",
+        ):
             if not clean.get(key):
                 clean.pop(key, None)
         digest = fingerprint(clean)
@@ -969,6 +975,20 @@ class Store(ActionLedger, Subruns):
             self._changed(db)
 
         await self.writer.call(save)
+
+    async def asked_folders(self, conversation_id) -> bool:
+        """Whether any turn was ever answered from selected folders."""
+
+        def read(db):
+            return (
+                db.execute(
+                    "SELECT 1 FROM turns WHERE conversation_id=? AND json_extract(settings,'$.local_search') IS NOT NULL LIMIT 1",
+                    (conversation_id,),
+                ).fetchone()
+                is not None
+            )
+
+        return bool(await self.writer.call(read))
 
     async def preview_attachment(self, conversation_id, attachment_id):
         """Bounded read of the saved excerpt, with the existing ownership check."""

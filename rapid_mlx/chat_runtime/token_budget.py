@@ -11,6 +11,8 @@ import httpx
 from pydantic_ai._instrumentation import get_instructions
 from pydantic_ai.messages import BinaryContent
 
+from .cloud import is_cloud
+
 # Conservative fixed allowance per image; actual model costs vary.
 IMAGE_TOKEN_ESTIMATE = 1500
 
@@ -119,7 +121,10 @@ class TokenCounter:
     def __init__(self, clients=None, request=None):
         self.clients, self.request = clients, request
         self.cache = {}
-        self.available = clients is not None
+        # The cloud service has no counting route; those turns use the estimate.
+        self.available = clients is not None and not (
+            request is not None and is_cloud(request.inference_url)
+        )
         self.correction = 0
         self.last_count = 0
 
