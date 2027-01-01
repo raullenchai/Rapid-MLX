@@ -10,6 +10,7 @@ struct CloudConversationTests {
         enum Reply { case text(String, finish: String), partial(String, CloudChatError), refuse(CloudChatError) }
         var replies: [Reply]
         private(set) var sent: [[CloudChatClient.Turn]] = []
+        private(set) var models: [String] = []
 
         init(_ replies: [Reply]) { self.replies = replies }
 
@@ -18,6 +19,7 @@ struct CloudConversationTests {
             onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
         ) async throws {
             sent.append(turns)
+            models.append(model.id)
             switch replies.removeFirst() {
             case .text(let text, let finish):
                 onEvent(.content(text))
@@ -195,6 +197,37 @@ struct CloudConversationTests {
         #expect(chat.composerDraft.isEmpty && chat.startAndSendIntent.pending == nil)
         chat.continueOnThisMac()
         #expect(!chat.isCloudChat && chat.composerDraft.isEmpty)
+    }
+
+    @Test("Every offered cloud model can be picked, and changed within the conversation")
+    func choosingAModel() async throws {
+        let cloud = Answers([.text("One", finish: "stop"), .text("Two", finish: "stop")])
+        let json = #"""
+        {"email":"a@example.com","device":{"id":"d","name":"Mac"},
+         "credit":{"available_usd":"1","has_paid":true},
+         "models":[{"id":"gpt-6-luna","display_name":"GPT-6 Luna","default":true},{"id":"new","display_name":"New One"}],
+         "links":{"top_up":"https://quicksilverpro.io/t","manage":"https://quicksilverpro.io/m"}}
+        """#
+        let connected = try JSONDecoder().decode(CloudAccount.self, from: Data(json.utf8))
+        let account = try account([.success(connected)])
+        let chat = chat(account, cloud)
+        #expect(chat.cloudModels == CloudModel.builtIn && chat.cloudModels.filter(\.isDefault).map(\.id) == [CloudModel.standardID])
+        chat.changeCloudModel(to: "new")
+        #expect(!chat.isCloudChat)
+
+        chat.continueInCloud(model: "claude-haiku-5-5")
+        #expect(chat.cloudModelName == "Claude Haiku 5.5")
+        await account.refresh()
+        #expect(chat.cloudModels.map(\.id) == ["gpt-6-luna", "new"])
+
+        chat.changeCloudModel(to: "new")
+        #expect(chat.cloudModelName == "New One")
+        chat.send("A", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        chat.changeCloudModel(to: "gpt-6-luna")
+        chat.send("B", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(cloud.models == ["new", "gpt-6-luna"])
     }
 
     @Test("Moving to the cloud never overwrites another draft", arguments: ["", "New chat text"])

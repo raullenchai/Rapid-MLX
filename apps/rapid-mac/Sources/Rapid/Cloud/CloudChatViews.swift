@@ -19,16 +19,27 @@ struct CloudChatHeader: View {
     }
 }
 
-/// Takes the model picker's place: one cloud model, and the way back.
+/// Takes the model picker's place: the cloud models, and the way back.
 struct CloudModelMenu: View {
+    let models: [CloudModel]
+    let selectedID: String?
+    let name: String
+    let onSelect: (String) -> Void
     let onUseThisMac: () -> Void
 
     var body: some View {
         Menu {
+            ForEach(models, id: \.id) { model in
+                Toggle(model.displayName, isOn: Binding(
+                    get: { model.id == selectedID }, set: { _ in onSelect(model.id) }
+                ))
+                .accessibilityIdentifier("Chat.Cloud.Menu.Model.\(model.id)")
+            }
+            Divider()
             Button("New chat on this Mac", action: onUseThisMac)
                 .accessibilityIdentifier("Chat.Cloud.Menu.UseThisMac")
         } label: {
-            Label(CloudModel.standardName, systemImage: "cloud").font(RapidFont.secondary)
+            Label(name, systemImage: "cloud").font(RapidFont.secondary)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -38,6 +49,7 @@ struct CloudModelMenu: View {
 
 /// What a person can do about a cloud message that has no answer yet.
 struct CloudNoticeCard: View {
+    let model: String
     let problem: CloudChatError?
     let creditWhenStopped: Decimal?
     let account: CloudAccountModel?
@@ -53,9 +65,9 @@ struct CloudNoticeCard: View {
     }
 
     static func content(
-        for problem: CloudChatError?, state: CloudAccountModel.State?, creditWhenStopped: Decimal? = nil
+        for problem: CloudChatError?, state: CloudAccountModel.State?, creditWhenStopped: Decimal? = nil,
+        model: String = ""
     ) -> Content {
-        let model = CloudModel.standardName
         guard let state else {
             return Content(title: String(localized: "Cloud answers are turned off."), actions: [.useThisMac])
         }
@@ -118,7 +130,7 @@ struct CloudNoticeCard: View {
     }
 
     var body: some View {
-        let content = Self.content(for: problem, state: account?.isOff == false ? account?.state : nil, creditWhenStopped: creditWhenStopped)
+        let content = Self.content(for: problem, state: account?.isOff == false ? account?.state : nil, creditWhenStopped: creditWhenStopped, model: model)
         VStack(alignment: .leading, spacing: RapidTheme.Space.sm) {
             Text(content.title).font(RapidFont.bodyEmphasis)
             if let detail = content.detail {

@@ -9522,6 +9522,16 @@
         }
       }
     },
+    "More cloud models" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更多云端模型"
+          }
+        }
+      }
+    },
     "More results may appear as indexing continues. You can try different words now.": {
       "localizations": {
         "zh-Hans": {

@@ -86,7 +86,23 @@ struct CloudModel: Equatable, Sendable, Decodable {
 
     /// The model a cloud conversation starts with before the account is read.
     static let standardID = "gpt-6-luna"
-    static let standardName = "GPT-6 Luna"
+
+    /// What the menu lists until an account is connected: nothing is asked of
+    /// the service before that. Afterwards the account's own list counts.
+    static let builtIn = [
+        CloudModel(id: standardID, displayName: "GPT-6 Luna", isDefault: true),
+        CloudModel(id: "claude-haiku-5-5", displayName: "Claude Haiku 5.5"),
+        CloudModel(id: "claude-sonnet-5-6", displayName: "Claude Sonnet 5.6"),
+        CloudModel(id: "deepseek-v4.1-flash-1214", displayName: "DeepSeek V4.1 Flash"),
+        CloudModel(id: "qwen4-35b-a3b", displayName: "Qwen4 35B"),
+        CloudModel(id: "glm-5.3-flash", displayName: "GLM 5.3 Flash"),
+        CloudModel(id: "kimi-k3.1-pro", displayName: "Kimi K3.1 Pro"),
+        CloudModel(id: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro"),
+        CloudModel(id: "qwen4-max", displayName: "Qwen4 Max"),
+        CloudModel(id: "glm-5.4", displayName: "GLM 5.4"),
+        CloudModel(id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra"),
+        CloudModel(id: "claude-opus-5-6", displayName: "Claude Opus 5.6"),
+    ]
 
     let id: String
     let displayName: String
@@ -103,6 +119,13 @@ struct CloudModel: Equatable, Sendable, Decodable {
     private enum DefaultsKeys: String, CodingKey {
         case reasoningEffort = "reasoning_effort"
         case maxTokens = "max_tokens"
+    }
+
+    init(id: String, displayName: String, isDefault: Bool = false) {
+        self.id = id
+        self.displayName = displayName
+        self.isDefault = isDefault
+        requestDefaults = RequestDefaults()
     }
 
     init(from decoder: any Decoder) throws {

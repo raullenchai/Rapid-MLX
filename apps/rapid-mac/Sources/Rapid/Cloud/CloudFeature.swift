@@ -39,7 +39,8 @@ final class CloudFixture: CloudAnswering, CloudAccountServing {
         return try JSONDecoder().decode(CloudAccount.self, from: Data(#"""
         {"email":"golden@example.com","device":{"id":"d","name":"Mac"},
          "credit":{"available_usd":"0.05","has_paid":false},
-         "models":[{"id":"gpt-6-luna","display_name":"GPT-6 Luna","default":true}],
+         "models":[{"id":"gpt-6-luna","display_name":"GPT-6 Luna","default":true},
+                   {"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5"}],
          "links":{"top_up":"https://quicksilverpro.io/t","manage":"https://quicksilverpro.io/m"}}
         """#.utf8))
     }

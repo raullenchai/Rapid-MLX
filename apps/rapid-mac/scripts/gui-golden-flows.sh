@@ -2714,7 +2714,7 @@ answer_in_the_cloud_while_downloading() {
     see_main "$OUT/draft.json"
     press "$OUT/draft.json" ChatView.SendOrStopButton "$OUT/send.json"
     wait_identifier Composer.CancelQueuedSend "$OUT/queued.json"
-    "$AX_DRIVER" select-menu-item "$APP_PID" ModelPickerBar.ModelMenu ModelPickerBar.Cloud > "$OUT/cloud.json"
+    "$AX_DRIVER" select-menu-item "$APP_PID" ModelPickerBar.ModelMenu ModelPickerBar.Cloud.gpt-6-luna > "$OUT/cloud.json"
     wait_identifier Chat.Cloud.Card.signIn "$OUT/sign-in.json"
     assert_tree_text "$OUT/sign-in.json" "Sign in to use GPT-6 Luna"
     assert_tree_text "$OUT/sign-in.json" "sent to QuickSilver Pro and its model providers"
