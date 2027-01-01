@@ -158,7 +158,7 @@ class _FakeCacheLayer:
         # unpacks ``keys, values = layer_cache.state`` — so state
         # must be a 2-tuple, not 3.
         self.state = (keys, values)
-        self.offset = n
+        self.offset = 1  # the byte size above says nothing about tokens
 
     def is_trimmable(self) -> bool:
         # KV-shaped fixture: represents a trimmable KVCache being evicted by

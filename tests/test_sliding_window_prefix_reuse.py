@@ -317,7 +317,7 @@ def test_fetch_supersequence_skips_front_dropped_chunked_entry():
     fk = mx.random.normal((B, H, len(long_tokens), D))
     kv.update_and_fetch(fk, fk)
     mx.eval(kv.keys, kv.values)
-    assert cache.store(long_tokens, [kv, _front_dropped_chunked()]) is True
+    assert cache.store(long_tokens, [kv, _front_dropped_chunked(60, 32)]) is True
 
     result, remaining = cache.fetch(list(range(20)))  # supersequence of stored
     assert result is None
@@ -335,7 +335,7 @@ def test_fetch_lcp_skips_front_dropped_chunked_entry():
     fk = mx.random.normal((B, H, len(stored), D))
     kv.update_and_fetch(fk, fk)
     mx.eval(kv.keys, kv.values)
-    assert cache.store(stored, [kv, _front_dropped_chunked()]) is True
+    assert cache.store(stored, [kv, _front_dropped_chunked(25, 16)]) is True
 
     # shares prefix [0..19] then diverges -> only the LCP path could match
     requested = list(range(20)) + [800, 801]
