@@ -358,10 +358,6 @@ def _installed(name: str, fallback: str | None = None) -> str | None:
 _BUILD_STAMP = Path(__file__).resolve().parent.parent / "_build_stamp.json"
 
 
-#: The two distributions the execution-config contract defines. A `source`
-#: runtime REQUIRES a revision; a `release` one forbids it.
-_DISTRIBUTIONS = ("release", "source")
-
 _MALFORMED_STAMP = (
     "the packaged build stamp is unreadable, so this runtime cannot say "
     "whether it is an official release or a local source build. Rebuild the "
@@ -374,14 +370,6 @@ _PACKAGED_WITHOUT_STAMP = (
     "here to ask — and assuming it is an official release would publish these "
     "numbers under a build that may never have existed. Reinstall Rapid, or "
     "rebuild the sidecar (`FORCE_SIDECAR_REBUILD=1 bash scripts/build.sh`)."
-)
-
-_SOURCE_STAMP_NEEDS_REVISION = (
-    "this app was packaged from a source checkout, so its benchmark records "
-    "must name the commit they were measured from, but the build stamp "
-    "carries no valid 40-character revision. Rebuild the sidecar from a clean "
-    "checkout, or set RAPID_MLX_OFFICIAL_RELEASE=1 if this really is a "
-    "release build."
 )
 
 

@@ -652,7 +652,6 @@ FRAME_FACTOR = 2  # Frames must be divisible by this
 DEFAULT_FPS = 2.0  # Default frames per second for video
 MIN_FRAMES = 4
 MAX_FRAMES = 128  # Practical limit for most MLLMs
-IMAGE_FACTOR = 28  # For smart resize
 
 # Security: File size limits (in bytes)
 MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20 MB max for images
@@ -2068,10 +2067,6 @@ class MLXMultimodalLM:
         except Exception as e:
             logger.error(f"Failed to load MLLM: {e}")
             raise
-
-    def get_language_model(self):
-        """Extract the underlying language model for mlx_lm TextModel construction."""
-        return self.model.language_model
 
     def get_tokenizer(self):
         """Get the text tokenizer (not the multimodal processor)."""

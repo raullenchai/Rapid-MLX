@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from .client import MCPClient
-from .tools import mcp_tools_to_openai, merge_tools, openai_call_to_mcp
+from .tools import merge_tools, openai_call_to_mcp
 from .types import (
     MCPConfig,
     MCPServerStatus,
@@ -186,15 +186,6 @@ class MCPClientManager:
             if client.is_connected:
                 tools.extend(client.tools)
         return tools
-
-    def get_all_tools_openai(self) -> list[dict[str, Any]]:
-        """
-        Get all tools in OpenAI function calling format.
-
-        Returns:
-            List of OpenAI-compatible tool definitions
-        """
-        return mcp_tools_to_openai(self.get_all_tools())
 
     def get_merged_tools(
         self,

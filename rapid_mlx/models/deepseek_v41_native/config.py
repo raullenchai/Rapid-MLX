@@ -124,31 +124,6 @@ class ModelArgs:
             return int(self.compress_ratios[layer_id])
         return 0
 
-    def kv_source_for(self, layer_id: int) -> int:
-        """The layer whose compressed-KV cache layer ``layer_id`` reads.
-
-        The reference threads a single mutable slot down the layer stack, so a
-        consumer sees whatever the most recent source above it published.
-        """
-        srcs = [s for s in self.kv_source_layers if s <= layer_id]
-        if not srcs:
-            raise ValueError(
-                f"layer {layer_id} compresses but has no kv source above it"
-            )
-        src = max(srcs)
-        if self.compress_ratio(src) != self.compress_ratio(layer_id):
-            raise ValueError(
-                f"layer {layer_id} (ratio {self.compress_ratio(layer_id)}) would read "
-                f"source {src} (ratio {self.compress_ratio(src)})"
-            )
-        return src
-
-    def index_source_for(self, layer_id: int) -> int:
-        srcs = [s for s in self.index_source_layers if s <= layer_id]
-        if not srcs:
-            raise ValueError(f"layer {layer_id} has no index source above it")
-        return max(srcs)
-
     @classmethod
     def from_dict(cls, c: dict) -> ModelArgs:
         if "text_config" in c:  # HF hub layout: fold text_config over the top level

@@ -2521,31 +2521,6 @@ class NGramEmbedding(nn.Module):
             args.split_ngram_parts,
         )
 
-    def _shift_right_ignore_eos(self, token_ids: mx.array, shift: int) -> mx.array:
-        if shift == 0:
-            return token_ids
-        _, length = token_ids.shape
-        positions = mx.arange(length, dtype=mx.int64)
-        is_eos = token_ids == self.eos_token_ids[0]
-        for eos_token_id in self.eos_token_ids[1:]:
-            is_eos = is_eos | (token_ids == eos_token_id)
-        eos_positions = mx.where(is_eos, positions, -1)
-        previous_eos_inclusive = mx.cummax(eos_positions, axis=1)
-        previous_eos = mx.concatenate(
-            [
-                mx.full((token_ids.shape[0], 1), -1, dtype=mx.int64),
-                previous_eos_inclusive[:, :-1],
-            ],
-            axis=1,
-        )
-        position_in_segment = positions[None, :] - previous_eos - 1
-        source_positions = positions - shift
-        gather_positions = mx.maximum(source_positions, 0)[None, :]
-        gather_positions = mx.broadcast_to(gather_positions, token_ids.shape)
-        shifted = mx.take_along_axis(token_ids, gather_positions, axis=1)
-        valid = (position_in_segment >= shift) & (source_positions[None, :] >= 0)
-        return mx.where(valid, shifted, self.eos_token_id)
-
     def compute_ids(
         self,
         input_ids: mx.array,

@@ -104,12 +104,6 @@ VALID_CHAT_TEMPLATE_IDS: frozenset[str] = frozenset(
 )
 
 
-# Canonical names for block-diffusion speculative-decoding drafter kinds.
-# Kept as module constants so eligibility checks, CLI flag handlers, and
-# alias validation all reference the same strings.
-DFLASH_KIND: str = "dflash"
-DDTREE_KIND: str = "ddtree"
-
 _aliases: dict[str, "AliasProfile"] | None = None
 # Reverse index: lowercased hf_path → first alias that references it. Built once
 # alongside ``_aliases`` so reverse lookups in ``resolve_profile`` are

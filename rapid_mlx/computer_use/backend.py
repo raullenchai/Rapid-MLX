@@ -62,7 +62,6 @@ KEY_ALIASES: dict[str, int] = {
     "pageup": 116,
     "pagedown": 121,
 }
-LETTER_RE = re.compile(r"^[a-z0-9=]$")
 # kCGEventFlagMask exact values
 MODIFIER_FLAGS = {
     "cmd": 1 << 20,
@@ -2695,22 +2694,6 @@ def save_document(
         verified=verified,
         verification=verification,
     )
-
-
-# Roles whose click is itself a commit (pressing, toggling, following, opening
-# a menu). Focusing one of these for a key press must not click it.
-COMMIT_ON_CLICK_ROLES = {
-    "AXButton",
-    "AXCheckBox",
-    "AXDisclosureTriangle",
-    "AXLink",
-    "AXMenuBarItem",
-    "AXMenuButton",
-    "AXMenuItem",
-    "AXPopUpButton",
-    "AXRadioButton",
-    "AXSwitch",
-}
 
 
 _POPUP_MENU_LAYER = 101  # kCGPopUpMenuWindowLevel

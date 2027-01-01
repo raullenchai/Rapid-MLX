@@ -46,7 +46,6 @@ from rapid_mlx.models.hy_v4_flash_config import checkpoint_quantization
 
 MANIFEST = "rapid-mlx-import.json"
 GROUP_SIZE = 64
-SUPPORTED_BITS = (2, 3, 4, 6, 8)
 # Text converters registered by the worker before mlx_lm.convert. Keep this
 # metadata-only: tokenizer's mutable registry requires runtime MLX patches.
 _RAPID_TEXT_CONVERTERS = frozenset({"flint", "hy_v4_flash"})

@@ -70,23 +70,6 @@ _WEIGHT_SUFFIXES: tuple[str, ...] = (
     ".tiktoken",
 )
 
-# Suffixes treated as cache-proving by ``is_repo_cached``. mlx-lm's
-# high-level loader (the path rapid-mlx serve takes) only globs
-# ``model*.safetensors`` — see ``mlx_lm/utils.py:316``.
-#
-# Codex round-4 BLOCKING #2 trimmed this list to ``.safetensors`` only:
-#   * ``.bin``  — PyTorch shards, never loaded by mlx-lm.
-#   * ``.gguf`` — mlx-lm has *export* support (convert_to_gguf) but
-#                 no load path; ``mx.save_gguf`` is one-way.
-#   * ``.npz``  — older mlx-lm convert format; current mlx-lm load
-#                 doesn't reach it either.
-#
-# Keeping these in the cache-proving set lets a non-loadable cache
-# (e.g. cached ``weights.npz`` from a 2024-era mlx-community fork) pass
-# the gate and route the user back into "silent download in the
-# spawned serve subprocess" — which is exactly what B2 exists to fix.
-_WEIGHT_ONLY_SUFFIXES: tuple[str, ...] = (".safetensors",)
-
 # 5-second cap on the HF metadata call. Anything slower than this is a
 # signal we should fall through silently rather than block startup.
 _HF_API_TIMEOUT_SECONDS: float = 5.0
