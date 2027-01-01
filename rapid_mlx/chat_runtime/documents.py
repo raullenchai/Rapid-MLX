@@ -162,8 +162,8 @@ def find(text: str, pattern: str, room: int) -> dict:
         start = max(0, match.start() - context)
         # A pattern can match most of the document; the passage stays bounded.
         shown = min(match.end(), match.start() + context)
-        cut = cut or shown < match.end()
         end = min(len(text), shown + context)
+        cut = cut or end < match.end()
         passage = {
             "offset": start,
             "match": text[match.start() : shown],
