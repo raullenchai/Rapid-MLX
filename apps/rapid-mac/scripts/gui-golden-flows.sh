@@ -2704,6 +2704,9 @@ answer_in_the_cloud_while_downloading() {
         RAPID_HARDWARE_BRAND="$GOLDEN_BRAND"
     wait_identifier Quickstart.StartChatting "$OUT/welcome.json"
     press "$OUT/welcome.json" Quickstart.StartChatting "$OUT/start.json"
+    wait_identifier Quickstart.Account.NotNow "$OUT/account.json"
+    assert_tree_text "$OUT/account.json" "Use cloud models without waiting for the download."
+    press "$OUT/account.json" Quickstart.Account.NotNow "$OUT/not-now.json"
     wait_identifier rapid.chat.compose "$OUT/chat.json"
     "$AX_DRIVER" set-value "$APP_PID" rapid.chat.compose "first message" > "$OUT/type.json"
     see_main "$OUT/draft.json"
@@ -2726,6 +2729,12 @@ answer_in_the_cloud_while_downloading() {
     if jq -e -s 'any(.[]; .event == "chat_request")' "$OUT/fake-events.jsonl" >/dev/null; then
         die "a cloud conversation reached the engine on this Mac"
     fi
+    open_settings
+    wait_settings_stable "$OUT/settings-root.json"
+    press "$OUT/settings-root.json" Settings.Category.cloud "$OUT/settings-open-cloud.json"
+    wait_tree_text "golden@example.com" "$OUT/settings-cloud.json"
+    press "$OUT/settings-cloud.json" Settings.Cloud.SignOut "$OUT/sign-out.json"
+    wait_identifier Settings.Cloud.SignIn "$OUT/signed-out.json"
     cleanup_persona
 }
 

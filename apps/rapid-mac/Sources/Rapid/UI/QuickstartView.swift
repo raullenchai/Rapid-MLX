@@ -1469,6 +1469,14 @@ struct QuickstartView: View {
     /// download (or the load) goes on without this view.
     var onStartInBackground: () -> Void = {}
 
+    /// Runs after ``onStartInBackground`` when the person went to sign in:
+    /// the first chat is then a cloud one.
+    var onStartInCloud: () -> Void = {}
+
+    /// Present only when cloud answers are switched on.
+    @Environment(CloudAccountModel.self) private var cloud: CloudAccountModel?
+    @State private var showsAccountPage = false
+
     /// The parent's half of the Start chatting transaction, run ONLY after
     /// ``QuickstartCoordinator/confirmStartChatting()`` reports
     /// it performed the state change.
@@ -1775,7 +1783,8 @@ struct QuickstartView: View {
         switch coordinator.phase {
         case .idle:
             switch coordinator.stage {
-            case .welcome:     welcomeStep
+            case .welcome:
+                if showsAccountPage { accountStep } else { welcomeStep }
             case .chooseModel: chooseModelStep
             }
         case .lowDiskWarning(let freeBytes, let requiredBytes):
@@ -1864,7 +1873,11 @@ struct QuickstartView: View {
 
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Models run locally on Apple Silicon. You download one model once — after that it works with no network at all.")
-                    Text("No account, no subscription.")
+                    if cloud?.isOff == false {
+                        Text("No account needed for models on this Mac.")
+                    } else {
+                        Text("No account, no subscription.")
+                    }
                 }
                 .scaledSystemFont(17, relativeTo: .title3)
                 .foregroundStyle(RapidTheme.textSecondary)
@@ -1888,7 +1901,13 @@ struct QuickstartView: View {
                         .accessibilityIdentifier("Quickstart.ResumeNotice")
                 }
 
-                Button(String(localized: "Start chatting")) { startChatting() }
+                Button(String(localized: "Start chatting")) {
+                    if Self.offersAccount(cloud, isCached: selectionIsCached) {
+                        showsAccountPage = true
+                    } else {
+                        startChatting()
+                    }
+                }
                     .buttonStyle(.onboardingPrimary)
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("Quickstart.StartChatting")
@@ -1946,6 +1965,56 @@ struct QuickstartView: View {
         }
     }
 
+    /// The account page follows the welcome screen only where it saves a wait.
+    static func offersAccount(_ cloud: CloudAccountModel?, isCached: Bool) -> Bool {
+        guard let cloud, !cloud.isOff, cloud.account == nil else { return false }
+        return !isCached
+    }
+
+    /// Optional, and never in the way: every choice but Back starts the
+    /// download on this Mac and opens Chat.
+    private var accountStep: some View {
+        OnboardingCenteredCanvas {
+            VStack(alignment: .leading, spacing: 0) {
+                OnboardingDisplayTitle(text: String(localized: "Sign in or create an account"), size: 40)
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("Use cloud models without waiting for the download.")
+                    Text("Cloud conversations are sent to QuickSilver Pro and its model providers. Everything else stays on this Mac.")
+                }
+                .scaledSystemFont(17, relativeTo: .title3)
+                .foregroundStyle(RapidTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: OnboardingD.proseWidth, alignment: .leading)
+                .padding(.top, 26)
+
+                Button(String(localized: "Create account")) { startInCloud(signUp: true) }
+                    .buttonStyle(.onboardingPrimary)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("Quickstart.Account.Create")
+                    .padding(.top, 44)
+
+                OnboardingActionLane {
+                    Button(String(localized: "Sign in")) { startInCloud(signUp: false) }
+                        .buttonStyle(.onboardingQuiet)
+                        .accessibilityIdentifier("Quickstart.Account.SignIn")
+                    Button(String(localized: "Not now")) { startChatting() }
+                        .buttonStyle(.onboardingQuiet)
+                        .accessibilityIdentifier("Quickstart.Account.NotNow")
+                    Button(String(localized: "Back")) { showsAccountPage = false }
+                        .buttonStyle(.onboardingQuiet)
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("Quickstart.Account.Back")
+                }
+                .padding(.top, 28)
+            }
+        }
+    }
+
+    private func startInCloud(signUp: Bool) {
+        cloud?.signIn(signUp: signUp)
+        startChatting(inCloud: true)
+    }
+
     /// Names what "Start chatting" is about to fetch, and how large it is,
     /// before the user presses it.
     static func startChattingDetail(for choice: QuickstartModelChoice, isCached: Bool) -> String {
@@ -1964,7 +2033,7 @@ struct QuickstartView: View {
 
     /// One press from the welcome screen into Chat. Too little disk space is
     /// the only thing that keeps the user here, on the existing warning.
-    private func startChatting() {
+    private func startChatting(inCloud: Bool = false) {
         OnboardingIntent.chat.save()
         enqueueVisibleFunnelMilestone(OnboardingIntent.chat.funnelMilestone)
         settleSelection()
@@ -1982,6 +2051,7 @@ struct QuickstartView: View {
                     coordinator.beginBackgroundSetup(isCached: false)
                     startSelectedDownload()
                     onStartInBackground()
+                    if inCloud { onStartInCloud() }
                 }
             )
         }
