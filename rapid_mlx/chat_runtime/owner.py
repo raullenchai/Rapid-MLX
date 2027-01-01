@@ -38,6 +38,7 @@ CAPABILITIES = {
     "generation_metrics_v1": True,
     "turn_settings_v1": True,
     "cloud_inference_v1": True,
+    "from_message_v1": True,
     "streaming": True,
     "replay": True,
     "branches": True,

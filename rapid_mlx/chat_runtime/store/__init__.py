@@ -415,6 +415,62 @@ class Store(ActionLedger, Subruns):
 
         return await self.writer.call(get)
 
+    async def history(self, request):
+        """What a turn follows: the message it names, or its branch."""
+
+        def get(db):
+            branch = self._branch(db, request.branch_id)
+            head = branch["head_id"]
+            if request.from_message_id is not None:
+                head = request.from_message_id or None
+            return self._path(db, request.conversation_id, head)
+
+        return await self.writer.call(get)
+
+    @staticmethod
+    def _branch_at(db, branch, message_id):
+        """The branch that ends at a message, started there if none does."""
+        conversation_id = branch["conversation_id"]
+        if (
+            message_id is not None
+            and db.execute(
+                "SELECT 1 FROM messages WHERE id=? AND conversation_id=?",
+                (message_id, conversation_id),
+            ).fetchone()
+            is None
+        ):
+            raise ValueError("message not found in this conversation")
+        row = db.execute(
+            "SELECT * FROM branches WHERE conversation_id=? AND head_id IS ?"
+            " ORDER BY id=? DESC,created_at DESC,id LIMIT 1",
+            (conversation_id, message_id, branch["id"]),
+        ).fetchone()
+        if row is None:
+            branch_id = uid()
+            db.execute(
+                "INSERT INTO branches(id,conversation_id,head_id,created_at,fresh_approval) VALUES(?,?,?,?,1)",
+                (branch_id, conversation_id, message_id, now()),
+            )
+            row = db.execute(
+                "SELECT * FROM branches WHERE id=?", (branch_id,)
+            ).fetchone()
+        return dict(row)
+
+    @staticmethod
+    def _typed_parts(db, conversation_id, message):
+        parts = [{"type": "text", "text": message.get("text", "")}]
+        for aid in message.get("attachment_ids", []):
+            attachment = db.execute(
+                "SELECT * FROM attachments WHERE id=? AND conversation_id=?",
+                (aid, conversation_id),
+            ).fetchone()
+            if attachment is None:
+                raise ValueError("attachment not found")
+            parts.append(
+                {"type": "attachment", "attachment_id": aid, "name": attachment["name"]}
+            )
+        return parts
+
     async def begin_turn(self, request):
         # Only public request fields enter the hash. Credentials and arbitrary
         # provider metadata are intentionally outside the storage boundary.
@@ -441,6 +497,8 @@ class Store(ActionLedger, Subruns):
             "repetition_penalty",
             "instructions",
             "reasoning_effort",
+            "from_message_id",
+            "earlier",
         )
         clean = {key: request[key] for key in names if key in request}
         if clean.get("workspace") is not None:
@@ -455,9 +513,12 @@ class Store(ActionLedger, Subruns):
             "repetition_penalty",
             "instructions",
             "reasoning_effort",
+            "earlier",
         ):
             if not clean.get(key):
                 clean.pop(key, None)
+        if clean.get("from_message_id") is None:
+            clean.pop("from_message_id", None)
         digest = fingerprint(clean)
 
         def begin(db):
@@ -481,6 +542,10 @@ class Store(ActionLedger, Subruns):
                     (workspace, clean["conversation_id"]),
                 )
             revision = clean["expected_revision"]
+            if "from_message_id" in clean:
+                # The message itself says what the turn follows.
+                branch = self._branch_at(db, branch, clean["from_message_id"] or None)
+                revision = branch["revision"]
             if revision != branch["revision"]:
                 raise Conflict("stale branch revision")
             if db.execute(
@@ -501,21 +566,16 @@ class Store(ActionLedger, Subruns):
                 text = clean.get("text", "")
                 if not text.strip() and not clean.get("attachment_ids"):
                     raise ValueError("empty prompt")
-                parts = [{"type": "text", "text": text}]
-                for aid in clean.get("attachment_ids", []):
-                    attachment = db.execute(
-                        "SELECT * FROM attachments WHERE id=? AND conversation_id=?",
-                        (aid, branch["conversation_id"]),
-                    ).fetchone()
-                    if attachment is None:
-                        raise ValueError("attachment not found")
-                    parts.append(
-                        {
-                            "type": "attachment",
-                            "attachment_id": aid,
-                            "name": attachment["name"],
-                        }
+                for row in clean.get("earlier", []):
+                    head = self._insert(
+                        db,
+                        branch["conversation_id"],
+                        head,
+                        row["role"],
+                        self._typed_parts(db, branch["conversation_id"], row),
                     )
+                parent = head
+                parts = self._typed_parts(db, branch["conversation_id"], clean)
                 head = self._insert(
                     db, branch["conversation_id"], head, "user", parts, clean["turn_id"]
                 )
@@ -534,6 +594,8 @@ class Store(ActionLedger, Subruns):
                 )
                 if key in clean
             }
+            if any(row.get("local_only") for row in clean.get("earlier", [])):
+                settings["local_rows"] = True
             db.execute(
                 "INSERT INTO turns(id,conversation_id,branch_id,input_id,revision,request_hash,status,settings,created_at) VALUES(?,?,?,?,?,?,'running',?,?)",
                 (
@@ -977,12 +1039,12 @@ class Store(ActionLedger, Subruns):
         await self.writer.call(save)
 
     async def asked_folders(self, conversation_id) -> bool:
-        """Whether any turn was ever answered from selected folders."""
+        """Whether any answer here was ever written from selected folders."""
 
         def read(db):
             return (
                 db.execute(
-                    "SELECT 1 FROM turns WHERE conversation_id=? AND json_extract(settings,'$.local_search') IS NOT NULL LIMIT 1",
+                    "SELECT 1 FROM turns WHERE conversation_id=? AND COALESCE(json_extract(settings,'$.local_search'),json_extract(settings,'$.local_rows')) IS NOT NULL LIMIT 1",
                     (conversation_id,),
                 ).fetchone()
                 is not None

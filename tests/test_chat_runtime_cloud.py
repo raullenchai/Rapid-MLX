@@ -199,6 +199,45 @@ def test_chat_about_a_folder_never_goes_to_the_cloud(tmp_path, asked):
     asyncio.run(scenario())
 
 
+def test_brought_along_folder_answers_stay_local(tmp_path):
+    """The mark counts on the turn that brings them and on every later one."""
+    earlier = [
+        {"role": "user", "text": "what does the contract say"},
+        {"role": "assistant", "text": "it says 42", "local_only": True},
+    ]
+
+    async def scenario():
+        store = await Store.open(tmp_path / "profile")
+        conversation = await store.create_conversation()
+        ids = {
+            "conversation_id": conversation["id"],
+            "branch_id": conversation["branch_id"],
+        }
+        runtime = Runtime(store, web_enabled=False)
+        try:
+            with pytest.raises(ValueError, match="folder stays on this Mac"):
+                await runtime.submit(
+                    TurnRequest(**request_data(**ids, earlier=earlier))
+                )
+            assert not await store.asked_folders(conversation["id"])
+            local = TurnRequest(
+                **request_data(
+                    **ids,
+                    turn_id="local",
+                    inference_url="http://127.0.0.1:1/v1",
+                    earlier=earlier,
+                )
+            )
+            await store.begin_turn(local.model_dump())
+            with pytest.raises(ValueError, match="folder stays on this Mac"):
+                await runtime.submit(TurnRequest(**request_data(**ids)))
+        finally:
+            await runtime.close()
+            await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_compaction_cannot_send_it_either(tmp_path):
     async def scenario():
         store = await Store.open(tmp_path / "profile")

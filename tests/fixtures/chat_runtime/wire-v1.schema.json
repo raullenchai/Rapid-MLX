@@ -786,6 +786,44 @@
       "title": "PermissionResponse",
       "type": "object"
     },
+    "EarlierMessage": {
+      "additionalProperties": false,
+      "description": "A row the client shows that the owner has not stored.",
+      "properties": {
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "maxLength": 262144,
+          "title": "Text",
+          "type": "string"
+        },
+        "attachment_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Attachment Ids",
+          "type": "array"
+        },
+        "local_only": {
+          "default": false,
+          "title": "Local Only",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "EarlierMessage",
+      "type": "object"
+    },
     "LocalSearchGroundingRequest": {
       "additionalProperties": false,
       "description": "Explicit registered-folder scope for text-only grounded chat.",
@@ -982,6 +1020,27 @@
           ],
           "title": "Mode",
           "type": "string"
+        },
+        "from_message_id": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Message Id"
+        },
+        "earlier": {
+          "items": {
+            "$ref": "#/$defs/EarlierMessage"
+          },
+          "maxItems": 4096,
+          "title": "Earlier",
+          "type": "array"
         },
         "inference_api_key": {
           "anyOf": [

@@ -325,10 +325,10 @@ async def test_regenerate_checks_the_replayed_user_images(tmp_path, monkeypatch)
         {"id": "a", "role": "assistant", "parts": [{"type": "text", "text": "hi"}]},
     ]
 
-    async def branch_messages(_branch_id):
+    async def branch_messages(_request):
         return rows
 
-    monkeypatch.setattr(store, "branch_messages", branch_messages)
+    monkeypatch.setattr(store, "history", branch_messages)
     runtime = Runtime(store, web_enabled=False)
     runtime.clients._http = httpx.AsyncClient(
         transport=httpx.MockTransport(

@@ -77,6 +77,25 @@ class _AttemptError(Exception):
         self.error, self.messages, self.usage = error, messages, usage
 
 
+class EarlierMessage(BaseModel):
+    """A row the client shows that the owner has not stored."""
+
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["user", "assistant"]
+    text: str = Field(default="", max_length=262144)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=32)
+    # Written from files that stay on this Mac.
+    local_only: bool = False
+
+    @model_validator(mode="after")
+    def not_empty(self):
+        if not self.text.strip() and not self.attachment_ids:
+            raise ValueError("an earlier message needs content")
+        if self.role == "assistant" and self.attachment_ids:
+            raise ValueError("only user messages carry attachments")
+        return self
+
+
 class TurnRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     v: Literal[1] = 1
@@ -105,11 +124,19 @@ class TurnRequest(BaseModel):
     max_tokens: int = Field(default=32768, ge=1, le=32768)
     context_tokens: int = Field(default=32768, ge=512, le=131072)
     mode: Literal["append", "regenerate"] = "append"
+    # Follow this message instead of the end of the branch; "" is the start of
+    # the chat. Editing, asking again and switching answers all come down to it.
+    from_message_id: str | None = Field(default=None, max_length=80)
+    # Rows between that message and this question which the owner never saw: a
+    # chat begun before the harness, or the part of an answer that was stopped.
+    earlier: list[EarlierMessage] = Field(default_factory=list, max_length=4096)
     inference_api_key: SecretStr | None = Field(default=None, exclude=True)
     local_search: LocalSearchGroundingRequest | None = None
 
     @model_validator(mode="after")
     def folder_qa(self):
+        if self.earlier and self.mode == "regenerate":
+            raise ValueError("a question asked again already has its history")
         if is_cloud(self.inference_url):
             if self.local_search is not None:
                 raise ValueError("folder chat only runs on this Mac")
@@ -346,10 +373,12 @@ class Runtime:
                     request.conversation_id
                 )
                 await _stays_local(self.store, conversation)
+                if any(row.local_only for row in request.earlier):
+                    raise ValueError("a chat about a folder stays on this Mac")
             if request.local_search is not None:
                 from .folder_chat import text_history
 
-                rows = await self.store.branch_messages(request.branch_id)
+                rows = await self.store.history(request)
                 if request.mode == "regenerate":
                     latest = next(
                         (
@@ -372,7 +401,7 @@ class Runtime:
                 text_history(rows)
             ids = request.attachment_ids
             if request.mode == "regenerate":
-                rows = await self.store.branch_messages(request.branch_id)
+                rows = await self.store.history(request)
                 # Regenerate replays the latest user message, even when the
                 # branch ends with the assistant reply being replaced.
                 replayed = next(
@@ -410,6 +439,7 @@ class Runtime:
                     )
             turn, created = await self.store.begin_turn(request.model_dump())
             if created:
+                request = request.model_copy(update={"branch_id": turn["branch_id"]})
                 self._signals[request.turn_id] = asyncio.Event()
                 self._volatile[request.turn_id] = {}
                 task = asyncio.create_task(self._run(request, turn))
