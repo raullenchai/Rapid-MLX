@@ -28,7 +28,7 @@ def convert_audio_output(
     if len(shape) == 1:
         source_channels = 1
     elif len(shape) == 2:
-        # The public contract is sample-first, matching scipy.wavfile,
+        # The public contract is sample-first, matching wavfile readers,
         # soundfile, and TTSEngine.to_bytes: (samples, channels).
         source_channels = shape[1]
     else:

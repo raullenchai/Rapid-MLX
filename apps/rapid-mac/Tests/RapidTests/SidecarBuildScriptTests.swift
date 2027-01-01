@@ -178,17 +178,17 @@ struct SidecarBuildScriptTests {
                 "The build smoke must import the speech loader.")
         #expect(script.contains("from mlx_audio.tts.models.qwen3_tts import Model"),
                 "The smoke must cover the preset-voice family exposed by the desktop picker.")
-        #expect(script.contains("from scipy import signal"),
-                "The smoke must cover the resampler after SciPy trimming.")
+        #expect(script.contains("resample_audio_array(np.zeros(441, dtype=np.float32), 44100, 16000)"),
+                "The smoke must resample audio, because the bundle has no SciPy.")
         #expect(script.contains("TTSEngine.__new__(TTSEngine).to_bytes"),
-                "The smoke must encode a WAV after scipy.io has been trimmed.")
+                "The smoke must encode a WAV, because the bundle has no SciPy.")
         #expect(script.contains(#"-not -name qwen3_tts -not -name chatterbox -not -name __pycache__"#),
                 "Qwen3 TTS and its mlx-audio 0.5.3 Chatterbox codec closure must survive trimming.")
         #expect(!script.contains(#"rm -rf "$STAGE/site-packages/mlx_audio/tts/models""#),
                 "The trim must never remove the complete TTS model directory.")
         // Measured base runtimes plus the bundled ffmpeg and ffprobe, with
         // PyTorch and OpenCV excluded.
-        #expect(script.contains(#"MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-205}""#),
+        #expect(script.contains(#"MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-105}""#),
                 "The signing baseline must include the measured full-runtime closure.")
     }
 

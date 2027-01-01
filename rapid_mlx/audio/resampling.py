@@ -25,8 +25,9 @@ def firwin(
     if name != "kaiser":
         raise ValueError(f"unsupported window: {name}")
     position = np.arange(numtaps) - (numtaps - 1) / 2
-    taps = np.sinc(cutoff * position) * np.kaiser(numtaps, beta)
-    return taps / taps.sum()
+    taps: np.ndarray = np.sinc(cutoff * position) * np.kaiser(numtaps, beta)
+    taps /= taps.sum()
+    return taps
 
 
 def resample_poly(

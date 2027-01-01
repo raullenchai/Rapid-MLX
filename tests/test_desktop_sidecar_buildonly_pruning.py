@@ -1,4 +1,6 @@
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -41,7 +43,8 @@ def test_packages_nothing_imports_are_removed_before_the_import_smoke() -> None:
     for package in ("hf_transfer", "setuptools", "pyparsing", "python_dateutil", "six"):
         assert f'"$STAGE/site-packages/"{package}-*.dist-info' in unused[0]
     smoke = (
-        'for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six"):'
+        'for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", '
+        '"scipy"):'
     )
     assert script.index(unused[0]) < script.index(smoke)
 
@@ -96,3 +99,31 @@ def test_arm64_thinning_fails_closed_and_preserves_modes() -> None:
     assert thinning.index('chmod "$mode" "$f.thin.$$"') < thinning.index(
         'mv "$f.thin.$$" "$f"'
     )
+
+
+def test_audio_resampling_is_moved_off_scipy_before_scipy_goes(tmp_path) -> None:
+    script = SIDECAR_BUILD.read_text()
+    removal = script.index('rm -rf "$STAGE/site-packages/scipy" ')
+    patch = script[:removal].rsplit("<<'PY'\n", 1)[1].split("\nPY\n")[0]
+    resample = tmp_path / "mlx_audio/resample.py"
+    phi4 = tmp_path / "mlx_vlm/models/phi4mm/processing_phi4mm.py"
+    resample.parent.mkdir(parents=True)
+    phi4.parent.mkdir(parents=True)
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-c", patch, str(tmp_path)], capture_output=True, text=True
+        )
+
+    resample.write_text("from scipy import signal\n")
+    phi4.write_text(
+        "    import scipy.signal\n    scipy.signal.resample_poly(wav, 2, 1)\n" * 3
+    )
+    assert run().returncode == 0
+    assert "scipy" not in resample.read_text() + phi4.read_text()
+
+    resample.write_text("import scipy.signal\n")
+    refused = run()
+    assert refused.returncode != 0
+    assert "mlx_audio/resample.py uses SciPy differently" in refused.stderr
+    assert removal < script.index('"$STAGE/python/bin/python3.12" -m compileall')
