@@ -184,17 +184,6 @@ extension EmptyState where Actions == EmptyView {
 }
 
 extension EmptyState where Mark == EmptyStateSymbolMark, Actions == EmptyView {
-    /// SF Symbol mark, no actions.
-    init(symbol: String, title: String, message: String? = nil, hint: String? = nil) {
-        self.init(
-            title: title,
-            message: message,
-            hint: hint,
-            markDiameter: 44,
-            mark: { EmptyStateSymbolMark(symbol: symbol) },
-            actions: { EmptyView() }
-        )
-    }
 }
 
 /// The default SF Symbol mark, sized to sit inside the 44pt disc.

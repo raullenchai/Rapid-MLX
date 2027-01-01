@@ -538,11 +538,6 @@ final class CUAViewModel: ObservableObject {
         return windowOptions.first { $0.windowID == selectedWindowID }
     }
 
-    var targetSummary: String? {
-        guard let app = selectedApp, let window = selectedWindow else { return nil }
-        return "\(window.displayName) in \(app.displayName)"
-    }
-
     var runTargetNames: [String: String] {
         Dictionary(uniqueKeysWithValues: (runContext?.targets ?? []).map {
             ($0.targetID, $0.displayName)
@@ -1738,9 +1733,6 @@ final class CUAViewModel: ObservableObject {
 /// it fails loudly instead of silently doing nothing.
 private struct NullCUAAPI: CUAAPI {
     struct Unavailable: LocalizedError {
-        var errorDescription: String {
-            "The local server is not connected yet."
-        }
     }
 
     func capabilities() async throws -> CUACapabilities { throw Unavailable() }

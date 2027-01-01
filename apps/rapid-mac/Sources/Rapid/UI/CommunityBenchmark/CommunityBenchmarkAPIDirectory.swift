@@ -446,15 +446,6 @@ private struct SummaryCell: Decodable {
     /// The published identity of the model this cell aggregates.
     var identity: CommunityModelIdentity? { model.identity }
 
-    /// Model + workload + protocol + machine. Everything that must agree
-    /// before two results are even about the same thing.
-    func matches(
-        _ scope: CommunityBenchmarkScope,
-        _ aliasForRepoID: (String) -> String
-    ) -> Bool {
-        matchesCoverage(scope, aliasForRepoID)
-    }
-
     func matchesCoverage(
         _ scope: CommunityBenchmarkScope,
         _ aliasForRepoID: (String) -> String

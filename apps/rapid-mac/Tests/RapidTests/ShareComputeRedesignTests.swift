@@ -600,9 +600,6 @@ struct ShareComputeAPIAlignedSurfaceTests {
         var strings: [String] = []
         strings += ShareComputeTab.allCases.map(\.title)
         strings += ShareComputeTab.allCases.map(\.accessibilityHint)
-        strings += ShareComputeValueStep.path.flatMap {
-            [$0.title, $0.detail, $0.narrowTitle, $0.narrowDetail]
-        }
         strings += ShareComputeRewardStatus.allCases.flatMap { [$0.tagTitle, $0.detailTitle] }
         strings += [
             ShareComputeRelayStatusBar.Status.readyToConnect.title,

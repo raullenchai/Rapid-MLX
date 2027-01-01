@@ -36,10 +36,6 @@ enum ServerLocator {
         locate()?.binary
     }
 
-    static func find(environment: [String: String]) -> URL? {
-        locate(environment: environment)?.binary
-    }
-
     /// Test seam: `bundleResourceURL` and `applicationSupportURL` are
     /// injected so tests can stand up fixtures without touching the
     /// real `Bundle.main` or `~/Library/Application Support`.
@@ -141,67 +137,6 @@ enum ServerLocator {
         }
     }
 
-    /// Classifies a supplied path for diagnostics, including legacy paths.
-    /// This does not authorize execution; use locate() to choose an engine.
-    static func classify(
-        resolved: URL,
-        environment: [String: String],
-        bundleResourceURL: URL?,
-        applicationSupportURL: URL?
-    ) -> ResolvedSource {
-        let path = resolved.standardizedFileURL.path
-        // codex r1 MINOR: ``find()`` calls ``resolvingSymlinksInPath()``
-        // before returning, so a ``RAPID_BIN`` that pointed at a
-        // symlink (e.g. a Cellar-backed shim) arrives here as the
-        // resolved target — comparing against the unresolved env value
-        // would miss and the override would fall through to ``.unknown``
-        // instead of ``.rapidBin``, obscuring the explicit user intent.
-        // Resolve the env path symbolically first so the equality check
-        // survives the link hop.
-        if let override = environment["RAPID_BIN"], !override.isEmpty,
-           let normalized = normalizedPath(override, allowRelative: true) {
-            let resolvedOverride = URL(fileURLWithPath: normalized)
-                .resolvingSymlinksInPath()
-                .standardizedFileURL
-                .path
-            if normalized == path || resolvedOverride == path {
-                return .rapidBin
-            }
-        }
-        if let override = applicationSupportURL?
-            .appendingPathComponent("runtime-override/rapid-mlx/bin/rapid-mlx")
-            .standardizedFileURL.path,
-           override == path {
-            return .runtimeOverride
-        }
-        if let bundled = bundleResourceURL?
-            .appendingPathComponent("rapid-mlx/bin/rapid-mlx")
-            .standardizedFileURL.path,
-           bundled == path {
-            return .bundled
-        }
-        // No PATH / brew / pipx / uv slots to match: ``find()`` stopped
-        // surfacing them in the v0.8.10 cutover, and a real ``RAPID_BIN``
-        // (including a brew / pipx symlink) already matched ``.rapidBin``
-        // above. ``.unknown`` is the terminal fallback for a directly-
-        // classified path outside all three live slots — a diagnostic or
-        // test input, never a binary ``find()`` would actually spawn.
-        return .unknown
-    }
-
-    /// Convenience overload that uses production defaults for env +
-    /// bundle resources + Application Support — the shape the About
-    /// panel wants when it just has a resolved URL in hand.
-    static func classify(resolved: URL) -> ResolvedSource {
-        let env = ProcessInfo.processInfo.environment
-        return classify(
-            resolved: resolved,
-            environment: env,
-            bundleResourceURL: defaultBundleResourceURL,
-            applicationSupportURL: defaultApplicationSupportURL(environment: env)
-        )
-    }
-
     /// Production default bundle resource URL — `nil` when running
     /// outside the app bundle (e.g. unit tests linking the package
     /// directly). Tests inject a real path via the explicit overload.
@@ -233,9 +168,5 @@ enum ServerLocator {
         }
         guard allowRelative else { return nil }
         return URL(fileURLWithPath: path).standardizedFileURL.path
-    }
-
-    static func _testingNormalizedPath(_ path: String, allowRelative: Bool) -> String? {
-        normalizedPath(path, allowRelative: allowRelative)
     }
 }

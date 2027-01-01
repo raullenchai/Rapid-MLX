@@ -74,20 +74,4 @@ struct DynamicTypeClampTests {
         // call has to run on the main actor too.
         let _ = Text("test").rapidChatDynamicTypeClamp()
     }
-
-    /// Walk parent directories until we find `Package.swift`. Throws
-    /// if we hit the filesystem root without finding one.
-    static func findPackageRoot() throws -> URL {
-        let fm = FileManager.default
-        var dir = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
-        for _ in 0..<10 {
-            if fm.fileExists(atPath: dir.appendingPathComponent("Package.swift").path) {
-                return dir
-            }
-            dir = dir.deletingLastPathComponent()
-            if dir.path == "/" { break }
-        }
-        struct PackageRootNotFound: Error {}
-        throw PackageRootNotFound()
-    }
 }

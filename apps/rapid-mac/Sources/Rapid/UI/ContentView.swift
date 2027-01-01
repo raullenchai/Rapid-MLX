@@ -133,7 +133,6 @@ struct ContentView: View {
     @State private var artifactLibrary = ArtifactLibrary()
     @Environment(VideoGenViewModel.self) private var video
     @Environment(DictationController.self) private var dictation
-    @Environment(SamplingConfig.self) private var sampling
     @Environment(UpdateChecker.self) private var updater
     @Environment(QuickstartCoordinator.self) private var quickstart
     @Environment(BrowseApprovalStore.self) private var browseApproval

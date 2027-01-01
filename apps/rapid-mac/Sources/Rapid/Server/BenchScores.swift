@@ -108,20 +108,6 @@ struct BenchScores: Equatable, Sendable {
             case .speed:            return (80, 180,  300, " t/s")
             }
         }
-
-        /// Footer copy describing the source bench. Drives a
-        /// speed methodology note and lets the tooltip surface benchmark
-        /// version pedantry
-        /// once at the bottom rather than on every row.
-        var sourceDescription: String {
-            switch self {
-            case .generalReasoning: return "MMLU-Pro + GPQA Diamond (mean)"
-            case .code:             return "LiveCodeBench v6"
-            case .tool:             return "BFCL v3 / v4"
-            case .ifeval:           return "IFEval (prompt-strict)"
-            case .speed:            return "Measured long-context decode (hardware per row)"
-            }
-        }
     }
 
     /// Read the value for one axis. Returns ``nil`` for gaps; the

@@ -137,7 +137,6 @@ struct QuickstartModelChoice: Equatable, Identifiable, Sendable {
         self.minRAMGB = minRAMGB
     }
 
-    var isStarter: Bool { tier == .starter }
     var isLowMemory: Bool { tier == .lowMemory }
     /// Whether this choice should appear on a machine with the given
     /// physical RAM. A choice with no ``minRAMGB`` is always visible.
@@ -2384,14 +2383,6 @@ struct QuickstartView: View {
             case .alreadyHere:   return String(localized: "One is already\nhere.")
             }
         }
-
-        /// Small counts read as words in a display title; beyond ten the
-        /// numeral is clearer than "Fourteen".
-        static func spelledCount(_ count: Int) -> String {
-            let words = ["Zero", "One", "Two", "Three", "Four", "Five",
-                         "Six", "Seven", "Eight", "Nine", "Ten"]
-            return count < words.count ? words[count] : String(count)
-        }
     }
 
     /// Resolve the narrative from the selection alone.
@@ -3801,20 +3792,6 @@ struct QuickstartView: View {
     static func recommendationSizeText(from pick: RAMBucketedDefault.Pick) -> String {
         let size = DownloadProgress.formatMemory(DownloadProgress.bytes(fromDouble: pick.footprintGB * Double(1 << 30)))
         return String(localized: "\(size) memory · \(ModelPickerBar.capabilityText(pick.capabilityPct))")
-    }
-
-    /// Size lane for a recommended card, looked up from the SSOT by alias so
-    /// the shown footprint matches what Settings/GUI would recommend. Falls
-    /// back to the authored-download-size lane if the alias isn't a pick.
-    static func sizeText(
-        forRecommended choice: QuickstartModelChoice,
-        physicalRAMGB: Double
-    ) -> String {
-        guard let pick = RAMBucketedDefault.picks(forPhysicalRAMGB: physicalRAMGB)
-            .first(where: { $0.alias == choice.alias }) else {
-            return sizeText(for: choice)
-        }
-        return recommendationSizeText(from: pick)
     }
 
     /// The size lane for a shortlist row, cached-aware.

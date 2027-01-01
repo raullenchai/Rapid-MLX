@@ -253,8 +253,6 @@ struct CommunityPublicationState: Equatable, Sendable {
     mutating func clearFloor(for scope: CommunityBenchmarkScope) {
         floors.removeValue(forKey: scope)
     }
-
-    mutating func clearAllFloors() { floors.removeAll() }
 }
 
 /// The publish context, frozen at the moment the user presses Publish.

@@ -76,22 +76,6 @@ enum AboutPanel {
 
     // MARK: - Version helpers
 
-    /// Reads ``<resourceURL>/rapid-mlx/VERSION`` written by
-    /// ``scripts/build.sh`` at .app build time (the bundled sidecar's
-    /// ``git describe``). ``nil`` for ``SKIP_SIDECAR=1`` dev builds.
-    static func bundledRapidMlxVersion(
-        resourceURL: URL? = Bundle.main.resourceURL
-    ) -> String? {
-        guard let resourceURL else { return nil }
-        let versionFile = resourceURL.appendingPathComponent("rapid-mlx/VERSION")
-        guard let data = try? Data(contentsOf: versionFile),
-              let raw = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     static func bundleShortVersion() -> String {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
            !v.isEmpty {

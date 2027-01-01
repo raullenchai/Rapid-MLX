@@ -2030,12 +2030,6 @@ enum RecommendedCardLayout {
         textWidth(text, font: .systemFont(ofSize: 10))
     }
 
-    /// Width of a `.caption.weight(.medium)` run — the table's "Serving"
-    /// label.
-    static func captionMediumWidth(_ text: String) -> CGFloat {
-        textWidth(text, font: .systemFont(ofSize: 10, weight: .medium))
-    }
-
     fileprivate static func textWidth(_ string: String, font: NSFont) -> CGFloat {
         (string as NSString).size(withAttributes: [.font: font]).width
     }

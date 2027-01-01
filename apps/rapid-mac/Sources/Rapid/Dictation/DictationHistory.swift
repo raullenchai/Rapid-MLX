@@ -131,13 +131,6 @@ final class DictationHistory {
         return try? Data(contentsOf: url)
     }
 
-    func remove(_ id: UUID) {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        let entry = entries.remove(at: index)
-        deleteAudio(for: entry)
-        save()
-    }
-
     func clear() {
         let toDelete = entries
         entries.removeAll()

@@ -1,135 +1,5 @@
 import SwiftUI
 
-// MARK: - Reward session strip
-
-/// The light strip above every in-session workbench.
-///
-/// Three stages, and only one of them is Rapid's: compute is prepared here,
-/// then QuickSilver tracks, then rewards live in QuickSilver. Showing the
-/// whole arc while highlighting the current stage is what keeps the ownership
-/// boundary legible at the moment the user most wants to know who is doing
-/// what.
-struct ShareComputeRewardSessionStrip: View {
-    enum Stage: Int, CaseIterable, Identifiable {
-        case preparingCompute
-        case providerTracks
-        case rewardsInQuickSilver
-
-        var id: Int { rawValue }
-
-        func title(isComplete: Bool) -> String {
-            switch self {
-            case .preparingCompute:
-                // Paper's wording on the in-session strip.
-                return isComplete
-                    ? String(localized: "Compute connected")
-                    : String(localized: "Preparing compute")
-            case .providerTracks:
-                return String(localized: "QuickSilver tracking")
-            case .rewardsInQuickSilver:
-                return String(localized: "Rewards in QuickSilver")
-            }
-        }
-    }
-
-    let active: Stage
-    /// Stages before ``active`` render as done rather than as pending.
-    var completedThrough: Stage?
-    var isNarrow = false
-
-    var body: some View {
-        HStack(spacing: isNarrow ? 10 : 16) {
-            ShareComputeEyebrow(text: String(localized: "Reward session"), tone: RapidTheme.textPrimary, size: 11)
-            Rectangle()
-                .fill(RapidTheme.hairlineStrong)
-                .frame(width: 1, height: 20)
-                .accessibilityHidden(true)
-            ForEach(Array(Stage.allCases.enumerated()), id: \.element.id) { index, stage in
-                stageView(stage)
-                if index < Stage.allCases.count - 1 {
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(RapidTheme.textTertiary)
-                        .accessibilityHidden(true)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, isNarrow ? 20 : 28)
-        .frame(minHeight: 62)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RapidTheme.surfaceRaised)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(RapidTheme.hairlineStrong).frame(height: 1)
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private func stageInk(done: Bool, isActive: Bool) -> Color {
-        if done { return RapidTheme.statusReady }
-        if isActive { return RapidTheme.textPrimary }
-        return RapidTheme.brandPrimaryInk
-    }
-
-    private func isDone(_ stage: Stage) -> Bool {
-        guard let completedThrough else { return false }
-        return stage.rawValue <= completedThrough.rawValue
-    }
-
-    /// Paper's three treatments, and each one says something different:
-    ///
-    ///   * DONE — green filled disc, white tick, green label at REGULAR
-    ///     weight. A finished stage recedes.
-    ///   * ACTIVE — amber filled disc, dark numeral, ink label at BOLD. The
-    ///     only emphasised item on the strip.
-    ///   * PENDING — amber OUTLINED disc and an amber label, still regular.
-    ///     Pending is not disabled: those stages are going to happen, and
-    ///     drawing them in neutral grey (which this did) read as "inactive"
-    ///     rather than "next".
-    private func stageView(_ stage: Stage) -> some View {
-        let done = isDone(stage)
-        let isActive = stage == active
-        return HStack(spacing: 8) {
-            Group {
-                if done {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(RapidTheme.surfaceRaised)
-                } else {
-                    Text("\(stage.rawValue + 1)")
-                        .font(.rapid(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(
-                            isActive ? RapidTheme.onBrandPrimary : RapidTheme.brandPrimaryInk
-                        )
-                }
-            }
-            .frame(width: done ? 22 : UIFontSettings.shared.scaled(22), height: done ? 22 : UIFontSettings.shared.scaled(22))
-            .background {
-                if done {
-                    Circle().fill(RapidTheme.statusReady)
-                } else if isActive {
-                    Circle().fill(RapidTheme.brandPrimary)
-                } else {
-                    Circle().strokeBorder(RapidTheme.brandPrimaryDeep, lineWidth: 1)
-                }
-            }
-            if !isNarrow || isActive {
-                Text(stage.title(isComplete: done))
-                    .font(.rapid(size: 13, weight: isActive ? .bold : .regular))
-                    .foregroundStyle(stageInk(done: done, isActive: isActive))
-                    .lineLimit(1)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(stage.title(isComplete: done))
-        .accessibilityValue(
-            done
-                ? String(localized: "Complete")
-                : isActive ? String(localized: "In progress") : String(localized: "Waiting")
-        )
-    }
-}
-
 // MARK: - Preparing
 
 /// The five-step preparation sequence.
@@ -346,21 +216,6 @@ struct ShareComputeOnlineView: View {
 
 }
 
-/// Three metrics side by side, wrapping to a column at narrow width so none of
-/// them truncates its value.
-private struct AdaptiveMetricRow<Content: View>: View {
-    let isNarrow: Bool
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        if isNarrow {
-            VStack(alignment: .leading, spacing: RapidTheme.Space.md) { content }
-        } else {
-            HStack(alignment: .top, spacing: 22) { content }
-        }
-    }
-}
-
 // MARK: - Session complete
 
 /// The completion receipt.
@@ -392,16 +247,6 @@ struct ShareComputeSessionCompleteView: View {
                 .font(.rapid(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             sessionFootnote(action: onViewReward)
         }
-    }
-
-    static func timestamp(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = Calendar.current.isDateInToday(date) ? .none : .medium
-        formatter.timeStyle = .short
-        let time = formatter.string(from: date)
-        return Calendar.current.isDateInToday(date)
-            ? String(format: String(localized: "TODAY · %1$@"), time)
-            : time
     }
 }
 

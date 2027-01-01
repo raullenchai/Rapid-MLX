@@ -289,16 +289,9 @@ extension ButtonStyle where Self == RapidPrimaryButtonStyle {
 extension ButtonStyle where Self == RapidSecondaryButtonStyle {
     /// Outlined neutral action.
     static var rapidSecondary: RapidSecondaryButtonStyle { .init() }
-    /// Outlined utility action — neutral at rest, steel blue on hover.
-    /// The default for Copy / per-row actions.
-    static var rapidSecondaryUtility: RapidSecondaryButtonStyle { .init(utility: true) }
     /// 28pt outlined action for dense rows.
     static var rapidSecondaryCompact: RapidSecondaryButtonStyle {
         .init(height: RapidTheme.ControlHeight.small)
-    }
-    /// 28pt outlined utility action for dense rows.
-    static var rapidSecondaryCompactUtility: RapidSecondaryButtonStyle {
-        .init(utility: true, height: RapidTheme.ControlHeight.small)
     }
 }
 

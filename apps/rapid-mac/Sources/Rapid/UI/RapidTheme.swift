@@ -49,13 +49,6 @@ enum RapidTheme {
                           : NSColor(deviceRed: 0x3A/255.0, green: 0x5C/255.0, blue: 0x86/255.0, alpha: 1.0)
     }))
 
-    /// Bright blue highlight (`--accent-hi` #7EA8FF) — focus rings and
-    /// "live"/hover accents that want a little more pop than ``brand``.
-    static let brandHi = Color(nsColor: .init(name: nil, dynamicProvider: { appearance in
-        appearance.isDark ? NSColor(deviceRed: 0x9C/255.0, green: 0xBE/255.0, blue: 0xFF/255.0, alpha: 1.0)
-                          : NSColor(deviceRed: 0x7E/255.0, green: 0xA8/255.0, blue: 0xFF/255.0, alpha: 1.0)
-    }))
-
     /// Soft blue wash (`--accent-tint` #EEF2F7) — the calm tinted fill
     /// behind brand-adjacent surfaces that should NOT be a saturated
     /// block: the active sidebar row, status pills, the setup-card icon
@@ -181,25 +174,6 @@ enum RapidTheme {
 
     // MARK: - Compose pill
 
-    /// Compose pill background — a warm off-white surface that
-    /// reads as actionable. Sits one step elevated above whatever
-    /// the system window background paints behind it; the chosen
-    /// hex pair is calibrated so the pill is visually distinct
-    /// even when the window canvas inherits a neutral system
-    /// colour.
-    static let composePill = Color(nsColor: .init(name: nil, dynamicProvider: { appearance in
-        appearance.isDark ? NSColor(deviceRed: 0x2A/255.0, green: 0x28/255.0, blue: 0x33/255.0, alpha: 1.0)
-                          : NSColor(deviceRed: 0xEF/255.0, green: 0xEE/255.0, blue: 0xEC/255.0, alpha: 1.0)
-    }))
-
-    /// Subtle outline around the compose pill. A 1-pt hairline is
-    /// enough to lift it off the canvas without competing with
-    /// the focus ring.
-    static let composePillStroke = Color(nsColor: .init(name: nil, dynamicProvider: { appearance in
-        appearance.isDark ? NSColor(white: 1.0, alpha: 0.06)
-                          : NSColor(white: 0.0, alpha: 0.08)
-    }))
-
     /// Send/stop circle fill — high-contrast inverse of the
     /// canvas (black in light mode, near-white in dark mode).
     /// Matches ChatGPT-Desktop's compose-row CTA which uses a
@@ -216,15 +190,6 @@ enum RapidTheme {
     static let sendButtonIcon = Color(nsColor: .init(name: nil, dynamicProvider: { appearance in
         appearance.isDark ? NSColor(white: 0.08, alpha: 1.0)
                           : NSColor(white: 1.0, alpha: 1.0)
-    }))
-
-    /// Disabled-state fill for the send button — the same hue
-    /// at ~30% opacity. Keeps the affordance visible (so the
-    /// user can see WHERE the button is) without inviting a
-    /// click that won't fire.
-    static let sendButtonDisabled = Color(nsColor: .init(name: nil, dynamicProvider: { appearance in
-        appearance.isDark ? NSColor(white: 0.94, alpha: 0.28)
-                          : NSColor(white: 0.08, alpha: 0.28)
     }))
 
     // MARK: - Brand (v0.5.6 — rapidmlx.com alignment)
@@ -262,14 +227,6 @@ enum RapidTheme {
     // would have been a second, divergent radius for the same shape —
     // exactly the drift the ``Radius`` group exists to end.
 
-    /// Compose pill corner radius. v0.5: tightened 22 → 18 to match
-    /// the user bubble exactly — the larger radius read as a bubbly,
-    /// oversized field; 18 is calmer and more "modern AI input."
-    /// v1.0 visual foundation: superseded by ``Radius.input`` (10) —
-    /// kept so the legacy token name still resolves, now pointing at
-    /// the single input radius rather than its own value.
-    static let composePillRadius: CGFloat = Radius.input
-
     // MARK: - v1.0 semantic layer
     //
     // Everything below is the Phase-1 "visual foundation": a semantic
@@ -305,19 +262,6 @@ enum RapidTheme {
     /// ``brandPrimary`` fails contrast under ~15pt on warm white, so
     /// anything type-sized uses this deeper shade of the same hue.
     static let brandPrimaryDeep = amberDeep
-
-    /// Amber as READING TEXT on an app surface — a pending stage label, a
-    /// caption that has to stay in the brand hue.
-    ///
-    /// One step deeper than ``brandPrimaryDeep`` in Light. That token is
-    /// tuned for glyphs and hairlines, where 3:1 is the bar; #C9821F on white
-    /// measures 3.1:1 and is below the 4.5:1 a 13pt sentence needs. #775115
-    /// is 7.0:1 on white and still unmistakably amber. Dark mode keeps the
-    /// raw brand amber, which is 7.0:1 on ``surfaceRaised`` there.
-    static let brandPrimaryInk = Color(nsColor: .init(name: nil, dynamicProvider: { appearance in
-        appearance.isDark ? NSColor(deviceRed: 0xEF/255.0, green: 0xA2/255.0, blue: 0x3A/255.0, alpha: 1.0)
-                          : NSColor(deviceRed: 0x77/255.0, green: 0x51/255.0, blue: 0x15/255.0, alpha: 1.0)
-    }))
 
     /// The calm amber wash behind selected rows, working states, and
     /// brand-adjacent surfaces that must not become a saturated block.
@@ -520,51 +464,6 @@ enum RapidTheme {
         NSColor(deviceRed: 0x3A/255.0, green: 0x2C/255.0, blue: 0x12/255.0, alpha: 1.0)
     }))
 
-    /// Fill of an AMBER status tag on the band — `SELECTED`.
-    ///
-    /// The bug this token exists to make impossible: the tag used to read its
-    /// fill from ``brandPrimaryTint`` and its ink from ``onBrandPrimary``.
-    /// In Light that is a cream chip with near-black text; in Dark
-    /// ``brandPrimaryTint`` flips to #2A2113 and the pairing becomes
-    /// near-black on near-black — the word disappeared entirely. The band's
-    /// ground does NOT flip, so neither may anything painted on it. Paper
-    /// draws #FBF1E2 / #7A4B0B in both appearances.
-    static let bandTagAmberFill = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0xFB/255.0, green: 0xF1/255.0, blue: 0xE2/255.0, alpha: 1.0)
-    }))
-
-    /// Ink on ``bandTagAmberFill``. 8.0:1 — readable at the 9pt all-caps the
-    /// tag is set in, in both appearances.
-    static let onBandTagAmber = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x7A/255.0, green: 0x4B/255.0, blue: 0x0B/255.0, alpha: 1.0)
-    }))
-
-    /// Ink of an OUTLINED status tag on the band — `PROCESSING`. Brighter
-    /// than ``bandInkSecondary`` because an outlined tag has no fill to
-    /// separate it from the plane behind it.
-    static let bandTagNeutralInk = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0xC7/255.0, green: 0xC9/255.0, blue: 0xCD/255.0, alpha: 1.0)
-    }))
-
-    /// Border of an outlined status tag on the band.
-    static let bandTagNeutralStroke = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x55/255.0, green: 0x5A/255.0, blue: 0x63/255.0, alpha: 1.0)
-    }))
-
-    /// Fill of the two-character model badge on the band, unselected.
-    ///
-    /// Light in BOTH appearances — Paper draws the badges as pale chips on
-    /// the graphite plane, and the general-purpose ``brandSecondaryTint``
-    /// turned them into dark-on-dark squares in Dark mode.
-    static let bandBadgeSteelFill = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0xEE/255.0, green: 0xF2/255.0, blue: 0xF7/255.0, alpha: 1.0)
-    }))
-
-    /// Ink on ``bandBadgeSteelFill``.
-    static let onBandBadgeSteel = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x3A/255.0, green: 0x5C/255.0, blue: 0x86/255.0, alpha: 1.0)
-    }))
-
     /// Destructive action on the band — Stop Sharing. The Light-mode brick
     /// (#C0392B) is what Paper draws here and it clears 4.5:1 on the band;
     /// the Dark coral would read as a warmer, softer word than "stop".
@@ -572,40 +471,10 @@ enum RapidTheme {
         NSColor(deviceRed: 0xE0/255.0, green: 0x5A/255.0, blue: 0x4C/255.0, alpha: 1.0)
     }))
 
-    /// Quiet separator inside the band — the rule above a step rail, between
-    /// history rows.
-    static let bandHairline = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x39/255.0, green: 0x3C/255.0, blue: 0x42/255.0, alpha: 1.0)
-    }))
-
     /// A more present divider on the band — the edge of the whole workbench,
     /// the rule under a column-header row.
     static let bandHairlineStrong = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
         NSColor(deviceRed: 0x4A/255.0, green: 0x4D/255.0, blue: 0x53/255.0, alpha: 1.0)
-    }))
-
-    /// A control sitting ON the band — the model selector row, the picker
-    /// menu. Warm-shifted off the band ground so the control reads as a
-    /// distinct object rather than a rectangle drawn on the same plane.
-    static let bandControl = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x23/255.0, green: 0x22/255.0, blue: 0x1F/255.0, alpha: 1.0)
-    }))
-
-    /// Border of a control on the band.
-    static let bandControlStroke = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x5A/255.0, green: 0x57/255.0, blue: 0x4F/255.0, alpha: 1.0)
-    }))
-
-    /// Fill behind a SELECTED row on the band — a picker option, the selected
-    /// history receipt. Pairs with an amber leading bar or tick, never the
-    /// only selection signal.
-    static let bandSelectionFill = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x3A/255.0, green: 0x32/255.0, blue: 0x1C/255.0, alpha: 1.0)
-    }))
-
-    /// Border of a selected row on the band.
-    static let bandSelectionStroke = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x80/255.0, green: 0x63/255.0, blue: 0x29/255.0, alpha: 1.0)
     }))
 
     /// Ink on the band that is quieter than ``bandInkSecondary`` — a column
@@ -622,55 +491,10 @@ enum RapidTheme {
     // area in the app, so its supporting inks live here rather than being
     // hand-mixed per view.
 
-    /// Supporting ink on a ``brandPrimary``-filled panel — eyebrows, captions,
-    /// the "final amount" caveat. 4.8:1 on #EFA23A.
-    static let onBrandPrimarySecondary = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x77/255.0, green: 0x51/255.0, blue: 0x15/255.0, alpha: 1.0)
-    }))
-
-    /// Identity / technical detail ON a ``brandPrimary`` panel — node ids.
-    ///
-    /// The amber-surface twin of ``bandLink``, and the reason the two are
-    /// separate tokens rather than one blue: a single hard-coded steel cannot
-    /// clear contrast on both a graphite plane and an amber one. The general
-    /// ``brandSecondary`` was being used here and is appearance-DEPENDENT —
-    /// in Dark it resolves to #6E96C8, which measures 1.4:1 on #EFA23A and
-    /// was effectively invisible. Paper's own #3A5C86 reaches only 3.2:1;
-    /// this is the same steel taken deeper until it clears 4.5:1 (4.8:1),
-    /// which is the floor an 11pt monospaced id has to meet.
-    ///
-    /// Appearance-INDEPENDENT, because the amber ground it sits on is.
-    static let onBrandPrimaryLink = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x27/255.0, green: 0x42/255.0, blue: 0x6B/255.0, alpha: 1.0)
-    }))
-
-    /// A settled / positive state ON a ``brandPrimary`` panel — the
-    /// completion-receipt eyebrow.
-    ///
-    /// A deep forest green rather than the general ``statusReady``, which is
-    /// #2E7D55 in Light and a much lighter #5FC7A0 in Dark: on #EFA23A those
-    /// measure 2.4:1 and worse. Green carries real meaning on this panel
-    /// (the compute side finished), so the hue is kept and taken down until
-    /// it clears 4.5:1 (5.1:1) instead of being traded for amber-on-amber.
-    ///
-    /// Appearance-INDEPENDENT, like every other ink on this panel.
-    static let onBrandPrimaryReady = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0x17/255.0, green: 0x45/255.0, blue: 0x2E/255.0, alpha: 1.0)
-    }))
-
     /// A raised card inside the amber panel — the payout-account callout, the
     /// reward-status block.
     static let brandPrimaryRaised = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
         NSColor(deviceRed: 0xF8/255.0, green: 0xD9/255.0, blue: 0x9C/255.0, alpha: 1.0)
-    }))
-
-    /// The palest surface inside the amber panel — a list ground that has to
-    /// sit UNDER ``brandPrimaryRaised`` without either reading as the panel
-    /// itself.
-    ///
-    /// Appearance-independent to maintain contrast on the amber panel.
-    static let brandPrimarySurface = Color(nsColor: .init(name: nil, dynamicProvider: { _ in
-        NSColor(deviceRed: 0xFF/255.0, green: 0xF7/255.0, blue: 0xE8/255.0, alpha: 1.0)
     }))
 
     /// Divider inside the amber panel.
@@ -785,8 +609,6 @@ enum RapidTheme {
         appearance.isDark ? NSColor(deviceRed: 0x24/255.0, green: 0x0C/255.0, blue: 0x0A/255.0, alpha: 1.0)
                           : NSColor.white
     }))
-    /// A quiet, borderless action — present but not competing.
-    static let quietActionLabel = Color.secondary
 
     // MARK: Utility controls
     //
@@ -927,12 +749,6 @@ enum RapidTheme {
         static let xl: CGFloat = 24
         /// 32 — major vertical separation.
         static let xxl: CGFloat = 32
-        /// 48 — the gap around a hero composition (the chat empty state's
-        /// breathing room). Above ``xxl`` the rhythm stops being "space
-        /// between things" and becomes "space a thing sits in".
-        static let xxxl: CGFloat = 48
-        /// 72 — full-window compositions only.
-        static let huge: CGFloat = 72
     }
 
     // MARK: - Radii
@@ -1116,8 +932,6 @@ enum RapidFont {
     /// footnote attached to the wrong heading.
     static var displaySubtitle: Font { .rapid(size: 14) }
 
-    /// Window / toolbar title.
-    static var windowTitle: Font { .rapid(size: 15, weight: .semibold) }
     /// The one big title on a page. Chat empty state, page headers,
     /// the title at the top of a Settings category.
     static var pageTitle: Font { .rapid(size: 20, weight: .semibold) }

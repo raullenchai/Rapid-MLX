@@ -61,13 +61,6 @@ enum BrowseSSRFGuard {
 
     static let allowedSchemes: Set<String> = ["http", "https"]
 
-    /// Validate a URL's scheme + host end-to-end: the host is resolved to its
-    /// concrete addresses (or parsed directly if it is an IP literal) and every
-    /// address is range-checked. Throws ``Rejection`` on the first problem.
-    static func validate(_ url: URL) async throws {
-        _ = try await validatedAddress(url)
-    }
-
     /// Validate a URL and return the first concrete address used for the
     /// pinned transport. For DNS names, the first resolver answer is selected
     /// only after every answer has passed the same public-address checks.

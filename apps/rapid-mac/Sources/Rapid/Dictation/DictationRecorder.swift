@@ -67,11 +67,6 @@ final class DictationRecorder: @unchecked Sendable {
     /// thread, for a consumer that transcribes while the user is speaking.
     var onSamples: (@Sendable (Data) -> Void)?
 
-    var isWarm: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return tapInstalled && engine.isRunning
-    }
-
     // MARK: - Permission
 
     static var microphoneAuthorization: AVAuthorizationStatus {
@@ -87,12 +82,6 @@ final class DictationRecorder: @unchecked Sendable {
     }
 
     // MARK: - Capture
-
-    /// Spins the engine up without capturing, so the first real dictation does
-    /// not pay the device-open cost. Safe to call repeatedly.
-    func warmUp() throws {
-        try ensureEngineRunning()
-    }
 
     func startCapture() throws {
         guard Self.microphoneAuthorization == .authorized else {

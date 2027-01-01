@@ -49,7 +49,6 @@ struct ChatTurnReducer: Sendable {
         projection = ChatTurnProjection(turnID: turnID)
     }
 
-    var lastEventID: String { "\(projection.turnID):\(lastApplied)" }
     var settledProjection: ChatTurnProjection { projection }
 
     mutating func apply(_ envelope: ChatWireEnvelope) throws -> Effect {

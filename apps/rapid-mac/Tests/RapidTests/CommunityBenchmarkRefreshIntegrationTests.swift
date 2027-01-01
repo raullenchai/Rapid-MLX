@@ -24,7 +24,6 @@ struct CommunityBenchmarkRefreshIntegrationTests {
         private(set) var scopes: [CommunityBenchmarkScope] = []
         func record(_ scope: CommunityBenchmarkScope) { scopes.append(scope) }
         var last: CommunityBenchmarkScope? { scopes.last }
-        var count: Int { scopes.count }
     }
 
     private struct RecordingDirectory: CommunityBenchmarkDirectory {

@@ -12,9 +12,6 @@ struct WebSearchProviderDescriptor: Sendable {
     /// user what they're trading off (cost / signup) without
     /// having to read the docs.
     let subtitle: String
-    /// Marketing / landing page for the provider's API. Kept
-    /// distinct from ``keyDashboardURL`` — see that field.
-    let keyConsoleURL: URL?
     /// Direct link to the API-keys dashboard — the page that lists
     /// existing keys and offers a "create new key" affordance. The
     /// Settings key row links here so the user lands one click from
@@ -84,7 +81,6 @@ enum WebSearchProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             return WebSearchProviderDescriptor(
                 displayName: "Keenable",
                 subtitle: "No key needed — the default. A free key lifts the shared hourly limit.",
-                keyConsoleURL: URL(string: "https://keenable.ai/"),
                 keyDashboardURL: URL(string: "https://keenable.ai/console"),
                 requiresKey: false,
                 acceptsKey: true,
@@ -95,7 +91,6 @@ enum WebSearchProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             return WebSearchProviderDescriptor(
                 displayName: "Parallel",
                 subtitle: "Recommended — the highest-quality backend in our testing. Free key covers about 1 000 searches a month.",
-                keyConsoleURL: URL(string: "https://parallel.ai/"),
                 keyDashboardURL: URL(string: "https://platform.parallel.ai/"),
                 requiresKey: true,
                 acceptsKey: true,
@@ -106,7 +101,6 @@ enum WebSearchProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             return WebSearchProviderDescriptor(
                 displayName: "Tavily",
                 subtitle: "Requires a free Tavily API key. 1 000 queries/month, agent-tuned snippets.",
-                keyConsoleURL: URL(string: "https://app.tavily.com/home"),
                 keyDashboardURL: URL(string: "https://app.tavily.com/home"),
                 requiresKey: true,
                 acceptsKey: true,
@@ -122,7 +116,6 @@ enum WebSearchProvider: String, CaseIterable, Codable, Identifiable, Sendable {
                 // subtitle must say so BEFORE the user follows the
                 // key link (issue #2043).
                 subtitle: "Requires a Brave Search API key and a card on file — usage past the monthly credit is auto-billed.",
-                keyConsoleURL: URL(string: "https://brave.com/search/api/"),
                 // The dashboard host is separate from the API host;
                 // the API-serving host returns HTTP 403 for this UI
                 // route.
@@ -142,7 +135,6 @@ enum WebSearchProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             return WebSearchProviderDescriptor(
                 displayName: "DuckDuckGo",
                 subtitle: "No key required. Backstop only — throttled after a few searches, and result quality is poor.",
-                keyConsoleURL: nil,
                 keyDashboardURL: nil,
                 requiresKey: false,
                 acceptsKey: false,
@@ -156,7 +148,6 @@ enum WebSearchProvider: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var displayName: String { descriptor.displayName }
     var subtitle: String { descriptor.subtitle }
-    var keyConsoleURL: URL? { descriptor.keyConsoleURL }
     var keyDashboardURL: URL? { descriptor.keyDashboardURL }
     var requiresKey: Bool { descriptor.requiresKey }
     var acceptsKey: Bool { descriptor.acceptsKey }
@@ -485,11 +476,6 @@ enum CachedKeyState: Equatable, Sendable {
     case absent
     case present(String)
     case unavailable
-
-    var hasKey: Bool {
-        if case .present = self { return true }
-        return false
-    }
 }
 
 private extension String {

@@ -59,17 +59,6 @@ struct CommunityResultExitTests {
         """#)
     }
 
-    private static func receipt() -> CommunityBenchmarkReceipt {
-        try! JSONDecoder().decode(
-            CommunityBenchmarkReceipt.self,
-            from: Data(#"""
-            {"submission_id":"sub-1","already_exists":false,
-             "accepted_at":"2026-09-15T10:05:00Z",
-             "contributor":{"name":"swift-otter","tag":"4417","slug":"swift-otter-4417"}}
-            """#.utf8)
-        )
-    }
-
     /// The identifiers the screen offers for one state.
     private static func actionIdentifiers(
         isPublished: Bool,

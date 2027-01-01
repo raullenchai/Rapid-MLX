@@ -45,19 +45,8 @@ struct ModelTarballShapeTests {
             .appendingPathComponent("build-model-tarball.sh")
     }
 
-    private static var releaseYamlPath: URL {
-        sourceRoot
-            .appendingPathComponent(".github")
-            .appendingPathComponent("workflows")
-            .appendingPathComponent("release.yml")
-    }
-
     private static func loadScript() throws -> String {
         try String(contentsOf: scriptPath, encoding: .utf8)
-    }
-
-    private static func loadReleaseYaml() throws -> String {
-        try String(contentsOf: releaseYamlPath, encoding: .utf8)
     }
 
     /// Strip whitespace from every character so substring matches
@@ -663,7 +652,4 @@ struct ModelTarballShapeTests {
     // slice-δ-specific reasoning (these steps now run BEFORE the R2
     // mirror, so continue-on-error is what protects the canonical
     // release from a packing failure). Codex r2 NIT cleanup.
-
-    // MARK: - P3 slice δ: R2 mirror + latest.json schema
-
 }

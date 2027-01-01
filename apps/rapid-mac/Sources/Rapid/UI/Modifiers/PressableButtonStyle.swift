@@ -57,11 +57,4 @@ struct PressableButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == PressableButtonStyle {
     /// Standard press feedback for buttons, chips, and CTAs (§1).
     static var pressable: PressableButtonStyle { PressableButtonStyle() }
-
-    /// Gentler press feedback for large selectable cards — the same shrink
-    /// ratio on a big surface reads as an oversized jump, so cards depress
-    /// less and dim less.
-    static var pressableCard: PressableButtonStyle {
-        PressableButtonStyle(pressedScale: 0.985, pressedOpacity: 0.94)
-    }
 }
