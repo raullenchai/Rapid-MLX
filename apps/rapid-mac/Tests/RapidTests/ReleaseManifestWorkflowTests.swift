@@ -112,8 +112,10 @@ struct ReleaseManifestWorkflowTests {
         #expect(workflow.contains(#"--cache-control "no-cache, must-revalidate""#))
         #expect(workflow.contains("rapid-mlx-desktop-${DMG_SHA256}.dmg"))
         #expect(publishJob.contains("${R2_BUCKET}/rapid-mac/rapid-mlx-desktop.dmg"))
-        #expect(!workflow.contains("wrangler@4 r2 object put"))
-        #expect(workflow.contains("wrangler@4.120.0 r2 object put"))
+        // The uploader comes from a lock file, never straight from the registry.
+        #expect(!workflow.contains("npx"))
+        #expect(publishJob.contains("npm ci --ignore-scripts"))
+        #expect(publishJob.contains(#""$WRANGLER" r2 object put "${R2_BUCKET}/latest.json""#))
         let rollbackGuard = try #require(publishJob.range(of: "dpkg --compare-versions"))
         #expect(rollbackGuard.lowerBound < manifestUpload.lowerBound)
         #expect(publishJob.contains("Skipping stale updater manifest"))

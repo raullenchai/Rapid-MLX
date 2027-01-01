@@ -443,15 +443,26 @@ policy = runpy.run_path(str(pathlib.Path(sys.argv[1]) / "rapid_mlx/speculative/t
 print(f"tensorfold @ git+{policy['SUPPORTED_RUNTIME_URL']}@{policy['SUPPORTED_REVISION']}")
 PY
 )"
+# Build both with the locked setuptools and wheel. By default pip downloads the
+# newest ones, unchecked, for every source build. They stay out of the bundle.
+BUILD_TOOLS="$(mktemp -d -t rapid-build-tools.XXXXXX)"
 "$STAGE/python/bin/python3.12" -m pip install \
+    --target "$BUILD_TOOLS" \
+    --only-binary=:all: \
+    --require-hashes \
+    --constraint "$RAPID_MLX_SOURCE/config/release-build-requirements.txt" \
+    $(grep -oE '^(setuptools|wheel)==[0-9.]+' "$RAPID_MLX_SOURCE/config/release-build-requirements.txt")
+PYTHONPATH="$BUILD_TOOLS" "$STAGE/python/bin/python3.12" -m pip install \
     --target "$STAGE/site-packages" \
     --no-warn-script-location \
     --no-compile \
     --upgrade \
+    --no-build-isolation \
     --constraint "$SIDECAR_CONSTRAINTS" \
     --no-deps \
     "${RAPID_MLX_INSTALL_TARGET}[audio-desktop,computer-use]" \
     "$TENSORFOLD_RUNTIME_SPEC"
+rm -rf "$BUILD_TOOLS"
 
 # Verify the locked MLX pair targets the minimum supported macOS.
 MLX_VERSION="$(PYTHONPATH="$STAGE/site-packages" \

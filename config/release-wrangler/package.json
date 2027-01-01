@@ -1,0 +1,8 @@
+{
+  "name": "release-wrangler",
+  "private": true,
+  "description": "Locked uploader for the release workflow. To update: edit the version, then npm install --package-lock-only --ignore-scripts",
+  "dependencies": {
+    "wrangler": "4.120.0"
+  }
+}

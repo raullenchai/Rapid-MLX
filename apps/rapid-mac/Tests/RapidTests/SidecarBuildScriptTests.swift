@@ -111,8 +111,8 @@ struct SidecarBuildScriptTests {
                 "The build must fail closed if pip does not install the requested compatible wheels.")
         let installs = script.replacingOccurrences(of: "\\\n", with: "")
             .components(separatedBy: "\n")
-            .filter { $0.hasPrefix(#""$STAGE/python/bin/python3.12" -m pip install "#) }
-        #expect(installs.count == 2)
+            .filter { $0.contains(#""$STAGE/python/bin/python3.12" -m pip install "#) }
+        #expect(installs.count == 3)
         let locked = try #require(installs.first { $0.contains(#"--requirement "$SIDECAR_LOCK""#) })
         #expect(locked.contains(" --require-hashes "))
         #expect(locked.contains(" --only-binary=:all: "))
@@ -120,6 +120,8 @@ struct SidecarBuildScriptTests {
         #expect(source.contains(#""${RAPID_MLX_INSTALL_TARGET}[audio-desktop,computer-use]""#))
         #expect(source.contains(" --no-deps "),
                 "The application and runtime install must not resolve dependencies outside the lock.")
+        #expect(source.contains(" --no-build-isolation "),
+                "Build isolation would download setuptools and wheel outside the lock.")
     }
 
     @Test("Desktop image stack is pinned and the full mflux runtime is proven")

@@ -177,3 +177,24 @@ def test_release_workflow_enrolls_multipart_upload_and_hosted_coverage():
         "--cov=scripts.upload_release_r2"
         in (root / ".github/workflows/ci.yml").read_text()
     )
+
+
+def test_updater_publication_uses_only_the_locked_uploader():
+    root = Path(__file__).resolve().parents[1]
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/rapid-mac-release.yml").read_text()
+    )
+    job = workflow["jobs"]["publish-updater-fallback"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    install = steps["Install the locked uploader"]
+    publish = steps["Publish updater fallback monotonically"]
+    assert list(steps).index(install["name"]) < list(steps).index(publish["name"])
+    assert install["run"].startswith("npm ci --ignore-scripts ")
+    assert install["if"] == publish["if"]
+    assert not any("secrets." in str(scope.get("env")) for scope in (job, install))
+    assert not any("npx" in step.get("run", "") for step in job["steps"])
+    locked = json.loads(
+        (root / "config/release-wrangler/package-lock.json").read_text()
+    )["packages"]
+    del locked[""]
+    assert locked and all("integrity" in package for package in locked.values())

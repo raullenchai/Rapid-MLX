@@ -311,12 +311,16 @@ def test_sidecar_source_installs_cannot_resolve_outside_hash_lock():
     installs = [
         shlex.split(line) for line in script.splitlines() if "-m pip install" in line
     ]
-    assert len(installs) == 2
-    locked, source = installs
+    assert len(installs) == 3
+    locked, tools, source = installs
     assert "--require-hashes" in locked
     assert locked[locked.index("--requirement") + 1] == "$SIDECAR_LOCK"
     assert "--only-binary=:all:" in locked
     assert locked[locked.index("--platform") + 1] == "macosx_14_0_arm64"
+    assert {"--require-hashes", "--only-binary=:all:"} <= set(tools)
+    assert tools[tools.index("--target") + 1] == "$BUILD_TOOLS"
+    assert source[0] == "PYTHONPATH=$BUILD_TOOLS"
+    assert "--no-build-isolation" in source
     assert "--no-deps" in source
     assert "${RAPID_MLX_INSTALL_TARGET}[audio-desktop,computer-use]" in source
     assert "$TENSORFOLD_RUNTIME_SPEC" in source

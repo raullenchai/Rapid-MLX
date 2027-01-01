@@ -813,6 +813,11 @@ jobs:
             exit 1
           fi
 
+      - name: Install the locked uploader
+        # Apart from the step below, so that installing never sees the token.
+        if: ${{ !contains(github.ref_name, '-rc') }}
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix config/release-wrangler
+
       - name: Publish updater fallback monotonically
         # RC artifacts are mirrored under immutable versioned keys and exposed
         # through a GitHub prerelease, but must never replace the stable feed.
@@ -839,6 +844,7 @@ jobs:
             echo "::error::RAPID_MAC_DIST_CDN_BASE must be https://dl.rapidmlx.com"
             exit 1
           }
+          WRANGLER=config/release-wrangler/node_modules/.bin/wrangler
           TARGET_VERSION="$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' dist/latest.json)"
 
           # The tag-level Release is immutable evidence independent of pointer
@@ -863,7 +869,7 @@ jobs:
           # Treat only a genuinely absent pointer as first publication. Auth,
           # network, and parse failures remain fatal rather than bypassing the
           # rollback guard.
-          if GET_OUTPUT="$(npx --yes wrangler@4.120.0 r2 object get "${R2_BUCKET}/latest.json" \
+          if GET_OUTPUT="$("$WRANGLER" r2 object get "${R2_BUCKET}/latest.json" \
               --file dist/current-latest.json --remote 2>&1)"; then
             if CURRENT_VERSION="$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' dist/current-latest.json)"; then
               if dpkg --compare-versions "$CURRENT_VERSION" gt "$TARGET_VERSION"; then
@@ -891,13 +897,13 @@ jobs:
 
           # Publish the updater's canonical pointer first. It references the
           # already-present content-addressed DMG, never the mutable alias.
-          npx --yes wrangler@4.120.0 r2 object put "${R2_BUCKET}/latest.json" \
+          "$WRANGLER" r2 object put "${R2_BUCKET}/latest.json" \
             --file dist/latest.json --content-type application/json \
             --cache-control "no-cache, must-revalidate" --remote
 
           if [[ "${{ needs.desktop-ready.outputs.signed }}" == "true" ]]; then
             [[ -s sparkle/appcast.xml ]] || { echo "::error::missing appcast.xml"; exit 1; }
-            npx --yes wrangler@4.120.0 r2 object put "${R2_BUCKET}/appcast.xml" \
+            "$WRANGLER" r2 object put "${R2_BUCKET}/appcast.xml" \
               --file sparkle/appcast.xml --content-type application/xml \
               --cache-control "no-cache, must-revalidate" --remote
           fi
@@ -906,7 +912,7 @@ jobs:
           # canonical updater transaction succeeds. A failure here can leave
           # the compatibility URL old, but can never make latest.json point at
           # bytes that are not present or fail its checksum.
-          npx --yes wrangler@4.120.0 r2 object put \
+          "$WRANGLER" r2 object put \
             "${R2_BUCKET}/rapid-mac/rapid-mlx-desktop.dmg" \
             --file dist-dmg/rapid-mlx-desktop.dmg \
             --content-type application/x-apple-diskimage --remote
