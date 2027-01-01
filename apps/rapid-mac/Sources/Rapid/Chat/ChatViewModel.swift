@@ -261,16 +261,20 @@ final class ChatViewModel {
         cloudModelID = model
     }
 
-    /// "Don't want to wait?": the text being written moves to a new cloud
+    /// A cloud model was picked: the text being written moves to a new cloud
     /// conversation, and goes out only if Send was already pressed.
     func continueInCloud() {
         let wasSent = startAndSendIntent.pending?.conversationID == activeConversationID
         let text = composerDraft
-        clearComposerDraft()
+        let source = composerDraftKey
+        if wasSent { clearComposerDraft() }
         startCloudConversation()
         if wasSent {
             send(text, alias: "")
-        } else if !text.isEmpty {
+        } else if !text.isEmpty, composerDraft.isEmpty {
+            // With a new chat already being written, that text is shown and
+            // this one stays in the conversation it belongs to.
+            drafts.set("", for: source)
             composerDraft = text
         }
     }
@@ -1825,6 +1829,7 @@ final class ChatViewModel {
     /// that one is no longer offered.
     private func currentCloudModel(epoch: Int) async throws -> CloudModel {
         guard let cloudAccount else { throw CloudChatError.notAvailableYet }
+        guard !cloudAccount.isOff else { throw CloudChatError.turnedOff }
         let identity = cloudAccount.identity
         if cloudAccount.account == nil { await cloudAccount.refresh() }
         try Task.checkCancellation()

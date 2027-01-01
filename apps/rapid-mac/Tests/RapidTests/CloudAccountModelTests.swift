@@ -52,7 +52,7 @@ struct CloudAccountModelTests {
          "credit":{"available_usd":"\(credit)","has_paid":false,"trial_withheld_reason":\(trialReason)},
          "models":[{"id":"gpt-6-luna","default":true,
            "request_defaults":{"reasoning_effort":"none","max_tokens":4096}}],
-         "links":{"top_up":"https://q.example/t","manage":"https://q.example/m"}}
+         "links":{"top_up":"https://quicksilverpro.io/t","manage":"https://quicksilverpro.io/m"}}
         """.utf8))
     }
 

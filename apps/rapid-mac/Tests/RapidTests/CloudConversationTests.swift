@@ -197,6 +197,25 @@ struct CloudConversationTests {
         #expect(!chat.isCloudChat && chat.composerDraft.isEmpty)
     }
 
+    @Test("Moving to the cloud never overwrites another draft", arguments: ["", "New chat text"])
+    func movingKeepsDrafts(waiting: String) async throws {
+        let cloud = Answers([.text("Hello", finish: "stop")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        let saved = chat.activeConversationID
+        chat.newConversation()
+        chat.composerDraft = waiting
+        chat.selectConversation(saved)
+        chat.composerDraft = "Saved chat text"
+
+        chat.continueInCloud()
+        #expect(chat.composerDraft == (waiting.isEmpty ? "Saved chat text" : waiting))
+        chat.selectConversation(saved)
+        #expect(chat.composerDraft == (waiting.isEmpty ? "" : "Saved chat text"))
+    }
+
     @Test("An unanswered message comes back to this Mac as a draft")
     func back() async throws {
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), Answers([.refuse(.outOfCredit)]))
@@ -207,9 +226,30 @@ struct CloudConversationTests {
         #expect(!chat.isCloudChat && chat.messages.isEmpty && chat.composerDraft == "Hi")
     }
 
-    @Test("The balance is read again when the service says there is no credit")
-    func creditAtRefusal() async throws {
+    @Test("The card offers what helps", arguments: [
+        (CloudChatError.outOfCredit, "0", "null", [CloudNoticeCard.Action.addCredit, .retry, .useThisMac]),
+        (.busy, "1", "null", [.retry]), (.temporary, "1", "null", [.retry, .useThisMac]),
+        (.modelUnavailable, "1", "null", [.retry, .useThisMac]), (.notAvailableYet, "1", "null", [.useThisMac]),
+        (.failed(code: "clock_skew"), "1", "null", [.retry]), (.failed(code: "x"), "1", "null", [.retry, .useThisMac]),
+    ])
+    func card(problem: CloudChatError, credit: String, reason: String, actions: [CloudNoticeCard.Action]) throws {
+        let state = CloudAccountModel.State.signedIn(try CloudAccountModelTests.account(credit: credit, trialReason: reason))
+        #expect(CloudNoticeCard.content(for: problem, state: state).actions == actions)
+    }
+
+    @Test("Credit counts as added only when there is more than at the refusal")
+    func creditAdded() async throws {
+        func state(_ credit: String) throws -> CloudAccountModel.State {
+            .signedIn(try CloudAccountModelTests.account(credit: credit))
+        }
         let left = try #require(Decimal(string: "0.001"))
+        func actions(_ credit: String) throws -> [CloudNoticeCard.Action] {
+            CloudNoticeCard.content(for: .outOfCredit, state: try state(credit), creditWhenStopped: left).actions
+        }
+        #expect(try actions("0.001") == [.addCredit, .retry, .useThisMac])
+        #expect(try actions("5") == [.retry])
+
+        // The balance is read again at the refusal, not remembered from sign-in.
         let account = try account([
             .success(CloudAccountModelTests.account(credit: "0.05")),
             .success(CloudAccountModelTests.account(credit: "0.001")),
@@ -219,6 +259,82 @@ struct CloudConversationTests {
         chat.send("Hi", alias: "")
         await chat._testingWaitForCurrentTurn()
         #expect(chat.cloudProblem == .outOfCredit && chat.cloudCreditWhenStopped == left)
+    }
+
+    @Test("Turning the cloud off sends nothing, keeps the sign-in and is remembered")
+    func turnedOff() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "cloud-off-\(UUID().uuidString)"))
+        _ = try store.existingOrNew()
+        let service = CloudAccountModelTests.Service([.success(try CloudAccountModelTests.account())])
+        func model() -> CloudAccountModel {
+            CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { _ in }, defaults: defaults)
+        }
+        let account = model()
+        await account.refresh()
+        account.isOff = true
+        let cloud = Answers([.text("Hello", finish: "stop")])
+        let chat = chat(account, cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        await account.refresh()
+        await #expect(throws: CloudAccountError.notAvailableYet) { try await account.inferenceCredential() }
+        #expect(chat.cloudProblem == .turnedOff && cloud.sent.isEmpty && service.log == ["me"])
+        #expect(account.account != nil && model().isOff)
+        #expect(CloudNoticeCard.content(for: .turnedOff, state: .signedOut).actions == [.retry, .useThisMac])
+
+        account.isOff = false
+        chat.answerCloudMessageAgain()
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.messages.last?.content == "Hello" && !model().isOff)
+    }
+
+    @Test("A message still waiting for its key is not sent once the cloud is off")
+    func turnedOffWhileSending() async throws {
+        final class Slow: CloudAccountServing, @unchecked Sendable {
+            var whileAsked: @MainActor () -> Void = {}
+            func account() async throws -> CloudAccount { try await CloudAccountModelTests.account() }
+            func credential() async throws -> CloudCredential {
+                await whileAsked()
+                return CloudCredential(apiKey: "k", baseURL: URL(string: "https://quicksilverpro.io/v1")!)
+            }
+            func disconnect() async throws {}
+        }
+        let defaults = try #require(UserDefaults(suiteName: "cloud-off-\(UUID().uuidString)"))
+        _ = try store.existingOrNew()
+        let service = Slow()
+        let account = CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { _ in }, defaults: defaults)
+        await account.refresh()
+        _ = try await account.inferenceCredential(for: account.identity)
+        service.whileAsked = { account.isOff = true }
+        await #expect(throws: CloudAccountError.notConnected) {
+            try await account.inferenceCredential(renewing: true, for: account.identity)
+        }
+        #expect(account.account != nil)
+    }
+
+    @Test("The card knows about sign-in, a switched-off cloud and a missing trial")
+    func cardStates() throws {
+        #expect(CloudNoticeCard.content(for: .signIn, state: .signedOut).actions == [.signIn, .useThisMac])
+        #expect(CloudNoticeCard.content(for: .signIn, state: .waiting).actions == [.signIn, .cancelSignIn])
+        #expect(CloudNoticeCard.content(for: nil, state: .signedOut).actions == [.retry, .useThisMac])
+        #expect(CloudNoticeCard.content(for: .signIn, state: nil).actions == [.useThisMac])
+        var notes: Set<String> = []
+        for reason in ["\"already_used\"", "\"domain\"", "\"ip_limit\"", "\"new_reason\""] {
+            let credit = try CloudAccountModelTests.account(credit: "0", trialReason: reason).credit
+            notes.insert(try #require(CloudNoticeCard.trialNote(for: credit)))
+        }
+        #expect(notes.count == 4)
+        #expect(CloudNoticeCard.trialNote(for: try CloudAccountModelTests.account(credit: "0").credit) == nil)
+    }
+
+    @Test("Cloud answers do not exist until they are switched on")
+    func feature() throws {
+        let defaults = try #require(UserDefaults(suiteName: "cloud-feature-\(UUID().uuidString)"))
+        #expect(CloudFeature.makeAccount(defaults: defaults) == nil)
+        #expect(CloudFeature.makeAnswers() == nil)
+        defaults.set(true, forKey: CloudFeature.enabledKey)
+        #expect(CloudFeature.makeAccount(defaults: defaults) != nil)
     }
 
     @Test("A refused message stays and can be asked again")
