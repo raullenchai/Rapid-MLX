@@ -2729,6 +2729,8 @@ answer_in_the_cloud_while_downloading() {
     see_main "$OUT/draft-2.json"
     press "$OUT/draft-2.json" ChatView.SendOrStopButton "$OUT/send-2.json"
     wait_identifier Chat.Cloud.Card.useThisMac "$OUT/credit.json"
+    wait_identifier Chat.Cloud.Card.addCredit "$OUT/credit.json"
+    assert_tree_text "$OUT/credit.json" "Your free credit is used up"
     press "$OUT/credit.json" Chat.Cloud.Card.useThisMac "$OUT/back.json"
     wait_identifier ModelPickerBar.ModelMenu "$OUT/local.json"
     assert_tree_text "$OUT/local.json" "about credit"
@@ -2739,6 +2741,7 @@ answer_in_the_cloud_while_downloading() {
     wait_settings_stable "$OUT/settings-root.json"
     press "$OUT/settings-root.json" Settings.Category.cloud "$OUT/settings-open-cloud.json"
     wait_tree_text "golden@example.com" "$OUT/settings-cloud.json"
+    wait_identifier Settings.Cloud.AddCredit "$OUT/settings-cloud.json"
     press "$OUT/settings-cloud.json" Settings.Cloud.SignOut "$OUT/sign-out.json"
     wait_identifier Settings.Cloud.SignIn "$OUT/signed-out.json"
     cleanup_persona

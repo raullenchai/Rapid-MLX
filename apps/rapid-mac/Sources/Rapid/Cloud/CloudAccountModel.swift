@@ -57,6 +57,12 @@ final class CloudAccountModel {
     /// previous one is dropped and its conversation never reaches the next.
     private(set) var identity = 0
 
+    /// Where credit is added. The service names the page; before the account was
+    /// read, or after it could not be, its public one still answers the button.
+    static func topUpPage(for account: CloudAccount?) -> URL {
+        account?.links.topUp ?? URL(string: "https://quicksilverpro.io/dashboard/#credits?buy=1&from=rapid-mlx-desktop")!
+    }
+
     static let pollInterval: TimeInterval = 3
     static let pollLimit = 200 // ten minutes
 

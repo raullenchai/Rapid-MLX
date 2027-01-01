@@ -388,6 +388,36 @@ struct CloudConversationTests {
         #expect(CloudNoticeCard.content(for: problem, state: state).actions == actions)
     }
 
+    @Test("Running out says whether it was the free credit, and what still works")
+    func outOfCredit() throws {
+        func card(paid: Bool = false, reason: String = "null") throws -> CloudNoticeCard.Content {
+            let account = try CloudAccountModelTests.account(credit: "0", trialReason: reason, hasPaid: paid)
+            return CloudNoticeCard.content(for: .outOfCredit, state: .signedIn(account))
+        }
+        #expect(try card().title == "Your free credit is used up")
+        #expect(try card().detail == "Add credit to keep using cloud models. Models on this Mac stay free.")
+        // Nobody who paid, or never got free credit, is told about free credit.
+        #expect(try card(paid: true).title == "You're out of credit")
+        #expect(try card(reason: "\"domain\"").title == "You're out of credit")
+        #expect(try card(reason: "\"domain\"").detail == "This email provider doesn't get free trial credit.")
+    }
+
+    @Test("Signed out, credit cannot be added before signing in", arguments: [CloudChatError.outOfCredit, .needsAddedCredit])
+    func outOfCreditSignedOut(problem: CloudChatError) {
+        #expect(CloudNoticeCard.content(for: problem, state: .signedOut).actions == [.signIn, .useThisMac])
+        let waiting = CloudNoticeCard.content(for: problem, state: .waiting)
+        #expect(waiting.actions == [.signIn, .cancelSignIn])
+        // This message was already refused, so signing in does not send it.
+        #expect(waiting.detail == nil)
+    }
+
+    @Test("Adding credit always has a page to open")
+    func topUpPage() throws {
+        let account = try CloudAccountModelTests.account()
+        #expect(CloudAccountModel.topUpPage(for: account) == account.links.topUp)
+        #expect(CloudAccountClient.isTrusted(CloudAccountModel.topUpPage(for: nil)))
+    }
+
     @Test("Credit counts as added only when there is more than at the refusal")
     func creditAdded() async throws {
         func state(_ credit: String) throws -> CloudAccountModel.State {
