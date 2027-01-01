@@ -816,6 +816,8 @@ def _fetch_models(base_url: str, *, api_key: str | None = None) -> list[dict]:
 
     from rapid_mlx.http_auth import rapid_mlx_auth_headers
 
+    from .chat_models import has_unsafe_id
+
     try:
         url = base_url.rstrip("/").removesuffix("/v1") + "/v1/models"
         headers = rapid_mlx_auth_headers()
@@ -827,7 +829,7 @@ def _fetch_models(base_url: str, *, api_key: str | None = None) -> list[dict]:
             entries = body.get("data") if isinstance(body, dict) else None
             if not isinstance(entries, list):
                 return []
-            return [e for e in entries if isinstance(e, dict)]
+            return [e for e in entries if isinstance(e, dict) and not has_unsafe_id(e)]
     except Exception:
         return []
 

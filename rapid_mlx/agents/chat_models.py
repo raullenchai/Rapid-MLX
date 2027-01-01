@@ -12,6 +12,23 @@ def preferred_model(models: list[dict]) -> dict:
     return min(models, key=lambda model: ("/" in model["id"], len(model["id"])))
 
 
+def has_unsafe_id(model: dict) -> bool:
+    """Whether an id reported by a server must not reach files or command lines.
+
+    Setup writes the id between double quotes into other programs' settings,
+    some of which expand ``{file:...}`` or ``$NAME``, and passes it as an
+    argument. Whatever answers on the port chooses it, so refuse what could end
+    the quotes, be expanded, or read as an option. Spaces and apostrophes occur
+    in the paths of local models.
+    """
+    name = model.get("id")
+    return isinstance(name, str) and (
+        name.startswith("-")
+        or not name.isprintable()
+        or any(character in name for character in '"\\`${}')
+    )
+
+
 def non_chat_kind(model: dict) -> str | None:
     """Return the advertised non-chat kind; absent metadata stays compatible.
 

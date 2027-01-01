@@ -495,6 +495,7 @@ def _probe_running_model(
     import urllib.error
     import urllib.request
 
+    from rapid_mlx.agents.chat_models import has_unsafe_id
     from rapid_mlx.http_auth import rapid_mlx_auth_headers
 
     base = f"{scheme}://{_authority(host)}:{port}"
@@ -520,7 +521,12 @@ def _probe_running_model(
     if not isinstance(payload, dict):
         return None
     models = payload.get("data", [])
-    if not isinstance(models, list) or not models:
+    models = [
+        m
+        for m in (models if isinstance(models, list) else [])
+        if not (isinstance(m, dict) and has_unsafe_id(m))
+    ]
+    if not models:
         return None
     for m in models:
         mid = m.get("id") if isinstance(m, dict) else None
