@@ -135,7 +135,8 @@ FFMPEG_BUILD_JOBS="${FFMPEG_BUILD_JOBS:-4}"
 # Re-locked at 217 on 2026-12-28: PyTorch and torchvision are no longer bundled.
 # The 17 removed Mach-Os (234 measured before) were all theirs; nothing new is signed.
 # Re-locked at 206 on 2026-12-28: matplotlib's 11 extension modules are gone too.
-MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-206}"
+# Re-locked at 205 on 2027-01-01: hf_transfer's extension module is gone.
+MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-205}"
 # Allow modest drift without blocking — wheel updates sometimes shift
 # 1-2 .so files. Bigger drift means a new dependency, needs review.
 # Kept at 5 across the 51 → 77 baseline rebase to give Pillow and
@@ -563,6 +564,23 @@ rm -rf \
     "$STAGE/site-packages/"kiwisolver-*.dist-info \
     "$STAGE/site-packages/cycler" \
     "$STAGE/site-packages/"cycler-*.dist-info
+# Installed because another package declares them, imported by nothing the app
+# runs (~9 MB): hf_transfer (mflux declares it, huggingface_hub no longer uses
+# it), setuptools (only builds C extensions; its .pth file also ran at every
+# start) and what matplotlib leaves behind.
+rm -rf \
+    "$STAGE/site-packages/hf_transfer" \
+    "$STAGE/site-packages/"hf_transfer-*.dist-info \
+    "$STAGE/site-packages/setuptools" \
+    "$STAGE/site-packages/"setuptools-*.dist-info \
+    "$STAGE/site-packages/_distutils_hack" \
+    "$STAGE/site-packages/distutils-precedence.pth" \
+    "$STAGE/site-packages/pyparsing" \
+    "$STAGE/site-packages/"pyparsing-*.dist-info \
+    "$STAGE/site-packages/dateutil" \
+    "$STAGE/site-packages/"python_dateutil-*.dist-info \
+    "$STAGE/site-packages/six.py" \
+    "$STAGE/site-packages/"six-*.dist-info
 # transformers decides that an image-processing module needs torchvision when
 # its source merely mentions "TorchvisionBackend". That also hides the
 # AutoImageProcessor entry point and the PIL-only SmolVLM / Idefics processors,
@@ -1261,6 +1279,8 @@ from rapid_mlx.image.sd35_runtime import SD35Large
 from rapid_mlx.image.sdxl_runtime import SDXL
 assert importlib.util.find_spec("torch") is None, "PyTorch must stay out of the DMG (size)"
 assert importlib.util.find_spec("matplotlib") is None, "matplotlib must stay out of the DMG (size)"
+for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six"):
+    assert importlib.util.find_spec(unused) is None, unused + " must stay out of the DMG (unused)"
 importlib.import_module("fontTools.ttLib")
 import transformers
 transformers.AutoImageProcessor.from_pretrained

@@ -23,6 +23,29 @@ def test_torch_and_its_exclusive_dependencies_are_removed() -> None:
     assert 'find_spec("torch") is None' in script
 
 
+def test_packages_nothing_imports_are_removed_before_the_import_smoke() -> None:
+    script = SIDECAR_BUILD.read_text()
+    removals = re.findall(r"^rm -rf \\\n(?:[^\n]*\\\n)*[^\n]*", script, re.M)
+    unused = [block for block in removals if '/hf_transfer"' in block]
+
+    assert len(unused) == 1
+    for path in (
+        "setuptools",
+        "_distutils_hack",
+        "distutils-precedence.pth",
+        "pyparsing",
+        "dateutil",
+        "six.py",
+    ):
+        assert f'"$STAGE/site-packages/{path}"' in unused[0]
+    for package in ("hf_transfer", "setuptools", "pyparsing", "python_dateutil", "six"):
+        assert f'"$STAGE/site-packages/"{package}-*.dist-info' in unused[0]
+    smoke = (
+        'for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six"):'
+    )
+    assert script.index(unused[0]) < script.index(smoke)
+
+
 def test_image_processors_stay_reachable_without_torch() -> None:
     script = SIDECAR_BUILD.read_text()
     patch = script.index("(TorchvisionBackend)")
