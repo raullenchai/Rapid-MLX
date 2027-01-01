@@ -201,7 +201,7 @@ struct ContentView: View {
     @Environment(SettingsRouter.self) private var settingsRouter
     /// #223: launch-time auto-start "needs download" state — the empty
     /// state names the pending pull when non-nil.
-    @State private var autoStartPendingDownload: (alias: String, sizeText: String?)?
+    @State private var autoStartPendingDownload: LaunchPendingDownload?
     /// Catalog snapshot, owned here rather than in ``ChatView`` so the
     /// chat surface and the Launch page resolve readiness from the SAME
     /// inputs. Two views calling the same pure function on different
@@ -1205,7 +1205,7 @@ struct ContentView: View {
         Self.readinessCacheState(
             for: alias, entries: catalogEntries,
             loaded: catalogLoaded && catalogGeneration == downloads.cacheGeneration,
-            pendingDownloadAlias: autoStartPendingDownload?.alias
+            pendingDownloadAlias: autoStartPendingDownload?.alias(at: downloads.cacheGeneration)
         )
     }
 
@@ -2151,12 +2151,13 @@ struct ContentView: View {
         guard !Task.isCancelled,
               maintenanceGeneration == downloads.cacheGeneration else { return }
         let sessionCatalog: [ModelEntry]
+        let sessionGeneration = suppliedCatalog == nil ? downloads.cacheGeneration : catalogGeneration
         if let suppliedCatalog {
             sessionCatalog = suppliedCatalog
         } else if let binary = server.binaryPath {
             sessionCatalog = await ModelCatalogCache.shared.freshEntries(
                 binary: binary,
-                generation: downloads.cacheGeneration
+                generation: sessionGeneration
             )
         } else {
             sessionCatalog = []
@@ -2183,6 +2184,7 @@ struct ContentView: View {
 
         async let chatRestore = runLaunchAutoStart(
             catalogEntries: ModelSelectionPurpose.chat.entries(in: sessionCatalog),
+            generation: sessionGeneration,
             launchPlan: launchPlan
         )
         await dictation.bootstrap(deferModelPreparation: true)
@@ -2217,6 +2219,20 @@ struct ContentView: View {
         }
     }
 
+    /// The model launch wanted to start but did not find on disk. That is only
+    /// known for the inventory launch read: once a download lands, the same
+    /// marker would keep saying "isn't downloaded yet" about weights that are
+    /// there, and a message queued behind the download would never be sent.
+    struct LaunchPendingDownload: Equatable {
+        let alias: String
+        let sizeText: String?
+        let generation: UInt
+
+        func alias(at generation: UInt) -> String? {
+            self.generation == generation ? alias : nil
+        }
+    }
+
     private enum LaunchAutoStartOutcome {
         case noPrimaryLaunch
         case primaryLaunchPending
@@ -2224,6 +2240,7 @@ struct ContentView: View {
 
     private func runLaunchAutoStart(
         catalogEntries: [ModelEntry],
+        generation: UInt,
         launchPlan: SessionModelRestore.LaunchPlan
     ) async -> LaunchAutoStartOutcome {
         guard launchPlan.shouldAutoStart else {
@@ -2341,7 +2358,9 @@ struct ContentView: View {
                 ?? (footprint.paramsBillions == nil
                     ? nil
                     : "~" + DownloadProgress.formatBytes(DownloadProgress.bytes(fromDouble: footprint.weightsGB * Double(1 << 30))))
-            autoStartPendingDownload = (alias: pending, sizeText: sizeText)
+            autoStartPendingDownload = LaunchPendingDownload(
+                alias: pending, sizeText: sizeText, generation: generation
+            )
             alias = pending
             return .noPrimaryLaunch
         case .skip:

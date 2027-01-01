@@ -85,6 +85,40 @@ struct UnloadReadinessTests {
         #expect(spy.calls.first?.hfPath == repo)
     }
 
+    @Test("A model launch missed on disk counts as downloaded once its download lands")
+    func launchMarkerEndsWithItsInventory() throws {
+        let marker = ContentView.LaunchPendingDownload(alias: alias, sizeText: nil, generation: 3)
+        let chat = UUID()
+        func readiness(cached: Bool, loaded: Bool, generation: UInt, downloading: Bool = false) -> ModelReadiness {
+            ModelReadiness.resolve(
+                serverState: .idle, alias: alias,
+                cacheState: ContentView.readinessCacheState(
+                    for: alias,
+                    entries: [ModelEntry(alias: alias, hfRepo: repo, sizeOnDisk: nil, cached: cached)],
+                    loaded: loaded, pendingDownloadAlias: marker.alias(at: generation)
+                ),
+                downloadInFlight: downloading
+            )
+        }
+        #expect(readiness(cached: false, loaded: false, generation: 3) == .needsDownload(alias: alias, sizeText: nil))
+
+        // A message sent during the download waits for it, then starts the model.
+        var intent = StartAndSendIntent()
+        #expect(intent.begin(conversationID: chat, alias: alias, wait: .download) != nil)
+        func resolve(_ readiness: ModelReadiness, _ status: DownloadManager.Job.Status) -> StartAndSendIntent.Resolution {
+            intent.resolve(
+                readiness: readiness, conversationID: chat, selectedAlias: alias,
+                isStreaming: false, isImportingFiles: false, downloadStatus: status
+            )
+        }
+        #expect(resolve(readiness(cached: false, loaded: true, generation: 3, downloading: true), .running) == .wait)
+        intent.downloadBecame(.completed)
+        let landed = readiness(cached: false, loaded: false, generation: 4)
+        #expect(landed == .needsStart(alias: alias))
+        #expect(resolve(landed, .completed) == .start)
+        #expect(readiness(cached: true, loaded: true, generation: 4) == .needsStart(alias: alias))
+    }
+
     @Test("The stop observer invalidates inventory and readiness rejects older generations")
     func stopRefreshWiring() throws {
         let package = URL(fileURLWithPath: #filePath)
@@ -96,6 +130,7 @@ struct UnloadReadinessTests {
         let compact = uncommented.components(separatedBy: .whitespacesAndNewlines).joined()
         #expect(compact.contains("ifcase.ready=oldState,case.stopped=newState{downloads.markCacheChanged()}"))
         #expect(compact.contains("loaded:catalogLoaded&&catalogGeneration==downloads.cacheGeneration"))
+        #expect(compact.contains("pendingDownloadAlias:autoStartPendingDownload?.alias(at:downloads.cacheGeneration)"))
     }
 }
 
