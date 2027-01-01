@@ -122,7 +122,7 @@ struct CloudAccountClientTests {
         #expect(account.credit.availableUSD == Decimal(string: "0.05"))
         #expect(!account.credit.hasPaid)
         #expect(account.links.topUp.absoluteString == "https://quicksilverpro.io/t?from=rapid-mlx-desktop")
-        let model = try #require(account.models.first(where: \.isDefault))
+        let model = try #require(account.models.first { $0.isDefault })
         #expect(model.id == "gpt-6-luna")
         #expect(model.requestDefaults == .init(reasoningEffort: "none", maxTokens: 2048))
         #expect(account.models[0].requestDefaults == .init(reasoningEffort: nil, maxTokens: 16384))
