@@ -4,10 +4,15 @@ import asyncio
 import json
 
 import pytest
+from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from rapid_mlx.chat_runtime.prompts import FINAL_ANSWER_NOTE
-from rapid_mlx.chat_runtime.runtime import Runtime, TurnRequest
+from rapid_mlx.chat_runtime.runtime import (
+    Runtime,
+    TurnRequest,
+    _without_more_tools,
+)
 from rapid_mlx.chat_runtime.store import Store
 from rapid_mlx.chat_runtime.tools.web import SearchResult, ToolError, WebResult
 
@@ -517,6 +522,11 @@ def test_pages_that_refuse_to_open_still_end_in_an_answer(tmp_path):
             await store.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("history", [[], [ModelRequest(parts=[UserPromptPart("Hi")])]])
+def test_only_a_tool_result_carries_the_note(history):
+    assert _without_more_tools(history) == history
 
 
 def test_parallel_calls_share_hard_web_limit():

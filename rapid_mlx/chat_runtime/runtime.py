@@ -1423,13 +1423,13 @@ def _without_more_tools(history) -> list:
     person's words, so the answer stays in their language. Never stored.
     """
     messages = list(history)
-    last = messages[-1] if messages else None
-    parts = list(getattr(last, "parts", ()))
-    if not parts or not isinstance(parts[-1], ToolReturnPart):
+    if not messages or not isinstance(last := messages[-1], ModelRequest):
         return messages
-    content = f"{parts[-1].model_response_str()}\n\n{FINAL_ANSWER_NOTE}"
+    if not last.parts or not isinstance(result := last.parts[-1], ToolReturnPart):
+        return messages
+    content = f"{result.model_response_str()}\n\n{FINAL_ANSWER_NOTE}"
     messages[-1] = replace(
-        last, parts=[*parts[:-1], replace(parts[-1], content=content)]
+        last, parts=[*last.parts[:-1], replace(result, content=content)]
     )
     return messages
 
