@@ -8,6 +8,7 @@ Apple Silicon / MLX: importing ``rapid_mlx.web.dashboard`` must not pull
 in the engine.
 """
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -94,3 +95,35 @@ def test_flag_is_read_from_the_module_that_registered(monkeypatch):
     app = FastAPI()
     register_dashboard_router(app, lambda: True)
     assert TestClient(app).get("/admin").status_code == 200
+
+
+@pytest.mark.parametrize("admin", [True, False])
+def test_servers_without_a_chat_model_honor_admin(monkeypatch, admin):
+    from types import SimpleNamespace
+
+    import rapid_mlx.server as server
+    from rapid_mlx import cli
+
+    monkeypatch.setattr(server, "app", FastAPI())
+    for name in (
+        "_dashboard_enabled",
+        "_api_key",
+        "_default_timeout",
+        "_max_request_bytes",
+        "_body_receive_timeout",
+    ):
+        monkeypatch.setattr(server, name, getattr(server, name, None), raising=False)
+    monkeypatch.setattr(server, "configure_cors_from_env", lambda *args: None)
+    monkeypatch.setattr(server, "configure_trusted_hosts", lambda *args: None)
+    args = SimpleNamespace(
+        admin=admin,
+        api_key=None,
+        timeout=300,
+        max_request_bytes=None,
+        cors_origins=None,
+        trusted_hosts=None,
+        rate_limit=0,
+    )
+    cli._configure_engineless_server_security(args, server)
+    status = TestClient(server.app).get("/admin").status_code
+    assert status == (200 if admin else 404)

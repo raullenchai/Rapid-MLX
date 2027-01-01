@@ -1,3 +1,4 @@
+import importlib
 import io
 import sys
 import types
@@ -8,8 +9,6 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
-from rapid_mlx.audio.stt import STTEngine
 
 
 def wav(seconds=1, noise=False):
@@ -85,7 +84,9 @@ def route(monkeypatch):
         engine._loaded = True
         engine._enable_vad_pretrim = False
 
-    monkeypatch.setattr(STTEngine, "load", load)
+    # The class the route will import: another test may have reloaded the module.
+    current = importlib.import_module("rapid_mlx.audio.stt")
+    monkeypatch.setattr(current.STTEngine, "load", load)
     monkeypatch.setattr(
         "rapid_mlx.utils.model_file_guard.checked_stt_loader", lambda loader: loader
     )

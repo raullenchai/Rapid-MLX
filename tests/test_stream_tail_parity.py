@@ -365,3 +365,26 @@ def test_other_routes_hide_the_end_of_a_cut_call(route, step):
     text = '<think>why</think><tool_call>{"name": "get_weather", "arguments": {"city": "a <'
     _, sent, _ = _run_route(route, "hermes", "glm5", text, step, "length")
     assert sent == ("", 0)
+
+
+@pytest.mark.parametrize("separate_finish", [True, False])
+def test_text_before_an_unfinished_call_is_sent_once(separate_finish):
+    deltas = ["Hello ", "<function=unfinished"]
+    client = _replay(deltas, "auto", separate_finish)
+    events = sse(
+        client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "test-model",
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": TOOLS,
+                "stream": True,
+            },
+        ).text
+    )
+    streamed = "".join(
+        choice["delta"].get("content") or ""
+        for event in events
+        for choice in event.get("choices", [])
+    )
+    assert streamed.count("Hello") == 1

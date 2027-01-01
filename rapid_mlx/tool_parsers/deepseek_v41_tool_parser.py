@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Tool-call parser for DeepSeek-V4.1-Flash-1214's spaced DSML."""
 
-import contextlib
 import json
 import re
 import uuid
+from contextlib import suppress
 from typing import Any
 
+from ..api.tool_calling import _coerce_schema_value, _get_tool_param_config
 from .abstract_tool_parser import ExtractedToolCallInformation, ToolParserManager
 from .deepseek_v4_0731_tool_parser import DeepSeekV40731ToolParser
 
@@ -40,7 +41,7 @@ class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
 
     @classmethod
     def _read_envelope(
-        cls, text: str, cursor: int
+        cls, text: str, cursor: int, request: dict[str, Any] | None = None
     ) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
         """Read an entire envelope before making any of its invokes available."""
         invokes = []
@@ -50,6 +51,7 @@ class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
             if invoke is None:
                 return None
             arguments: dict[str, Any] = {}
+            declared = _get_tool_param_config(invoke["name"], request)
             cursor = _skip_whitespace(text, invoke.end())
             while not text.startswith(_INVOKE_END, cursor):
                 # Only the parameter closer delimits a value. Invoke and
@@ -60,9 +62,17 @@ class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
                 value: Any = parameter["value"]
                 if parameter["string"] == "false":
                     # A value the model mislabelled as JSON is still its
-                    # argument: keep the text, and the calls beside it.
-                    with contextlib.suppress(ValueError):
+                    # argument: read it as the tool declares it (``True`` for a
+                    # boolean), or keep the text, and the calls beside it.
+                    try:
                         value = json.loads(value, parse_constant=_reject_constant)
+                    except ValueError:
+                        coerced = _coerce_schema_value(
+                            value, declared.get(parameter["name"])
+                        )
+                        with suppress(ValueError):
+                            json.dumps(coerced, allow_nan=False)
+                            value = coerced
                 arguments[parameter["name"]] = value
                 cursor = _skip_whitespace(text, parameter.end())
             invokes.append((invoke["name"], arguments))
@@ -86,7 +96,9 @@ class DeepSeekV41ToolParser(DeepSeekV40731ToolParser):  # type: ignore[misc]
         calls: list[dict[str, str]] = []
         start = first
         while start >= 0:
-            envelope = self._read_envelope(model_output, start + len(self.START))
+            envelope = self._read_envelope(
+                model_output, start + len(self.START), request
+            )
             if envelope is None:
                 break
             end, invokes = envelope
