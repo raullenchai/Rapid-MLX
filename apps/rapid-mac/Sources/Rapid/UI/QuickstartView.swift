@@ -1784,7 +1784,7 @@ struct QuickstartView: View {
         case .idle:
             switch coordinator.stage {
             case .welcome:
-                if showsAccountPage { accountStep } else { welcomeStep }
+                if showsAccountPage, cloud?.isOff == false { accountStep } else { welcomeStep }
             case .chooseModel: chooseModelStep
             }
         case .lowDiskWarning(let freeBytes, let requiredBytes):

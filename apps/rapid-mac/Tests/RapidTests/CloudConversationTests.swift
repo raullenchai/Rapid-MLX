@@ -266,13 +266,16 @@ struct CloudConversationTests {
         let defaults = try #require(UserDefaults(suiteName: "cloud-off-\(UUID().uuidString)"))
         _ = try store.existingOrNew()
         let service = CloudAccountModelTests.Service([.success(try CloudAccountModelTests.account())])
+        var opened: [URL] = []
         func model() -> CloudAccountModel {
-            CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { _ in }, defaults: defaults)
+            CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { opened.append($0) }, defaults: defaults)
         }
         let account = model()
         await account.refresh()
         #expect(QuickstartView.offersAccount(account, isCached: false) == false)
         account.isOff = true
+        account.signIn()
+        #expect(opened.isEmpty)
         let cloud = Answers([.text("Hello", finish: "stop")])
         let chat = chat(account, cloud)
         chat.startCloudConversation()

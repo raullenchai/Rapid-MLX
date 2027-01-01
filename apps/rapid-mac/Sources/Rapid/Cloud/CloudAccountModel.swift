@@ -88,6 +88,7 @@ final class CloudAccountModel {
 
     /// Opens the browser and waits for the person to connect this Mac.
     func signIn(signUp: Bool = false) {
+        guard !isOff else { return }
         do {
             let key = try store.existingOrNew()
             problem = nil
