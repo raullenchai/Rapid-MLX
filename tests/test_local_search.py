@@ -4776,7 +4776,7 @@ def test_office_text_and_persisted_locators(tmp_path, suffix):
     asyncio.run(scenario())
 
 
-def pdf_fixture(*, encrypted=False, mixed=False, near_empty=False):
+def pdf_fixture(*, encrypted=False, restricted=False, mixed=False, near_empty=False):
     from pypdf import PdfReader, PdfWriter
     from pypdf.generic import DecodedStreamObject, NameObject
 
@@ -4792,6 +4792,8 @@ def pdf_fixture(*, encrypted=False, mixed=False, near_empty=False):
         writer.add_page(PdfReader(io.BytesIO(small_pdf())).pages[0])
     if encrypted:
         writer.encrypt("password")
+    if restricted:
+        writer.encrypt("", "owner", permissions_flag=0, algorithm="RC4-128")
     output = io.BytesIO()
     writer.write(output)
     return output.getvalue()
@@ -4808,6 +4810,12 @@ def pdf_fixture(*, encrypted=False, mixed=False, near_empty=False):
 def test_pdf_skip_classification(kwargs, reason):
     with pytest.raises(SkippedError, match=reason):
         extract(Path("file.pdf"), pdf_fixture(**kwargs))
+
+
+def test_pdf_that_only_restricts_printing_is_read():
+    data = pdf_fixture(mixed=True, restricted=True)
+    assert b"/Encrypt" in data
+    assert extract(Path("statement.pdf"), data) == [Unit("First", 2)]
 
 
 def test_mixed_pdf_indexes_text_page(tmp_path):

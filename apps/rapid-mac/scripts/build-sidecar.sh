@@ -138,7 +138,8 @@ FFMPEG_BUILD_JOBS="${FFMPEG_BUILD_JOBS:-4}"
 # Re-locked at 205 on 2027-01-01: hf_transfer's extension module is gone.
 # Re-locked at 105 on 2027-01-01: SciPy's 100 native libraries are gone.
 # Re-locked at 99 on 2027-01-01: fontTools' 6 extension modules are gone.
-MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-99}"
+# Re-locked at 98 on 2027-01-01: the cryptography package's library is gone.
+MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-98}"
 # Allow modest drift without blocking — wheel updates sometimes shift
 # 1-2 .so files. Bigger drift means a new dependency, needs review.
 # Kept at 5 across the 51 → 77 baseline rebase to give Pillow and
@@ -985,6 +986,27 @@ rm -rf \
     "$STAGE/site-packages/fontTools" \
     "$STAGE/site-packages/"fonttools-*.dist-info
 
+# The cryptography package (11 MB) is only used to decrypt PDF files. macOS has
+# the same ciphers built in, and rapid_mlx.local_search.pdf_crypto calls them
+# through pypdf's provider interface. PyJWT also imports it, but only to sign
+# with a private key, which the app never does.
+"$STAGE/python/bin/python3.12" - \
+    "$STAGE/site-packages/pypdf/_crypt_providers/__init__.py" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+old = "    from pypdf._crypt_providers._cryptography import (\n"
+new = "    from rapid_mlx.local_search.pdf_crypto import (\n"
+if source.count(old) != 1:
+    raise SystemExit("ERR: pypdf picks its cipher library differently; re-check it")
+path.write_text(source.replace(old, new), encoding="utf-8")
+PY
+rm -rf \
+    "$STAGE/site-packages/cryptography" \
+    "$STAGE/site-packages/"cryptography-*.dist-info
+
 # mlx-audio ships implementations for dozens of TTS families. The desktop
 # picker deliberately exposes only Qwen3 CustomVoice: it offers real named
 # preset speakers without the large Kokoro G2P or F5 cloning dependency
@@ -1338,7 +1360,7 @@ from rapid_mlx.image.sd35_runtime import SD35Large
 from rapid_mlx.image.sdxl_runtime import SDXL
 assert importlib.util.find_spec("torch") is None, "PyTorch must stay out of the DMG (size)"
 assert importlib.util.find_spec("matplotlib") is None, "matplotlib must stay out of the DMG (size)"
-for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", "scipy", "fontTools"):
+for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", "scipy", "fontTools", "cryptography"):
     assert importlib.util.find_spec(unused) is None, unused + " must stay out of the DMG (unused)"
 # The bundle reads CFF font encodings without fontTools: code 65 is glyph "B".
 from pypdf._cmap import _derive_character_map_from_cff_type1_font_file as cff_map
@@ -1347,6 +1369,17 @@ cff_font = bytes.fromhex(
     "0000230001410002010102030e0e"
 )
 assert cff_map(cff_font, {}, []) == ({"A": "B"}, [65])
+# It decrypts PDFs with the ciphers built into macOS.
+import io
+import jwt
+import pypdf
+assert pypdf._crypt_providers.crypt_provider[0] == "CommonCrypto"
+pdf = pypdf.PdfWriter()
+pdf.add_blank_page(9, 9)
+pdf.encrypt(user_password="", owner_password="owner", algorithm="AES-256")
+pdf_file = io.BytesIO()
+pdf.write(pdf_file)
+assert len(pypdf.PdfReader(pdf_file).pages) == 1
 import transformers
 transformers.AutoImageProcessor.from_pretrained
 for family in ("Gemma3", "SmolVLM", "Idefics2", "Idefics3"):

@@ -44,7 +44,7 @@ def test_packages_nothing_imports_are_removed_before_the_import_smoke() -> None:
         assert f'"$STAGE/site-packages/"{package}-*.dist-info' in unused[0]
     smoke = (
         'for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", '
-        '"scipy", "fontTools"):'
+        '"scipy", "fontTools", "cryptography"):'
     )
     assert script.index(unused[0]) < script.index(smoke)
 
@@ -181,4 +181,29 @@ def test_pdf_fonts_are_moved_off_fonttools_before_it_goes(tmp_path) -> None:
     refused = run()
     assert refused.returncode != 0
     assert "pypdf uses fontTools differently" in refused.stderr
+    assert removal < script.index('"$STAGE/python/bin/python3.12" -m compileall')
+
+
+def test_pdf_ciphers_are_moved_to_macos_before_cryptography_goes(tmp_path) -> None:
+    script = SIDECAR_BUILD.read_text()
+    removal = script.index('"$STAGE/site-packages/cryptography" ')
+    patch = script[:removal].rsplit("<<'PY'\n", 1)[1].split("\nPY\n")[0]
+    providers = tmp_path / "__init__.py"
+    providers.write_text(
+        "try:\n    from pypdf._crypt_providers._cryptography import (\n"
+        "        CryptAES,\n    )\nexcept ImportError:\n    pass\n"
+    )
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-c", patch, str(providers)],
+            capture_output=True,
+            text=True,
+        )
+
+    assert run().returncode == 0
+    assert "from rapid_mlx.local_search.pdf_crypto import (" in providers.read_text()
+    refused = run()
+    assert refused.returncode != 0
+    assert "pypdf picks its cipher library differently" in refused.stderr
     assert removal < script.index('"$STAGE/python/bin/python3.12" -m compileall')

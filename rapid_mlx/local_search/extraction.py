@@ -684,7 +684,8 @@ def extract(path: Path, data: bytes, max_bytes: int = MAX_BYTES) -> list[Unit]:
         except ImportError:
             raise SkippedError("unsupported") from None
         reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted:
+        # Files that only restrict printing or editing open without a password.
+        if reader.is_encrypted and not reader.decrypt(""):
             raise SkippedError(SKIP_REASONS["password"])
         units = []
         total = 0

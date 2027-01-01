@@ -188,7 +188,7 @@ struct SidecarBuildScriptTests {
                 "The trim must never remove the complete TTS model directory.")
         // Measured base runtimes plus the bundled ffmpeg and ffprobe, with
         // PyTorch and OpenCV excluded.
-        #expect(script.contains(#"MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-99}""#),
+        #expect(script.contains(#"MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-98}""#),
                 "The signing baseline must include the measured full-runtime closure.")
     }
 
