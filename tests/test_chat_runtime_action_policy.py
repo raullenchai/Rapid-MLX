@@ -11,7 +11,7 @@ from rapid_mlx.chat_runtime.tools.action_tools import run_process
 @pytest.mark.parametrize(
     "target", ["{root}", "{root}/", "{root}/.", "{root}/subdir/..", ".", "./"]
 )
-@pytest.mark.parametrize("command", ["git diff", "touch result.txt", "python3 safe.py"])
+@pytest.mark.parametrize("command", ["ls -l", "touch result.txt", "python3 safe.py"])
 def test_leading_workspace_cd(target, separator, command, tmp_path):
     (tmp_path / "subdir").mkdir()
     (tmp_path / "safe.py").write_text("print(42)")
@@ -19,7 +19,10 @@ def test_leading_workspace_cd(target, separator, command, tmp_path):
     assert execution_policy(text, str(tmp_path)) == execution_policy(
         command, str(tmp_path)
     )
-    assert not execution_policy(text, str(tmp_path)).prompt
+    # A script asks with or without the cd, and can be allowed for the conversation.
+    policy = execution_policy(text, str(tmp_path))
+    assert policy.allow_conversation
+    assert policy.prompt == command.startswith("python3")
 
 
 @pytest.mark.parametrize("separator", ["&&", ";"])
@@ -28,7 +31,7 @@ def test_leading_symlink_workspace_cd(separator, tmp_path):
     root.mkdir()
     alias = tmp_path / "alias"
     alias.symlink_to(root, target_is_directory=True)
-    assert not execution_policy(f"cd {alias} {separator} git diff", str(root)).prompt
+    assert not execution_policy(f"cd {alias} {separator} ls -l", str(root)).prompt
 
 
 @pytest.mark.parametrize(
@@ -42,7 +45,7 @@ def test_leading_symlink_workspace_cd(separator, tmp_path):
         "touch .git/config",
         "echo $(pwd)",
         "python3 unsafe.py",
-        "pushd .; git diff",
+        "pushd .; ls -l",
     ],
 )
 @pytest.mark.parametrize("separator", ["&&", ";"])
@@ -57,32 +60,32 @@ def test_workspace_cd_preserves_remainder_policy(command, separator, tmp_path):
 @pytest.mark.parametrize(
     "command",
     [
-        "cd {root}/subdir && git diff",
-        "cd {root}/.. && git diff",
-        "cd $PWD && git diff",
-        'cd "$PWD" && git diff',
-        "cd '${{PWD}}' && git diff",
-        "cd $(pwd) && git diff",
-        "cd `pwd` && git diff",
-        "cd {root}/* && git diff",
-        "cd {root}/[.] && git diff",
-        "cd {root}/{{.,subdir}} && git diff",
-        "cd - && git diff",
-        "cd ~ && git diff",
-        "cd ~user && git diff",
-        "cd && git diff",
-        "cd -- {root} && git diff",
-        "pushd {root} && git diff",
-        "echo ok && cd {root} && git diff",
+        "cd {root}/subdir && ls -l",
+        "cd {root}/.. && ls -l",
+        "cd $PWD && ls -l",
+        'cd "$PWD" && ls -l',
+        "cd '${{PWD}}' && ls -l",
+        "cd $(pwd) && ls -l",
+        "cd `pwd` && ls -l",
+        "cd {root}/* && ls -l",
+        "cd {root}/[.] && ls -l",
+        "cd {root}/{{.,subdir}} && ls -l",
+        "cd - && ls -l",
+        "cd ~ && ls -l",
+        "cd ~user && ls -l",
+        "cd && ls -l",
+        "cd -- {root} && ls -l",
+        "pushd {root} && ls -l",
+        "echo ok && cd {root} && ls -l",
         "cd {root}",
         "cd {root};",
         "cd {root} &&",
-        "cd {root} || git diff",
-        "cd {root} | git diff",
-        "cd {root} & git diff",
-        "cd {root} > output && git diff",
-        "cd {root} extra && git diff",
-        "cd {root} && cd {root} && git diff",
+        "cd {root} || ls -l",
+        "cd {root} | ls -l",
+        "cd {root} & ls -l",
+        "cd {root} > output && ls -l",
+        "cd {root} extra && ls -l",
+        "cd {root} && cd {root} && ls -l",
     ],
 )
 def test_other_cd_still_requires_approval(command, tmp_path):
@@ -97,23 +100,23 @@ def test_cd_rejects_ambiguous_symlink_parent_and_cdpath(tmp_path):
     (root / "subdir").mkdir()
     (tmp_path / "alias").symlink_to(root / "subdir", target_is_directory=True)
     # Physical resolution reaches root, but logical shell cd reaches tmp_path.
-    assert execution_policy(f"cd {tmp_path}/alias/.. && git diff", str(root)).prompt
+    assert execution_policy(f"cd {tmp_path}/alias/.. && ls -l", str(root)).prompt
     (root / "alias").symlink_to(root, target_is_directory=True)
     # A bare relative name can use an owner-opted-in CDPATH instead of cwd.
-    assert execution_policy("cd alias && git diff", str(root)).prompt
-    assert not execution_policy("cd ./alias && git diff", str(root)).prompt
+    assert execution_policy("cd alias && ls -l", str(root)).prompt
+    assert not execution_policy("cd ./alias && ls -l", str(root)).prompt
 
 
 @pytest.mark.parametrize("target", ["'{root}'", '"{root}"', r"{root}/\."])
 def test_cd_does_not_unquote_or_unescape_target(target, tmp_path):
-    command = f"cd {target.format(root=tmp_path)} && git diff"
+    command = f"cd {target.format(root=tmp_path)} && ls -l"
     assert execution_policy(command, str(tmp_path)).prompt
 
 
 def test_cd_resolution_error_keeps_approval(tmp_path):
     loop = tmp_path / "loop"
     loop.symlink_to(loop)
-    assert execution_policy(f"cd {loop} && git diff", str(tmp_path)).prompt
+    assert execution_policy(f"cd {loop} && ls -l", str(tmp_path)).prompt
 
 
 @pytest.mark.asyncio
