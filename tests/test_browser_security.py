@@ -31,6 +31,15 @@ def local_app(monkeypatch):
     return app, calls
 
 
+@pytest.mark.parametrize("suffix", ["%0A", "%0D", "%00", "%7F", "%0Ax"])
+def test_control_characters_in_path_are_refused(local_app, suffix):
+    app, calls = local_app
+    r = TestClient(app, base_url="http://localhost").get(f"/probe{suffix}")
+    assert r.status_code == 400
+    assert r.text == "Invalid request path"
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     "host",
     [
