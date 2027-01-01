@@ -166,7 +166,8 @@ struct ContentView: View {
     @AppStorage(VideoFeatureConfig.enabledKey)
     private var videoGenerationEnabled = VideoFeatureConfig.defaultEnabled
     @AppStorage(ComputerUseFeatureConfig.enabledKey)
-    private var computerUseEnabled = ComputerUseFeatureConfig.defaultEnabled
+    private var computerUseChosen = ComputerUseFeatureConfig.defaultEnabled
+    private var computerUseEnabled: Bool { ComputerUseFeatureConfig.isOffered && computerUseChosen }
     @AppStorage(ShareComputeFeatureConfig.enabledKey)
     private var shareComputeEnabled = ShareComputeFeatureConfig.defaultEnabled
     /// Window-level conversation search, opened from the toolbar.
