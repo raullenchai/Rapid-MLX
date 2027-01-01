@@ -262,7 +262,7 @@ def discover_or_start(profile: str = "default", *, timeout: float = 20.0) -> dic
     # A closed temporary chat must not get its deleted directory back.
     _private_directory(directory, parents=_temporary_for() is None)
     run = directory / "run"
-    _private_directory(run)
+    _private_directory(run, parents=False)
     deadline = time.monotonic() + timeout
     with os.fdopen(_open_private(run / "startup.lock", create=True), "w") as startup:
         while True:
@@ -363,7 +363,7 @@ async def run_owner(profile: str) -> None:
     app_process = _temporary_for()
     _private_directory(directory, parents=app_process is None)
     run = directory / "run"
-    _private_directory(run)
+    _private_directory(run, parents=False)
     lifetime = _open_private(run / "owner.lock", create=True)
     try:
         try:
@@ -423,8 +423,13 @@ async def run_owner(profile: str) -> None:
         watcher = None
         try:
             await store.recover_interrupted()
-            atomic_write(credential, token.encode())
-            atomic_write(run / "discovery.json", json.dumps(metadata).encode())
+            # A temporary chat closed during startup has no directory to return to.
+            atomic_write(credential, token.encode(), create_parent=False)
+            atomic_write(
+                run / "discovery.json",
+                json.dumps(metadata).encode(),
+                create_parent=False,
+            )
             # Startup and recovery must not consume the discoverable idle window.
             leases.touch()
             watcher = asyncio.create_task(watch_idle())

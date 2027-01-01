@@ -311,6 +311,23 @@ def test_temporary_owner_keeps_nothing_and_ends_with_its_chat(
         app.wait()
 
 
+async def test_owner_stops_once_its_temporary_chat_is_deleted(tmp_path, monkeypatch):
+    from rapid_mlx.chat_runtime import owner
+
+    home = tmp_path / "chat"
+    home.mkdir(mode=0o700)
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(home))
+    monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", str(os.getpid()))
+    monkeypatch.setenv("RAPID_MLX_CHAT_IDLE_SECONDS", "0.1")
+    running = asyncio.create_task(owner.run_owner("default"))
+    while not list(home.rglob("discovery.json")):
+        assert not running.done(), running.exception()
+        await asyncio.sleep(0.01)
+    shutil.rmtree(home)
+    await asyncio.wait_for(running, 10)
+    assert not home.exists()
+
+
 def test_closed_temporary_chat_does_not_get_its_directory_back(tmp_path, monkeypatch):
     monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path / "chat"))
     monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", str(os.getpid()))
@@ -320,6 +337,27 @@ def test_closed_temporary_chat_does_not_get_its_directory_back(tmp_path, monkeyp
     monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", "not-a-process")
     with pytest.raises(RuntimeError, match="is gone"):
         discover_or_start()
+
+
+async def test_temporary_chat_closed_during_startup_stays_gone(tmp_path, monkeypatch):
+    from rapid_mlx.chat_runtime import owner
+    from rapid_mlx.chat_runtime.store import Store
+
+    home = tmp_path / "chat"
+    home.mkdir(mode=0o700)
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(home))
+    monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", str(os.getpid()))
+    opened = Store.open
+
+    async def open_then_close_the_chat(*args, **options):
+        store = await opened(*args, **options)
+        shutil.rmtree(home)
+        return store
+
+    monkeypatch.setattr(Store, "open", open_then_close_the_chat)
+    with pytest.raises(FileNotFoundError):
+        await owner.run_owner("default")
+    assert not home.exists()
 
 
 def test_ensure_bootstrap_is_credential_silent(tmp_path):
