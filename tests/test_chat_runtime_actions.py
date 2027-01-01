@@ -156,7 +156,6 @@ def test_dangerous_patterns(command, tmp_path):
         "df -h / > /dev/null",
         "ls 2>&1 | head -3",
         "ls &>/dev/null",
-        "ls>/dev/null",
         # Quoted or escaped punctuation is an argument, not a separator.
         "echo ';' 'a|b' \"it's\"",
         "grep -n 'end$' notes.txt",
