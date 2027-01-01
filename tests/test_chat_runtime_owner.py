@@ -122,7 +122,7 @@ def test_newer_build_replaces_an_idle_older_owner(tmp_path, monkeypatch):
             trust_env=False,
         ).raise_for_status()
         # An older or unknown build never replaces a newer one.
-        for version in (rapid_mlx.__version__, "0.0.1", "unknown"):
+        for version in (rapid_mlx.__version__, "0.dev0", "unknown"):
             monkeypatch.setattr(rapid_mlx, "__version__", version)
             assert discover_or_start("update")["pid"] == first["pid"]
         monkeypatch.setattr(rapid_mlx, "__version__", "999.0")

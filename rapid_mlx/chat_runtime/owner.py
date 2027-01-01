@@ -131,7 +131,7 @@ def _is_older(build) -> bool:
     from rapid_mlx import __version__
 
     try:
-        return Version(build) < Version(__version__)
+        return bool(Version(build) < Version(__version__))
     except (InvalidVersion, TypeError):
         return False
 
