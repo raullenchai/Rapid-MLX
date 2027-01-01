@@ -2238,8 +2238,8 @@ struct ContentView: View {
         // measured footprint is trusted over ModelSizing's estimate (which
         // over-states low-bit / MoE models — e.g. bonsai-27b-2bit reads as
         // ~14.8 GB but really fits 16 GB), so a cached tier pick must not be
-        // rejected here. Mirrors ModelPickerBar.handleStartTap, the switch
-        // gate above, and CacheAwareDefault.bucketedFits.
+        // rejected here. Mirrors the switch gate above and
+        // CacheAwareDefault.bucketedFits.
         let rejectsAlias: (String) -> Bool = { candidate in
             !ModelSizing.isAvailable(
                 alias: candidate,

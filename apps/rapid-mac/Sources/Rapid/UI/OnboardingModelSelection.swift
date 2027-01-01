@@ -186,8 +186,8 @@ enum OnboardingModelSelection {
     /// which over-states low-bit / MoE footprints (the 32 GB tier's
     /// `qwen3.8-27b-4bit` reads ~22 GB as an estimate but its measured 8K
     /// serve peak is 20.0 GB and fits). This mirrors every start path —
-    /// ``ContentView.runLaunchAutoStart``, ``ModelPickerBar.handleStartTap``
-    /// and ``CacheAwareDefault`` all gate `.tooBig` on the same
+    /// ``ContentView.runLaunchAutoStart`` and ``CacheAwareDefault``
+    /// both gate `.tooBig` on the same
     /// ``RAMBucketedDefault.isRecommendedPick(alias:physicalRAMGB:)`` — so
     /// `.tooBig` is only a veto when the alias isn't THIS Mac's curated
     /// recommendation.

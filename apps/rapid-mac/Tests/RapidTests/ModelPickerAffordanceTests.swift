@@ -83,7 +83,7 @@ struct ModelPickerAffordanceTests {
         )
         #expect(
             src.contains("\"ModelPickerBar.ModelMenu\""),
-            "the picker needs an accessibility identifier so scripts/walkthrough.sh can drive it."
+            "the picker needs an accessibility identifier so GUI tests can drive it."
         )
     }
 

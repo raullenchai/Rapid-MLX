@@ -30,15 +30,11 @@ struct ModelPickerBar: View {
     /// (a) render a dedicated "Quickstart" section above
     /// "Recommended for your <RAM> GB Mac" so a user who skipped
     /// Quickstart can still one-click-install the demo model later,
-    /// and (b) disable the Start CTA while a Quickstart download is
-    /// in flight so a stray click can't race a second concurrent
-    /// download of the same alias. Optional so callers in unit
+    /// and (b) keep the selection on the Quickstart model while its
+    /// download is in flight. Optional so callers in unit
     /// tests / preview surfaces that don't care about Quickstart
     /// can omit the parameter and get the legacy behaviour.
     var quickstart: QuickstartCoordinator? = nil
-    /// Native titlebar presentation used by ``ContentView``. Tests and
-    /// standalone previews keep the original full-width strip by default.
-    var titlebarStyle: Bool = false
 
     /// Ollama-style inline presentation: render ONLY the compact model
     /// picker chip (no info button, status badge, or Start/Stop), for
@@ -76,9 +72,6 @@ struct ModelPickerBar: View {
     /// See ``ModelPickerVisibility`` for the threshold and copy.
     @AppStorage(ModelPickerVisibility.showAllStorageKey) private var showAllModels: Bool = false
     @State private var catalog: [ModelEntry] = []
-    /// Generation that produced ``catalog``. Kept beside the rows so a click
-    /// cannot relabel a stale entry with a newer download generation.
-    @State private var catalogGeneration: UInt = 0
     @State private var loadingCatalog = false
     @State private var discoveryFailure: CachedModelDiscoveryFailure?
     @State private var showCustom = false
@@ -121,11 +114,6 @@ struct ModelPickerBar: View {
     @State private var deleting: String?
     @State private var catalogRefreshGeneration: UInt = 0
 
-    // Retained for the legacy lifecycle helpers below, which remain as pure
-    // compatibility seams for their existing unit tests. No mounted control
-    // writes this state now that chat owns model startup (#1588).
-    @State private var pendingTooBigStart: String?
-
     /// v0.5.2: how long the freed-bytes toast stays visible before
     /// auto-clearing. Picked to be longer than a glance read but
     /// shorter than typical user idle so it doesn't linger across
@@ -151,8 +139,7 @@ struct ModelPickerBar: View {
         // selection must mirror the Quickstart alias — otherwise
         // the user sees Quickstart downloading the starter model while
         // the picker breadcrumb reads the RAM-bucketed default
-        // (e.g. ``qwen3.5-9b-4bit`` on an 18 GB Mac), and a stray
-        // Start CTA click would race a second concurrent download.
+        // (e.g. ``qwen3.5-9b-4bit`` on an 18 GB Mac).
         // This branch closes the visual half of the 3-way mismatch.
         if ModelPickerBar.isQuickstartInFlight(phase: quickstart?.phase),
            catalog.contains(where: { $0.alias == quickstartTargetAlias }) {
@@ -805,8 +792,7 @@ struct ModelPickerBar: View {
     /// another alias entry. Matches the cached/uncached glyph
     /// convention of the All-models rows (Label + leading SF Symbol)
     /// because NSMenuItem inside a SwiftUI ``Menu`` silently drops
-    /// trailing icons / multi-line ``VStack`` labels (see the
-    /// ``entryLabel`` comment for the same trap).
+    /// trailing icons / multi-line ``VStack`` labels.
     private func quickstartRow(entry: ModelEntry) -> some View {
         let row = ModelPickerVisibility.rowPresentation(
             title: ModelPickerBar.quickstartRowTitle(alias: entry.alias),
@@ -1247,11 +1233,10 @@ struct ModelPickerBar: View {
     /// exists. The previous build (a) split rows into a separate
     /// "Cached" section and (b) suffixed dimmed "may not fit on your
     /// Mac" text on borderline/tooBig entries — both removed. Fit
-    /// classification still drives the Start-click alert (handled
-    /// elsewhere) but no longer surfaces hazard text in the picker.
+    /// classification still gates starting a model (see
+    /// ``ContentView``) but no longer surfaces hazard text in the picker.
     /// Rows are no longer disabled by ``.tooBig``: a user can pick
-    /// any alias from the picker, and the Start CTA wires the actual
-    /// guardrail via the confirmation alert.
+    /// any alias from the picker.
     private func aliasButton(_ entry: ModelEntry, notFit: Bool = false) -> some View {
         let bucket = ModelPickerVisibility.qualityBucket(for: entry.alias)
         let footprint = ModelSizing.estimate(alias: entry.alias)
@@ -1321,9 +1306,9 @@ struct ModelPickerBar: View {
             }
             // v0.5.7: side-car download affordance. Only offered when
             // the alias isn't cached and isn't already being pulled.
-            // v0.6.9 drops the `.tooBig` gate here — the Start CTA
-            // alert handles that case end-to-end, and right-click is
-            // a power-user affordance.
+            // v0.6.9 drops the `.tooBig` gate here — starting the model
+            // is gated separately, and right-click is a power-user
+            // affordance.
             if !entry.cached
                 && !downloads.isDownloading(entry.alias) {
                 Button {
@@ -1334,34 +1319,6 @@ struct ModelPickerBar: View {
                 .accessibilityIdentifier("ModelPickerBar.Context.Download.\(entry.alias)")
             }
         }
-    }
-
-    /// v0.6.9-rc: NSMenuItem drops trailing icons inside HStack
-    /// labels. The previous shape (Text(alias) + Spacer + Circle())
-    /// rendered as just the alias name in the dropdown — the green
-    /// dot never reached the user. Fix is a leading SF Symbol via
-    /// Label (NSMenuItem renders Label's icon at the gutter) so
-    /// cached aliases get a visible cue distinct from uncached ones.
-    /// Filled circle = on disk; dashed circle = will download on
-    /// Start. Symbol-only differentiation works even when NSMenu
-    /// strips the green tint that SwiftUI would otherwise apply.
-    ///
-    /// cycle-10: the title string now carries an optional bucket
-    /// suffix when the alias is in the ``.small`` / ``.tiny`` quality
-    /// bucket (< 3B parsed params after the cycle-11 strict-bound
-    /// tighten — ``llama3-3b-4bit`` and other 3B aliases stay clean).
-    /// #348: the suffix is bucket-distinct (``.tiny`` → " · tiny",
-    /// ``.small`` → " · small") so the data-model split shows up in
-    /// the picker instead of both buckets sharing the "· tiny" label.
-    /// NSMenuItem honours one Text inside the Label so the suffix has
-    /// to ride in the title rather than as a trailing badge view;
-    /// pulled into ``aliasButtonTitle`` for testability.
-    @ViewBuilder
-    private func entryLabel(_ entry: ModelEntry, bucket: ModelPickerVisibility.QualityBucket) -> some View {
-        Label(
-            ModelPickerBar.aliasButtonTitle(alias: entry.alias, bucket: bucket, among: catalog.map(\.alias)),
-            systemImage: ModelPickerBar.cacheGlyph(cached: entry.cached)
-        )
     }
 
     /// Pure helper — compose the alphabetical-row title from the
@@ -1407,15 +1364,6 @@ struct ModelPickerBar: View {
     /// the badge before they click. Composed onto a separate line
     /// after the quality-tooltip + cache hint so all three signals
     /// stack without crowding.
-    static func aliasRowHelpText(bucket: ModelPickerVisibility.QualityBucket, cached: Bool) -> String {
-        return aliasRowHelpText(alias: "", bucket: bucket, cached: cached)
-    }
-
-    /// #133 overload — same shape as the original two-arg helper but
-    /// adds the tools-badge tooltip when ``alias`` is non-``.known``.
-    /// Kept as an overload so existing callers (and the existing
-    /// ``ModelPickerBarTests`` suite) still resolve against the
-    /// two-arg form without churn.
     ///
     /// FU-9: the appended line now varies by ``ToolUseConfidence``
     /// so the hover tooltip mirrors the per-state badge wording.
@@ -1445,8 +1393,7 @@ struct ModelPickerBar: View {
         // Empty alias resolves to .unknown above, but
         // ``shouldBadgeAliasForToolUse`` defensively suppresses for
         // the picker placeholder row; mirror that here so the
-        // two-arg overload (alias="") never inherits the FU-9
-        // tooltip when no model is selected.
+        // FU-9 tooltip never shows when no model is selected.
         guard !alias.isEmpty else { return base }
         if base.isEmpty {
             return toolsLine
@@ -1516,310 +1463,6 @@ struct ModelPickerBar: View {
         return "questionmark.circle"
     }
 
-    /// Pure derivation of the subtitle from server state + observed
-    /// startup activity. Extracted so unit tests can pin the copy
-    /// without standing up a real ``ServerManager``.
-    ///
-    /// The pill is a SUMMARY, not a second progress bar: the full
-    /// byte / speed / ETA read-out lives in the chat's startup banner
-    /// (the one detailed home — 2026-07 dedup, the screenshot showed
-    /// the identical numbers rendered twice). Here: one word of state
-    /// above (``stateLabel``) and, while downloading, "12% · 4 min
-    /// left". The elapsed clock is appended by the caller's
-    /// TimelineView as before.
-    static func progressSubtitle(
-        state: ServerState,
-        activity: DownloadProgress.StartupActivity,
-        fraction: Double?,
-        eta: String?
-    ) -> String? {
-        guard case .starting = state else { return nil }
-        switch activity {
-        case .starting:
-            // v0.4.36: never nil during .starting — the copy always
-            // shows so the elapsed clock has a slot to render
-            // alongside, and the user gets immediate feedback that
-            // the start command was received.
-            return String(localized: "Starting the model…")
-        case .loading:
-            return String(localized: "Loading into memory…")
-        case .warmingUp:
-            return String(localized: "Warming up…")
-        case .downloading:
-            guard let fraction else { return String(localized: "Downloading…") }
-            let pct = max(0, min(100, Int((fraction * 100).rounded())))
-            // if-let rather than Optional.map: a closure literal inside
-            // this @MainActor type inherits main-actor isolation, and
-            // this helper is documented as callable from anywhere
-            // (SIGTRAP via dispatch_assert_queue when a nonisolated
-            // test called it — the closure was the only isolated bit).
-            if let eta { return "\(pct)% · \(eta)" }
-            return "\(pct)%"
-        }
-    }
-
-    private var startStopButtons: some View {
-        HStack(spacing: 8) {
-            if server.isOperating {
-                ProgressView()
-                    .controlSize(.small)
-                // v0.4.28: bare spinner read as "click was lost" on a
-                // multi-second graceful shutdown. The starting path
-                // already gets its label from the state badge
-                // ("Starting / Downloading / Loading <alias>"), so we
-                // only surface explicit text here for the stop path —
-                // i.e. when the server is still `.ready` but we're
-                // mid-``server.stop()``.
-                if isStoppingInFlight {
-                    Text("Stopping…")
-                        .font(.rapid(.callout))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if isStartable {
-                // v0.5: when the action isn't available yet (no model
-                // picked, or rapid-mlx missing) we render a *bordered*
-                // button rather than a disabled ``.borderedProminent``.
-                // A disabled prominent button washes its label to a
-                // near-invisible white-on-faint-blue; the bordered
-                // variant keeps "Download & start" dark and legible
-                // while still clearly reading as inactive.
-                if canStart {
-                    // v0.6: custom amber fill + dark label (vs
-                    // .borderedProminent, which renders white text that's
-                    // unreadable on #EFA23A). Matches the New chat CTA.
-                    Button {
-                        handleStartTap()
-                    } label: {
-                        Label(startButtonLabel, systemImage: startButtonIcon)
-                            .font(.rapid(.callout).weight(.semibold))
-                            .foregroundStyle(startLabelColor)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(startButtonTint)
-                            )
-                    }
-                    .buttonStyle(.pressable)
-                    .help(startButtonHelp)
-                    .accessibilityIdentifier("ModelPickerBar.PrimaryButton")
-                } else {
-                    Button {
-                        handleStartTap()
-                    } label: {
-                        Label(startButtonLabel, systemImage: startButtonIcon)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(true)
-                    .help(startButtonHelp)
-                    .accessibilityIdentifier("ModelPickerBar.PrimaryButton")
-                }
-            } else {
-                Button {
-                    Task { await server.stop() }
-                } label: {
-                    // "Stop model" (not a bare "Stop") disambiguates this
-                    // server-unload control from the composer's "Stop
-                    // response" circle, which halts only the current
-                    // generation. During streaming both are on screen; a
-                    // mis-click on a bare "Stop" here unloaded the model
-                    // and forced a full reload on the next turn.
-                    Label("Stop model", systemImage: "stop.fill")
-                }
-                .buttonStyle(.bordered)
-                .disabled(server.isOperating)
-                .help("Stop the running model and free its memory")
-                .accessibilityIdentifier("ModelPickerBar.PrimaryButton")
-            }
-        }
-    }
-
-    /// True while ``server.stop()`` is mid-flight. ServerManager keeps
-    /// the state at ``.ready`` (or ``.crashed``) until the child has
-    /// drained, so an ``isOperating`` flag on top of a ready-ish state
-    /// is the canonical signal for "shutting down right now."
-    private var isStoppingInFlight: Bool {
-        ModelPickerBar.isStoppingInFlight(state: server.state, isOperating: server.isOperating)
-    }
-
-    /// Pure helper so tests can pin the (state, isOperating) → "show
-    /// Stopping…" truth table without standing up a live
-    /// ``ServerManager``. Mirrors the ``MainAreaBranch`` pattern in
-    /// ``ContentView``.
-    static func isStoppingInFlight(state: ServerState, isOperating: Bool) -> Bool {
-        guard isOperating else { return false }
-        switch state {
-        case .ready, .crashed: return true
-        case .starting, .idle, .stopped, .missing: return false
-        }
-    }
-
-    /// Whether the selected alias is locally cached. Drives the
-    /// Start button's label/icon/tint so a user picking an
-    /// unseen model has correct expectations BEFORE they click —
-    /// the previous build silently triggered a multi-minute HF
-    /// download with no warning.
-    private var selectedAliasIsCached: Bool {
-        catalog.first(where: { $0.alias == alias })?.cached ?? false
-    }
-
-    private var startButtonLabel: String {
-        // Two-step: name one action at a time. Uncached ⇒ "Download" (fetch
-        // only); once on disk the same button becomes "Start" (load). Matches
-        // the readiness banner so both controls speak the same verb.
-        selectedAliasIsCached ? String(localized: "Start") : String(localized: "Download")
-    }
-
-    private var startButtonIcon: String {
-        selectedAliasIsCached ? "play.fill" : "icloud.and.arrow.down"
-    }
-
-    /// Start-button fill. v0.6: the brand amber #EFA23A for a cached
-    /// start (matches the New chat CTA); the uncached download click
-    /// stays orange to flag "this will take a while."
-    private var startButtonTint: Color {
-        selectedAliasIsCached ? RapidTheme.amber : .orange
-    }
-
-    /// Legible label colour for the Start fill: dark graphite on the
-    /// light amber, white on the darker download-orange.
-    private var startLabelColor: Color {
-        selectedAliasIsCached
-            ? Color(nsColor: NSColor(deviceWhite: 0.13, alpha: 1.0))
-            : .white
-    }
-
-    private var startButtonHelp: String {
-        // F-LWT-1: surface the reason when the CTA is gated by a
-        // Quickstart flow. Without this the user sees a greyed-out
-        // button with the normal "Download from HF, then start"
-        // tooltip and reads the gate as a bug.
-        if ModelPickerBar.isQuickstartInFlight(phase: quickstart?.phase) {
-            return String(localized: "Quickstart download in progress")
-        }
-        return selectedAliasIsCached
-            ? String(localized: "Start the model (cached locally)")
-            : String(localized: "Download the weights from Hugging Face. Start it once the download finishes. Can take several minutes on first run.")
-    }
-
-    // MARK: - v0.6.9 tooBig Start guard
-
-    /// Handle a click on the Start (or Download & start) button.
-    ///
-    /// If ``ModelSizing.classify`` returns ``.tooBig`` for the
-    /// currently selected alias on this hardware, surface a
-    /// confirmation alert before the spawn so the user has to opt in
-    /// to the OOM risk. ``.recommended`` and ``.borderline`` skip the
-    /// alert and start directly — borderline is "tight but should
-    /// run," and the picker already biases the recommended-section
-    /// rows to comfortable fits.
-    ///
-    /// The alert state is held by ``pendingTooBigStart``; the actual
-    /// ``server.start(alias:)`` call fires either immediately (safe
-    /// fit) or from the alert's "Start anyway" handler.
-    private func handleStartTap() {
-        let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        // Two-step: an uncached tap only DOWNLOADS. No .tooBig / memory guard
-        // here — those belong to Start, once the weights are on disk and the
-        // user asks to load them. The button flips to "Start" when the pull
-        // lands (``selectedAliasIsCached``). Matches the readiness banner's
-        // ``download`` action.
-        if !selectedAliasIsCached {
-            let entry = catalog.first(where: { $0.alias == trimmed })
-            if !downloads.isDownloading(trimmed) {
-                _ = downloads.startDownload(alias: trimmed, hfPath: entry?.hfRepo, totalBytes: entry?.displayedModelSize?.byteCount)
-            }
-            return
-        }
-        // A recommended pick trusts the curated table's measured
-        // footprint over ModelSizing's estimate (which over-states
-        // low-bit / MoE models), so it skips the .tooBig gate — the
-        // table already vetted it fits this Mac's RAM tier.
-        let catalogEntry = catalog.first(where: { $0.alias == trimmed })
-        if !ModelSizing.isAvailable(
-            alias: trimmed,
-            on: hardware,
-            catalogEntry: catalogEntry
-        ) {
-            pendingTooBigStart = trimmed
-            return
-        }
-        let hfPath = catalogEntry?.hfRepo
-        let catalogEntryHint = catalogEntry.map {
-            ServerManager.CatalogEntryHint(
-                entry: $0,
-                generation: catalogGeneration
-            )
-        }
-        // Launch flags are applied inside ServerManager.start (one choke
-        // point for every start path), RAM-gated to the recommended pick.
-        Task {
-            await server.start(
-                alias: trimmed,
-                hfPath: hfPath,
-                catalogEntryHint: catalogEntryHint
-            )
-        }
-    }
-
-    /// Alert title shown when the user tries to Start a ``.tooBig``
-    /// alias. Front-loads the host's physical RAM and the alias name
-    /// so the user reads "alias-x likely won't fit your 18 GB Mac"
-    /// at a glance — same pattern as the delete-confirmation dialog
-    /// (size-first, then identity).
-    private var tooBigAlertTitle: String {
-        ModelPickerBar.tooBigAlertTitle(
-            alias: pendingTooBigStart ?? "",
-            physicalRAMGB: hardware.physicalRAMGB
-        )
-    }
-
-    /// Alert body: estimated footprint vs. available RAM + a single
-    /// warning sentence. Pulled to a helper so the copy can be pinned
-    /// from ``ModelPickerBarTests`` without a SwiftUI host.
-    private func tooBigAlertMessage(for aliasToStart: String) -> String {
-        ModelPickerBar.tooBigAlertMessage(
-            alias: aliasToStart,
-            footprint: ModelSizing.estimate(alias: aliasToStart),
-            hardware: hardware
-        )
-    }
-
-    /// Pure helper — produces the title string from alias + RAM. Test
-    /// suite pins both the at-1-GB clamp and the rounded display so
-    /// future copy churn can't silently regress.
-    static func tooBigAlertTitle(alias: String, physicalRAMGB: Double) -> String {
-        let gb = max(1, Int(physicalRAMGB.rounded()))
-        if alias.isEmpty {
-            return String(localized: "This model likely won't fit your \(gb) GB Mac")
-        }
-        return String(localized: "\(ModelDisplayName.name(for: alias)) likely won't fit your \(gb) GB Mac")
-    }
-
-    /// Pure helper — produces the body string from the footprint and
-    /// hardware. Two sentences: (1) estimated need vs. usable RAM,
-    /// (2) consequence of pressing on. Kept terse — alerts that
-    /// span multiple paragraphs read as noise the user just dismisses.
-    static func tooBigAlertMessage(
-        alias: String,
-        footprint: ModelSizing.Footprint,
-        hardware: MacHardware
-    ) -> String {
-        let usable = DownloadProgress.formatMemory(DownloadProgress.bytes(fromDouble: hardware.usableRAMGB * Double(1 << 30)))
-        let total = DownloadProgress.formatMemory(DownloadProgress.bytes(fromDouble: footprint.totalGB * Double(1 << 30)))
-        let firstSentence: String
-        if footprint.paramsBillions != nil && footprint.totalGB > 0 {
-            firstSentence = String(localized: "Estimated need ≈ \(total); your Mac has about \(usable) available for the model.")
-        } else {
-            // Unknown parameter count — skip the numeric comparison
-            // rather than report "0 GB needed" which reads as a bug.
-            firstSentence = String(localized: "Estimated footprint exceeds your Mac's usable RAM (\(usable)).")
-        }
-        return String(localized: "\(firstSentence) Continuing may cause swap thrashing, performance crashes, or system lock-up.")
-    }
-
     /// v1.0.1: the last native-blue surface in the app.
     ///
     /// ``.roundedBorder`` drew AppKit's bezel plus the system focus
@@ -1875,33 +1518,8 @@ struct ModelPickerBar: View {
         showCustom = false
     }
 
-    private var isStartable: Bool {
-        switch server.state {
-        case .starting, .ready: return false
-        default: return true
-        }
-    }
-
-    private var canStart: Bool {
-        if server.isOperating { return false }
-        if case .missing = server.state { return false }
-        // F-LWT-1: while Quickstart is mid-flow (low-disk warning,
-        // download, serve handoff), the Start CTA disables so a stray
-        // click on the still-visible picker can't race a second
-        // concurrent download / serve of any alias. Released the
-        // instant the coordinator dismisses (.idle phase + not
-        // visible per the parent's predicate) OR the flow reaches
-        // ``.ready`` / ``.failed``. See ``isQuickstartInFlight`` for
-        // the exact phase whitelist.
-        if ModelPickerBar.isQuickstartInFlight(phase: quickstart?.phase) {
-            return false
-        }
-        let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty
-    }
-
     /// Pure helper: ``true`` iff a Quickstart flow currently owns
-    /// the Start CTA. Disabled phases are ``.lowDiskWarning``,
+    /// the picker's selection. In-flight phases are ``.lowDiskWarning``,
     /// ``.downloading``, ``.skippingDownload``, ``.starting`` and
     /// ``.ready`` (everything between "Get started" and the user
     /// finishing setup — ``.skippingDownload`` included, because
@@ -1916,8 +1534,7 @@ struct ModelPickerBar: View {
     /// ``.ready`` moved from released to in-flight with Onboarding V3.
     /// It used to mean "Quickstart finished and ChatView owns the frame";
     /// it now means the onboarding surface is still up, holding the whole
-    /// window, waiting for Start chatting. Releasing the gate there would
-    /// claim the picker owns a CTA the user cannot even see.
+    /// window, waiting for Start chatting.
     static func isQuickstartInFlight(phase: QuickstartCoordinator.Phase?) -> Bool {
         guard let phase else { return false }
         switch phase {
@@ -2013,107 +1630,6 @@ struct ModelPickerBar: View {
         alias = target
     }
 
-    /// v1.0: delegates to ``ServerStatusPill``, which owns the single
-    /// lifecycle → colour mapping for the whole app.
-    ///
-    /// The semantics it inherits are the ones this property already
-    /// implemented — #129's collapse of ``.idle``/``.stopped`` onto one
-    /// off-state colour, amber for starting, green for ready — with two
-    /// corrections: the off-state is now the explicit ``statusIdle``
-    /// token rather than `.secondary` (which shifts with the
-    /// surrounding foreground style), and ``.missing`` reads as an
-    /// error rather than a neutral grey, since a missing sidecar is a
-    /// fault the user has to act on.
-    private var stateColor: Color {
-        ServerStatusPill(state: server.state).tint
-    }
-
-    private var stateLabel: String {
-        Self.stateLabel(
-            state: server.state,
-            activity: server.downloadProgress.startupActivity
-        )
-    }
-
-    private var displayedStateLabel: String {
-        Self.displayedStateLabel(
-            state: server.state,
-            activity: server.downloadProgress.startupActivity,
-            titlebarStyle: titlebarStyle
-        )
-    }
-
-    /// The native titlebar deliberately collapses every in-flight phase to
-    /// one stable word. The central starting overlay owns file, byte, and
-    /// warm-up details without forcing the window toolbar to resize.
-    ///
-    /// Keyed off ``DownloadProgress.StartupActivity`` (not the tqdm
-    /// phase) since the activity-relabel dogfood fix: outside the
-    /// titlebar the word must stay a NETWORK truth ("Downloading"
-    /// iff bytes provably move), and inside it the collapse makes
-    /// the distinction moot anyway.
-    static func displayedStateLabel(
-        state: ServerState,
-        activity: DownloadProgress.StartupActivity,
-        titlebarStyle: Bool
-    ) -> String {
-        if titlebarStyle, case .starting = state {
-            return String(localized: "Starting")
-        }
-        return stateLabel(state: state, activity: activity)
-    }
-
-    /// Pure derivation of the status pill copy from server state +
-    /// observed startup activity.
-    ///
-    /// History, because this word has flip-flopped twice: #130 split
-    /// ``.fetching`` off as "Resolving" (cache-hit relaunches flash
-    /// that phase with zero bytes moving); #150 collapsed it back to
-    /// "Downloading" (a tqdm parse bug parked real downloads on
-    /// .fetching, and "Resolving" read as a network stall). Both
-    /// failed because they keyed a NETWORK claim off a tqdm PHASE.
-    /// The word now keys off ``DownloadProgress.startupActivity`` —
-    /// measured byte growth over a pre-spawn baseline — so
-    /// "Downloading" appears iff bytes provably move, and a cached
-    /// start reads "Loading" for the mmap/Metal window (2026-07
-    /// dogfood: the pill claimed "Downloading 5.6 GB / 5.6 GB · 100%"
-    /// while switching to an already-downloaded model). A future tqdm
-    /// parser regression now degrades to "Loading" (safe), never to a
-    /// false "Downloading".
-    static func stateLabel(
-        state: ServerState,
-        activity: DownloadProgress.StartupActivity
-    ) -> String {
-        switch state {
-        case .missing: return String(localized: "Not installed")
-        case .idle, .stopped:
-            // #129: visually identical pills meaning two different
-            // server-lifecycle states confused users. After a Stop
-            // transition we previously rendered "Stopped" with an
-            // amber-tinted dot — but the user has no actionable
-            // distinction from a cold-launch "Idle" (no warm process,
-            // no warm cache, Start re-spawns from scratch in both).
-            // Collapse the user-facing copy to a single off-state,
-            // matching Ollama / LM Studio. The internal ``ServerState``
-            // enum keeps both cases so other surfaces can still react
-            // (e.g. session-restore behavior on .stopped).
-            return String(localized: "Idle")
-        case .starting:
-            // The alias is intentionally omitted — the picker to the
-            // left already names the model, so repeating it here was
-            // duplicate clutter. ``progressSubtitle`` carries the
-            // percent + ETA summary below the label.
-            switch activity {
-            case .downloading: return String(localized: "Downloading")
-            case .warmingUp: return String(localized: "Warming up")
-            case .loading: return String(localized: "Loading")
-            case .starting: return String(localized: "Starting")
-            }
-        case .ready: return String(localized: "Ready")
-        case .crashed: return String(localized: "Crashed")
-        }
-    }
-
     /// v0.5.2: drive ``rapid-mlx rm`` for one alias and refresh the
     /// catalog so the row's green-dot + size column flip to "uncached"
     /// the instant the CLI returns. ``deleting`` gates against a
@@ -2193,7 +1709,6 @@ struct ModelPickerBar: View {
         }
         discoveryFailure = result.failure
         self.catalog = entries
-        catalogGeneration = generation
         TrayModelSource.publish(catalog: entries)
         let normalized = Self.normalizedChatSelection(
             currentAlias: alias,

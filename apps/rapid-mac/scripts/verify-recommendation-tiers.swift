@@ -305,8 +305,8 @@ check(launchFlags(forAlias: "qwen3.6-35b-4bit", physicalRAMGB: 96).isEmpty, "fas
 
 // Mirror the `.tooBig && !isRecommendedPick` predicate shared by every
 // start path that consults ModelSizing: ContentView.runLaunchAutoStart's
-// AutoStartDecision `rejectsAlias`, ModelPickerBar.handleStartTap, the
-// ContentView switch gate, and CacheAwareDefault.bucketedFits. A
+// AutoStartDecision `rejectsAlias`, the ContentView switch gate, and
+// CacheAwareDefault.bucketedFits. A
 // recommended pick trusts the curated footprint, so it is NEVER rejected
 // even when ModelSizing over-estimates it as .tooBig.
 func rejectsForAutoStart(alias a: String, modelSizingSaysTooBig tooBig: Bool, physicalRAMGB ram: Double) -> Bool {

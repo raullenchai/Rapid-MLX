@@ -7971,26 +7971,6 @@
         }
       }
     },
-    "Estimated need ≈ %@; your Mac has about %@ available for the model." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "预计需要约 %1$@；你的 Mac 有约 %2$@ 可供模型使用。"
-          }
-        }
-      }
-    },
-    "Estimated footprint exceeds your Mac's usable RAM (%@)." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "预计内存占用超过你的 Mac 可用的内存（%@）。"
-          }
-        }
-      }
-    },
     "Acceleration" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11072,16 +11052,6 @@
         }
       }
     },
-    "Not installed" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未安装"
-          }
-        }
-      }
-    },
     "Crashed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11360,16 +11330,6 @@
         }
       }
     },
-    "%@ Continuing may cause swap thrashing, performance crashes, or system lock-up." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 继续操作可能导致频繁换页、性能崩溃或系统卡死。"
-          }
-        }
-      }
-    },
     "%@ file, %@, %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11426,16 +11386,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 未在运行，重试后可继续。"
-          }
-        }
-      }
-    },
-    "%@ likely won't fit your %lld GB Mac" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 可能超出这台 %lld GB Mac 的内存"
           }
         }
       }
@@ -13314,16 +13264,6 @@
         }
       }
     },
-    "Download the weights from Hugging Face. Start it once the download finishes. Can take several minutes on first run." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从 Hugging Face 下载权重，下载完成后即可启动。首次运行可能需要几分钟。"
-          }
-        }
-      }
-    },
     "Download update %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -14520,16 +14460,6 @@
         }
       }
     },
-    "Loading into memory…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在载入内存…"
-          }
-        }
-      }
-    },
     "Loading model catalog…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -15442,16 +15372,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快速开始"
-          }
-        }
-      }
-    },
-    "Quickstart download in progress" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "快速开始下载进行中"
           }
         }
       }
@@ -16706,16 +16626,6 @@
         }
       }
     },
-    "Start the model (cached locally)" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "启动模型（已缓存在本地）"
-          }
-        }
-      }
-    },
     "Starting %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16786,16 +16696,6 @@
         }
       }
     },
-    "Stop model" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止模型"
-          }
-        }
-      }
-    },
     "Stop serving and delete %@ from disk" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16822,16 +16722,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "卸载模型前请先停止正在生成的回复"
-          }
-        }
-      }
-    },
-    "Stop the running model and free its memory" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止正在运行的模型并释放其内存"
           }
         }
       }
@@ -17182,16 +17072,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此模型正在使用一次性密钥。"
-          }
-        }
-      }
-    },
-    "This model likely won't fit your %lld GB Mac" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此模型可能超出这台 %lld GB Mac 的内存"
           }
         }
       }
