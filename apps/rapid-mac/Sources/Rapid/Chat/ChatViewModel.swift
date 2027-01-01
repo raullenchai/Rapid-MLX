@@ -2202,11 +2202,8 @@ final class ChatViewModel {
         guard let registry = tools as? CompositeToolRegistry else { return result }
         result.askBeforeFetch = registry.builtin.browseApproval.mode == .ask
         let search = registry.builtin.webSearch
-        // The harness has no DuckDuckGo; its own free service answers instead.
-        if search.provider != .duckduckgo {
-            result.searchProvider = search.provider.rawValue
-            result.searchKey = search.apiKey(for: search.provider)
-        }
+        result.searchProvider = search.provider.rawValue
+        result.searchKey = search.apiKey(for: search.provider)
         result.connectors = registry.mcp.definitions.map(\.function.name).sorted()
         result.approvedConnectors = result.connectors.filter(registry.mcp.approval.isGranted)
         return result

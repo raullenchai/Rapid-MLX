@@ -80,11 +80,10 @@ struct OwnerToolSettingsTests {
     @Test func connectorsStayOffWithTheirMasterSwitch() async throws {
         let parts = try await make(connectors: false)
         parts.registry.builtin.browseApproval.mode = .autoApproveAll
-        parts.registry.builtin.webSearch.provider = .duckduckgo
         let request = try await sent(parts)
         #expect(request.connectorTools == nil)
         #expect(request.askBeforeFetch == nil)
-        #expect(request.webSearchProvider == nil)
+        #expect(request.webSearchProvider == "keenable")
     }
 
     @Test func olderOwnerNeverIgnoresToolSettings() async throws {
