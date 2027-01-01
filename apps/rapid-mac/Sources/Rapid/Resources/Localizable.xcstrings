@@ -82,12 +82,12 @@
         }
       }
     },
-    "Cloud conversations are answered by QuickSilver Pro and its model providers, not by this Mac. Only the text of conversations marked Cloud is sent." : {
+    "Cloud conversations are answered by QuickSilver Pro and its model providers, not by this Mac. Only conversations marked Cloud are sent, with the time, time zone and language of this Mac." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "云端对话由 QuickSilver Pro 及其模型供应商回答，不在这台 Mac 上运行。只会发送标有“云端”的对话文字。"
+            "value" : "云端对话由 QuickSilver Pro 及其模型供应商回答，不在这台 Mac 上运行。只会发送标有“云端”的对话，以及这台 Mac 的时间、时区和语言。"
           }
         }
       }

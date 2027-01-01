@@ -13,6 +13,7 @@ protocol ChatTurnClient: Sendable {
     func supportsFolderChat() async throws -> Bool
     func supportsTurnSettings() async throws -> Bool
     func supportsFromMessage() async throws -> Bool
+    func supportsCloud() async throws -> Bool
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics?
     func setFolderScope(conversationID: String, scope: FolderChatScope?) async throws
     func sourcePreview(conversationID: String, attachmentID: String) async throws -> FolderSourcePreview
@@ -41,6 +42,7 @@ extension ChatTurnClient {
     func supportsFolderChat() async throws -> Bool { false }
     func supportsTurnSettings() async throws -> Bool { false }
     func supportsFromMessage() async throws -> Bool { false }
+    func supportsCloud() async throws -> Bool { false }
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics? { nil }
     func setFolderScope(conversationID: String, scope: FolderChatScope?) async throws { throw ChatTurnClientError.invalidResponse }
     func sourcePreview(conversationID: String, attachmentID: String) async throws -> FolderSourcePreview { throw ChatTurnClientError.invalidResponse }
@@ -131,6 +133,7 @@ actor URLSessionChatTurnClient: ChatTurnClient {
     func supportsTurnSettings() async throws -> Bool { try await supports("turn_settings_v1") }
 
     func supportsFromMessage() async throws -> Bool { try await supports("from_message_v1") }
+    func supportsCloud() async throws -> Bool { try await supports("cloud_inference_v1") }
 
     private func supports(_ capability: String) async throws -> Bool {
         let response: ChatWireJSON = try await json(["capabilities"])

@@ -5,31 +5,59 @@ import Testing
 @Suite("Cloud conversations")
 @MainActor
 struct CloudConversationTests {
+    /// Plays the harness: each turn gets the next reply, as the app would see it.
     @MainActor
-    final class Answers: CloudAnswering {
-        enum Reply { case text(String, finish: String), partial(String, CloudChatError), refuse(CloudChatError) }
+    final class Answers: ChatTurnClient {
+        enum Reply { case text(String), partial(String, String), refuse(String), stopped(String) }
         var replies: [Reply]
-        private(set) var sent: [[CloudChatClient.Turn]] = []
-        private(set) var models: [String] = []
+        private(set) var sent: [ChatTurnRequest] = []
+        private var cancelled = false
 
         init(_ replies: [Reply]) { self.replies = replies }
 
-        func send(
-            _ turns: [CloudChatClient.Turn], model: CloudModel,
-            onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
-        ) async throws {
-            sent.append(turns)
-            models.append(model.id)
+        func supportsCloud() async throws -> Bool { true }
+        func supportsFromMessage() async throws -> Bool { true }
+        func createConversation(workspace: String?) async throws -> ChatWireJSON {
+            #expect(workspace == nil)
+            return try await conversation(id: "c")
+        }
+        func conversation(id: String) async throws -> ChatWireJSON {
+            .object(["id": .string(id), "branch_id": .string("b"), "branches": .array([
+                .object(["id": .string("b"), "revision": .integer(sent.count)]),
+            ])])
+        }
+        func submit(_ request: ChatTurnRequest, after: Int, onEvent: @escaping ChatTurnEventHandler) async throws {
+            sent.append(request)
+            let n = sent.count
+            var events = [#"{"type":"turn.started","message_id":"q\#(n)","branch_id":"b","model":"m","thinking":false}"#]
+            func text(_ value: String) { events.append(#"{"type":"text.delta","part_id":"p","text":"\#(value)"}"#) }
+            func failed(_ code: String) { events.append(#"{"type":"turn.terminal","outcome":"error","error_code":"\#(code)"}"#) }
             switch replies.removeFirst() {
-            case .text(let text, let finish):
-                onEvent(.content(text))
-                onEvent(.finished(reason: finish))
-            case .partial(let text, let error):
-                onEvent(.content(text))
-                throw error
-            case .refuse(let error): throw error
+            case .text(let value):
+                text(value)
+                events.append(#"{"type":"turn.terminal","outcome":"completed","final_message_id":"a\#(n)"}"#)
+            case .partial(let value, let code): text(value); failed(code)
+            case .refuse(let code): failed(code)
+            case .stopped(let value):
+                text(value)
+                events.append(#"{"type":"turn.terminal","outcome":"cancelled"}"#)
+            }
+            for (index, event) in events.enumerated() {
+                while event.contains("cancelled"), !cancelled { try await Task.sleep(for: .milliseconds(1)) }
+                let frame = #"{"turn_id":"\#(request.turnID)","seq":\#(index + 1),"event":\#(event)}"#
+                try await onEvent(JSONDecoder().decode(ChatWireEnvelope.self, from: Data(frame.utf8)))
             }
         }
+        private struct Unused: Error {}
+        func cancel(turnID: String) async throws -> ChatWireJSON { cancelled = true; return .object([:]) }
+        func stream(turnID: String, after: Int, onEvent: @escaping ChatTurnEventHandler) async throws { throw Unused() }
+        func turn(turnID: String) async throws -> ChatWireJSON { throw Unused() }
+        func uploadAttachment(conversationID: String, name: String, data: Data) async throws -> String { throw Unused() }
+        func respond(_ response: ChatPermissionResponse) async throws -> ChatWireJSON { throw Unused() }
+        func operation(opID: String) async throws -> ChatWireJSON { throw Unused() }
+        func context(_ request: ChatTurnRequest) async throws -> ChatWireContextEvent { throw Unused() }
+        func compact(_ request: ChatTurnRequest, instructions: String) async throws -> ChatCompactResponse { throw Unused() }
+        func undo(conversationID: String, operationID: String) async throws -> ChatWireJSON { throw Unused() }
     }
 
     private let store = CloudDeviceKeyStore(keychain: InMemoryKeychain())
@@ -40,22 +68,18 @@ struct CloudConversationTests {
         if connected { _ = try store.existingOrNew() }
         return CloudAccountModel(
             store: store,
-            makeClient: { _ in CloudAccountModelTests.Service(answers) },
+            makeClient: { _ in CloudAccountModelTests.Service(answers, credentials: [.success(CloudAccountModelTests.key("key"))]) },
             openPage: { _ in }, pause: { _ in throw CancellationError() }
         )
     }
 
     private func chat(_ account: CloudAccountModel?, _ answers: Answers) -> ChatViewModel {
-        ChatViewModel(persistsConversations: false, cloudAccount: account, cloudAnswers: answers)
-    }
-
-    private func turn(_ role: String, _ content: String) -> CloudChatClient.Turn {
-        .init(role: role, content: content)
+        ChatViewModel(ownerClientFactory: { answers }, persistsConversations: false, cloudAccount: account)
     }
 
     @Test("A cloud conversation is answered by the cloud with its own text only")
     func answers() async throws {
-        let cloud = Answers([.text("Hello", finish: "stop"), .text("Sure", finish: "length")])
+        let cloud = Answers([.text("Hello"), .text("Sure")])
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
         chat.startCloudConversation()
         chat.setConversationInstructions("Private note")
@@ -64,20 +88,21 @@ struct CloudConversationTests {
         chat.send("More", alias: "local-model")
         await chat._testingWaitForCurrentTurn()
 
-        #expect(cloud.sent == [
-            [turn("user", "Hi")],
-            [turn("user", "Hi"), turn("assistant", "Hello"), turn("user", "More")],
-        ])
+        #expect(cloud.sent.map(\.text) == ["Hi", "More"])
+        #expect(cloud.sent.map(\.fromMessageID) == [nil, "a1"])
+        let sent = try #require(cloud.sent.last)
+        #expect(sent.inferenceURL == "https://api.example/v1" && sent.inferenceAPIKey == "key")
+        #expect(sent.model == "gpt-6-luna" && sent.maxTokens == 4096 && sent.reasoningEffort == "none")
+        #expect(sent.instructions == nil && sent.earlier == nil && sent.localSearch == nil)
         #expect(chat.messages.map(\.content) == ["Hi", "Hello", "More", "Sure"])
-        #expect(chat.messages.last?.contentTruncated == true)
         #expect(chat.cloudProblem == nil && !chat.isStreaming)
         #expect(chat.conversations.first?.cloudModel == "gpt-6-luna")
-        #expect(chat.conversations.first?.backend == nil)
+        #expect(chat.conversations.first?.backend == .ownerV1)
     }
 
     @Test("A message sent before signing in waits, then goes out once")
     func signIn() async throws {
-        let cloud = Answers([.text("Hello", finish: "stop")])
+        let cloud = Answers([.text("Hello")])
         let account = try account([.success(CloudAccountModelTests.account())], connected: false)
         let chat = chat(account, cloud)
         chat.startCloudConversation()
@@ -133,7 +158,7 @@ struct CloudConversationTests {
             account.signIn()
             await account.refresh()
         }
-        let cloud = Answers([.text("Hello", finish: "stop")])
+        let cloud = Answers([.text("Hello")])
         let chat = chat(account, cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -149,7 +174,7 @@ struct CloudConversationTests {
 
     @Test("Signing in never pays again for an answered message")
     func deletedWhileSignedOut() async throws {
-        let cloud = Answers([.text("First", finish: "stop"), .refuse(.signIn)])
+        let cloud = Answers([.text("First"), .refuse("cloud_key_rejected"), .refuse("cloud_key_rejected")])
         let account = try account([.success(CloudAccountModelTests.account()), .failure(.notConnected)])
         let chat = chat(account, cloud)
         chat.startCloudConversation()
@@ -161,13 +186,13 @@ struct CloudConversationTests {
         #expect(chat.deleteMessage(id: try #require(chat.messages.last).id))
         #expect(!chat.cloudMessageIsUnanswered)
         chat.answerAfterSignIn()
-        #expect(!chat.isStreaming && cloud.sent.count == 2)
+        #expect(!chat.isStreaming && cloud.sent.count == 3)
         #expect(chat.messages.map(\.content) == ["A", "First"])
     }
 
     @Test("A refused key on a Mac that is still connected can be tried again")
     func refusedWhileConnected() async throws {
-        let cloud = Answers([.refuse(.signIn), .text("Hello", finish: "stop")])
+        let cloud = Answers([.refuse("cloud_key_rejected"), .refuse("cloud_key_rejected"), .text("Hello")])
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -178,9 +203,96 @@ struct CloudConversationTests {
         #expect(chat.messages.map(\.content) == ["Hi", "Hello"])
     }
 
+    @Test("A refused key is replaced once, and the question is not repeated")
+    func renewal() async throws {
+        let cloud = Answers([.refuse("cloud_key_rejected"), .text("Hello")])
+        _ = try store.existingOrNew()
+        let service = CloudAccountModelTests.Service(
+            [.success(try CloudAccountModelTests.account())],
+            credentials: [.success(CloudAccountModelTests.key("one")), .success(CloudAccountModelTests.key("two"))]
+        )
+        let chat = chat(CloudAccountModel(store: store, makeClient: { _ in service }), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(cloud.sent.map(\.inferenceAPIKey) == ["one", "two"])
+        #expect(cloud.sent.map(\.mode) == [.append, .regenerate])
+        #expect(chat.messages.map(\.content) == ["Hi", "Hello"] && chat.cloudProblem == nil)
+    }
+
+    @Test("Work already paid for is never done again with a new key")
+    func rejectedHalfWay() async throws {
+        let cloud = Answers([.partial("Hel", "cloud_key_rejected")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(cloud.sent.count == 1 && chat.messages.map(\.content) == ["Hi", "Hel"])
+        #expect(chat.cloudProblem == .temporary)
+    }
+
+    @Test("Stop while a key is on its way sends nothing more")
+    func stoppedWhileRenewing() async throws {
+        final class Slow: CloudAccountServing, @unchecked Sendable {
+            var asked = 0
+            var whileRenewing: @MainActor () -> Void = {}
+            func account() async throws -> CloudAccount { try await CloudAccountModelTests.account() }
+            func credential() async throws -> CloudCredential {
+                asked += 1
+                if asked == 2 { await whileRenewing() }
+                return await CloudAccountModelTests.key("k")
+            }
+            func disconnect() async throws {}
+        }
+        _ = try store.existingOrNew()
+        let service = Slow()
+        let cloud = Answers([.refuse("cloud_key_rejected")])
+        let chat = chat(CloudAccountModel(store: store, makeClient: { _ in service }), cloud)
+        service.whileRenewing = { chat.stop() }
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        for _ in 0..<500 where chat.isStreaming || service.asked < 2 { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(service.asked == 2 && cloud.sent.count == 1)
+        #expect(!chat.isStreaming && chat.cloudProblem == nil)
+    }
+
+    @Test("Each refusal says what the person can do", arguments: [
+        ("cloud_out_of_credit", CloudChatError.outOfCredit), ("cloud_needs_added_credit", .needsAddedCredit),
+        ("cloud_busy", .busy), ("cloud_model_unavailable", .modelUnavailable),
+        ("cloud_unavailable", .temporary), ("cloud_refused", .failed(code: "refused")),
+        ("generation_failed", .temporary),
+    ])
+    func refusals(code: String, expected: CloudChatError) async throws {
+        let cloud = Answers([.refuse(code)])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.cloudProblem == expected && chat.messages.map(\.content) == ["Hi"])
+        #expect(cloud.sent.count == 1)
+    }
+
+    @Test("No key, no question", arguments: [
+        (CloudAccountError.revoked, CloudChatError.signIn), (.offline, .temporary), (.tryAgain(after: 5), .temporary),
+        (.clockIsOff, .failed(code: "clock_skew")), (.unexpected(code: "x"), .failed(code: "x")),
+        (.accountUnavailable(message: "m"), .failed(code: "account_unavailable")),
+    ])
+    func keyProblems(problem: CloudAccountError, expected: CloudChatError) async throws {
+        _ = try store.existingOrNew()
+        let service = CloudAccountModelTests.Service(
+            [.success(try CloudAccountModelTests.account())], credentials: [.failure(problem)]
+        )
+        let cloud = Answers([])
+        let chat = chat(CloudAccountModel(store: store, makeClient: { _ in service }), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.cloudProblem == expected && cloud.sent.isEmpty)
+    }
+
     @Test("Moving to the cloud takes the draft, and sends it only if Send was pressed")
     func moving() async throws {
-        let cloud = Answers([.text("Hello", finish: "stop")])
+        let cloud = Answers([.text("Hello")])
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
         chat.composerDraft = "Only typed"
         chat.continueInCloud()
@@ -201,7 +313,7 @@ struct CloudConversationTests {
 
     @Test("Every offered cloud model can be picked, and changed within the conversation")
     func choosingAModel() async throws {
-        let cloud = Answers([.text("One", finish: "stop"), .text("Two", finish: "stop")])
+        let cloud = Answers([.text("One"), .text("Two")])
         let json = #"""
         {"email":"a@example.com","device":{"id":"d","name":"Mac"},
          "credit":{"available_usd":"1","has_paid":true},
@@ -232,12 +344,12 @@ struct CloudConversationTests {
         chat.changeCloudModel(to: "gpt-6-luna")
         chat.send("B", alias: "")
         await chat._testingWaitForCurrentTurn()
-        #expect(cloud.models == ["new", "gpt-6-luna"])
+        #expect(cloud.sent.map(\.model) == ["new", "gpt-6-luna"])
     }
 
     @Test("Moving to the cloud never overwrites another draft", arguments: ["", "New chat text"])
     func movingKeepsDrafts(waiting: String) async throws {
-        let cloud = Answers([.text("Hello", finish: "stop")])
+        let cloud = Answers([.text("Hello")])
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -256,7 +368,7 @@ struct CloudConversationTests {
 
     @Test("An unanswered message comes back to this Mac as a draft")
     func back() async throws {
-        let chat = chat(try account([.success(CloudAccountModelTests.account())]), Answers([.refuse(.outOfCredit)]))
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), Answers([.refuse("cloud_out_of_credit")]))
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
         await chat._testingWaitForCurrentTurn()
@@ -293,7 +405,7 @@ struct CloudConversationTests {
             .success(CloudAccountModelTests.account(credit: "0.05")),
             .success(CloudAccountModelTests.account(credit: "0.001")),
         ])
-        let chat = chat(account, Answers([.refuse(.outOfCredit)]))
+        let chat = chat(account, Answers([.refuse("cloud_out_of_credit")]))
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
         await chat._testingWaitForCurrentTurn()
@@ -304,7 +416,9 @@ struct CloudConversationTests {
     func turnedOff() async throws {
         let defaults = try #require(UserDefaults(suiteName: "cloud-off-\(UUID().uuidString)"))
         _ = try store.existingOrNew()
-        let service = CloudAccountModelTests.Service([.success(try CloudAccountModelTests.account())])
+        let service = CloudAccountModelTests.Service(
+            [.success(try CloudAccountModelTests.account())], credentials: [.success(CloudAccountModelTests.key("key"))]
+        )
         var opened: [URL] = []
         func model() -> CloudAccountModel {
             CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { opened.append($0) }, defaults: defaults)
@@ -315,7 +429,7 @@ struct CloudConversationTests {
         account.isOff = true
         account.signIn()
         #expect(opened.isEmpty)
-        let cloud = Answers([.text("Hello", finish: "stop")])
+        let cloud = Answers([.text("Hello")])
         let chat = chat(account, cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -394,14 +508,14 @@ struct CloudConversationTests {
         let defaults = try #require(UserDefaults(suiteName: "cloud-feature-\(UUID().uuidString)"))
         let account = try #require(CloudFeature.makeAccount(defaults: defaults))
         #expect(account.state == .signedOut && !account.isOff)
-        #expect(CloudFeature.makeAnswers() == nil)
+        #expect(CloudFeature.makeHarness() == nil)
         defaults.set(false, forKey: CloudFeature.enabledKey)
         #expect(CloudFeature.makeAccount(defaults: defaults) == nil)
     }
 
     @Test("A refused message stays and can be asked again")
     func refused() async throws {
-        let cloud = Answers([.refuse(.outOfCredit), .text("Hello", finish: "stop")])
+        let cloud = Answers([.refuse("cloud_out_of_credit"), .text("Hello")])
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -411,12 +525,14 @@ struct CloudConversationTests {
         chat.answerCloudMessageAgain()
         await chat._testingWaitForCurrentTurn()
         #expect(chat.messages.map(\.content) == ["Hi", "Hello"])
-        #expect(cloud.sent == [[turn("user", "Hi")], [turn("user", "Hi")]])
+        // The same question again, not a copy of it.
+        #expect(cloud.sent.map(\.mode) == [.append, .regenerate])
+        #expect(cloud.sent.last?.fromMessageID == "q1")
     }
 
     @Test("A broken answer keeps its text and is not asked again by itself")
     func interrupted() async throws {
-        let cloud = Answers([.partial("Hel", .temporary)])
+        let cloud = Answers([.partial("Hel", "cloud_unavailable")])
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -428,7 +544,7 @@ struct CloudConversationTests {
 
     @Test("A failed retry keeps the earlier answer reachable")
     func failedRetry() async throws {
-        let cloud = Answers([.text("First", finish: "stop"), .refuse(.busy)])
+        let cloud = Answers([.text("First"), .refuse("cloud_busy")])
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -456,7 +572,7 @@ struct CloudConversationTests {
 
     @Test("Stopping keeps the message and shows no problem")
     func stopping() async throws {
-        let cloud = Answers([.text("Hello", finish: "stop")])
+        let cloud = Answers([.text("Hello")])
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -466,6 +582,19 @@ struct CloudConversationTests {
         for _ in 0..<50 where chat.isStreaming { await Task.yield() }
         #expect(!chat.isStreaming && chat.cloudProblem == nil && cloud.sent.isEmpty)
         #expect(chat.messages.first?.content == "Hi")
+    }
+
+    @Test("Stopping half way keeps the text and blames nothing")
+    func stoppingHalfWay() async throws {
+        let cloud = Answers([.stopped("Hel")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        for _ in 0..<500 where chat.messages.last?.content != "Hel" { try await Task.sleep(for: .milliseconds(2)) }
+        chat.stop()
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.messages.map(\.content) == ["Hi", "Hel"])
+        #expect(!chat.isStreaming && chat.cloudProblem == nil)
     }
 
     @Test("A cloud conversation never falls back to this Mac, nor the reverse")
