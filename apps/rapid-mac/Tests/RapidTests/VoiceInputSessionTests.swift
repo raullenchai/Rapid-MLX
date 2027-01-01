@@ -279,7 +279,7 @@ struct VoiceInputSessionTests {
         #expect(sent && !f.session.isActive)
     }
 
-    @Test("In the chat: press the microphone, watch the words arrive, and Done sends them")
+    @Test("In the chat: press the microphone, watch the words arrive, and Send sends them")
     func journey() async throws {
         let f = Fixture()
         let alias = "qwen3.5-4b-4bit"
@@ -305,7 +305,7 @@ struct VoiceInputSessionTests {
         try await f.hear(.text("buy milk"))
         #expect(model.composerDraft == "Note: buy milk")
         #expect(f.session.isActive, "the words it wrote itself must not count as typing")
-        try await stage.wait(for: "the button to offer Done") { stage.label(of: "ChatView.VoiceInput") == "Finish voice input" }
+        try await stage.wait(for: "the button to offer Send") { stage.label(of: "ChatView.VoiceInput") == "Stop and send" }
 
         try stage.press("ChatView.VoiceInput")
         try await f.hear(.finished("Buy milk."))

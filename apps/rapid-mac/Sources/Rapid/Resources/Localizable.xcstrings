@@ -742,16 +742,6 @@
         }
       }
     },
-    "Finish voice input" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "结束语音输入"
-          }
-        }
-      }
-    },
     "I have a question for you on the screen." : {
       "localizations" : {
         "zh-Hans" : {
