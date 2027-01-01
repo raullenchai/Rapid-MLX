@@ -18,6 +18,12 @@ try:
 except Exception:
     __version__ = "0.0.0"  # fallback for editable installs without metadata
 
+# Runs here so that every entry point and helper process is covered. It does not
+# import Pillow.
+from rapid_mlx._pillow_formats import install as _limit_image_formats
+
+_limit_image_formats()
+
 # All imports are lazy to allow usage on non-Apple Silicon platforms
 # (e.g., CI running on Linux) where mlx_lm is not available. The MLX
 # hardware-compat shim (#404 M5 single-stream) lives in `_mlx_compat`
