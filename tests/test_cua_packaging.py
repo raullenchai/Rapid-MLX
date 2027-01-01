@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -55,3 +56,22 @@ def test_non_macos_import_contract_stays_lazy() -> None:
     if sys.platform == "darwin":
         return
     import rapid_mlx.computer_use  # noqa: F401
+
+
+def test_server_routes_do_not_load_the_computer_use_backend() -> None:
+    # The backend loads the macOS UI frameworks; a server that never controls
+    # the computer should not pay for them at every start.
+    code = (
+        "import sys, rapid_mlx.routes.cua, rapid_mlx.cua.service as service;"
+        "assert 'rapid_mlx.computer_use.ax_driver' not in sys.modules;"
+        "assert 'AppKit' not in sys.modules;"
+        "assert service._backend().__name__ == 'rapid_mlx.computer_use.backend'"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
+
+
+def test_run_loop_forwards_to_the_computer_use_loop(monkeypatch) -> None:
+    from rapid_mlx.cua import loop, service
+
+    monkeypatch.setattr(loop, "run", lambda *args, **kwargs: (args, kwargs))
+    assert service.run_loop(1, app="x") == ((1,), {"app": "x"})
