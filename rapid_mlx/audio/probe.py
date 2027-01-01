@@ -121,12 +121,19 @@ _LANE_SUBMODULES: dict[str, str] = {
 # the route boundary keeps the envelope clean and the failure cheap
 # (no model load, no audio synthesis kicked off).
 _KOKORO_EXTRA_DEP = "misaki"
-_KOKORO_EXTRA_HINT = (
-    "Kokoro TTS requires the optional `misaki` G2P package, which is "
-    "not installed. " + optional_extra_install_hint("audio", include_paths=False) + " "
-    "to pull every audio dep, or `" + package_install_command("misaki") + "` for a "
-    "minimal Kokoro-only install."
-)
+
+
+def _kokoro_extra_hint() -> str:
+    """Build the hint when it is shown, so it names the installer present now."""
+    return (
+        "Kokoro TTS requires the optional `misaki` G2P package, which is "
+        "not installed. "
+        + optional_extra_install_hint("audio", include_paths=False)
+        + " to pull every audio dep, or `"
+        + package_install_command("misaki")
+        + "` for a minimal Kokoro-only install."
+    )
+
 
 # F-K-KOKORO-ESPEAK: ``misaki`` being importable is necessary but not
 # sufficient for Kokoro — its English G2P falls back to espeak-ng (via
@@ -824,7 +831,7 @@ def require_kokoro_runtime(voice: str | None = None) -> None:
     if not present:
         raise HTTPException(
             status_code=503,
-            detail=f"{_KOKORO_EXTRA_HINT}",
+            detail=_kokoro_extra_hint(),
         )
     # Run the espeak readiness check first. The following spaCy check is
     # local-only and never mutates the environment.

@@ -304,19 +304,24 @@ def test_http_response_hint_constants_explicitly_disable_paths() -> None:
             "EMBEDDINGS_EXTRA_HTTP_INSTALL_HINT"
         },
         Path(__file__).parents[1] / "rapid_mlx" / "audio" / "probe.py": {
-            "_KOKORO_EXTRA_HINT"
+            "_kokoro_extra_hint"
         },
     }
     missing: list[str] = []
+    found: set[str] = set()
     for path, names in constants.items():
         source = path.read_text()
         tree = ast.parse(source)
         for node in ast.walk(tree):
             targets = getattr(node, "targets", [])
             assigned = {target.id for target in targets if isinstance(target, ast.Name)}
+            if isinstance(node, ast.FunctionDef):
+                assigned.add(node.name)
             for name in assigned & names:
+                found.add(name)
                 expression = ast.get_source_segment(source, node) or ""
                 if "include_paths=False" not in expression:
                     missing.append(f"{path}:{node.lineno}:{name}")
 
     assert missing == []
+    assert found == set().union(*constants.values())
