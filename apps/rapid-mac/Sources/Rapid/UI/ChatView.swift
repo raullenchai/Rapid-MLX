@@ -682,6 +682,8 @@ struct ChatView: View {
                         toolResults: toolResults,
                         ownerApprovals: viewModel.ownerApprovals,
                         onOwnerApproval: { viewModel.resolveOwnerPermission(opID: $0, allow: $1) },
+                        standingApproval: viewModel.standingApproval,
+                        onAlwaysAllow: viewModel.alwaysAllowOwnerTool,
                         onFolderSource: { try await viewModel.folderSourcePreview($0) },
                         assistantHasContent: message.role == .assistant
                             ? !message.content.isEmpty
@@ -2223,6 +2225,8 @@ private struct MessageRow: View {
     var toolResults: [String: ChatMessage] = [:]
     var ownerApprovals: [String: ChatViewModel.OwnerApproval] = [:]
     var onOwnerApproval: (String, Bool) -> Void = { _, _ in }
+    var standingApproval: (ChatViewModel.OwnerApproval) -> ChatViewModel.StandingApproval? = { _ in nil }
+    var onAlwaysAllow: (ChatViewModel.OwnerApproval) -> Void = { _ in }
     var onFolderSource: (ChatWireSource) async throws -> FolderSourcePreview = { _ in throw ChatTurnClientError.invalidResponse }
     @State private var sourcePresented = false
     @State private var sourcePreview: FolderSourcePreview?
@@ -2582,7 +2586,8 @@ private struct MessageRow: View {
             if let calls = message.toolCalls, !calls.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(calls) { call in
-                        ToolCallChip(call: call, result: toolResults[call.id], approval: ownerApprovals[call.id], onApproval: onOwnerApproval)
+                        ToolCallChip(call: call, result: toolResults[call.id], approval: ownerApprovals[call.id], onApproval: onOwnerApproval,
+                                     standing: ownerApprovals[call.id].flatMap(standingApproval), onAlwaysAllow: onAlwaysAllow)
                     }
                 }
             }
@@ -3005,6 +3010,8 @@ private struct ToolCallChip: View {
     let result: ChatMessage?
     var approval: ChatViewModel.OwnerApproval? = nil
     var onApproval: (String, Bool) -> Void = { _, _ in }
+    var standing: ChatViewModel.StandingApproval? = nil
+    var onAlwaysAllow: (ChatViewModel.OwnerApproval) -> Void = { _ in }
 
     /// Deep-link channel into Settings. Optional so the chip still renders in
     /// any host that hasn't injected the router (previews, snapshot harness) —
@@ -3197,6 +3204,10 @@ private struct ToolCallChip: View {
                     Button("Allow") { onApproval(approval.opID, true) }
                         .accessibilityLabel(String(localized: "Allow \(call.function.name)"))
                         .accessibilityIdentifier("OwnerApproval.Allow.\(approval.opID)")
+                    if standing != nil {
+                        Button("Always allow") { onAlwaysAllow(approval) }
+                            .accessibilityIdentifier("OwnerApproval.AlwaysAllow.\(approval.opID)")
+                    }
                     Button("Deny") { onApproval(approval.opID, false) }
                         .accessibilityLabel(String(localized: "Deny \(call.function.name)"))
                         .accessibilityIdentifier("OwnerApproval.Deny.\(approval.opID)")
@@ -3206,6 +3217,18 @@ private struct ToolCallChip: View {
                 .disabled(approval.unavailable)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
+                if let standing, !approval.unavailable {
+                    Group {
+                        switch standing {
+                        case .webPages: Text("Always allow applies to all future public web pages. You can turn it off in Settings → Tools.")
+                        case .connectorTool: Text("Always allow applies to this tool only. You can review and revoke it in Settings → Experimental.")
+                        }
+                    }
+                    .font(.rapid(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                }
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {

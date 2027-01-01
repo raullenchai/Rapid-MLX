@@ -16,6 +16,7 @@ struct CloudConversationTests {
         init(_ replies: [Reply]) { self.replies = replies }
 
         func supportsCloud() async throws -> Bool { true }
+        func supportsTurnTools() async throws -> Bool { true }
         func supportsFromMessage() async throws -> Bool { true }
         func createConversation(workspace: String?) async throws -> ChatWireJSON {
             #expect(workspace == nil)
@@ -75,6 +76,26 @@ struct CloudConversationTests {
 
     private func chat(_ account: CloudAccountModel?, _ answers: Answers) -> ChatViewModel {
         ChatViewModel(ownerClientFactory: { answers }, persistsConversations: false, cloudAccount: account)
+    }
+
+    @Test("A cloud model follows the tool settings and never gets connectors")
+    func toolSettings() async throws {
+        let registry = try await OwnerToolSettingsTests.registry()
+        let cloud = Answers([.text("Hello")])
+        let chat = ChatViewModel(
+            ownerClientFactory: { cloud }, tools: registry.tools, toolDefaults: registry.defaults,
+            persistsConversations: false, cloudAccount: try account([.success(CloudAccountModelTests.account())])
+        )
+        chat.setToolEnabled("weather", false)
+        #expect(!registry.tools.mcp.definitions.isEmpty)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "local-model")
+        await chat._testingWaitForCurrentTurn()
+        let request = try #require(cloud.sent.first)
+        #expect(request.disabledTools == ["weather"])
+        #expect(request.askBeforeFetch == true)
+        #expect(request.connectorTools == nil)
+        #expect(request.approvedConnectorTools == nil)
     }
 
     @Test("A cloud conversation is answered by the cloud with its own text only")

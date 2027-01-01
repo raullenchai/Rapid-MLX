@@ -57,6 +57,7 @@ final class CloudFixture: CloudAccountServing {
     /// Answers as the harness would, without a service to ask.
     struct Harness: ChatTurnClient {
         func supportsCloud() async throws -> Bool { true }
+        func supportsTurnTools() async throws -> Bool { true }
         func supportsFromMessage() async throws -> Bool { true }
         func createConversation(workspace: String?) async throws -> ChatWireJSON { try await conversation(id: "fixture") }
         func conversation(id: String) async throws -> ChatWireJSON {
