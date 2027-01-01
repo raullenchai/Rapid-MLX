@@ -6,7 +6,7 @@ import re
 import socket
 import unicodedata
 from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import httpx
 
@@ -32,6 +32,37 @@ CONTENT_TYPES = {
     "text/markdown",
     "application/json",
 }
+# Landmark and widget roles that mark page furniture, and the containers they
+# are honoured on. Tags whose end may be omitted could hide the rest of a page.
+CHROME_ROLES = {
+    "navigation",
+    "menu",
+    "menubar",
+    "search",
+    "contentinfo",
+    "dialog",
+    "alertdialog",
+}
+CONTAINERS = {"div", "section", "aside", "header", "form", "ul", "ol", "span"}
+
+
+def _site(url: str) -> list[str]:
+    return (urlsplit(url).hostname or "").split(".")[-2:]
+
+
+def _same_site(url: str, other: str) -> bool:
+    """Whether one host holds the other: yahoo.com and au.news.yahoo.com.
+
+    Two neighbours under one name can belong to different people.
+    """
+    a, b = (
+        "." + (urlsplit(u).hostname or "").removeprefix("www.") for u in (url, other)
+    )
+    return a.endswith(b) or b.endswith(a)
+
+
+class _Translation(str):
+    """A link to this page in another language."""
 
 
 def validate_url(url: str) -> httpx.URL:
@@ -105,9 +136,10 @@ class _PageParser(HTMLParser):
         self.title: list[str] = []
         self.in_title = False
         self.hidden: list[str] = []
-        self.links: list[str] = []
+        self.links: list[tuple[str, int, bool]] = []
+        self.items: list[int] = []
         self.regions: dict[str, tuple[int, int | None]] = {}
-        self.depths: dict[str, int] = {}
+        self.open: dict[str, list] = {}
         self.tables: list[dict] = []
 
     def handle_starttag(self, tag, attrs):
@@ -117,7 +149,8 @@ class _PageParser(HTMLParser):
             if tag == self.hidden[-1]:
                 self.hidden.append(tag)
             return
-        if tag in {
+        role = (dict(attrs).get("role") or "").strip().lower()
+        if (role in CHROME_ROLES and tag in CONTAINERS) or tag in {
             "script",
             "style",
             "noscript",
@@ -145,12 +178,13 @@ class _PageParser(HTMLParser):
             table["cell"] = len(self.parts)
             raw_span = dict(attrs).get("colspan", "1")
             table["span"] = min(64, int(raw_span)) if str(raw_span).isdigit() else 1
-        if tag in {"article", "main", "body"}:
-            if tag not in self.regions:
-                self.regions[tag] = (len(self.parts), None)
-                self.depths[tag] = 1
-            elif self.depths.get(tag, 0):
-                self.depths[tag] += 1
+        for entry in self.open.values():
+            if entry[0] == tag:
+                entry[1] += 1
+        region = "main" if role == "main" and tag in CONTAINERS else tag
+        if region in {"article", "main", "body"} and region not in self.regions:
+            self.regions[region] = (len(self.parts), None)
+            self.open[region] = [tag, 1]
         if tag in {
             "p",
             "div",
@@ -166,12 +200,21 @@ class _PageParser(HTMLParser):
         if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             self.parts.append("\n" + "#" * int(tag[1]) + " ")
         if tag == "li":
+            self.items.append(len(self.parts))
             self.parts.append("- ")
         if tag == "a":
             raw = dict(attrs).get("href") or ""
             destination = urljoin(self.url, raw)
             destination = destination if raw and _safe_url(destination) else ""
-            self.links.append(destination)
+            # A place on this same page, such as a footnote, leads nowhere new.
+            if urldefrag(destination)[0] == urldefrag(self.url)[0]:
+                destination = ""
+            # Only this site's own language versions: a source elsewhere may
+            # name its language too, and is part of what the page says.
+            translated = bool(dict(attrs).get("hreflang")) and (
+                _site(destination) == _site(self.url)
+            )
+            self.links.append((destination, len(self.parts), translated))
             if destination:
                 self.parts.append("[")
 
@@ -208,9 +251,20 @@ class _PageParser(HTMLParser):
                     lines.insert(1, "| " + " | ".join(["---"] * width) + " |")
                     self.parts[table["start"] :] = ["\n" + "\n".join(lines) + "\n"]
         if tag == "a" and self.links:
-            destination = self.links.pop()
+            destination, start, translated = self.links.pop()
             if destination:
                 self.parts.append(f"]({destination})")
+            if translated:
+                self.parts[start:] = [_Translation("".join(self.parts[start:]))]
+        if tag == "li" and self.items:
+            start = self.items.pop()
+            kept = [
+                part for part in self.parts[start:] if part.strip() not in {"", "-"}
+            ]
+            # An entry that only leads to another language, or has lost all its
+            # content, says nothing about the page.
+            if all(isinstance(part, _Translation) for part in kept):
+                del self.parts[start:]
         if tag in {
             "p",
             "div",
@@ -227,10 +281,12 @@ class _PageParser(HTMLParser):
             "h6",
         }:
             self.parts.append("\n")
-        if self.depths.get(tag, 0):
-            self.depths[tag] -= 1
-            if not self.depths[tag]:
-                self.regions[tag] = (self.regions[tag][0], len(self.parts))
+        for region, entry in list(self.open.items()):
+            if entry[0] == tag:
+                entry[1] -= 1
+                if not entry[1]:
+                    self.regions[region] = (self.regions[region][0], len(self.parts))
+                    del self.open[region]
 
     def handle_data(self, data):
         if self.in_title:
@@ -308,6 +364,13 @@ def truncate_page(
     if prefix[last_newline + 1 :].lstrip().startswith("|"):
         prefix = prefix[: max(0, last_newline)]
     return prefix + marker + footer if prefix.strip() else ""
+
+
+def _read_html(url: str, text: str) -> tuple[str, str]:
+    parser = _PageParser(url)
+    parser.feed(text)
+    parser.close()
+    return "".join(parser.title), parser.text()
 
 
 def page_result(url: str, title: str, content: str) -> WebResult:
@@ -395,7 +458,7 @@ async def direct_fetch(url: str, transport=None, same_site=False) -> WebResult:
                         "The page redirected too many times or omitted its destination.",
                     )
                 url = urljoin(str(target), location)
-                if same_site and httpx.URL(url).host != target.host:
+                if same_site and not _same_site(url, str(target)):
                     raise ProviderError(
                         "redirected",
                         f"The page moved to another site: {url[:2048]} "
@@ -424,9 +487,6 @@ async def direct_fetch(url: str, transport=None, same_site=False) -> WebResult:
                 text = data.decode("utf-8", errors="replace")
             title = ""
             if content_type in {"text/html", "application/xhtml+xml"}:
-                parser = _PageParser(str(target))
-                parser.feed(text)
-                parser.close()
-                title, text = "".join(parser.title), parser.text()
+                title, text = await asyncio.to_thread(_read_html, str(target), text)
             return page_result(str(target), title, text)
     raise AssertionError("unreachable")  # pragma: no cover - loop always exits

@@ -22,6 +22,8 @@ import httpx
 TIMEOUT = 10.0
 FETCH_TIMEOUT = 20.0
 RESPONSE_CAP = 1_048_576
+# Long articles and news front pages are several megabytes of markup.
+PAGE_RESPONSE_CAP = 5 * 1_048_576
 RESULT_CAP = 5
 SNIPPET_CAP = 240
 OUTPUT_CAP = 4096
@@ -83,23 +85,26 @@ class ProviderError(Exception):
 
 
 async def response_body(response, *, page=False) -> bytes:
-    """Apply the same compression and byte limits to provider and direct reads."""
+    """Read a provider response whole, or as much of a page as its limit allows."""
     subject = "page" if page else "provider"
-    size_subject = "page" if page else "provider response"
     if response.headers.get("content-encoding", "identity").lower() != "identity":
         raise ProviderError(
             "invalid_response",
             f"The {subject} ignored the uncompressed response requirement.",
         )
     too_large = ProviderError(
-        "response_too_large", f"The {size_subject} exceeded the size limit."
+        "response_too_large", "The provider response exceeded the size limit."
     )
     length = response.headers.get("content-length", "")
-    if length.isdecimal() and int(length) > RESPONSE_CAP:
+    if not page and length.isdecimal() and int(length) > RESPONSE_CAP:
         raise too_large
     data = bytearray()
     async for chunk in response.aiter_bytes():
-        if len(data) + len(chunk) > RESPONSE_CAP:
+        if page and len(data) + len(chunk) >= PAGE_RESPONSE_CAP:
+            # The start of a very long page is still worth reading.
+            data.extend(chunk[: PAGE_RESPONSE_CAP - len(data)])
+            break
+        if not page and len(data) + len(chunk) > RESPONSE_CAP:
             raise too_large
         data.extend(chunk)
     return bytes(data)
