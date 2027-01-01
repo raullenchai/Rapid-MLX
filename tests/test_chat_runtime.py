@@ -128,6 +128,70 @@ def test_stream_idempotent_terminal_and_persisted_history(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("bad", ["argument", "name"])
+@pytest.mark.parametrize("corrects", [True, False])
+def test_wrong_tool_call_is_corrected_not_fatal(tmp_path, bad, corrects):
+    """A small model's invented argument or tool used to end the whole turn."""
+    rounds = []
+
+    async def stream(messages, info):
+        rounds.append(len(info.function_tools))
+        if not info.function_tools or (corrects and len(rounds) == 3):
+            yield "The phrase is cobalt."
+            return
+        args = {"attachment_id": attachment_id[0]}
+        name = "read_attachment"
+        if not corrects or len(rounds) == 1:
+            if bad == "argument":
+                args["language"] = "en_US"
+            else:
+                name = "open_attachment"
+        yield {
+            0: DeltaToolCall(
+                name=name,
+                json_args=json.dumps(args),
+                tool_call_id=f"call-{len(rounds)}",
+            )
+        }
+
+    attachment_id = []
+
+    async def scenario():
+        store, runtime, request = await setup_runtime(
+            tmp_path, FunctionModel(stream_function=stream)
+        )
+        attachment = await store.put_attachment(
+            request.conversation_id, "fact.txt", b"The phrase is cobalt."
+        )
+        attachment_id.append(attachment["id"])
+        request.attachment_ids = [attachment["id"]]
+        try:
+            events = [e["event"] for e in await collect(runtime, request)]
+            assert events[-1]["outcome"] == "completed"
+            text = "".join(e["text"] for e in events if e["type"] == "text.delta")
+            assert text == "The phrase is cobalt."
+            # Only a call that really ran is shown.
+            started = [e for e in events if e["type"] == "tool.started"]
+            assert len(started) == (1 if corrects else 0)
+            # Three tries with tools, then one answer without them.
+            assert rounds == ([2, 2, 2] if corrects else [2, 2, 2, 0])
+            # The refused call is saved with its answer, so the next turn replays.
+            parts = [
+                part
+                for row in await store.branch_messages(request.branch_id)
+                for part in row["parts"]
+            ]
+            calls = [p["call_id"] for p in parts if p["type"] == "tool_call"]
+            results = [p["call_id"] for p in parts if p["type"] == "tool_result"]
+            assert calls == results
+            assert calls[0] == "call-1"
+        finally:
+            await runtime.close()
+            await store.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("recover", [True, False])
 def test_empty_final_one_tools_disabled_recovery(tmp_path, recover):
     calls = []

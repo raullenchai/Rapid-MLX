@@ -25,6 +25,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import (
     IncompleteToolCall,
     ModelHTTPError,
+    UnexpectedModelBehavior,
     UsageLimitExceeded,
 )
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
@@ -256,7 +257,10 @@ def chat_agent(instructions, *, tools=True):
         toolsets=[toolset()] if tools else [],
         output_type=[str, DeferredToolRequests] if tools else str,
         capabilities=[BoundedHistory()],
-        retries=0,
+        # A call is checked before its tool runs, so telling the model what was
+        # wrong and letting it call again repeats no action. Small models often
+        # invent an argument. Empty answers have their own recovery below.
+        retries={"tools": 2, "output": 0},
     )
 
 
@@ -1296,6 +1300,16 @@ class Runtime:
                 pending_text = ""
                 return (
                     _TRUNCATED_CALL,
+                    _completed_messages(run.new_messages(), history),
+                    run.usage,
+                )
+            except UnexpectedModelBehavior:
+                if attempt or deps.subagent_id:
+                    raise
+                # The model kept calling a tool with arguments it does not take.
+                # Nothing ran, so answer from what there is instead of failing.
+                return (
+                    "",
                     _completed_messages(run.new_messages(), history),
                     run.usage,
                 )
