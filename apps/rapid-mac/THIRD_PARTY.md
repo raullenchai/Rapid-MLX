@@ -208,7 +208,10 @@ full. The ranges below are the **root manifest's**; the sidecar build pins
 The five PyObjC distributions share the project MIT notice. Because the core
 and ApplicationServices wheels do not carry a standalone license file, the
 complete copyright and permission notice is staged explicitly at
-`Contents/Resources/rapid-mlx/licenses/PyObjC-MIT.txt`.
+`Contents/Resources/rapid-mlx/licenses/PyObjC-MIT.txt`. The same directory
+holds the texts of `logfire-api`, `mflux`, `sentencepiece` and `tokenizers`,
+whose wheels do not carry one either. The bundle build stops when a package has
+neither its own license file nor a staged copy.
 
 Additionally installed by name with `--no-deps`, providing the bounded Desktop
 vision, image, and video runtime paths without their unused heavyweight

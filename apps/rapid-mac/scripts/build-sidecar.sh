@@ -261,6 +261,8 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/bin"
 mkdir -p "$STAGE/licenses"
 cp "$PYOBJC_LICENSE" "$STAGE/licenses/PyObjC-MIT.txt"
+# Other packages published without their license text.
+cp "${REPO_ROOT}/licenses/"{logfire-MIT,mflux-MIT,Apache-2.0}.txt "$STAGE/licenses/"
 
 # ----- step 1: embedded python interpreter -----------------------------
 
@@ -723,7 +725,7 @@ PY
 PYTHONPATH="$STAGE/site-packages" PYTHONNOUSERSITE=1 \
     "$STAGE/python/bin/python3.12" -s \
     "$REPO_ROOT/scripts/check-sidecar-distributions.py" \
-    "$STAGE/site-packages"
+    "$STAGE/site-packages" --notices "$STAGE/licenses"
 
 # ----- step 3: strip dev / unused artifacts ----------------------------
 
