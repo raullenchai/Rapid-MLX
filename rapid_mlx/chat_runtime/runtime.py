@@ -28,7 +28,13 @@ from pydantic_ai.exceptions import (
     UnexpectedModelBehavior,
     UsageLimitExceeded,
 )
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai.usage import RunUsage, UsageLimits
@@ -172,7 +178,7 @@ class TurnRequest(BaseModel):
 
 # Re-exported for callers that share the chat identity.
 from .prompts import BASE_INSTRUCTIONS as BASE_INSTRUCTIONS
-from .prompts import build_instructions
+from .prompts import FINAL_ANSWER_NOTE, build_instructions
 
 
 def turn_clock(timestamp: datetime | None = None) -> str:
@@ -1090,7 +1096,7 @@ class Runtime:
         )
 
     async def _attempt(self, agent, model, history, deps, settings, attempt):
-        history = list(history)
+        history = _without_more_tools(history) if attempt else list(history)
         initial = len(history)
         usage = deps.run_usage if deps.run_usage is not None else RunUsage()
         deferred = None
@@ -1407,6 +1413,25 @@ class Runtime:
                     if pending_text:
                         messages.append(ModelResponse(parts=[TextPart(pending_text)]))
                     await deps.snapshot(messages, run.usage)
+
+
+def _without_more_tools(history) -> list:
+    """Say beside the last tool result that the answer is due.
+
+    Small models keep asking for the tools they have just used, however the
+    system instructions put it. Said in a result, it is not taken for the
+    person's words, so the answer stays in their language. Never stored.
+    """
+    messages = list(history)
+    last = messages[-1] if messages else None
+    parts = list(getattr(last, "parts", ()))
+    if not parts or not isinstance(parts[-1], ToolReturnPart):
+        return messages
+    content = f"{parts[-1].model_response_str()}\n\n{FINAL_ANSWER_NOTE}"
+    messages[-1] = replace(
+        last, parts=[*parts[:-1], replace(parts[-1], content=content)]
+    )
+    return messages
 
 
 def _completed_messages(messages, prior_messages=()):
