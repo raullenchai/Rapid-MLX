@@ -4534,7 +4534,9 @@ Your previous draft refused the question by claiming you lack real-time access o
             // every chat request. ``server.activeBearer`` rotates
             // each ServerManager.start() and clears on stop/crash,
             // so a stale leaked token is bounded to the live session.
-            let onEvent: @MainActor (ChatStreamClient.Event) -> Void = { [weak self] event in
+            // Passed directly: through a constant, the optimized build drops every
+            // write to `current` and the answer never appears.
+            try await client.send(request, bearerToken: server?.activeBearer) { [weak self] event in
                 guard let self else { return }
                 switch event {
                 case .firstToken(let at):
@@ -4754,7 +4756,6 @@ Your previous draft refused the question by claiming you lack real-time access o
                 }
                 self.writeStreamMessage(at: placeholderIndex, epoch: epoch, current)
             }
-            try await client.send(request, bearerToken: server?.activeBearer, onEvent: onEvent)
         } catch where Self.isCancellation(error) {
             applyImageDeliveryEvent(
                 messageID: request.imageMessageID,
