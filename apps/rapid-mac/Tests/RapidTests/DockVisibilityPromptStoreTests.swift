@@ -210,6 +210,13 @@ struct DockVisibilityPromptStoreTests {
         )
     }
 
+    @Test("An open window always has a Dock icon; a closed one leaves it hidden")
+    func openWindowHasDockIcon() {
+        #expect(MainWindowCloseInterceptor.needsDockIcon(windowIsVisible: true, policy: .accessory))
+        #expect(!MainWindowCloseInterceptor.needsDockIcon(windowIsVisible: false, policy: .accessory))
+        #expect(!MainWindowCloseInterceptor.needsDockIcon(windowIsVisible: true, policy: .regular))
+    }
+
     // MARK: - MainWindowCloseInterceptor.resolve
 
     @Test("interceptor resolve: prompt-true + Yes → hideToAccessory")
