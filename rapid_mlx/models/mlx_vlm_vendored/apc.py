@@ -1257,7 +1257,10 @@ class DiskBlockStore:
         overrides: Optional[dict] = None,
     ):
         self.dir = Path(root) / _safe_namespace(namespace)
-        self.dir.mkdir(parents=True, exist_ok=True)
+        # VENDOR-DEVIATION(security): cached prompts are private to this account.
+        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.dir.stat().st_uid == os.getuid():
+            self.dir.chmod(0o700)
         self.max_bytes = max_bytes
         self.evictions = 0  # cumulative shard deletions by _maybe_evict
         self._q: queue.Queue = queue.Queue(maxsize=4096)
@@ -1398,7 +1401,8 @@ class DiskBlockStore:
     def _ensure_dir(self) -> bool:
         existed = self.dir.exists()
         try:
-            self.dir.mkdir(parents=True, exist_ok=True)
+            # VENDOR-DEVIATION(security): see __init__.
+            self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError as e:
             logger.warning(
                 "APC disk: failed to create cache directory %s: %s", self.dir, e

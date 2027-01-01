@@ -117,7 +117,9 @@ class CUARun:
             str(target["target_id"]): dict(target) for target in (targets or [])
         }
         self.active_target_id = initial_target_id
-        run_dir.mkdir(parents=True, exist_ok=True)
+        # Traces hold the goal and typed text: no other account may read them.
+        run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        run_dir.chmod(0o700)
         self.history: list[dict] = []
         self.trace: dict = {
             "app": app,
