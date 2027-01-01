@@ -3090,7 +3090,7 @@ def test_video_long_decode_is_bounded(tmp_path, monkeypatch):
             self.released = True
 
     capture = Capture()
-    monkeypatch.setattr(cv2, "VideoCapture", lambda _: capture)
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *_: capture)
     frames = list(media_frames(path, root))
     assert len(frames) == len(seeks) == 120
     assert frames[-1].timestamp == 3599.5 and capture.released
@@ -4071,7 +4071,7 @@ def test_video_dedupe_accumulates_slow_drift(tmp_path, monkeypatch):
             self.released = True
 
     capture = Capture()
-    monkeypatch.setattr(cv2, "VideoCapture", lambda _: capture)
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *_: capture)
     frames = list(media_frames(path, root))
     assert [f.timestamp for f in frames] == [0.0, 10.0, 20.0]
     assert capture.released
@@ -6522,7 +6522,7 @@ def test_video_decoder_failures_release_capture(tmp_path, monkeypatch, mode):
             self.released = True
 
     capture = Capture()
-    monkeypatch.setattr(cv2, "VideoCapture", lambda _: capture)
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *_: capture)
     with pytest.raises(SkippedError, match="undecodable video"):
         list(media_frames(path, root))
     assert capture.released
@@ -8031,7 +8031,8 @@ def test_video_resource_limits_with_fake_decoder(tmp_path, monkeypatch, mode):
         return frame
 
     decoder = SimpleNamespace(
-        VideoCapture=lambda _: Capture(),
+        VideoCapture=lambda *_: Capture(),
+        CAP_FFMPEG=1900,
         CAP_PROP_FRAME_WIDTH=1,
         CAP_PROP_FRAME_HEIGHT=2,
         CAP_PROP_FPS=3,
@@ -8345,7 +8346,8 @@ def test_video_decoded_byte_budget_accepts_4k_skips_8k(
         sys.modules,
         "cv2",
         SimpleNamespace(
-            VideoCapture=lambda _: Capture(),
+            VideoCapture=lambda *_: Capture(),
+            CAP_FFMPEG=1900,
             CAP_PROP_FRAME_WIDTH=1,
             CAP_PROP_FRAME_HEIGHT=2,
             CAP_PROP_FPS=3,

@@ -84,10 +84,12 @@ def _aaa_isolate_logging_state():
 # in a fresh interpreter and diffing os.environ. On Linux, cv2 also sets the
 # QT_QPA_* names and rewrites an existing LD_LIBRARY_PATH. These names are always
 # restored but never reported because which test triggers the first import
-# depends on scheduling.
+# depends on scheduling. OPENCV_FFMPEG_CAPTURE_OPTIONS is set by
+# rapid_mlx.video_capture on every video open.
 _IMPORT_SIDE_EFFECT_ENV_VARS = frozenset(
     {
         "LD_LIBRARY_PATH",
+        "OPENCV_FFMPEG_CAPTURE_OPTIONS",
         "PYTEST_CURRENT_TEST",
         "QT_QPA_FONTDIR",
         "QT_QPA_PLATFORM_PLUGIN_PATH",

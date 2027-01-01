@@ -31,7 +31,7 @@ from rapid_mlx.models.mlx_vlm_vendored import inputs as vendored_inputs
 _UPSTREAM_REGION_SHA256 = (
     "78bccd66a6fc5187ffd6925bff63a2e6b7a7ac14417f966eaee686111cef3e9f"
 )
-_VENDOR_DEVIATION_COUNT = 11
+_VENDOR_DEVIATION_COUNT = 12
 
 _REGION_FUNCTIONS = [
     "resize_image",
@@ -78,7 +78,7 @@ def test_vendored_region_matches_reviewed_sources():
     vendored_path = Path(inspect.getsourcefile(vendored_inputs))
     vendored_source = vendored_path.read_text()
     assert hashlib.sha256(vendored_source.encode()).hexdigest() == (
-        "a4e5f58fd7dce5ca53e9fe5cff47836389b247ec3fb33411e5cb9d943d5c3a5b"
+        "69a4434b9c430e89cc7c1932a0f39218166079bcae6d1b94059ec0ea6800dde4"
     )
     deviation_comments = [
         token.string
@@ -90,6 +90,7 @@ def test_vendored_region_matches_reviewed_sources():
     assert sum("(redirect)" in comment for comment in deviation_comments) == 3
     assert sum("(upstream-bugfix)" in comment for comment in deviation_comments) == 7
     assert sum("(dual-namespace)" in comment for comment in deviation_comments) == 1
+    assert sum("(security)" in comment for comment in deviation_comments) == 1
 
 
 def test_vendored_region_constants_match_upstream():
@@ -193,7 +194,7 @@ def test_load_video_releases_capture_on_sampler_error(monkeypatch):
     released = []
 
     class _FakeCap:
-        def __init__(self, path):
+        def __init__(self, path, _backend):
             pass
 
         def isOpened(self):  # noqa: N802 - mirrors the cv2 API being faked
@@ -230,7 +231,7 @@ def test_load_video_releases_capture_when_open_fails(monkeypatch):
     released = []
 
     class _FakeCap:
-        def __init__(self, path):
+        def __init__(self, path, _backend):
             pass
 
         def isOpened(self):  # noqa: N802 - mirrors the cv2 API being faked

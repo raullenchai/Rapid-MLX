@@ -1279,7 +1279,9 @@ def get_video_info(video_path: str) -> dict:
             "opencv-python is required for video benchmarks. "
             + optional_extra_install_hint("vision")
         )
-    cap = cv2.VideoCapture(video_path)
+    from .video_capture import open_video
+
+    cap = open_video(video_path)
     if not cap.isOpened():
         return {"error": "Cannot open video"}
 

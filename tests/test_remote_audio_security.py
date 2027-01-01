@@ -320,7 +320,7 @@ def test_local_colon_video_filename_reaches_local_decoder(
     seen = []
 
     class Capture:
-        def __init__(self, source):
+        def __init__(self, source, _backend):
             seen.append(source)
 
         def isOpened(self):  # noqa: N802 - OpenCV capture API
@@ -432,7 +432,7 @@ def test_remote_video_failure_releases_download(
     cv2 = pytest.importorskip("cv2")
 
     class Capture:
-        def __init__(self, source):
+        def __init__(self, source, _backend):
             if failure == "constructor":
                 raise RuntimeError("constructor failed")
 
@@ -483,7 +483,7 @@ def test_media_file_uri_escaped_paths(inputs, tmp_path, monkeypatch, authority, 
         seen = []
 
         class Capture:
-            def __init__(self, source):
+            def __init__(self, source, _backend):
                 seen.append(source)
 
             def isOpened(self):  # noqa: N802 - OpenCV API
