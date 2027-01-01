@@ -5,6 +5,7 @@ import importlib.util
 import io
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,6 +72,24 @@ def test_limit_does_not_depend_on_import_order(imports):
     assert set(names) <= _pillow_formats.ALLOWED_FORMATS
 
 
+@pytest.mark.parametrize(
+    "first", ["ImageFile", "JpegImagePlugin", "BmpImagePlugin", "Jpeg2KImagePlugin"]
+)
+def test_any_pillow_module_can_be_imported_first(first):
+    names = _run(
+        f"import rapid_mlx; from PIL import {first}; from PIL import Image;"
+        "Image.init(); print(' '.join(Image.OPEN))"
+    ).split()
+    assert "JPEG" in names
+    assert set(names) <= _pillow_formats.ALLOWED_FORMATS
+
+
+def test_saving_to_other_formats_still_works():
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, format="PDF")
+    assert buffer.getvalue().startswith(b"%PDF")
+
+
 def test_importing_the_package_does_not_import_pillow():
     assert _run("import rapid_mlx, sys; print('PIL' in sys.modules)") == "False"
 
@@ -97,6 +116,24 @@ def test_finder_limits_the_module_it_loads(monkeypatch):
     spec.loader.exec_module(module)
     assert limited == [module]
     assert module.new("RGB", (1, 1)).size == (1, 1)
+
+
+def test_formats_registered_before_us_are_removed():
+    def bundled():
+        """Stands in for a decoder that ships with Pillow."""
+
+    bundled.__module__ = "PIL.PsdImagePlugin"
+    image_module = SimpleNamespace(
+        ID=["PSD", "PNG", "HEIF"],
+        OPEN={
+            "PSD": (bundled, None),
+            "PNG": (bundled, None),
+            "HEIF": (_run, None),
+        },
+        register_open=None,
+    )
+    _pillow_formats._restrict(image_module)
+    assert image_module.ID == ["PNG", "HEIF"] == list(image_module.OPEN)
 
 
 def test_install_is_idempotent(monkeypatch):
