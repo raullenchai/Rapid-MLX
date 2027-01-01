@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.ci_test_durations import durations_from_logs
 from scripts.ci_test_shard import TestFile, discover, ignored_paths, partition
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -329,3 +330,51 @@ def test_recorded_repository_weights_are_positive_and_isolate_heavy_suites() -> 
     )
     totals = [sum(item.weight for item in shard) for shard in shards]
     assert max(totals) / min(totals) < 1.01
+
+
+def _log(tmp_path: Path, *lines: str) -> Path:
+    path = tmp_path / "shard.log"
+    path.write_text("".join(f"2027-01-01T10:00:{line}\n" for line in lines))
+    return path
+
+
+def test_durations_from_a_serial_log(tmp_path: Path) -> None:
+    log = _log(
+        tmp_path,
+        "00.0000000Z ==== test session starts ====",
+        "01.0000000Z tests/test_a.py::test_one PASSED [ 25%]",
+        "03.5000000Z tests/test_a.py::test_two[x y] SKIPPED (why) [ 50%]",
+        "04.0000000Z tests/test_b.py::test_three FAILED [ 75%]",
+    )
+    assert durations_from_logs([log]) == {
+        "tests/test_a.py": 2500,
+        "tests/test_b.py": 500,
+    }
+
+
+def test_durations_from_a_parallel_log_time_each_worker_alone(tmp_path: Path) -> None:
+    log = _log(
+        tmp_path,
+        "00.0000000Z ==== test session starts ====",
+        "00.5000000Z tests/test_a.py::test_one ",
+        "01.0000000Z [gw0] [ 10%] PASSED tests/test_a.py::test_one ",
+        "02.0000000Z [gw1] [ 20%] PASSED tests/test_b.py::test_two ",
+        "05.0000000Z [gw0] [ 30%] SKIPPED tests/test_a.py::test_three ",
+        "05.5000000Z [gw1] [100%] FAILED tests/test_b.py::test_four[x y] ",
+    )
+    assert durations_from_logs([log]) == {
+        "tests/test_a.py": 4000,
+        "tests/test_b.py": 3500,
+    }
+
+
+def test_durations_reject_logs_that_cannot_be_timed(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="no ordinary verbose results"):
+        durations_from_logs([_log(tmp_path, "00.0000000Z nothing here")])
+    backwards = _log(
+        tmp_path,
+        "02.0000000Z [gw0] [ 50%] PASSED tests/test_a.py::test_one ",
+        "01.0000000Z [gw0] [100%] PASSED tests/test_a.py::test_two ",
+    )
+    with pytest.raises(ValueError, match="nonmonotonic"):
+        durations_from_logs([backwards])
