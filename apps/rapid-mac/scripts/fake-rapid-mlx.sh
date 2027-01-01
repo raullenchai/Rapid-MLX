@@ -685,11 +685,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/models":
             # ModelPickerBar reads this on real rapid-mlx — return
             # one canned entry so the picker isn't empty.
-            self._json(200, {
-                "data": [
-                    {"id": "fake-alias", "object": "model"}
-                ]
-            })
+            data = [{"id": "fake-alias", "object": "model"}]
+            if _setting("FAKE_VISION_CHAT") == "1":
+                # The chat harness asks the engine whether the served model
+                # reads images before it sends one.
+                data.append({"id": SERVED_ALIAS, "object": "model",
+                             "capabilities": ["text", "vision"]})
+            self._json(200, {"data": data})
             return
         if path == "/v1/status" and _setting("FAKE_RESOURCE_CARD") == "1":
             active = ACTIVE_CHAT_REQUESTS.value()
@@ -1103,6 +1105,19 @@ class Handler(BaseHTTPRequestHandler):
                 "You suggest what the user might ask next.",
             ))
         )
+        # A model that was just loaded reads what every chat begins with, and
+        # one token is asked for. That is not a turn: it must not count as one,
+        # nor use up a fault meant for the reader's first answer.
+        if 1 in (body.get("max_completion_tokens"), body.get("max_tokens")):
+            _event("chat_warm_up")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(_sse(_delta(content="Hi", finish="length")))
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
         _event(
             "chat_request",
             request_origin=(

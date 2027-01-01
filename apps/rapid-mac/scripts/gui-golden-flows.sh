@@ -3230,6 +3230,17 @@ flow_model_crash_recovery() {
         '{success: true, assertion: "sidecar crashed once, respawned, and returned to ready", server_starts: $starts}' \
         > "$OUT/recovery-assertion.json"
     wait_send_idle "$OUT/crash-settled.json"
+    # The chat's title is written by the model right after the answer, and the
+    # model cannot be unloaded until that is done.
+    for _ in {1..80}; do
+        if jq -e '[.data.ui_elements[]?
+                   | select(.identifier == "ChatView.Residency.Unload"
+                            or .identifier == "Sidebar.Residency.Unload")]
+                  | length == 2 and all(.[]; .enabled == true)' \
+            "$OUT/crash-settled.json" >/dev/null; then break; fi
+        sleep 0.25
+        see_main "$OUT/crash-settled.json"
+    done
     baseline model-crash-recovery.recovered "$OUT/crash-settled.json"
     cleanup_persona
 }
