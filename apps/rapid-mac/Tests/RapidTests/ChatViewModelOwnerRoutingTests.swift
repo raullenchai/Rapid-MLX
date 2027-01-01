@@ -33,6 +33,56 @@ struct ChatViewModelOwnerRoutingTests {
         await model._testingWaitForCurrentTurn()
         #expect(model.successfulReplyCount == (text == "Hi" ? 1 : 0))
     }
+    @Test func settingsAndInstructionsTravelWithTheTurn() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let sampling = SamplingConfig(defaults: defaults)
+        sampling.temperature = 0.2
+        sampling.topP = 0.5
+        sampling.maxTokens = 20_000
+        sampling.enableThinking = true
+        let instructions = CustomInstructionsConfig.ephemeral()
+        instructions.global = "Answer like a pirate."
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, sampling: sampling, customInstructions: instructions, persistsConversations: false)
+        model.setConversationInstructions("Keep it to one line.")
+        model.send("hello", alias: "model")
+        await model._testingWaitForCurrentTurn()
+        let sent = await client.calls.compactMap { if case .submit(let request, _) = $0 { request } else { nil } }
+        let request = try #require(sent.first)
+        #expect(request.thinking)
+        #expect(request.temperature == 0.2)
+        #expect(request.topP == 0.5)
+        #expect(request.maxTokens == 20_000)
+        #expect(request.repetitionPenalty == nil)
+        let text = try #require(request.instructions)
+        #expect(text.contains("Answer like a pirate."))
+        #expect(text.contains("Keep it to one line."))
+        #expect(!text.contains("Current date"))
+    }
+    @Test func untouchedLimitLeavesRoomForThinking() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let sampling = SamplingConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, sampling: sampling, persistsConversations: false)
+        model.send("hello", alias: "model")
+        await model._testingWaitForCurrentTurn()
+        let sent = await client.calls.compactMap { if case .submit(let request, _) = $0 { request } else { nil } }
+        #expect(try #require(sent.first).maxTokens == 32_768)
+    }
+    @Test func olderOwnerNeverIgnoresInstructions() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        await client.pretendToBeOlder()
+        let instructions = CustomInstructionsConfig.ephemeral()
+        instructions.global = "Answer like a pirate."
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, customInstructions: instructions, persistsConversations: false)
+        model.send("hello", alias: "model")
+        await model._testingWaitForCurrentTurn()
+        #expect(await client.calls.isEmpty)
+        #expect(model.messages.last?.status == .failed)
+        #expect(model.messages.last?.errorMessage?.contains("older copy") == true)
+    }
     @Test func fileAttachmentsUploadBeforeTurn() async throws {
         let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()

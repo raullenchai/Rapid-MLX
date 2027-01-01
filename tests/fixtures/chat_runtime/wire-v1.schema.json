@@ -913,6 +913,40 @@
           "title": "Temperature",
           "type": "number"
         },
+        "top_p": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Top P"
+        },
+        "repetition_penalty": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": 0.5,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repetition Penalty"
+        },
+        "instructions": {
+          "default": "",
+          "maxLength": 65536,
+          "title": "Instructions",
+          "type": "string"
+        },
         "max_tokens": {
           "default": 32768,
           "maximum": 32768,

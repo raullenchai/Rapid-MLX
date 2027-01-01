@@ -1774,7 +1774,9 @@ final class ChatViewModel {
             }
 
             if conversations.first(where: { $0.id == activeConversationID })?.backend == .ownerV1 {
-                await sendViaOwner(text: messages[placeholderIndex - 1].content, alias: alias, placeholderIndex: placeholderIndex, epoch: epoch)
+                // Read only now: a model that was just started brings its own limits.
+                let settings = ownerTurnSettings(global: globalInstruction, conversation: chatInstruction, memoryContext: memoryContext)
+                await sendViaOwner(text: messages[placeholderIndex - 1].content, alias: alias, settings: settings, placeholderIndex: placeholderIndex, epoch: epoch)
                 return
             }
             await self.runToolLoop(
@@ -1890,7 +1892,7 @@ final class ChatViewModel {
         }
     }
 
-    private func sendViaOwner(text: String, alias: String, placeholderIndex: Int, epoch: Int) async {
+    private func sendViaOwner(text: String, alias: String, settings: OwnerChatSession.Settings, placeholderIndex: Int, epoch: Int) async {
         chatBackendConfig.onDisabled = { [weak self] in
             guard let self else { return }
             self.cancelInflightWork()
@@ -1920,7 +1922,7 @@ final class ChatViewModel {
                 if let newConnection { ownerConnections[conversationID] = newConnection }
                 ownerSessions[conversationID] = session
             }
-            let target = OwnerChatSession.Target(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias)
+            let target = OwnerChatSession.Target(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias, settings: settings)
             let userFiles = messages.indices.contains(placeholderIndex - 1) ? messages[placeholderIndex - 1].fileAttachments : []
             let userImages = messages.indices.contains(placeholderIndex - 1) ? messages[placeholderIndex - 1].imageAttachments : []
             let images = try userImages.enumerated().map { index, image in
@@ -2015,6 +2017,25 @@ final class ChatViewModel {
 
     func _testingOwnerProjection() async -> ChatTurnProjection? {
         await ownerSessions[activeConversationID]?.snapshot().projection
+    }
+
+    /// The same instruction layers and sampling the built-in loop sends.
+    private func ownerTurnSettings(global: String, conversation: String, memoryContext: String?) -> OwnerChatSession.Settings {
+        var settings = OwnerChatSession.Settings()
+        settings.instructions = Self.normalizedInstruction(Self.effectiveSystemPrompt(
+            baseInstruction: nil, dateContext: "", memoryContext: memoryContext,
+            global: global, conversation: conversation
+        ))
+        guard let sampling = sampling?.resolved(toolsEnabled: true) else { return settings }
+        settings.thinking = sampling.enableThinking
+        settings.temperature = sampling.temperature
+        settings.topP = sampling.topP
+        // Until someone picks a limit the harness keeps its own, which leaves
+        // room for thinking and tool rounds even before the model's profile is read.
+        if let limit = self.sampling?.chosenMaxTokens { settings.maxTokens = limit }
+        // Left out until the person moves it, so the model's own default applies.
+        settings.repetitionPenalty = sampling.repetitionPenaltyIsImplicitDefault ? nil : sampling.repetitionPenalty
+        return settings
     }
 
     func resolveOwnerPermission(opID: String, allow: Bool) {
