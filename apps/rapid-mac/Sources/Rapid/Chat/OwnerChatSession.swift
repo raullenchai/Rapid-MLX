@@ -130,15 +130,19 @@ actor OwnerChatSession {
               let selected = branches.first(where: { if case .object(let b) = $0 { return b["id"] == .string(branch) }; return false }),
               case .object(let fields) = selected, case .integer(let revision) = fields["revision"] else { throw SessionError.invalidConversation }
         conversationID = id; branchID = branch
+        // No row on screen has an id, yet the harness has answered here: a chat
+        // from before ids were kept. Its own history is the complete one.
+        let continues = position?.message == "" && !earlier.isEmpty && revision > 0
+        let place = continues ? nil : position
         var unseen: [ChatWireEarlierMessage] = []
-        for row in earlier {
+        for row in continues ? [] : earlier {
             unseen.append(.init(role: row.role.rawValue, text: row.text, attachmentIDs: try await upload(row.attachments, to: id, client: client), localOnly: row.localOnly ? true : nil))
         }
         let attachmentIDs = try await upload(attachments, to: id, client: client)
         if localSearch != nil || object["local_search"] != nil { try await client.setFolderScope(conversationID: id, scope: localSearch) }
         try checkPreparation()
         let turnID = UUID().uuidString.lowercased()
-        let request = ChatTurnRequest(turnID: turnID, conversationID: id, branchID: branch, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: target.url.absoluteString, model: target.model, thinking: target.settings.thinking, actionTools: localSearch == nil, approvals: .default, temperature: target.settings.temperature, topP: target.settings.topP, repetitionPenalty: target.settings.repetitionPenalty, instructions: target.settings.instructions, maxTokens: target.settings.maxTokens, mode: position?.answersAgain == true ? .regenerate : .append, fromMessageID: position?.message, earlier: unseen.isEmpty ? nil : unseen, inferenceAPIKey: target.bearer, localSearch: localSearch)
+        let request = ChatTurnRequest(turnID: turnID, conversationID: id, branchID: branch, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: target.url.absoluteString, model: target.model, thinking: target.settings.thinking, actionTools: localSearch == nil, approvals: .default, temperature: target.settings.temperature, topP: target.settings.topP, repetitionPenalty: target.settings.repetitionPenalty, instructions: target.settings.instructions, maxTokens: target.settings.maxTokens, mode: place?.answersAgain == true ? .regenerate : .append, fromMessageID: place?.message, earlier: unseen.isEmpty ? nil : unseen, inferenceAPIKey: target.bearer, localSearch: localSearch)
         try await onAuthority(id, storeUUID, turnID)
         try checkPreparation()
         reducer = ChatTurnReducer(turnID: turnID); unavailable = [:]; state = .streaming; publish()

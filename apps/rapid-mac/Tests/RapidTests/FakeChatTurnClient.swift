@@ -40,6 +40,8 @@ actor FakeChatTurnClient: ChatTurnClient {
     func pretendToBeOlder() { turnSettingsSupported = false }
     func supportsTurnSettings() async throws -> Bool { turnSettingsSupported }
     func supportsFromMessage() async throws -> Bool { turnSettingsSupported }
+    private var revision = 0
+    func alreadyAnswered() { revision = 1 }
     var folderChatSupported = false
     private(set) var folderScopes: [FolderChatScope?] = []
     func enableFolderChat() { folderChatSupported = true }
@@ -71,7 +73,7 @@ actor FakeChatTurnClient: ChatTurnClient {
     func enableTurnSubstitution() { substituteTurnID = true }
     func setFrames(_ value: [Data]) { frames = value }
     func setReceipt(_ value: ChatWireJSON) { receipt = value }
-    func createConversation(workspace: String?) async throws -> ChatWireJSON { workspaces.append(workspace); if malformedConversation { return .object(["id": .string("c")]) }; return .object(["id": .string("c"), "branch_id": .string("b"), "branches": .array([.object(["id": .string("b"), "revision": .integer(0)])])]) }
+    func createConversation(workspace: String?) async throws -> ChatWireJSON { workspaces.append(workspace); if malformedConversation { return .object(["id": .string("c")]) }; return .object(["id": .string("c"), "branch_id": .string("b"), "branches": .array([.object(["id": .string("b"), "revision": .integer(revision)])])]) }
     func conversation(id: String) async throws -> ChatWireJSON { try await createConversation(workspace: "") }
     private(set) var workspaces: [String?] = []
     private(set) var calls: [Call] = []

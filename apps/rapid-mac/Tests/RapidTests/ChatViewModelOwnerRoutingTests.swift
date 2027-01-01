@@ -153,6 +153,20 @@ struct ChatViewModelOwnerRoutingTests {
         }
     }
 
+    @Test func aChatFromBeforeIdsKeepsTheHistoryTheHarnessHas() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        await play(client, user: "u1", answer: "a1")
+        model.send("one", alias: "m"); await model._testingWaitForCurrentTurn()
+        model._testingForgetOwnerMessageIDs()
+        await client.alreadyAnswered()
+        await play(client, user: "u2", answer: "a2")
+        model.send("two", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.fromMessageID == nil)
+        #expect(await lastRequest(client)?.earlier == nil)
+    }
+
     @Test func askingAgainDoesNotUploadTwice() async throws {
         let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()

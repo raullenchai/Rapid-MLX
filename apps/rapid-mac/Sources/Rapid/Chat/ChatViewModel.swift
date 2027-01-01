@@ -1917,8 +1917,7 @@ final class ChatViewModel {
     }
 
     /// Rows after the last one the harness stored, so it answers what is on screen.
-    /// Without any stored id that is the whole chat: one begun before the harness,
-    /// or before it reported ids.
+    /// Without any stored id that is the whole chat: one begun before the harness.
     private func rowsOwnerNeverSaw(beforePlaceholder index: Int) throws -> [OwnerChatSession.Earlier] {
         guard messages.indices.contains(index - 1), messages[index - 1].ownerMessageID == nil else { return [] }
         let before = messages[..<(index - 1)]
@@ -2058,6 +2057,7 @@ final class ChatViewModel {
         }
     }
 
+    func _testingForgetOwnerMessageIDs() { for index in messages.indices { messages[index].ownerMessageID = nil } }
     var _testingOwnerSessionCount: Int { ownerSessions.count }
 
     func _testingOwnerProjection() async -> ChatTurnProjection? {
