@@ -396,7 +396,14 @@ struct ContentView: View {
         displayedModelSwitch: ServerManager.PendingModelSwitch?
     ) -> some View {
         content
-        .onChange(of: readiness) { _, new in activeChat.startAndSendIntent.modelBecame(new) }
+        .onChange(of: readiness) { _, new in
+            for chat in openChats { chat.startAndSendIntent.modelBecame(new) }
+        }
+        .onChange(of: queuedDownloads) { _, new in
+            for (chat, download) in zip(openChats, new) {
+                chat.startAndSendIntent.downloadBecame(download?.status)
+            }
+        }
         .onChange(of: server.state) { oldState, newState in
             // A chat-model replacement can keep the process or respawn it.
             // Dictation owns the same reconciliation entry point for both so
@@ -1334,6 +1341,23 @@ struct ContentView: View {
             settingsRouter.route(.openModelManagement) {
                 openWindow(id: "settings")
             }
+        }
+    }
+
+    private struct QueuedDownload: Equatable {
+        let message: UUID
+        let status: DownloadManager.Job.Status?
+    }
+
+    /// The saved chat waits behind a temporary one and keeps its message.
+    private var openChats: [ChatViewModel] { [chat] + (temporaryChat.session.map { [$0.chat] } ?? []) }
+
+    /// The download each queued message waits on, watched here because its
+    /// chat may be off screen when it ends.
+    private var queuedDownloads: [QueuedDownload?] {
+        openChats.map { chat in
+            guard let pending = chat.startAndSendIntent.pending, pending.wait == .download else { return nil }
+            return QueuedDownload(message: pending.id, status: downloads.job(for: pending.alias)?.status)
         }
     }
 

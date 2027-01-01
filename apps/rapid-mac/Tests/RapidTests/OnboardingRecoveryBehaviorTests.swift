@@ -618,7 +618,9 @@ struct OnboardingRecoveryBehaviorTests {
             coord.enterLowDiskWarning(freeBytes: 1, requiredBytes: 2)
             #expect(coord.step == .download)
 
+            coord.chatAfterWarning = .inCloud
             coord.cancelLowDiskWarning()
+            #expect(coord.takeChatEntry() == nil)
             #expect(coord.step == .chooseModel)
             #expect(coord.step2Stage == origin)
             #expect(coord.selection.alias == pick.alias, "Cancel must not drop the pick")
