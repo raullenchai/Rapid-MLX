@@ -199,6 +199,12 @@ class BoundedHistory(AbstractCapability[TurnDeps]):
         return await prepare_helper_context(ctx, request_context)
 
 
+def _stays_local(conversation: dict) -> None:
+    if conversation["workspace"] is not None:
+        # Its history may quote files the person never sent anywhere.
+        raise ValueError("a chat with a work folder stays on this Mac")
+
+
 def _model_settings(request: TurnRequest) -> dict:
     """Sampling the client chose; an omitted knob keeps the server's default."""
     if is_cloud(request.inference_url):
@@ -331,9 +337,7 @@ class Runtime:
                 conversation = await self.store.get_conversation(
                     request.conversation_id
                 )
-                if conversation["workspace"] is not None:
-                    # Its history may quote files the person never sent anywhere.
-                    raise ValueError("a chat with a work folder stays on this Mac")
+                _stays_local(conversation)
             if request.local_search is not None:
                 from .folder_chat import text_history
 
@@ -556,6 +560,8 @@ class Runtime:
                         attachments[aid] = (mime, None)
         # A cloud model gets no tool that reads or changes this Mac.
         cloud = is_cloud(request.inference_url)
+        if cloud:
+            _stays_local(conversation)
         deps = TurnDeps(
             self.store,
             request.conversation_id,
@@ -632,6 +638,9 @@ class Runtime:
         return context_event(measured, request.context_tokens)
 
     async def compact(self, request, instructions=""):
+        if is_cloud(request.inference_url):
+            # Two of these at once would both be paid for; turns compact on their own.
+            raise ValueError("a cloud chat shortens its history by itself")
         manager = await self._context_manager(request)
         changed = await manager.checkpoint_older(manual=True, instructions=instructions)
         return {

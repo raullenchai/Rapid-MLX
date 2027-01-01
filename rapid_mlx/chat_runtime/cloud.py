@@ -42,6 +42,8 @@ def cloud_http_client() -> httpx.AsyncClient:
         for name in [n for n in request.headers if n.startswith("x-stainless-")]:
             del request.headers[name]
 
+    # The system proxy is used, as by the rest of the app: some networks reach
+    # the service no other way, and TLS still ends at the service.
     return httpx.AsyncClient(
         timeout=httpx.Timeout(180, connect=10),
         follow_redirects=False,

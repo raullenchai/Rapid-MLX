@@ -164,6 +164,30 @@ def test_chat_with_a_work_folder_never_goes_to_the_cloud(tmp_path):
         )
 
 
+def test_compaction_cannot_send_it_either(tmp_path):
+    async def scenario():
+        store = await Store.open(tmp_path / "profile")
+        folder = tmp_path / "work"
+        folder.mkdir()
+        conversation = await store.create_conversation(workspace=str(folder))
+        runtime = Runtime(store, web_enabled=False)
+        request = TurnRequest(
+            **request_data(
+                conversation_id=conversation["id"], branch_id=conversation["branch_id"]
+            )
+        )
+        try:
+            with pytest.raises(ValueError, match="stays on this Mac"):
+                await runtime.context_info(request)
+            with pytest.raises(ValueError, match="by itself"):
+                await runtime.compact(request)
+        finally:
+            await runtime.close()
+            await store.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     ("status", "code", "expected"),
     [

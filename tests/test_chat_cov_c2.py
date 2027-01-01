@@ -75,11 +75,12 @@ async def test_runtime_closed_compact_and_heartbeat(monkeypatch):
     manager = SimpleNamespace(checkpoint_older=AsyncMock(return_value=True))
     runtime._context_manager = AsyncMock(return_value=manager)
     runtime.context_info = AsyncMock(return_value={"tokens": 1})
-    assert (await runtime.compact(object(), "short"))["notice"].startswith(
+    request = SimpleNamespace(inference_url="http://127.0.0.1:8000/v1")
+    assert (await runtime.compact(request, "short"))["notice"].startswith(
         "Context compacted"
     )
     manager.checkpoint_older.return_value = False
-    assert (await runtime.compact(object()))["notice"] == "Nothing to compact yet."
+    assert (await runtime.compact(request))["notice"] == "Nothing to compact yet."
 
     async def timeout(awaitable, timeout):
         awaitable.close()
