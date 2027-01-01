@@ -49,14 +49,14 @@ struct CloudAccount: Equatable, Sendable, Decodable {
             manage = try Self.webPage(.manage, in: values)
         }
 
-        /// These open in the browser, so nothing but a web page may pass.
+        /// These open in the browser, so only the service's own pages pass.
         private static func webPage(
             _ key: CodingKeys, in values: KeyedDecodingContainer<CodingKeys>
         ) throws -> URL {
             let url = try values.decode(URL.self, forKey: key)
-            guard CloudAccountClient.isSecure(url) else {
+            guard CloudAccountClient.isTrusted(url) else {
                 throw DecodingError.dataCorruptedError(
-                    forKey: key, in: values, debugDescription: "not an https link"
+                    forKey: key, in: values, debugDescription: "not a page of the service"
                 )
             }
             return url
@@ -86,6 +86,7 @@ struct CloudModel: Equatable, Sendable, Decodable {
 
     /// The model a cloud conversation starts with before the account is read.
     static let standardID = "gpt-6-luna"
+    static let standardName = "GPT-6 Luna"
 
     let id: String
     let displayName: String
@@ -203,8 +204,9 @@ actor CloudAccountClient {
             let base_url: URL
         }
         let reply = try decode(Reply.self, from: await post("/v1/device/credential"))
-        // Conversations and the key are sent here.
-        guard !reply.api_key.isEmpty, Self.isSecure(reply.base_url) else {
+        // Conversations and the key are sent here, so a reply cannot choose
+        // an address outside the service.
+        guard !reply.api_key.isEmpty, Self.isTrusted(reply.base_url) else {
             throw CloudAccountError.unexpected(code: "bad_credential")
         }
         return CloudCredential(apiKey: reply.api_key, baseURL: reply.base_url)
@@ -214,8 +216,11 @@ actor CloudAccountClient {
         _ = try await post("/v1/device/disconnect")
     }
 
-    static func isSecure(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.isEmpty == false
+    /// An https address of the service itself, with nothing hidden in it.
+    static func isTrusted(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
+        return host == "quicksilverpro.io" || host.hasSuffix(".quicksilverpro.io")
     }
 
     /// One session for every client: a URLSession is never released until it

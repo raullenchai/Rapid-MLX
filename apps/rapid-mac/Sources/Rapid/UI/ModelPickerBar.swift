@@ -51,6 +51,8 @@ struct ModelPickerBar: View {
     /// Called only for explicit model-row gestures, never when catalog
     /// initialization fills an empty selection.
     var onUserSelection: (String) -> Void = { _ in }
+    /// Offers a cloud model at the top of the menu; nil hides it.
+    var onCloudSelection: (() -> Void)? = nil
 
     /// The alias the Quickstart flow is currently aimed at — the wizard's
     /// live selection (#1524) while a coordinator is attached, else the
@@ -439,6 +441,14 @@ struct ModelPickerBar: View {
 
     @ViewBuilder
     private var menuContent: some View {
+        if let onCloudSelection {
+            Section("Cloud") {
+                Button(action: onCloudSelection) {
+                    Label(CloudModel.standardName, systemImage: "cloud")
+                }
+                .accessibilityIdentifier("ModelPickerBar.Cloud")
+            }
+        }
         let state = ModelPickerVisibility.menuState(
             catalogIsEmpty: catalog.isEmpty,
             loading: loadingCatalog,
