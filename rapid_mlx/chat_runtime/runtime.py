@@ -199,10 +199,14 @@ class BoundedHistory(AbstractCapability[TurnDeps]):
         return await prepare_helper_context(ctx, request_context)
 
 
-def _stays_local(conversation: dict) -> None:
+async def _stays_local(store: Store, conversation: dict) -> None:
+    """Refuse a chat whose history may quote files never sent anywhere."""
     if conversation["workspace"] is not None:
-        # Its history may quote files the person never sent anywhere.
         raise ValueError("a chat with a work folder stays on this Mac")
+    if conversation.get("local_search") or await store.asked_folders(
+        conversation["id"]
+    ):
+        raise ValueError("a chat about a folder stays on this Mac")
 
 
 def _model_settings(request: TurnRequest) -> dict:
@@ -337,7 +341,7 @@ class Runtime:
                 conversation = await self.store.get_conversation(
                     request.conversation_id
                 )
-                _stays_local(conversation)
+                await _stays_local(self.store, conversation)
             if request.local_search is not None:
                 from .folder_chat import text_history
 
@@ -561,7 +565,7 @@ class Runtime:
         # A cloud model gets no tool that reads or changes this Mac.
         cloud = is_cloud(request.inference_url)
         if cloud:
-            _stays_local(conversation)
+            await _stays_local(self.store, conversation)
         deps = TurnDeps(
             self.store,
             request.conversation_id,

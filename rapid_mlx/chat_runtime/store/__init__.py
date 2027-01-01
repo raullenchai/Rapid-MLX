@@ -976,6 +976,20 @@ class Store(ActionLedger, Subruns):
 
         await self.writer.call(save)
 
+    async def asked_folders(self, conversation_id) -> bool:
+        """Whether any turn was ever answered from selected folders."""
+
+        def read(db):
+            return (
+                db.execute(
+                    "SELECT 1 FROM turns WHERE conversation_id=? AND json_extract(settings,'$.local_search') IS NOT NULL LIMIT 1",
+                    (conversation_id,),
+                ).fetchone()
+                is not None
+            )
+
+        return await self.writer.call(read)
+
     async def preview_attachment(self, conversation_id, attachment_id):
         """Bounded read of the saved excerpt, with the existing ownership check."""
 

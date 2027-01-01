@@ -164,6 +164,41 @@ def test_chat_with_a_work_folder_never_goes_to_the_cloud(tmp_path):
         )
 
 
+@pytest.mark.parametrize("asked", [True, False])
+def test_chat_about_a_folder_never_goes_to_the_cloud(tmp_path, asked):
+    """Answers quote the folder's files, also after the folder was removed."""
+
+    async def scenario():
+        store = await Store.open(tmp_path / "profile")
+        conversation = await store.create_conversation()
+        ids = {
+            "conversation_id": conversation["id"],
+            "branch_id": conversation["branch_id"],
+        }
+        scope = {"folder_ids": ["f"]}
+        if asked:
+            earlier = TurnRequest(
+                **request_data(
+                    **ids,
+                    turn_id="earlier",
+                    inference_url="http://127.0.0.1:1/v1",
+                    local_search=scope,
+                )
+            )
+            await store.begin_turn(earlier.model_dump())
+        else:
+            await store.set_folder_scope(conversation["id"], scope)
+        runtime = Runtime(store, web_enabled=False)
+        try:
+            with pytest.raises(ValueError, match="folder stays on this Mac"):
+                await runtime.submit(TurnRequest(**request_data(**ids)))
+        finally:
+            await runtime.close()
+            await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_compaction_cannot_send_it_either(tmp_path):
     async def scenario():
         store = await Store.open(tmp_path / "profile")
