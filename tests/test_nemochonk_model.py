@@ -98,6 +98,30 @@ def test_padded_row_matches_the_same_prompt_alone(pattern):
     assert mx.allclose(expected[0], actual[1], atol=1e-3).item()
 
 
+@pytest.mark.parametrize("pattern", ["M-*EME", "M-*EME*EME*"])
+def test_row_padded_on_the_right_matches_the_same_prompt_alone(pattern):
+    # The scheduler reads prompts of different lengths together this way.
+    # Importing it makes a fresh batch count each row's length.
+    import rapid_mlx.scheduler  # noqa: F401
+
+    model = _random_model(pattern)
+    alone = model.make_cache()
+    model(mx.array([[10, 11]]), cache=alone)
+    expected = model(mx.array([[12]]), cache=alone)
+
+    batch = [
+        type(c).merge([c, d])
+        for c, d in zip(model.make_cache(), model.make_cache(), strict=True)
+    ]
+    for c in batch:
+        c.prepare(lengths=[6, 2], right_padding=[0, 4])
+    model(mx.array([[1, 2, 3, 4, 5, 6], [10, 11, 0, 0, 0, 0]]), cache=batch)
+    for c in batch:
+        c.finalize()
+    actual = model(mx.array([[7], [12]]), cache=batch)
+    assert mx.allclose(expected[0], actual[1], atol=1e-3).item()
+
+
 @pytest.mark.skipif(not mx.metal.is_available(), reason="needs a Metal device")
 def test_kernel_matches_the_reference_steps(monkeypatch):
     mx.random.seed(3)

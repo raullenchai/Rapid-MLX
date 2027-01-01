@@ -392,7 +392,13 @@ class GDPAttention(nn.Module):
             qkv = mx.where(mask[..., None], qkv, 0)
         conv_in = mx.concatenate([conv_state, qkv], axis=1)
         if cache is not None:
-            cache[0] = conv_in[:, -(self.conv_kernel_size - 1) :, :]
+            if mask is None:
+                cache[0] = conv_in[:, T:, :]
+            else:
+                # Each row's own last tokens: a shorter prompt ends in padding.
+                end = mx.max(mx.where(mask, mx.arange(1, T + 1), 0), axis=1)
+                keep = end[:, None] + mx.arange(self.conv_kernel_size - 1)
+                cache[0] = mx.take_along_axis(conv_in, keep[..., None], axis=1)
 
         mixed = nn.silu(self.conv1d(conv_in))
 
