@@ -2799,19 +2799,6 @@ def _try_mirror_prefetch(
     )
 
 
-def _env_flag_active(raw: str | None) -> bool:
-    """True when an HF/transformers offline-style env flag is enabled.
-
-    Bounded local truth-value predicate reproducing huggingface_hub's
-    ``_is_true`` semantics exactly (only ``1``/``ON``/``YES``/``TRUE`` count;
-    ``0``/``false``/empty leave it off) without depending on the library's
-    private ``constants._is_true`` helper, whose return type is untyped.
-    """
-    from rapid_mlx.model_metadata import env_flag_active
-
-    return env_flag_active(raw)
-
-
 def _offline_hub_mode_active() -> bool:
     """True when the HF/transformers offline switches pin hub access local-only.
 

@@ -776,28 +776,6 @@ def convert_tools_for_template(tools: list | None) -> list[dict] | None:
     return converted if converted else None
 
 
-def format_tool_call_for_message(tool_call: ToolCall) -> dict:
-    """
-    Format a ToolCall object for inclusion in a message.
-
-    Args:
-        tool_call: ToolCall object
-
-    Returns:
-        Dict representation suitable for message content
-    """
-    if tool_call.function is None:
-        raise ValueError("ToolCall has no function attribute")
-    return {
-        "id": tool_call.id,
-        "type": tool_call.type,
-        "function": {
-            "name": tool_call.function.name,
-            "arguments": tool_call.function.arguments,
-        },
-    }
-
-
 # =============================================================================
 # Structured Output (JSON Schema) Utilities
 # =============================================================================

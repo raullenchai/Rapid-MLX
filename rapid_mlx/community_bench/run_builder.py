@@ -373,17 +373,6 @@ _PACKAGED_WITHOUT_STAMP = (
 )
 
 
-def _valid_revision(value: Any) -> str | None:
-    """A 40-character lowercase hex sha, or None."""
-
-    if not isinstance(value, str):
-        return None
-    revision = value.strip().lower()
-    if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
-        return None
-    return revision
-
-
 def _build_stamp() -> dict[str, Any] | None:
     """The packaging stamp, or None when this runtime was not packaged.
 

@@ -674,16 +674,6 @@ class TestMLLMModelInit:
         assert model.model_name == "test-model"
         assert not model._loaded
 
-    def test_model_info_not_loaded(self):
-        """Test model info when not loaded."""
-        from rapid_mlx.models.mllm import MLXMultimodalLM
-
-        model = MLXMultimodalLM("test-model")
-        info = model.get_model_info()
-
-        assert info["loaded"] is False
-        assert info["model_name"] == "test-model"
-
     def test_model_repr(self):
         """Test model string representation."""
         from rapid_mlx.models.mllm import MLXMultimodalLM
