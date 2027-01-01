@@ -718,8 +718,10 @@ private func makeTemporaryDirectory() throws -> URL {
 private func signalIgnoringFixture(pidFile: URL) -> String {
     """
     #!/bin/sh
-    echo $$ > \(shellQuote(pidFile.path))
     trap '' TERM
+    PID_FILE=\(shellQuote(pidFile.path))
+    # Rename into place: tests read the file as soon as it exists.
+    echo $$ > "$PID_FILE.tmp" && mv "$PID_FILE.tmp" "$PID_FILE"
     i=0
     while [ "$i" -lt 300 ] && kill -0 "$PPID" 2>/dev/null; do
         sleep 0.1

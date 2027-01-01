@@ -85,7 +85,8 @@ struct TestSubprocessTests {
                 executableURL: URL(fileURLWithPath: "/bin/sh"),
                 arguments: [
                     "-c",
-                    "printf '%s\\n' $$ > \"$1\"; exec sleep 30",
+                    // Rename into place: the test reads the file as soon as it exists.
+                    "printf '%s\\n' $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 30",
                     "rapid-test-subprocess",
                     pidFile.path,
                 ],
@@ -168,7 +169,7 @@ struct TestSubprocessTests {
                 executableURL: URL(fileURLWithPath: "/bin/sh"),
                 arguments: [
                     "-c",
-                    #"/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); open(my $fh, q(>), $ARGV[0]) or die $!; print {$fh} qq($$\n); close $fh; sleep 30' "$1" &"#,
+                    #"/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); open(my $fh, q(>), qq($ARGV[0].tmp)) or die $!; print {$fh} qq($$\n); close $fh; rename(qq($ARGV[0].tmp), $ARGV[0]); sleep 30' "$1" &"#,
                     "rapid-test-subprocess",
                     pidFile.path,
                 ],

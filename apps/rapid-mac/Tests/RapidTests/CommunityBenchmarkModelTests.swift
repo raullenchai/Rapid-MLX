@@ -517,7 +517,8 @@ struct CommunityBenchmarkModelTests {
         try """
         #!/bin/sh
         sleep 30 &
-        echo $! > "$1"
+        # Rename into place: the test reads the file as soon as it exists.
+        echo $! > "$1.tmp" && mv "$1.tmp" "$1"
         wait
         """.write(to: script, atomically: true, encoding: .utf8)
         chmod(script.path, 0o755)
