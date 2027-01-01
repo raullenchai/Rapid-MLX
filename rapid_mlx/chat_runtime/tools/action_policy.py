@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..path_policy import resolve_candidate
 from ..path_policy import sensitive as secret_path
+from .read_only import is_read_only
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,20 @@ def actions_enabled():
 
 def resolve_path(workspace, path):
     return resolve_candidate(workspace, path)[2]
+
+
+def runs_later(root, target):
+    """Startup items, editor tasks, hooks and the like live in these places."""
+    if any(part.startswith(".") for part in target.relative_to(root).parts):
+        return True
+    home = Path.home().resolve()
+    # Compare without case: the default Mac file system ignores it.
+    parts = [part.casefold() for part in target.parts]
+    return any(
+        parts[: len(home.parts) + 1]
+        == [*(part.casefold() for part in home.parts), folder]
+        for folder in ("library", "applications", "bin")
+    )
 
 
 def file_policy(workspace, path):
@@ -56,6 +71,13 @@ def file_policy(workspace, path):
     ):
         return Policy(
             True, "dangerous", "Repository metadata or shell startup file.", False
+        )
+    if runs_later(root, target):
+        return Policy(
+            True,
+            "dangerous",
+            "Hidden or system folder; files here can run later without asking.",
+            False,
         )
     return Policy()
 
@@ -482,7 +504,13 @@ def execution_policy(text, workspace, *, python=False):
         return Policy(
             True, "dangerous", reason + "; approval is required every time.", False
         )
-    return Policy(False, "execution", "No dangerous patterns detected.")
+    if not python and is_read_only(shell_words(strip_workspace_cd(text, workspace))):
+        return Policy(False, "execution", "Reads only.")
+    return Policy(
+        True,
+        "execution",
+        "Runs code on this Mac with your account's access.",
+    )
 
 
 def configured_policy(policy):

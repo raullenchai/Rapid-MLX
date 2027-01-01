@@ -177,7 +177,8 @@ async def test_owner_api_combined_journey_approval_undo_and_replay(tmp_path):
             "context_tokens": 32768,
         }
         task = asyncio.create_task(client.post(PREFIX + "/turns", json=body))
-        async with asyncio.timeout(20):
+
+        async def next_request():
             while True:
                 operations = (
                     await client.get(PREFIX + f"/conversations/{cid}/operations")
@@ -186,12 +187,26 @@ async def test_owner_api_combined_journey_approval_undo_and_replay(tmp_path):
                     (op for op in operations if op["state"] == "intent"), None
                 )
                 if pending:
-                    break
+                    return pending
                 if task.done():
                     pytest.fail(
                         f"Turn ended without expected permission: {(await task).text}"
                     )
                 await asyncio.sleep(0.01)
+
+        async with asyncio.timeout(20):
+            pending = await next_request()
+            assert pending["tool"] == "execute_code"
+            allowed = await client.post(
+                PREFIX + "/permission.response",
+                json={
+                    "op_id": pending["id"],
+                    "revision": pending["revision"],
+                    "decision": "allow",
+                },
+            )
+            assert allowed.status_code == 200
+            pending = await next_request()
             assert pending["tool"] == "terminal"
             assert (workspace / "build").is_dir()
             denied = await client.post(

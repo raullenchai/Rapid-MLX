@@ -1031,11 +1031,14 @@ It does not undo shell commands or Python effects. Older conversations without a
 workspace can bind one explicitly supplied client directory on their next turn;
 that directory then remains immutable. The owner never chooses its own cwd.
 
-Workspace edits and commands without dangerous patterns run immediately.
+Workspace edits run immediately and can be undone.
 Outside-workspace and secrets-like file reads/edits are refused, even with approval.
-Explicit attachments grant access only to their extracted snapshot. Destructive commands,
-privilege changes, remote execution/uploads, and side effects on regenerated or
-edited branches require approval once each. Approvals show a command or diff:
+Explicit attachments grant access only to their extracted snapshot. Commands that
+only read, such as `ls`, `grep` or `git status`, run without asking. Every other
+command and all Python code ask first. Destructive commands, privilege changes,
+remote execution/uploads, edits in hidden folders or in `~/Library`,
+`~/Applications` and `~/bin`, and side effects on regenerated or edited branches
+require approval once each. Approvals show a command or diff:
 `y` allows once, `a` allows the exact tool/arguments for this conversation when
 offered, and `n` denies (`N` adds an optional denial reason). Dangerous actions
 never offer `a`. Ctrl-C cancels a

@@ -15,7 +15,11 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from rapid_mlx.chat_runtime.runtime import Runtime, TurnRequest
 from rapid_mlx.chat_runtime.store import Conflict, Store
 from rapid_mlx.chat_runtime.tools import TurnDeps
-from rapid_mlx.chat_runtime.tools.action_policy import execution_policy, file_policy
+from rapid_mlx.chat_runtime.tools.action_policy import (
+    Policy,
+    execution_policy,
+    file_policy,
+)
 from rapid_mlx.chat_runtime.tools.action_tools import (
     BoundedOutput,
     run_process,
@@ -52,6 +56,15 @@ async def context(store, runtime, request, workspace):
         actions=runtime.actions,
     )
     return SimpleNamespace(deps=deps, tool_call_id="call")
+
+
+@pytest.fixture
+def unasked(monkeypatch):
+    """For tests about running a command, not about approving it."""
+    monkeypatch.setattr(
+        "rapid_mlx.chat_runtime.tools.action_tools.execution_policy",
+        lambda *args, **kwargs: Policy(),
+    )
 
 
 @pytest.mark.parametrize(
@@ -136,33 +149,117 @@ def test_dangerous_patterns(command, tmp_path):
         "pwd",
         "ls -la",
         "git status --short",
-        "python3 -c 'print(42)'",
         "echo hello",
-        "FOO='a>b' echo ok",
-        '2 ""',
-        "env echo ok",
-        "env -u FOO echo ok",
-        "env -i echo ok",
-        "command -p ls",
         "command -v curl",
         "command -V wget",
         "touch hello.txt",
         "df -h --total 2>/dev/null | grep -E '^Filesystem|^/|^total' || df -h 2>/dev/null",
         "df -h / > /dev/null",
+        "ls 2>&1 | head -3",
+        "ls &>/dev/null",
         # Quoted or escaped punctuation is an argument, not a separator.
-        "echo ';' 2>out.txt",
-        "echo \\( 2>out.txt",
-        'echo "a|b" 2>out.txt',
+        "echo ';' \\( 'a|b'",
         "echo ok # ; curl",
         'echo "a\\"b"',
-        "if true; then ls; fi",
         "[ -f README.md ] && echo ok",
-        "FOO=a* echo ok",
         "ls *.py",
+        "find . -name '*.py' -type f | sort -rn -k2 | uniq -c",
+        "rg -n '^import' src",
+        "/bin/ls",
+        "mkdir -p notes",
+        "",
     ],
 )
-def test_ordinary_commands(command, tmp_path):
+def test_commands_that_only_read_run_unasked(command, tmp_path):
     assert not execution_policy(command, str(tmp_path)).prompt
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Anything that runs project or unknown code.
+        "python3 -c 'print(42)'",
+        "make",
+        "./build.sh",
+        "pytest -q",
+        "npm test",
+        "cargo build",
+        "osascript -e beep",
+        "open notes.txt",
+        "git commit -m x",
+        "git",
+        "git -c core.pager=x log",
+        "git diff --output=notes.txt",
+        "git diff --outp=notes.txt",
+        "git log --ext-diff",
+        '2 ""',
+        # Anything that replaces a file.
+        "cp a b",
+        "mv a b",
+        "tee notes.txt",
+        "echo hello > notes.txt",
+        "echo ';' 2>out.txt",
+        "sort -o notes.txt notes.txt",
+        "sort -uo notes.txt notes.txt",
+        "sort {-o,notes.txt} a",
+        "sort --compress-program=./x a",
+        "uniq a notes.txt",
+        "sed -i s/a/b/ notes.txt",
+        # Options that start a program or write, and globs that could become one.
+        "find . -fprint notes.txt",
+        "find . -ok ls",
+        "find *",
+        "rg --pre ./x a",
+        "rg --hostname-bin ./x a",
+        # A changed environment can change which program runs.
+        "PATH=. ls",
+        "env PATH=. ls",
+        "env echo ok",
+        "command -p ls",
+        # Shell forms that are not modelled.
+        "if true; then ls; fi",
+        "(ls)",
+        "cat < notes.txt",
+        "ls >&notes.txt",
+        "ls | make",
+        "ls & make",
+        "ls\nmake",
+        # An escaped backslash does not continue the line, so make would run.
+        "echo \\\\\nmake",
+        "echo \\2>/dev/null\nmake",
+    ],
+)
+def test_everything_else_asks_and_can_be_remembered(command, tmp_path):
+    policy = execution_policy(command, str(tmp_path))
+    assert policy.prompt and policy.allow_conversation
+    assert policy.risk == "execution"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/ci.yml",
+        ".vscode/tasks.json",
+        ".envrc",
+        ".config/fish/config.fish",
+        "Library/LaunchAgents/x.plist",
+        "library/launchagents/x.plist",
+        "bin/git",
+    ],
+)
+def test_files_that_run_later_ask_every_time(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    policy = file_policy(tmp_path, path)
+    assert policy.prompt and not policy.allow_conversation
+
+
+def test_ordinary_files_in_the_home_folder_do_not_ask(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert not file_policy(tmp_path, "Documents/Library/notes.txt").prompt
+    # The special folders are those of the home folder, not of a project.
+    project = tmp_path / "project"
+    project.mkdir()
+    assert not file_policy(project, "bin/tool.py").prompt
 
 
 def test_paths_and_code(tmp_path):
@@ -190,9 +287,10 @@ def test_paths_and_code(tmp_path):
     assert execution_policy(
         "import shutil; shutil.rmtree('build')", str(workspace), python=True
     ).prompt
-    assert not execution_policy(
+    policy = execution_policy(
         "print([n for n in range(2, 10)])", str(workspace), python=True
-    ).prompt
+    )
+    assert policy.prompt and policy.allow_conversation
     assert execution_policy("echo x > escape/a", str(workspace)).prompt
 
 
@@ -404,7 +502,7 @@ async def test_deferred_continuation_and_stop(tmp_path, monkeypatch, decision):
 
 
 @pytest.mark.asyncio
-async def test_stop_running_process_group(tmp_path):
+async def test_stop_running_process_group(unasked, tmp_path):
     model = one_call_model(
         "terminal",
         {"command": "echo started; sleep 30; echo bad > late", "timeout": 60},
@@ -726,7 +824,7 @@ async def test_secret_denied_before_inspection_and_invalid_arguments(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_python_uses_path_interpreter(tmp_path, monkeypatch):
+async def test_python_uses_path_interpreter(unasked, tmp_path, monkeypatch):
     store, runtime, req, workspace = await setup(tmp_path)
     bin_path = tmp_path / "bin"
     bin_path.mkdir()
@@ -748,7 +846,7 @@ async def test_python_uses_path_interpreter(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unknown_partial_effect_is_never_automatically_retried(tmp_path):
+async def test_unknown_partial_effect_is_never_automatically_retried(unasked, tmp_path):
     store, runtime, req, workspace = await setup(tmp_path)
     try:
         ctx = await context(store, runtime, req, workspace)
@@ -1050,7 +1148,7 @@ def test_model_facing_file_path_contract(name):
 
 
 @pytest.mark.asyncio
-async def test_terminal_environment_and_durable_receipt(tmp_path, monkeypatch):
+async def test_terminal_environment_and_durable_receipt(unasked, tmp_path, monkeypatch):
     values = {
         "DATABASE_URL": "postgres://host/db",
         "SERVICE_TOKEN": "test-token-value",
@@ -1112,7 +1210,7 @@ async def test_terminal_environment_and_durable_receipt(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_harness_turn_terminal_environment(tmp_path, monkeypatch):
+async def test_harness_turn_terminal_environment(unasked, tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgres://user:secret@example.test/db")
     store, runtime, req, workspace = await setup(
         tmp_path, one_call_model("terminal", {"command": "env", "timeout": 10})

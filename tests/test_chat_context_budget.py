@@ -319,7 +319,15 @@ async def test_executed_long_code_and_large_output_never_budget_interrupt(tmp_pa
     req.context_tokens = 16384
     try:
         await runtime.submit(req)
-        events = [e["event"] async for e in runtime.events(req.turn_id) if e]
+        events = []
+        async for item in runtime.events(req.turn_id):
+            if not item:
+                continue
+            events.append(event := item["event"])
+            if event["type"] == "permission.request":
+                await runtime.actions.respond(
+                    event["op_id"], event["revision"], "allow"
+                )
         assert any(
             e["type"] == "tool.result" and e["outcome"] == "success" for e in events
         )

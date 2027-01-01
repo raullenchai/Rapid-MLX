@@ -19,7 +19,10 @@ def test_leading_workspace_cd(target, separator, command, tmp_path):
     assert execution_policy(text, str(tmp_path)) == execution_policy(
         command, str(tmp_path)
     )
-    assert not execution_policy(text, str(tmp_path)).prompt
+    # A script asks with or without the cd, and can be allowed for the conversation.
+    policy = execution_policy(text, str(tmp_path))
+    assert policy.allow_conversation
+    assert policy.prompt == command.startswith("python3")
 
 
 @pytest.mark.parametrize("separator", ["&&", ";"])
