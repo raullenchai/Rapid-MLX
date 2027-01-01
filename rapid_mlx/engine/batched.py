@@ -1005,6 +1005,30 @@ def _text_scheduler_cache(cache: Any) -> Any | None:
     return None
 
 
+def _carry_right_padding(given: list[Any], cache: Any, read: int) -> None:
+    """Hand the padding still to be removed to caches that replaced ``given``.
+
+    Prompt chunks of unequal length are padded on the right, and each cache
+    remembers by how much until ``finalize()`` moves that padding out of the way.
+    The Qwen3.5 language module reads rows of unequal length one by one and puts
+    newly merged caches into the list, which do not know about it. The padding
+    then stays in the conversation as if it had been read: the cache is longer
+    than its tokens, and cutting it back to a prefix shared with another session
+    leaves tokens of this one behind.
+    """
+    for index, before in enumerate(given):
+        after = cache[index]
+        if after is before:
+            continue
+        padding = getattr(before, "_right_padding", None)
+        if padding is not None:
+            after._right_padding = padding
+        # Recurrent layers count the tokens left to read in each row instead.
+        lengths = getattr(before, "lengths", None)
+        if lengths is not None:
+            after.lengths = lengths - read
+
+
 class SharedTextModel(MLLMModelWrapper):
     """A loaded vision model's language module, for the text scheduler.
 
@@ -1034,12 +1058,18 @@ class SharedTextModel(MLLMModelWrapper):
         # Nothing is kept from one text forward to the next, which can be
         # another prompt. Both schedulers run on one single-thread executor, so
         # the swap is atomic.
+        cache = args[1] if len(args) > 1 else kwargs.get("cache")
+        given = list(cache) if isinstance(cache, list) else []
         own = {**self._unused_state, **self._text_positions(args, kwargs)}
         missing = object()
         previous = {name: getattr(self._model, name, missing) for name in own}
         self._set_state(own)
         try:
-            return super().__call__(*args, **kwargs)
+            output = super().__call__(*args, **kwargs)
+            if given:
+                inputs = args[0] if args else kwargs["inputs"]
+                _carry_right_padding(given, cache, inputs.shape[1])
+            return output
         finally:
             self._set_state({n: v for n, v in previous.items() if v is not missing})
             for name, value in previous.items():

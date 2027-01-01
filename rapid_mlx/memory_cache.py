@@ -753,12 +753,19 @@ def _write_persisted_entry(entry_path, tokens_path, cache, tokens, save_uuid) ->
     return _save_checkpoints_sidecar(_checkpoints_sidecar_path(entry_path), cache)
 
 
+def _lengths(cache: list[Any]) -> list[int]:
+    """Tokens held by each layer that counts them; recurrent ones do not."""
+    offsets = (getattr(layer, "offset", None) for layer in cache)
+    return [offset for offset in offsets if isinstance(offset, int)]
+
+
 def _load_persisted_entry(
     entry_path, num_tokens, checkpoints, join=lambda cache: cache
 ) -> list[Any]:
     cache: list[Any] = join(_load_prompt_cache_compat(entry_path))
-    offset = getattr(cache[0], "offset", None) if cache else None
-    if offset is not None and offset != num_tokens:
+    # Every layer: the first one of a hybrid model is often recurrent.
+    offset = next((n for n in _lengths(cache) if n != num_tokens), None)
+    if offset is not None:
         raise ValueError(f"cache offset ({offset}) != tokens length ({num_tokens})")
     if checkpoints:
         _attach_checkpoints_sidecar(
@@ -3152,6 +3159,17 @@ class MemoryAwarePrefixCache:
                 "[cache_store] skipped hybrid recurrent-state entry "
                 "(%d tokens): non-trimmable layer present, not reusable — "
                 "dropping to avoid leak (#1025/#1058)",
+                len(tokens),
+            )
+            return False
+
+        # Rewinding cuts a cache by a number of tokens, so one that is longer than
+        # its tokens would keep part of this conversation in another one.
+        length = max(_lengths(cache), default=0)
+        if length > len(tokens):
+            logger.warning(
+                "[cache_store] not kept: the cache holds %d tokens, expected %d",
+                length,
                 len(tokens),
             )
             return False

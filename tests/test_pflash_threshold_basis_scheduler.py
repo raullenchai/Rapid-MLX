@@ -42,7 +42,7 @@ class _Array:
 class _KV:
     """Plain KV layer double: trimmable, no recurrent state."""
 
-    def __init__(self, nbytes: int = 1000, offset: int = 4096) -> None:
+    def __init__(self, nbytes: int = 1000, offset: int = 3) -> None:
         self.keys = _Array(nbytes // 2)
         self.values = _Array(nbytes // 2)
         self.offset = offset
