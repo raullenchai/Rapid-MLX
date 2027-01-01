@@ -29,9 +29,12 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: S
         return event.errorCode ?? "The turn failed."
     }
     var rows: [ChatMessage] = []
+    // Thoughts with no words yet; a turn that ends here keeps them.
+    let next = projection.parts.count
+    let isThinkingAhead = thinking[next] != nil && terminal?.outcome != .completed
     for (index, part) in projection.parts.enumerated() {
         // Only the newest part is still being written, or is where the turn failed.
-        let isNewest = index == projection.parts.count - 1 && (terminal != nil || thinking[index + 1] == nil)
+        let isNewest = index == next - 1 && !isThinkingAhead
         let status = isNewest ? status : .complete
         let error = isNewest ? error : nil
         let reasoning = thinking[index] ?? ""
@@ -52,8 +55,7 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: S
             }
         }
     }
-    let next = projection.parts.count
-    if rows.isEmpty || (terminal == nil && thinking[next] != nil) {
+    if rows.isEmpty || isThinkingAhead {
         rows.append(ChatMessage(id: rows.isEmpty ? assistantID : rowID("part:\(next)"), role: .assistant, content: "", reasoning: thinking[next] ?? "", status: status, errorMessage: error, createdAt: createdAt))
     }
     if let index = rows.lastIndex(where: { $0.role == .assistant }) { rows[index].ownerMessageID = terminal?.finalMessageID }

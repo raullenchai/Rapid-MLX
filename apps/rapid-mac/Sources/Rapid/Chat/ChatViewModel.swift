@@ -2079,7 +2079,7 @@ final class ChatViewModel {
             if voiceOverActive {
                 let cue = terminal == nil
                     ? announcer.firstTokenCue(fullContent: text) ?? announcer.onDelta(fullContent: text, now: Date())
-                    : announcer.onTerminal(completed ? .complete : .failed, errorMessage: rows.last { $0.role == .assistant }?.errorMessage)
+                    : announcer.onTerminal(terminal?.outcome == .completed ? .complete : .failed, errorMessage: rows.last { $0.role == .assistant }?.errorMessage)
                 if let cue { VoiceOverAnnouncer.announce(cue) }
             }
             if snapshot.state == .finished {

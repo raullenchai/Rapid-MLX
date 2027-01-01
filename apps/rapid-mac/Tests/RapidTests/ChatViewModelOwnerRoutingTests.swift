@@ -225,6 +225,15 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(assistant().map(\.errorMessage) == [nil, nil, "x"])
     }
 
+    @Test func aTurnThatEndsWhileThinkingKeepsTheThought() throws {
+        var projection = ChatTurnProjection(turnID: "t")
+        projection.parts = [.tool(.init(callID: "c"))]
+        projection.terminal = try JSONDecoder().decode(ChatWireTurnTerminal.self, from: Data(#"{"type":"turn.terminal","outcome":"cancelled"}"#.utf8))
+        let rows = ownerProjectionMessages(projection, thinking: [1: "hm"], assistantID: UUID(), createdAt: Date()).filter { $0.role == .assistant }
+        #expect(rows.map(\.reasoning) == ["", "hm"])
+        #expect(rows.map(\.status) == [.complete, .failed])
+    }
+
     @Test func aThoughtKeepsItsRowWhenTheAnswerStarts() {
         var projection = ChatTurnProjection(turnID: "t")
         projection.parts = [.tool(.init(callID: "c"))]
