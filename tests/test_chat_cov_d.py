@@ -167,7 +167,7 @@ def test_images_and_preparation(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="changed"):
         action_tools.replace_image(path, b"after", None, b"wrong")
     actions = action_tools.ActionTools(SimpleNamespace(directory=tmp_path / "profile"))
-    deps = SimpleNamespace(workspace=str(tmp_path))
+    deps = SimpleNamespace(workspace=str(tmp_path), connectors={})
     with pytest.raises(ValueError, match="profile"):
         actions.prepare("write_file", {"path": "profile/a", "content": "x"}, deps)
     with pytest.raises(ValueError, match="exact"):
@@ -300,6 +300,7 @@ async def test_action_failure_boundaries(tmp_path, monkeypatch):
     actions = action_tools.ActionTools(store)
     deps = SimpleNamespace(
         action_tools=False,
+        connectors={},
         workspace=str(tmp_path),
         emit=AsyncMock(),
         conversation_id="c",
@@ -459,6 +460,7 @@ async def test_action_dispatch_guards(tmp_path, monkeypatch):
     args = {"command": "echo ok", "timeout": 1}
     deps = SimpleNamespace(
         action_tools=True,
+        connectors={},
         workspace=str(tmp_path / "."),
         emit=AsyncMock(),
         conversation_id="c",

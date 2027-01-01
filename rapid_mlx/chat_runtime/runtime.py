@@ -112,6 +112,11 @@ class TurnRequest(BaseModel):
     thinking: bool = False
     action_tools: bool = True
     approvals: Literal["default", "always"] = "default"
+    # Built-in tools the person turned off.
+    disabled_tools: list[str] = Field(default_factory=list, max_length=64)
+    # Connector tools the person turned on, and those that need no question.
+    connector_tools: list[str] = Field(default_factory=list, max_length=512)
+    approved_connector_tools: list[str] = Field(default_factory=list, max_length=512)
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
     top_p: float | None = Field(default=None, gt=0, le=1, allow_inf_nan=False)
     repetition_penalty: float | None = Field(
@@ -623,7 +628,18 @@ class Runtime:
             approvals_always=request.approvals == "always",
             user_instructions=request.instructions.strip(),
             usage_limits=self.usage_limits,
+            disabled_tools=frozenset(request.disabled_tools),
         )
+        if request.connector_tools and not cloud and request.local_search is None:
+            deps.connector_client = self.clients.connectors(
+                request.inference_url,
+                request.inference_api_key.get_secret_value()
+                if request.inference_api_key
+                else None,
+            )
+            deps.connectors = await deps.connector_client.load(
+                set(request.connector_tools), set(request.approved_connector_tools)
+            )
         model = self.model_override or self.clients.model(
             request.inference_url,
             request.model,
@@ -646,13 +662,14 @@ class Runtime:
         from pydantic_ai.tools import Tool
 
         from .tools import REGISTRY
+        from .tools.connectors import connector_tools
 
         names = available_tools(manager.deps)
         definitions = [
             Tool(spec.function, name=spec.name).tool_def
             for spec in REGISTRY
             if spec.name in names
-        ]
+        ] + [tool.tool_def for tool in connector_tools(manager.deps)]
         parameters = ModelRequestParameters(function_tools=definitions)
         from pydantic_ai.messages import ModelRequest, SystemPromptPart
 
@@ -982,6 +999,7 @@ class Runtime:
         deps.web = None
         deps.workspace = None
         deps.action_tools = False
+        deps.connectors = {}
         deps.delegation = None
         deps.actions = None
         counter = TokenCounter(self.clients, request)

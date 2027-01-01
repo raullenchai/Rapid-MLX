@@ -99,7 +99,7 @@ class DelegationManager:
             return "Delegate a nonempty focused task of at most 8192 bytes."
         if context is not None and len(context.encode()) > 16384:
             return "Delegation context exceeds 16384 bytes; provide a focused excerpt."
-        permitted = available_tools(parent) - {"delegate_task"}
+        permitted = available_tools(parent) - {"delegate_task", *parent.connectors}
         selected = permitted if tools is None else set(tools)
         if not selected.issubset(permitted):
             return "Unavailable helper tools: " + ", ".join(

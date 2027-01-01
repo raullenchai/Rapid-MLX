@@ -116,6 +116,11 @@ class ModelClients:
         except (httpx.HTTPError, ValueError, KeyError, TypeError, StopIteration):
             return None
 
+    def connectors(self, endpoint, credential=None):
+        from .tools.connectors import ConnectorClient
+
+        return ConnectorClient(self._http, inference_url(endpoint), credential)
+
     async def folder_results(self, endpoint, scope, query, credential=None):
         """Read only the explicit local index; never open source files or redirect."""
         import json

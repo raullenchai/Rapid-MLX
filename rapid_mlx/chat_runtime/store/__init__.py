@@ -499,6 +499,9 @@ class Store(ActionLedger, Subruns):
             "reasoning_effort",
             "from_message_id",
             "earlier",
+            "disabled_tools",
+            "connector_tools",
+            "approved_connector_tools",
         )
         clean = {key: request[key] for key in names if key in request}
         if clean.get("workspace") is not None:
@@ -514,6 +517,9 @@ class Store(ActionLedger, Subruns):
             "instructions",
             "reasoning_effort",
             "earlier",
+            "disabled_tools",
+            "connector_tools",
+            "approved_connector_tools",
         ):
             if not clean.get(key):
                 clean.pop(key, None)

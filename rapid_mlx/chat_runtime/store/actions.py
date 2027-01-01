@@ -90,6 +90,7 @@ class ActionLedger:
         prompt,
         allow_conversation,
         timeout=120,
+        preview_limit=4096,
     ):
         digest = fingerprint(args)
 
@@ -158,8 +159,8 @@ class ActionLedger:
                     summary[:512],
                     (
                         preview
-                        if len(preview) <= 4096
-                        else preview[:4050] + "\n[Preview truncated]"
+                        if len(preview) <= preview_limit
+                        else preview[: preview_limit - 46] + "\n[Preview truncated]"
                     ),
                     int(allow_scope),
                     stamp,
