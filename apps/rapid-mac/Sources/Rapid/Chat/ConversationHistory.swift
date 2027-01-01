@@ -99,6 +99,10 @@ struct ChatConversation: Identifiable, Codable, Equatable {
     var ownerTurnID: String? = nil
     var folderChatScope: FolderChatScope? = nil
     var folderChatTitle: String? = nil
+    /// The cloud model that answers this conversation; nil means this Mac.
+    /// Its own key rather than a ``ChatBackend`` case: an older build ignores
+    /// an unknown key, but an unknown backend would fail the whole history.
+    var cloudModel: String? = nil
 
     init(
         id: UUID,
@@ -120,7 +124,8 @@ struct ChatConversation: Identifiable, Codable, Equatable {
         ownerStoreUUID: UUID? = nil,
         ownerTurnID: String? = nil,
         folderChatScope: FolderChatScope? = nil,
-        folderChatTitle: String? = nil
+        folderChatTitle: String? = nil,
+        cloudModel: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -154,6 +159,7 @@ struct ChatConversation: Identifiable, Codable, Equatable {
         self.ownerTurnID = ownerTurnID
         self.folderChatScope = folderChatScope
         self.folderChatTitle = folderChatTitle
+        self.cloudModel = cloudModel
     }
 
     /// Hand-written so a history file written before pin/archive shipped
@@ -167,7 +173,7 @@ struct ChatConversation: Identifiable, Codable, Equatable {
         case id, title, messages, branches, activeLeafID, branchChoices
         case createdAt, updatedAt, isPinned, isArchived, hasCustomTitle
         case hasGeneratedTitle
-        case customInstructions, folderID, backend, ownerConversationID, ownerStoreUUID, ownerTurnID, folderChatScope, folderChatTitle
+        case customInstructions, folderID, backend, ownerConversationID, ownerStoreUUID, ownerTurnID, folderChatScope, folderChatTitle, cloudModel
     }
 
     /// Hand-written to match ``init(from:)``'s string-keyed
@@ -218,6 +224,7 @@ struct ChatConversation: Identifiable, Codable, Equatable {
         try c.encodeIfPresent(ownerTurnID, forKey: .ownerTurnID)
         try c.encodeIfPresent(folderChatScope, forKey: .folderChatScope)
         try c.encodeIfPresent(folderChatTitle, forKey: .folderChatTitle)
+        try c.encodeIfPresent(cloudModel, forKey: .cloudModel)
     }
 
     init(from decoder: Decoder) throws {
@@ -270,6 +277,7 @@ struct ChatConversation: Identifiable, Codable, Equatable {
         ownerTurnID = try c.decodeIfPresent(String.self, forKey: .ownerTurnID)
         folderChatScope = try c.decodeIfPresent(FolderChatScope.self, forKey: .folderChatScope)
         folderChatTitle = try c.decodeIfPresent(String.self, forKey: .folderChatTitle)
+        cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel)
     }
 }
 

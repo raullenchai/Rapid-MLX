@@ -2,6 +2,36 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "No answer arrived." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有收到回答。"
+          }
+        }
+      }
+    },
+    "The answer was interrupted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答中断了。"
+          }
+        }
+      }
+    },
+    "Cloud conversations are text only for now. Remove the attachments to send." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "云端对话目前只支持文字。请移除附件后再发送。"
+          }
+        }
+      }
+    },
     "Uses %@, already on this Mac." : {
       "localizations" : {
         "zh-Hans" : {
