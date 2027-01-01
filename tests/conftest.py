@@ -182,6 +182,19 @@ def _reset_startup_lines_shown(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_video_admission(monkeypatch):
+    """Start every test with the video routes accepting jobs.
+
+    Server shutdown closes admission for the rest of the process. A test that
+    runs the server lifespan would otherwise leave later video tests in the
+    same worker with "video server is shutting down".
+    """
+    video = sys.modules.get("rapid_mlx.routes.video")
+    if video is not None:
+        monkeypatch.setattr(video, "_accepting_jobs", True)
+
+
+@pytest.fixture(autouse=True)
 def _benchmark_host_memory(request, monkeypatch):
     if "bench" in request.node.path.name:
         from rapid_mlx.community_bench import local_runner

@@ -2152,7 +2152,6 @@ async def test_ltx25_route_rejects_unsupported_cfg_before_queueing(
         model_name="MrMofer/ltx-2.5-mlx-q8", video_family="ltx-2.5"
     )
     monkeypatch.setattr(video, "_video_engine", lambda: engine)
-    monkeypatch.setattr(video, "_accepting_jobs", True)
     before = set(video._jobs)
 
     with pytest.raises(HTTPException, match="does not support") as exc:

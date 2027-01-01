@@ -563,11 +563,9 @@ jobs:
         # test_llm.py, test_deltanet_snapshot.py went with it.
         # test_memory_cache exercises mlx-importing code paths so it
         # lives here, not in the Linux test-matrix job.
-        # NOTE: ``-k`` is case-insensitive and matches the module name, so
-        # ``not Integration`` silently deselects EVERY test in
-        # test_dflash_integration.py. The ``or serial_lane`` clause re-admits
-        # its mlx_vlm-gated serial-lane tests (#3714) — the only coverage of
-        # the DFlash ``_render_prompt`` chat_template_kwargs path on Apple.
+        # Do not add a ``-k`` name filter: it also matches file names, and
+        # ``not Integration`` once skipped two whole listed files. Mark tests
+        # that load a real model ``slow`` instead.
         # Three workers, one test file per worker at a time, as in the
         # mac-only job below. ``sysmon`` is the interpreter's own line
         # monitoring: the same covered lines for much less tracing time.
@@ -856,7 +854,6 @@ jobs:
             tests/test_nemochonk_model.py \
             -v --tb=short \
             -m "not slow" \
-            -k "not Integration or serial_lane or explicit_context" \
             -n 3 --dist loadfile \
             --cov=rapid_mlx \
             --cov-append \

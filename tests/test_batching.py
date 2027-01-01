@@ -637,6 +637,7 @@ class TestSchedulerBasic:
 
 # Integration tests require actual MLX model
 @pytest.mark.integration
+@pytest.mark.slow
 class TestSchedulerIntegration:
     """Integration tests that require a real model."""
 
