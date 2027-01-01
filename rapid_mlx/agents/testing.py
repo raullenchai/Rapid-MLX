@@ -34,6 +34,7 @@ from ..client_header import RAPID_CLIENT_AGENTS
 from ..http_auth import rapid_mlx_client_headers
 from .adapter import _redact_endpoint
 from .base import AgentProfile
+from .chat_models import has_unsafe_id
 from .opencode_version import installed_version
 
 logger = logging.getLogger(__name__)
@@ -1661,7 +1662,8 @@ class AgentTestRunner:
                     headers=rapid_mlx_client_headers(RAPID_CLIENT_AGENTS),
                     timeout=5,
                 )
-                self.model_id = resp.json()["data"][0]["id"]
+                model = resp.json()["data"][0]
+                self.model_id = "default" if has_unsafe_id(model) else model["id"]
             except Exception:
                 self.model_id = "default"
 

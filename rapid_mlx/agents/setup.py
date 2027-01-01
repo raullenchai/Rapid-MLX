@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from rapid_mlx.agents.chat_models import (
     NonChatModelError,
+    has_unsafe_id,
     non_chat_kind,
     preferred_model,
 )
@@ -820,7 +821,10 @@ def verify_server(
     models = [
         item
         for item in models
-        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and item["id"]
+        and not has_unsafe_id(item)
     ]
     if not models:
         if track_failure:

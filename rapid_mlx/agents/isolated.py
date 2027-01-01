@@ -249,7 +249,12 @@ def running_model(port: int, key: str) -> str | None:
     models = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(models, list):
         raise ValueError("local server returned an invalid model list")
-    from .chat_models import NonChatModelError, non_chat_kind, preferred_model
+    from .chat_models import (
+        NonChatModelError,
+        has_unsafe_id,
+        non_chat_kind,
+        preferred_model,
+    )
 
     names: list[str] = []
     for entry in models:
@@ -259,6 +264,7 @@ def running_model(port: int, key: str) -> str | None:
         if (
             isinstance(name, str)
             and name
+            and not has_unsafe_id(entry)
             and not entry.get("anthropic_family_tier")
             and not non_chat_kind(entry)
         ):
