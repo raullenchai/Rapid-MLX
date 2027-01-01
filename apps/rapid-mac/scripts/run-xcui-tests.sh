@@ -22,6 +22,8 @@ if [[ -x /usr/bin/automationmodetool ]]; then
     /usr/bin/automationmodetool
 fi
 
+"$ROOT/scripts/make-fake-engine.sh" "$ROOT/build/fake-engine" "$APP"
+
 # XCUIApplication(bundleIdentifier:) resolves through LaunchServices.
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 "$LSREGISTER" -f "$APP"

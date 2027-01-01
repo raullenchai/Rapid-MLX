@@ -407,6 +407,7 @@ exit 1
                     "PERSONA": str(persona),
                     "OUT": str(tmp_path),
                     "ROOT": str(ROOT / "apps/rapid-mac"),
+                    "FAKE_ENGINE": "fake-engine/bin/rapid-mlx",
                     "ENV_CAPTURE": str(capture),
                     "MODE": mode,
                 },
@@ -661,3 +662,42 @@ def test_real_all_dispatcher_emits_independent_records(tmp_path):
     }
     for name in set(names) - {"all"}:
         assert f"{name}) run_journey {name} flow_" in dispatcher
+
+
+def test_fake_engine_puts_a_working_harness_beside_the_scripted_server(tmp_path):
+    """Chats need a Python next to the engine, as in every real installation."""
+    make = ROOT / "apps/rapid-mac/scripts/make-fake-engine.sh"
+
+    def run(python=None):
+        env = {k: v for k, v in os.environ.items() if k != "RAPID_GUI_CHAT_PYTHON"}
+        if python:
+            env["RAPID_GUI_CHAT_PYTHON"] = str(python)
+        return subprocess.run(
+            [make, tmp_path / "engine", tmp_path / "No.app"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    asked = tmp_path / "asked"
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/sh\necho "$PYTHONPATH $*" > "{asked}"\n')
+    python.chmod(0o755)
+    made = run(python)
+    assert made.returncode == 0, made.stderr
+    engine = Path(made.stdout.strip())
+    assert engine == (tmp_path / "engine/bin/rapid-mlx").resolve()
+    assert str(HARNESS.with_name("fake-rapid-mlx.sh")) in engine.read_text()
+    assert asked.read_text().split()[0] == str(ROOT)
+    assert "rapid_mlx.chat_runtime.owner" in asked.read_text()
+
+    python.write_text("#!/bin/sh\nexit 1\n")
+    broken = run(python)
+    assert broken.returncode == 1
+    assert "chat harness does not start" in broken.stderr
+
+    without = run()
+    assert without.returncode == 0
+    assert "chats on this Mac will fail" in without.stderr
+    assert not (tmp_path / "engine/bin/python3").exists()
