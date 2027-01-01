@@ -175,6 +175,7 @@ ALLOWED_RAPID_MLX_ENV_VARS: frozenset[str] = frozenset(
         "RAPID_MLX_CHAT_WEB_TOOLS",  # harness web tool availability
         "RAPID_MLX_WEB_SEARCH_PROVIDER",  # harness web search provider
         "RAPID_MLX_TAVILY_API_KEY",  # harness search provider credential
+        "RAPID_MLX_PARALLEL_API_KEY",  # harness search provider credential
         "RAPID_MLX_BRAVE_API_KEY",  # harness search provider credential
         "RAPID_MLX_RUNTIME_PYTHON",
         # Loopback-only test override for the telemetry endpoint. A non-loopback

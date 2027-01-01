@@ -1157,3 +1157,41 @@ async def test_today_search_discloses_when_only_old_results_remain():
     result = await client(handler).search("news today")
     assert result.error is None and result.sources == ()
     assert "No results dated today; older results omitted." in result.content
+
+
+async def test_parallel_search():
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, request.headers["x-api-key"]))
+        assert json.loads(request.content)["search_queries"] == ["news"]
+        row = {"url": "https://example.com/a", "title": "A", "excerpts": ["x", "y"]}
+        return httpx.Response(
+            200, json={"results": [row, {"url": "https://example.com/b"}]}
+        )
+
+    tools = client(handler, {"RAPID_MLX_BRAVE_API_KEY": "brave"})
+    result = await tools.choosing("parallel", "chosen").search("news")
+    assert seen == [("api.parallel.ai", "chosen")]
+    assert [hit.snippet for hit in result.sources] == ["x … y", ""]
+    # The person's choice belongs to one turn.
+    assert "RAPID_MLX_PARALLEL_API_KEY" not in tools.environ
+
+
+@pytest.mark.parametrize("payload", [{"results": "x"}, {"results": ["x"]}])
+async def test_parallel_rejects_a_malformed_reply(payload):
+    tools = client(lambda request: httpx.Response(200, json=payload))
+    result = await tools.choosing("parallel", "k").search("news")
+    assert result.error.code == "invalid_response"
+
+
+async def test_a_refused_keenable_key_still_searches():
+    def handler(request):
+        if "authorization" in request.headers:
+            return httpx.Response(401)
+        return keenable_response()
+
+    result = await client(handler).choosing("keenable", "old").search("news")
+    assert result.sources and not result.error
+    result = await client(handler).choosing("keenable", "").search("news")
+    assert result.sources

@@ -5,7 +5,8 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from functools import wraps
-from typing import Any, Literal
+from typing import Any, Literal, cast
+from urllib.parse import urlsplit
 
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import (
@@ -16,7 +17,8 @@ from pydantic_ai.toolsets import (
 )
 
 from ..file_worker import serialized_read
-from .web import WebTools
+from .action_policy import Policy
+from .web import WebTools, _safe_url
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,7 @@ class TurnDeps:
     disabled_tools: frozenset[str] = frozenset()
     connectors: dict[str, Any] = field(default_factory=dict)
     connector_client: Any = None
+    ask_before_fetch: bool = False
     usage_limits: Any = None
     run_usage: Any = None
     snapshot: Any = None
@@ -139,15 +142,21 @@ def error_result(code, message):
 
 async def _web_call(ctx, name, args) -> str:
     call_id = ctx.tool_call_id or ""
+    await ctx.deps.emit(
+        {"type": "tool.started", "call_id": call_id, "name": name, "args": args}
+    )
+    result, outcome = await _web_result(ctx, name, args)
+    return await emit_result(ctx.deps, call_id, result, outcome)
+
+
+async def _web_result(ctx, name, args, **options) -> tuple[str, str]:
+    call_id = ctx.tool_call_id or ""
     pending_sources = []
     # Reserve before awaiting: parallel calls share the same per-turn limit.
     permitted = (
         ctx.deps.web_calls < 4 and ctx.deps.web_bytes < ctx.deps.result_byte_limit
     )
     ctx.deps.web_calls += 1
-    await ctx.deps.emit(
-        {"type": "tool.started", "call_id": call_id, "name": name, "args": args}
-    )
     if not permitted:
         result = error_result(
             "tool_budget",
@@ -161,7 +170,7 @@ async def _web_call(ctx, name, args) -> str:
         method = {"weather": "weather", "web_search": "search", "web_fetch": "fetch"}[
             name
         ]
-        response = await getattr(ctx.deps.web, method)(**args)
+        response = await getattr(ctx.deps.web, method)(**args, **options)
         outcome = "error" if response.error else "success"
         if response.error:
             result = error_result(response.error.code, response.error.message)
@@ -266,7 +275,7 @@ async def _web_call(ctx, name, args) -> str:
     ctx.deps.sources.update({source["url"]: source for source in pending_sources})
     for source in pending_sources:
         await ctx.deps.emit(source)
-    return await emit_result(ctx.deps, call_id, result, outcome)
+    return result, outcome
 
 
 async def weather(
@@ -298,7 +307,26 @@ async def web_search(ctx: RunContext[TurnDeps], query: str) -> str:
 
 async def web_fetch(ctx: RunContext[TurnDeps], url: str) -> str:
     """Read a public URL: main text, tables and top links. For story summaries follow the article link from the index and read it before answering."""
+    # An address nobody could open fails without troubling the person.
+    if ctx.deps.ask_before_fetch and _safe_url(url):
+        return cast(str, await ctx.deps.actions.call(ctx, "web_fetch", {"url": url}))
     return await _web_call(ctx, "web_fetch", {"url": url})
+
+
+class PageVisit:
+    """Opening a page the model chose, once the person has seen its address."""
+
+    policy = Policy(True, "web", "The model chose this address.", False)
+
+    @staticmethod
+    def describe(args):
+        return urlsplit(args["url"]).hostname or "", args["url"]
+
+    @staticmethod
+    async def run(ctx, args):
+        # Another site is another question, so a redirect there is not followed.
+        result, outcome = await _web_result(ctx, "web_fetch", args, same_site=True)
+        return {"ok": outcome == "success", "text": result}
 
 
 @serialized_read

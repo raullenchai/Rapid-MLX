@@ -216,6 +216,7 @@ class DelegationManager:
             action_tools=parent.action_tools,
             approvals_always=parent.approvals_always,
             web=parent.web,
+            ask_before_fetch=parent.ask_before_fetch,
             subagent_id=child_id,
             allowed_tools=frozenset(selected),
             context_budget=parent.context_budget,

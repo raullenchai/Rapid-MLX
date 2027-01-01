@@ -363,7 +363,7 @@ def page_result(url: str, title: str, content: str) -> WebResult:
     return WebResult(content, (SearchResult(title, url, ""),))
 
 
-async def direct_fetch(url: str, transport=None) -> WebResult:
+async def direct_fetch(url: str, transport=None, same_site=False) -> WebResult:
     for hop in range(6):
         target, address = await resolve_public(url)
         # A numeric URL prevents a second hostname lookup. Host and TLS identity
@@ -395,6 +395,12 @@ async def direct_fetch(url: str, transport=None) -> WebResult:
                         "The page redirected too many times or omitted its destination.",
                     )
                 url = urljoin(str(target), location)
+                if same_site and httpx.URL(url).host != target.host:
+                    raise ProviderError(
+                        "redirected",
+                        f"The page moved to another site: {url[:2048]} "
+                        "Fetch that address if it is still needed.",
+                    )
                 continue
             if not 200 <= response.status_code < 300:
                 raise ProviderError(

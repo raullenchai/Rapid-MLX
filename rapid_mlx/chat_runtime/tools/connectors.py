@@ -32,6 +32,12 @@ class Connector:
     parameters: dict
     approved: bool
 
+    def describe(self, args):
+        return self.name, json.dumps(args, ensure_ascii=False, indent=2)
+
+    async def run(self, ctx, args):
+        return await ctx.deps.connector_client.run(self.name, args)
+
     @property
     def policy(self):
         # Nothing is known about what another program's tool does.
