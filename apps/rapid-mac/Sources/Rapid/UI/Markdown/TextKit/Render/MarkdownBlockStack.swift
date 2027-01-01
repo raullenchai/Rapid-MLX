@@ -404,6 +404,10 @@ struct MarkdownImagesView: View {
     let block: MarkdownItem.ImagesBlock
     let options: MarkdownOptions
 
+    private var cornerRadius: CGFloat {
+        block.urls.count > 1 ? options.gridImageCornerRadius : options.imageCornerRadius
+    }
+
     var body: some View {
         LazyVGrid(
             columns: Array(
@@ -413,21 +417,92 @@ struct MarkdownImagesView: View {
             spacing: options.imageGridSpacing
         ) {
             ForEach(Array(block.urls.enumerated()), id: \.offset) { index, url in
-                AsyncImage(url: url) { image in
-                    image.resizable().aspectRatio(contentMode: .fit)
-                } placeholder: {
-                    Rectangle().fill(.quaternary)
-                }
+                MarkdownImageTile(
+                    url: url,
+                    altText: index < block.altTexts.count ? block.altTexts[index] : "",
+                    index: index,
+                    cornerRadius: cornerRadius
+                )
                 .frame(maxWidth: options.maxImageWidth, maxHeight: options.maxImageHeight)
-                .clipShape(RoundedRectangle(
-                    cornerRadius: block.urls.count > 1
-                        ? options.gridImageCornerRadius
-                        : options.imageCornerRadius,
-                    style: .continuous
-                ))
-                .accessibilityLabel(index < block.altTexts.count ? block.altTexts[index] : "")
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             }
         }
         .frame(maxWidth: options.maxImageGridWidth)
+    }
+}
+
+/// Which remote pictures the reader has asked for since the app opened.
+///
+/// Kept outside the view so that scrolling a message away and back, or the
+/// rest of an answer streaming in, does not ask again.
+@MainActor
+@Observable
+final class RemoteImageConsent {
+    static let shared = RemoteImageConsent()
+    private(set) var allowed: Set<URL> = []
+
+    func allow(_ url: URL) { allowed.insert(url) }
+
+    func mayLoad(_ url: URL) -> Bool {
+        !Self.contactsAnotherComputer(url) || allowed.contains(url)
+    }
+
+    /// An answer chooses its own picture addresses, and fetching one tells that
+    /// server the reader's IP address plus anything written into the address.
+    /// Only data carried in the answer and files on this Mac are exempt.
+    nonisolated static func contactsAnotherComputer(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "data": false
+        case "file": !["", "localhost"].contains(url.host(percentEncoded: false)?.lowercased() ?? "")
+        default: true
+        }
+    }
+}
+
+private struct MarkdownImageTile: View {
+    let url: URL
+    let altText: String
+    let index: Int
+    let cornerRadius: CGFloat
+    private let consent = RemoteImageConsent.shared
+
+    private var source: String { url.host(percentEncoded: false) ?? url.relativeString }
+
+    var body: some View {
+        if consent.mayLoad(url) {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().aspectRatio(contentMode: .fit)
+                        .accessibilityLabel(altText)
+                } else if phase.error != nil {
+                    tile(Text("Couldn't load the image from \(source)"))
+                } else {
+                    Rectangle().fill(.quaternary)
+                }
+            }
+        } else {
+            Button {
+                consent.allow(url)
+            } label: {
+                tile(Text("Load image from \(source)"))
+            }
+            .buttonStyle(.plain)
+            .help(url.absoluteString)
+            .accessibilityIdentifier("Chat.Message.RemoteImage.\(index)")
+        }
+    }
+
+    private func tile(_ label: Text) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "photo")
+            label.lineLimit(2)
+        }
+        .font(.rapid(size: 13))
+        .foregroundStyle(.secondary)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Its own corners: in a row of uneven tiles the grid's clip is taller.
+        .background(.quaternary, in: .rect(cornerRadius: cornerRadius, style: .continuous))
+        .contentShape(Rectangle())
     }
 }

@@ -4433,6 +4433,26 @@
         }
       }
     },
+    "Couldn't load the image from %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载来自 %@ 的图片"
+          }
+        }
+      }
+    },
+    "Load image from %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加载来自 %@ 的图片"
+          }
+        }
+      }
+    },
     "Couldn't load the model catalogue" : {
       "localizations" : {
         "zh-Hans" : {
