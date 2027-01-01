@@ -412,11 +412,6 @@ def _probe_projection_parity(gdn: Any, *, max_rows: int = _FUSED_MAX_ROWS) -> fr
     parts = _proj_modules(gdn)
     weight, scales, biases = _concat_params(parts)
     gs, bits = parts[0].group_size, parts[0].bits
-    bounds = []
-    total = 0
-    for p in parts:
-        total += p["weight"].shape[0]
-        bounds.append(total)
     hidden = parts[0]["scales"].shape[1] * gs
     shapes = [(1, rows) for rows in range(1, max_rows + 1)]
     if max_rows >= 8:
@@ -425,7 +420,10 @@ def _probe_projection_parity(gdn: Any, *, max_rows: int = _FUSED_MAX_ROWS) -> fr
     for dtype_name in _PROBE_DTYPES:
         dtype = getattr(mx, dtype_name)
         try:
-            ok = True
+            # Every row count is its own dispatch, but all of them are submitted
+            # and compared together: waiting for the GPU once per row count made
+            # this check a visible part of the model's start-up time.
+            fused_rows, stock_rows = [], []
             for b_dim, rows in shapes:
                 x = (
                     mx.random.normal(
@@ -436,16 +434,12 @@ def _probe_projection_parity(gdn: Any, *, max_rows: int = _FUSED_MAX_ROWS) -> fr
                 fused = mx.quantized_matmul(
                     x, weight, scales, biases, transpose=True, group_size=gs, bits=bits
                 )
-                fused_parts = mx.split(fused, bounds[:-1], axis=-1)
-                stock_parts = [p(x) for p in parts]
-                mx.eval(fused_parts, stock_parts)
-                for sp, fp in zip(stock_parts, fused_parts):
-                    if _bytes_of(sp) != _bytes_of(fp):
-                        ok = False
-                        break
-                if not ok:
-                    break
-            if ok:
+                stock = mx.concatenate([p(x) for p in parts], axis=-1)
+                fused_rows.append(fused.reshape(-1))
+                stock_rows.append(stock.reshape(-1))
+            if _bytes_of(mx.concatenate(fused_rows)) == _bytes_of(
+                mx.concatenate(stock_rows)
+            ):
                 passed.add(dtype)
         except Exception:  # noqa: BLE001 — kernel/runtime failure: dtype stays stock
             continue
