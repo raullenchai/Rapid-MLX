@@ -1247,6 +1247,75 @@ def test_routes_clamp_large_completion_budget_and_report_window_end(surface):
         assert "40950 tokens" in body["error"]["message"]
 
 
+@pytest.mark.parametrize(
+    "mode, lengths, max_tokens, expected",
+    [
+        ("plain", [1, 7, 3], 6, [6, 1, 5]),
+        ("plain", [7, 3, 1], None, [1, 5, 7]),
+        ("logprobs", [1, 7, 3], 6, [6, 1, 5]),
+        ("stream", [1, 7, 3], 6, [6, 1, 5]),
+        ("stream", [1, 7, 3], 0, [0, 0, 0]),
+        ("stream", [7], 6, [1]),
+    ],
+)
+def test_completion_list_clamps_each_prompt_independently(
+    mode, lengths, max_tokens, expected
+):
+    from rapid_mlx.routes.completions import router
+
+    class Tokenizer(_StubTokenizer):
+        def __call__(self, text, **kwargs):
+            return {
+                "input_ids": self.encode(text),
+                "offset_mapping": [(i, i + 4) for i in range(0, len(text), 4)],
+            }
+
+    class Engine(_ClampEngine):
+        supports_prompt_logprobs = True
+
+        async def generate(self, prompt, max_tokens, **kwargs):
+            output = self._output(max_tokens)
+            output.prompt_tokens = len(self.tokenizer.encode(prompt))
+            return output
+
+        async def stream_generate(self, prompt, _prompt_logprobs=None, **kwargs):
+            if _prompt_logprobs is not None:
+                ids = self.tokenizer.encode(prompt)
+                _prompt_logprobs.token_ids = ids
+                _prompt_logprobs.logprobs = [None] + [-0.5] * (len(ids) - 1)
+                _prompt_logprobs.top_logprobs = [None] + [{}] * (len(ids) - 1)
+            yield await self.generate(prompt, **kwargs)
+
+    engine = Engine()
+    engine.tokenizer = Tokenizer()
+    client = _make_app([router], context_length=8, engine=engine)
+    response = client.post(
+        "/v1/completions",
+        json={
+            "model": "qwen3-0.6b-8bit",
+            "prompt": [_huge_text(n) for n in lengths],
+            "max_tokens": max_tokens,
+            "logprobs": 0 if mode != "plain" else None,
+            "echo": mode == "stream",
+            "stream": mode == "stream",
+            "stream_options": {"include_usage": True},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert engine.captured_max_tokens == expected
+    if mode == "stream":
+        events = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        usage = events[-1]["usage"]
+    else:
+        usage = response.json()["usage"]
+    assert usage["prompt_tokens"] == sum(lengths)
+    assert usage["completion_tokens"] == sum(expected)
+
+
 @pytest.mark.parametrize("surface", ["chat", "responses", "messages"])
 def test_stream_reports_generation_reaching_context_window(surface):
     from rapid_mlx.routes.anthropic import router as anthropic_router
