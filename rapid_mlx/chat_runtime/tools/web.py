@@ -570,6 +570,10 @@ class WebTools:
 
         # Reject private targets before sending even the URL to a remote service.
         await resolve_public(url)
+        if same_site:
+            # Only this Mac can stop at a redirect, and the person agreed to this
+            # site, not to a reading service in between.
+            return await direct_fetch(url, self.transport, same_site)
         key = self.environ.get("KEENABLE_API_KEY", "").strip()
         _check_key(key)
         try:
@@ -600,7 +604,7 @@ class WebTools:
                     content = content[heading.start() :]
                 return page_result(final_url, title, content)
         except (ProviderError, httpx.HTTPError, TimeoutError, ValueError, TypeError):
-            return await direct_fetch(url, self.transport, same_site)
+            return await direct_fetch(url, self.transport)
 
     async def weather(
         self,
