@@ -988,7 +988,7 @@ class Store(ActionLedger, Subruns):
                 is not None
             )
 
-        return await self.writer.call(read)
+        return bool(await self.writer.call(read))
 
     async def preview_attachment(self, conversation_id, attachment_id):
         """Bounded read of the saved excerpt, with the existing ownership check."""

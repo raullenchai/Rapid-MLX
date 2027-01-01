@@ -199,7 +199,7 @@ class BoundedHistory(AbstractCapability[TurnDeps]):
         return await prepare_helper_context(ctx, request_context)
 
 
-async def _stays_local(store: Store, conversation: dict) -> None:
+async def _stays_local(store, conversation: dict) -> None:
     """Refuse a chat whose history may quote files never sent anywhere."""
     if conversation["workspace"] is not None:
         raise ValueError("a chat with a work folder stays on this Mac")
