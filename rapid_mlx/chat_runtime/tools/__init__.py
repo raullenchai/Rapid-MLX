@@ -55,6 +55,7 @@ class TurnDeps:
     context_state: dict = field(default_factory=dict)
     context_compacted: bool = False
     web_calls: int = 0
+    web_failures: int = 0
     web_bytes: int = 0
     # Lifetime totals are independent of the remaining model-context estimate.
     result_bytes: int = 0
@@ -175,6 +176,11 @@ async def _web_result(ctx, name, args, **options) -> tuple[str, str]:
         outcome = "error" if response.error else "success"
         if response.error:
             result = error_result(response.error.code, response.error.message)
+            # A page that refuses or moves must not end the turn without an
+            # answer, so the first few failures do not use up the allowance.
+            if ctx.deps.web_failures < 3:
+                ctx.deps.web_failures += 1
+                ctx.deps.web_calls -= 1
         elif name == "web_fetch" and response.sources:
             hit = response.sources[0]
             source = ctx.deps.sources.get(hit.url) or {

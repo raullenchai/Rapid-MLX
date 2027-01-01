@@ -4,9 +4,15 @@ import asyncio
 import json
 
 import pytest
+from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
-from rapid_mlx.chat_runtime.runtime import Runtime, TurnRequest
+from rapid_mlx.chat_runtime.prompts import FINAL_ANSWER_NOTE
+from rapid_mlx.chat_runtime.runtime import (
+    Runtime,
+    TurnRequest,
+    _without_more_tools,
+)
 from rapid_mlx.chat_runtime.store import Store
 from rapid_mlx.chat_runtime.tools.web import SearchResult, ToolError, WebResult
 
@@ -472,6 +478,55 @@ def test_four_web_calls_force_synthesis_and_preserve_complete_tool_rounds(tmp_pa
             await store.close()
 
     asyncio.run(scenario())
+
+
+def test_pages_that_refuse_to_open_still_end_in_an_answer(tmp_path):
+    seen = []
+
+    async def stream(messages, info):
+        last = messages[-1].parts[-1]
+        if info.function_tools:
+            yield {
+                0: DeltaToolCall(
+                    name="web_fetch",
+                    json_args='{"url":"https://example.com/a"}',
+                    tool_call_id=f"fetch-{len(seen)}",
+                )
+            }
+        else:
+            assert last.content.startswith('{"error"')
+            assert last.content.endswith(FINAL_ANSWER_NOTE)
+            yield "The page refused to open."
+        seen.append(bool(info.function_tools))
+
+    class Refusing(FakeWeb):
+        async def fetch(self, url, **options):
+            self.calls.append(url)
+            return WebResult("", error=ToolError("fetch_error", "HTTP 403"))
+
+    async def scenario():
+        store = await Store.open(tmp_path)
+        web = Refusing()
+        runtime = Runtime(
+            store, model=FunctionModel(stream_function=stream), web_tools=web
+        )
+        request = await request_for(store)
+        try:
+            await collect(runtime, request)
+            # Three failures are free; a page that never opens still ends the search.
+            assert len(web.calls) == 7
+            rows = await store.branch_messages(request.branch_id)
+            assert FINAL_ANSWER_NOTE not in json.dumps(rows, default=str)
+        finally:
+            await runtime.close()
+            await store.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("history", [[], [ModelRequest(parts=[UserPromptPart("Hi")])]])
+def test_only_a_tool_result_carries_the_note(history):
+    assert _without_more_tools(history) == history
 
 
 def test_parallel_calls_share_hard_web_limit():
