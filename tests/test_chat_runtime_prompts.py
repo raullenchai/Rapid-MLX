@@ -148,7 +148,9 @@ def test_surfaces_and_synthesis():
         ):
             assert phrase in text
             assert text.startswith(BASE_INSTRUCTIONS)
-            assert "Simplified/Traditional Chinese" in text
+            assert "human user's language and script" in text
+            # Naming a language here makes small models answer in it.
+            assert "Chinese" not in text
             assert "You are Rapid, an intelligent AI assistant." in text
         synthesis = synthesis_instructions(SimpleNamespace(deps=d))
         assert "No tools remain" in synthesis
