@@ -318,6 +318,8 @@ final class ChatViewModel {
     }
 
     private var ownerSessions: [UUID: OwnerChatSession] = [:]
+    private var ownerTurnIsRunning = false
+    private var ownerStopRequested = false
     private var ownerConnections: [UUID: ChatOwnerConnection] = [:]
     struct OwnerApproval {
         let opID: String
@@ -1831,9 +1833,10 @@ final class ChatViewModel {
                 )?.errorCode
             }
             var code = try await answer(renewing: false)
-            if code == "cloud_key_rejected", epoch == conversationEpoch, !Task.isCancelled {
-                // The key ran out or was replaced, and nothing was answered: one
-                // new key, then its answer stands.
+            if code == "cloud_key_rejected", epoch == conversationEpoch, !Task.isCancelled,
+               messages[placeholderIndex...].allSatisfy({ $0.content.isEmpty && $0.toolCalls?.isEmpty != false }) {
+                // The key ran out or was replaced, and nothing was answered or
+                // searched: one new key, then its answer stands.
                 messages.replaceSubrange(placeholderIndex..<messages.count, with: [placeholder])
                 treeShapeVersion += 1
                 code = try await answer(renewing: true)
@@ -2023,10 +2026,13 @@ final class ChatViewModel {
             ? try Self.ownerUploads(messages[placeholderIndex - 1]) : []
         let earlier = try rowsOwnerNeverSaw(beforePlaceholder: placeholderIndex)
         ownerDeletions.scheduleRetry()
+        ownerTurnIsRunning = true
+        ownerStopRequested = false
+        defer { ownerTurnIsRunning = false }
         try await session.submit(text: text, target: target, position: position, earlier: earlier, attachments: attachments, localSearch: folderChatScope, onAuthority: { [weak self] id, store, turn in
             try await self?.captureOwnerAuthority(localID: conversationID, ownerID: id, store: store, turn: turn)
         })
-        if Task.isCancelled { try? await session.stop() }
+        if Task.isCancelled || ownerStopRequested { try? await session.stop() }
         let snapshots = await session.snapshots()
         if let index = conversations.firstIndex(where: { $0.id == conversationID }) {
             conversations[index].ownerConversationID = await session.ownerConversationID()
@@ -2311,8 +2317,11 @@ final class ChatViewModel {
     /// has produced so far. The placeholder transitions to ``.complete``
     /// with whatever bytes already arrived.
     func stop() {
-        if let session = ownerSessions[activeConversationID] {
+        // Before the harness has the turn (a model loading, a key on its way)
+        // there is only this task to cancel.
+        if ownerTurnIsRunning, let session = ownerSessions[activeConversationID] {
             let id = activeConversationID
+            ownerStopRequested = true
             Task {
                 do { try await session.stop() }
                 catch {

@@ -215,6 +215,42 @@ struct CloudConversationTests {
         #expect(chat.messages.map(\.content) == ["Hi", "Hello"] && chat.cloudProblem == nil)
     }
 
+    @Test("Work already paid for is never done again with a new key")
+    func rejectedHalfWay() async throws {
+        let cloud = Answers([.partial("Hel", "cloud_key_rejected")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(cloud.sent.count == 1 && chat.messages.map(\.content) == ["Hi", "Hel"])
+        #expect(chat.cloudProblem == .temporary)
+    }
+
+    @Test("Stop while a key is on its way sends nothing more")
+    func stoppedWhileRenewing() async throws {
+        final class Slow: CloudAccountServing, @unchecked Sendable {
+            var asked = 0
+            var whileRenewing: @MainActor () -> Void = {}
+            func account() async throws -> CloudAccount { try await CloudAccountModelTests.account() }
+            func credential() async throws -> CloudCredential {
+                asked += 1
+                if asked == 2 { await whileRenewing() }
+                return await CloudAccountModelTests.key("k")
+            }
+            func disconnect() async throws {}
+        }
+        _ = try store.existingOrNew()
+        let service = Slow()
+        let cloud = Answers([.refuse("cloud_key_rejected")])
+        let chat = chat(CloudAccountModel(store: store, makeClient: { _ in service }), cloud)
+        service.whileRenewing = { chat.stop() }
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        for _ in 0..<500 where chat.isStreaming || service.asked < 2 { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(service.asked == 2 && cloud.sent.count == 1)
+        #expect(!chat.isStreaming && chat.cloudProblem == nil)
+    }
+
     @Test("Each refusal says what the person can do", arguments: [
         ("cloud_out_of_credit", CloudChatError.outOfCredit), ("cloud_needs_added_credit", .needsAddedCredit),
         ("cloud_busy", .busy), ("cloud_model_unavailable", .modelUnavailable),
