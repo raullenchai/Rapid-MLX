@@ -25,6 +25,8 @@ on:
 
 jobs:
   sync:
+    # A release candidate (v1.2.3-rc1) must not replace the public installer.
+    if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     permissions:
       contents: write
