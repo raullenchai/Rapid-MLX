@@ -282,6 +282,11 @@ def create_app(
         await store.delete_conversation(conversation_id)
         return Response(status_code=204)
 
+    @app.post(PREFIX + "/prepare", status_code=202)
+    async def prepare(body: TurnRequest):
+        runtime.prepare(body)
+        return {}
+
     async def check_branch(conversation_id, branch_id):
         await store.get_conversation(conversation_id, branch_id)
 

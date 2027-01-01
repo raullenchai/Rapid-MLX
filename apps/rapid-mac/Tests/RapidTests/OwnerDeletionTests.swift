@@ -384,7 +384,7 @@ struct OwnerDeletionTests {
         let client = DeletionFixtureClient(), gate = DeletionGate()
         await client.gates(delete: gate)
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
         await Task.yield() // Let the empty startup pass finish before adding work.
         try model.ownerDeletions.enqueue(intent(client.store, turn: nil))
@@ -405,7 +405,7 @@ struct OwnerDeletionTests {
         let row = ChatConversation(id: UUID(), title: "Legacy", messages: [ChatMessage(role: .user, content: "Old")], createdAt: Date(), updatedAt: Date(), backend: .ownerV1, ownerConversationID: "legacy")
         try JSONEncoder().encode([row]).write(to: file)
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, conversationStoreURL: file)
         model.selectConversation(row.id)
         model.send("New question", alias: "fixture")
@@ -485,7 +485,7 @@ struct OwnerDeletionTests {
         let client = DeletionFixtureClient(), gate = DeletionGate()
         await client.gates(create: gate)
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
         model.send("Question", alias: "fixture")
         while !(await gate.entered) { await Task.yield() }
@@ -510,7 +510,7 @@ struct OwnerDeletionTests {
         let row = ChatConversation(id: UUID(), title: "Owned", messages: [ChatMessage(role: .user, content: "Old")], createdAt: Date(), updatedAt: Date(), backend: .ownerV1, ownerConversationID: "owned", ownerStoreUUID: client.store)
         try JSONEncoder().encode([row]).write(to: file)
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, conversationStoreURL: file)
         model.selectConversation(row.id)
         model.send("New question", alias: "fixture")

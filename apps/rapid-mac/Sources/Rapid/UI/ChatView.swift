@@ -1599,7 +1599,7 @@ struct ChatView: View {
         if viewModel.isCloudChat { return hasDraft }
         return hasDraft && (readiness.sendAllowed || readiness.startAndSendAlias != nil || queuedSendWait != nil)
             && viewModel.startAndSendIntent.pending == nil && !attachmentDraft.isImportingFiles
-            && (viewModel.isOwnerBackedChat || attachmentDraft.images.isEmpty || supportsImageInput)
+            && (attachmentDraft.images.isEmpty || supportsImageInput)
     }
 
     private var hasDraft: Bool {
@@ -2945,7 +2945,7 @@ private struct MessageRow: View {
     /// the "Stopped." footer or the reasoning-only-truncated hint.
     private var softCaption: String? {
         guard message.status == .complete, let msg = message.errorMessage else { return nil }
-        return msg
+        return msg == ChatMessage.stoppedMarker ? String(localized: "Stopped.") : msg
     }
 
     /// "131 tok/s · 0.7 s to first token · 2.4 s".

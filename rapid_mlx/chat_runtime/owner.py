@@ -41,6 +41,7 @@ CAPABILITIES = {
     "cloud_inference_v1": True,
     "from_message_v1": True,
     "turn_tools_v1": True,
+    "prepare_v1": True,
     "retire_v1": True,
     "streaming": True,
     "replay": True,

@@ -92,7 +92,7 @@ enum ConversationTitleSuggestion {
             let candidate = transcript[assistantIndex]
             guard candidate.role == .assistant,
                   candidate.status == .complete,
-                  candidate.errorMessage != "Stopped.",
+                  candidate.errorMessage != ChatMessage.stoppedMarker,
                   !candidate.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   candidate.toolCalls?.isEmpty ?? true,
                   let user = transcript[..<assistantIndex].last(where: { $0.role == .user })

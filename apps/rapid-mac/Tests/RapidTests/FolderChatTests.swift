@@ -4,17 +4,16 @@ import Testing
 
 @Suite("Explicit folder chat") @MainActor
 struct FolderChatTests {
-    @Test func defaultsRequireExplicitOptIn() {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
-        let config = ChatBackendConfig(defaults: defaults)
-        let model = ChatViewModel(chatBackendConfig: config, persistsConversations: false)
-        #expect(!model.folderChatAvailable)
+    @Test func alwaysUsesTheHarness() {
+        let model = ChatViewModel(chatBackendConfig: ChatBackendConfig(pinnedTo: .legacy), persistsConversations: false)
+        #expect(!model.isOwnerBackedChat)
         model.startFolderChat(folderID: "folder", title: "Policies")
-        #expect(model.folderChatScope == nil)
+        #expect(model.folderChatScope?.folderIDs == ["folder"])
+        #expect(model.isOwnerBackedChat)
     }
     @Test func scopeFollowsConversationAndNewChatClearsIt() async throws {
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let client = try await ChatViewModelOwnerRoutingTests().fake()
         await client.enableFolderChat()
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
@@ -71,7 +70,7 @@ struct FolderChatTests {
 struct FolderChatInteractionTests {
     @Test(arguments: [520.0, 720.0]) func savedSourceOpensOwnedPreviewAndScopeCanBeRemoved(width: Double) async throws {
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let fixture = OwnerChatSessionTests()
         let source = #"{"type":"source","source_id":"local-search:turn-1:1","call_id":"local-search:turn-1","title":"policy.txt · lines 3–4","attachment_id":"saved-excerpt","url":null}"#
         let client = try await fixture.fake([
@@ -154,7 +153,7 @@ struct FolderChatRealUserTests {
         let folderID = try #require(env["RAPID_FOLDER_REAL_FOLDER_ID"])
         let directory = try #require(env["RAPID_FOLDER_REVIEW_DIR"])
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let client = try URLSessionChatTurnClient(endpoint: ownerURL, bearer: "owned-folder-test")
         let server = ServerManager(testingState: .ready(alias: "default"), activePort: port, activeBearer: "owned-inference-test", sessionDefaults: UserDefaults(suiteName: UUID().uuidString)!)
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, ownerWorkspace: URL(fileURLWithPath: directory), server: server, persistsConversations: false)
@@ -225,24 +224,19 @@ struct FolderChatRealUserTests {
 
 @Suite("Folder search entry point") @MainActor
 struct FolderChatEntryPointTests {
-    @Test(arguments: [false, true]) func explicitSetupOrFolderSelection(enabled: Bool) async throws {
+    @Test(arguments: ChatBackend.allCases) func startsWithEitherEngine(backend: ChatBackend) async throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let status = try decoder.decode(LocalSearchStatus.self, from: Data(#"{"enabled":true,"model":{"id":"embedding","downloaded":true,"loaded":false},"folders":[{"id":"selected","path":"/owned/Policies","state":"idle","files_indexed":1,"files_skipped":0,"chunks":1}],"indexing":{"active":false,"files_done":1,"files_total":1},"totals":{"files":1,"chunks":1,"index_bytes":0}}"#.utf8))
         let search = LocalSearchViewModel(fetchStatus: { _ in status })
-        let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = enabled
-        let chat = ChatViewModel(chatBackendConfig: config, persistsConversations: false)
-        var settingsOpened = false
+        let chat = ChatViewModel(chatBackendConfig: ChatBackendConfig(pinnedTo: backend), persistsConversations: false)
         let stage = GoldenStage(LocalSearchView(server: ServerManager(testingState: .ready(alias: "local")), model: search, onStartModel: { false }, onAskFolder: { folder in
             chat.startFolderChat(folderID: folder.id, title: LocalSearchPath.folderTitle(folder.path))
-        }, folderChatAvailable: chat.folderChatAvailable, onFolderChatSettings: { settingsOpened = true }).environment(DownloadManager()), size: CGSize(width: 720, height: 620))
+        }).environment(DownloadManager()), size: CGSize(width: 720, height: 620))
         try await stage.waitForIdentifier("LocalSearch.Folder.0.Ask")
         try stage.press("LocalSearch.Folder.0.Ask")
-        #expect(settingsOpened == !enabled)
-        #expect(config.harnessEnabled == enabled)
         #expect(chat.messages.isEmpty)
-        #expect(chat.folderChatScope?.folderIDs == (enabled ? ["selected"] : nil))
+        #expect(chat.folderChatScope?.folderIDs == ["selected"])
         search.disappear()
     }
 }
@@ -251,7 +245,7 @@ struct FolderChatEntryPointTests {
 struct FolderChatDeletionTests {
     @Test func deletingInactiveKeepsCurrentScopeAndActiveDeletionClearsIt() async throws {
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let client = try await ChatViewModelOwnerRoutingTests().fake()
         await client.enableFolderChat()
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)

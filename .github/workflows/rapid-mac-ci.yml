@@ -527,6 +527,22 @@ jobs:
           ditto -x -k "$ARTIFACT_DIR/Rapid-MLX-Desktop.zip" build
           codesign --verify --deep --strict "build/Rapid-MLX Desktop.app"
 
+      # Chats are answered by the agent harness, which these journeys run for
+      # real beside the scripted engine. The shared app has no Python of its
+      # own, so install what the harness imports, at the shipped versions.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install the chat harness
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/chat-python"
+          "$RUNNER_TEMP/chat-python/bin/pip" install --quiet \
+            --constraint scripts/sidecar-constraints.txt \
+            "pydantic-ai-slim[openai]" fastapi uvicorn httpx jsonschema orjson packaging \
+            pillow psutil python-multipart
+          echo "RAPID_GUI_CHAT_PYTHON=$RUNNER_TEMP/chat-python/bin/python3" >> "$GITHUB_ENV"
+
       # #1719 — the first native XCUITest journey complements (and does not
       # replace) the AX flows below. XCTest can capture an individual element,
       # which closes the one gap AX structurally cannot: prove two gallery

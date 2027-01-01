@@ -198,17 +198,21 @@ struct ChatWireBoundaryTests {
         #expect(tool.omittedOutputCharacters == 17)
     }
 
-    @Test("Experimental backend preference defaults to legacy and persists separately")
+    @Test("Chats use the harness unless the previous engine was chosen")
     @MainActor
     func backendSetting() throws {
         let suite = "ChatBackendTests-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let config = ChatBackendConfig(defaults: defaults)
-        #expect(config.chatBackend == .legacy)
-        config.chatBackend = .ownerV1
-        #expect(ChatBackendConfig(defaults: defaults).chatBackend == .ownerV1)
-        defaults.set("future", forKey: ChatBackendConfig.storageKey)
+        #expect(config.chatBackend == .ownerV1)
+        config.chatBackend = .legacy
         #expect(ChatBackendConfig(defaults: defaults).chatBackend == .legacy)
+        defaults.set("future", forKey: ChatBackendConfig.storageKey)
+        #expect(ChatBackendConfig(defaults: defaults).chatBackend == .ownerV1)
+        // Having switched the former experiment off is not that choice.
+        defaults.removeObject(forKey: ChatBackendConfig.storageKey)
+        defaults.set("legacy", forKey: "Rapid.experimental.chatBackend")
+        #expect(ChatBackendConfig(defaults: defaults).chatBackend == .ownerV1)
     }
 }

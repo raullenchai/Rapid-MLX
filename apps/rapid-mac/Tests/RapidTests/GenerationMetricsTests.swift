@@ -212,7 +212,7 @@ struct GenerationMetricsTests {
         await client.setGeneration(firstMetrics, messageID: "first-final")
         await client.setGenerationGate { await gate.wait() }
         let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        config.harnessEnabled = true
+        config.chatBackend = .ownerV1
         let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
         model.send("First question", alias: "local")
         await model._testingWaitForCurrentTurn()
@@ -365,7 +365,7 @@ struct GenerationMetricsRealUserTests {
         for owner in [false, true] {
             let defaults = UserDefaults(suiteName: UUID().uuidString)!
             let config = ChatBackendConfig(defaults: defaults)
-            config.harnessEnabled = owner
+            config.chatBackend = owner ? .ownerV1 : .legacy
             let ownerClient = try URLSessionChatTurnClient(endpoint: ownerURL, bearer: "owned-folder-test")
             let server = ServerManager(testingState: .ready(alias: "default"), activePort: port, activeBearer: "owned-inference-test", sessionDefaults: defaults)
             let historyURL = URL(fileURLWithPath: directory).appendingPathComponent("history-\(owner ? "owner" : "direct").json")

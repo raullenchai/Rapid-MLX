@@ -11,8 +11,13 @@ from rapid_mlx.audio import music
 from rapid_mlx.connect import package_install_command
 
 
-def test_missing_misaki_for_kokoro(monkeypatch):
+@pytest.mark.parametrize("uv", [None, "/opt/homebrew/bin/uv"])
+def test_missing_misaki_for_kokoro(monkeypatch, uv):
     from rapid_mlx.audio import probe
+
+    # The installer is looked up when the hint is shown, not when the module
+    # was first imported (which another test may have done with uv patched).
+    monkeypatch.setattr("rapid_mlx.connect.shutil.which", lambda _name: uv)
 
     class FakeHTTPError(Exception):
         def __init__(self, status_code, detail):
@@ -37,6 +42,7 @@ def test_missing_misaki_for_kokoro(monkeypatch):
 
     assert error.value.status_code == 503
     assert package_install_command("misaki") in error.value.detail
+    assert ("uv pip install" in error.value.detail) is (uv is not None)
 
 
 def test_missing_hub_dependency_for_music_weights(monkeypatch, tmp_path):

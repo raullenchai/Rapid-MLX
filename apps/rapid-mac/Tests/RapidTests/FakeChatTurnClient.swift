@@ -44,6 +44,8 @@ actor FakeChatTurnClient: ChatTurnClient {
     func supportsTurnTools() async throws -> Bool { turnSettingsSupported && turnToolsSupported }
     func supportsFromMessage() async throws -> Bool { turnSettingsSupported }
     func supportsCloud() async throws -> Bool { turnSettingsSupported }
+    private(set) var prepared: [ChatTurnRequest] = []
+    func prepare(_ request: ChatTurnRequest) async throws { prepared.append(request) }
     private var revision = 0
     func alreadyAnswered() { revision = 1 }
     var folderChatSupported = false

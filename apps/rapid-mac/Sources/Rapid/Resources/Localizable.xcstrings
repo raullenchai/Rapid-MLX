@@ -4143,12 +4143,12 @@
         }
       }
     },
-    "Built-in Agent Harness (Experimental)" : {
+    "Use the Previous Chat Engine" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "内置智能体框架（实验性）"
+            "value" : "使用旧版聊天引擎"
           }
         }
       }
@@ -6553,12 +6553,12 @@
         }
       }
     },
-    "New chats use the built-in agent harness with web, file and terminal tools. Existing chats keep their current engine." : {
+    "Turn this on only if chats stop working after an update. Chats that already use the new engine, cloud chats and folder chats stay on it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新聊天使用内置智能体框架，提供网页、文件和终端工具。现有聊天继续使用当前引擎。"
+            "value" : "仅当更新后聊天无法正常使用时才打开。已使用新引擎的聊天、云端聊天和文件夹聊天会继续使用新引擎。"
           }
         }
       }
@@ -26616,26 +26616,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用此文件夹已保存的片段提问。工具已关闭，检索到的片段会随对话保存。"
-          }
-        }
-      }
-    },
-    "Enable Built-in Agent Harness (Experimental) in Settings to use folder chat." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请在设置中启用“内置智能体框架（实验性）”，以使用文件夹对话。"
-          }
-        }
-      }
-    },
-    "Interrupted." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已中断。"
           }
         }
       }

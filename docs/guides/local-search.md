@@ -653,12 +653,10 @@ model and verify answers against the quoted text. Treat source contents as
 untrusted, verify citations, and retain human review for consequential answers.
 ### Desktop folder chat
 
-Folder chat currently requires **Settings → Experimental → Built-in Agent Harness
-(Experimental)**. This opt-in changes the engine for new chats; existing chats keep
-their engine. Local Search must also be enabled with a registered folder. Choosing
-**Ask this folder…** while the chat opt-in is off opens that Settings category; it
-does not enable the preference or send a question. An older chat owner without
-folder-chat capability is rejected before submission.
+Local Search must be enabled with a registered folder. Folder chats always use the
+built-in agent harness, also when **Settings → Experimental → Use the Previous Chat
+Engine** is on. An older chat owner without folder-chat capability is rejected before
+submission.
 
 In Search, choose **Ask this folder…** on one registered folder. This starts a new
 chat with a removable folder chip. Only that folder is searched: no global scope,

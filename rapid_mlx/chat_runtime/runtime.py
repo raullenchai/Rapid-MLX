@@ -283,6 +283,25 @@ def _model_settings(request: TurnRequest) -> dict:
     return settings
 
 
+# Longer than a slow Mac needs for these few thousand tokens.
+OPENING_WAIT = 30
+
+
+def _opening(request: TurnRequest) -> tuple:
+    """What decides the text and tools a new chat on this Mac begins with."""
+    return (
+        request.inference_url,
+        request.model,
+        request.surface,
+        request.thinking,
+        request.action_tools,
+        frozenset(request.disabled_tools),
+        frozenset(request.connector_tools),
+        request.instructions.strip(),
+        request.local_search is None,
+    )
+
+
 def chat_instructions(ctx: RunContext[TurnDeps]) -> str:
     return build_instructions(ctx.deps, available_tools(ctx.deps))
 
@@ -356,6 +375,7 @@ class Runtime:
         self._admissions: set[asyncio.Task] = set()
         self._cancellations: dict[str, asyncio.Task] = {}
         self._readers: dict[str, int] = {}
+        self._opening: tuple[tuple, asyncio.Task] | None = None
         self._closed = False
 
     @property
@@ -585,6 +605,9 @@ class Runtime:
         self._closed = True
         await asyncio.gather(*self._admissions, return_exceptions=True)
         await asyncio.gather(*self._cancellations.values(), return_exceptions=True)
+        if self._opening is not None:
+            self._opening[1].cancel()
+            await asyncio.wait({self._opening[1]})
         active = dict(self._tasks)
         tasks = [task for task in active.values() if not task.done()]
         for task in tasks:
@@ -600,11 +623,55 @@ class Runtime:
         await self.clients.close()
         self._volatile.clear()
 
-    async def _context_manager(self, request, *, running=False):
-        rows = await self.store.branch_messages(request.branch_id)
-        conversation = await self.store.get_conversation(
-            request.conversation_id, request.branch_id
-        )
+    def prepare(self, request: TurnRequest) -> None:
+        """Let a model that was just loaded read what every chat begins with.
+
+        The server keeps what it has read, so the first question then waits for
+        its own words only. Nothing is stored: no chat exists yet.
+        """
+        if is_cloud(request.inference_url) or request.local_search is not None:
+            raise ValueError("only a chat on this Mac can be prepared")
+        opening = _opening(request)
+        if self._closed or self.active_turns:
+            return  # The turn that is running reads the same text.
+        if self._opening is not None and not self._opening[1].done():
+            if self._opening[0] == opening:
+                return
+            self._opening[1].cancel()
+        self._opening = (opening, asyncio.create_task(self._read_opening(request)))
+
+    async def _read_opening(self, request):
+        try:
+            manager = await self._context_manager(request, started=False)
+            async with self.agent.run_stream(
+                "Hi",
+                deps=manager.deps,
+                model=manager.model,
+                model_settings={**_model_settings(request), "max_tokens": 1},
+                usage_limits=UsageLimits(request_limit=1, tool_calls_limit=0),
+            ) as reading:
+                await reading.get_output()
+        except Exception as error:
+            # One token is often no answer at all; the text has been read.
+            logger.debug("Chat opening: %s", type(error).__name__)
+
+    async def _opening_read(self, request):
+        """Wait for the same text instead of reading it twice at once."""
+        if self._opening is None or is_cloud(request.inference_url):
+            return
+        opening, task = self._opening
+        if opening == _opening(request):
+            await asyncio.wait({task}, timeout=OPENING_WAIT)
+        # Other text, or a server that never finished: the question goes ahead.
+        task.cancel()
+
+    async def _context_manager(self, request, *, running=False, started=True):
+        rows, conversation = [], {"workspace": None}
+        if started:
+            rows = await self.store.branch_messages(request.branch_id)
+            conversation = await self.store.get_conversation(
+                request.conversation_id, request.branch_id
+            )
         attachments = {}
         current_id = next(
             (row["id"] for row in reversed(rows) if row["role"] == "user"), None
@@ -818,6 +885,7 @@ class Runtime:
             deps.token_counter = manager.counter
             self._presentations[tid] = ToolPresentation(deps.workspace)
             settings = _model_settings(request)
+            await self._opening_read(request)
             final = ""
             for attempt in range(3):
                 # An exhausted turn gets one retry if its summary is empty.

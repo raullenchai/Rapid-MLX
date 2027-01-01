@@ -479,6 +479,9 @@ struct ChatMessage: Identifiable, Codable, Equatable, Hashable {
     /// Optional inline error string for ``.failed`` rows. Shown under the
     /// (possibly partial) content with a red caption.
     var errorMessage: String?
+    /// ``errorMessage`` of an answer the person stopped. Stored with the chat,
+    /// so it stays in English; the transcript translates it.
+    static let stoppedMarker = "Stopped."
     /// Rule-based diagnosis rendered instead of raw tool/transport details.
     /// Optional so sessions written by older builds decode unchanged.
     var failureKind: FailureDiagnosis.Kind?

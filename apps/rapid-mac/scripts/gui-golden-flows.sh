@@ -23,6 +23,8 @@ FAKE_VISION_ALIAS="qwen3-vl-2b-4bit"
 # baselines for the same reason as FAKE_ALIAS: renaming a fixture must not read
 # as a structural change to the UI.
 FAKE_IMAGE_ALIAS="fake-image-alias"
+# The scripted engine in the layout of a real one (see make-fake-engine.sh).
+FAKE_ENGINE=""
 # Pin chooser personas to 8 GB so RAM-aware trade-ups remain deterministic.
 # LFM2.5 2.6B is the starter wherever it fits; Qwen 3.5 4B follows it as
 # the image-capable alternative, then the remaining RAM-aware trade-ups.
@@ -934,7 +936,7 @@ launch_persona_app() {
     local log_mode="$1"
     shift
     if [[ "$log_mode" == "append" ]]; then
-        env RAPID_BIN="$ROOT/scripts/fake-rapid-mlx.sh" \
+        env RAPID_BIN="$FAKE_ENGINE" \
             RAPIDMLX_NO_UPDATE_CHECK=1 \
             DOGFOOD_WORKING_SET_GB=0.1 \
             FAKE_EVENT_LOG="$OUT/fake-events.jsonl" \
@@ -943,7 +945,7 @@ launch_persona_app() {
             'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
             "$PERSONA/launch.sh" "$@" >> "$OUT/app.log" 2>&1 &
     else
-        env RAPID_BIN="$ROOT/scripts/fake-rapid-mlx.sh" \
+        env RAPID_BIN="$FAKE_ENGINE" \
             RAPIDMLX_NO_UPDATE_CHECK=1 \
             DOGFOOD_WORKING_SET_GB=0.1 \
             FAKE_EVENT_LOG="$OUT/fake-events.jsonl" \
@@ -3228,6 +3230,17 @@ flow_model_crash_recovery() {
         '{success: true, assertion: "sidecar crashed once, respawned, and returned to ready", server_starts: $starts}' \
         > "$OUT/recovery-assertion.json"
     wait_send_idle "$OUT/crash-settled.json"
+    # The chat's title is written by the model right after the answer, and the
+    # model cannot be unloaded until that is done.
+    for _ in {1..80}; do
+        if jq -e '[.data.ui_elements[]?
+                   | select(.identifier == "ChatView.Residency.Unload"
+                            or .identifier == "Sidebar.Residency.Unload")]
+                  | length == 2 and all(.[]; .enabled == true)' \
+            "$OUT/crash-settled.json" >/dev/null; then break; fi
+        sleep 0.25
+        see_main "$OUT/crash-settled.json"
+    done
     baseline model-crash-recovery.recovered "$OUT/crash-settled.json"
     cleanup_persona
 }
@@ -6277,6 +6290,7 @@ if [[ -d "$OUT_ROOT" && -n "$(ls -A "$OUT_ROOT" 2>/dev/null)" ]]; then
 fi
 mkdir -p "$OUT_ROOT"
 require_tools
+FAKE_ENGINE="$("$ROOT/scripts/make-fake-engine.sh" "$OUT_ROOT/engine" "$APP_SOURCE")"
 warn_global_app_defaults
 case "$FLOW" in
     fresh-install) run_journey fresh-install flow_fresh_install ;;

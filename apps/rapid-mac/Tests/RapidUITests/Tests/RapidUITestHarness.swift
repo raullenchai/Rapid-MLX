@@ -208,7 +208,8 @@ final class RapidUITestHarness {
             .deletingLastPathComponent() // RapidUITests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // rapid-mac
-        let fakeSidecar = rapidMacRoot.appendingPathComponent("scripts/fake-rapid-mlx.sh").path
+        // Made by run-xcui-tests.sh around scripts/fake-rapid-mlx.sh.
+        let fakeSidecar = rapidMacRoot.appendingPathComponent("build/fake-engine/bin/rapid-mlx").path
         let appURL = rapidMacRoot.appendingPathComponent("build/Rapid-MLX Desktop.app")
         eventLog = testHome.appendingPathComponent("fake-events.jsonl")
         sidecarPIDFile = testHome.appendingPathComponent("fake-sidecar.pid")

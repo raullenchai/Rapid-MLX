@@ -20,20 +20,20 @@ struct ConversationHistoryTests {
         #expect(restored.ownerConversationID == "owner-123")
     }
 
-    @Test("Harness toggle maps to the persisted backend")
+    @Test("The previous engine is used only after choosing it here")
     @MainActor
-    func harnessToggle() {
+    func previousEngineToggle() {
         let suite = "Settings-ChatBackend-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let config = ChatBackendConfig(defaults: defaults)
-        #expect(!config.harnessEnabled)
-        config.harnessEnabled = true
-        #expect(config.chatBackend == .ownerV1)
-        #expect(ChatBackendConfig(defaults: defaults).harnessEnabled)
-        config.harnessEnabled = false
+        #expect(!config.usesPreviousEngine)
+        config.usesPreviousEngine = true
         #expect(config.chatBackend == .legacy)
-        #expect(!ChatBackendConfig(defaults: defaults).harnessEnabled)
+        #expect(ChatBackendConfig(defaults: defaults).usesPreviousEngine)
+        config.usesPreviousEngine = false
+        #expect(config.chatBackend == .ownerV1)
+        #expect(!ChatBackendConfig(defaults: defaults).usesPreviousEngine)
     }
 
     @Test("History saves are owner-only and preserve their contents")
