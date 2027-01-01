@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+from collections.abc import Callable
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -139,6 +140,7 @@ def create_app(
     *,
     metadata: dict | None = None,
     leases: ClientLeases | None = None,
+    stop: Callable[[], None] | None = None,
 ) -> FastAPI:
     if not token:
         raise ValueError("Chat API requires a bearer credential")
@@ -146,11 +148,15 @@ def create_app(
     app.add_middleware(ChatBodyLimitMiddleware, token=token)
     metadata = metadata or {}
     leases = leases or ClientLeases()
+    retired = False
+    changing = 0  # Requests that may be about to start or change something.
 
     @app.middleware("http")
     async def authenticate(request: Request, call_next):
+        nonlocal changing
         authorization = request.headers.get("authorization", "")
-        if not _authorized(authorization, token):
+        # A retired owner's bearer is spent; clients then look for the next one.
+        if retired or not _authorized(authorization, token):
             return JSONResponse(
                 {"detail": "Bearer authentication required"},
                 status_code=401,
@@ -162,7 +168,12 @@ def create_app(
         length = request.headers.get("content-length")
         if length and (not length.isdigit() or int(length) > MAX_REQUEST_BYTES):
             return JSONResponse({"detail": "Request too large"}, status_code=413)
-        response = await call_next(request)
+        changes = request.method not in {"GET", "HEAD"}
+        changing += changes
+        try:
+            response = await call_next(request)
+        finally:
+            changing -= changes
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -208,6 +219,16 @@ def create_app(
             "owner_epoch": metadata.get("owner_epoch"),
             "capabilities": CAPABILITIES,
         }
+
+    @app.post(PREFIX + "/retire", status_code=204)
+    async def retire():
+        """Exit for a newer build, unless an answer or a change is under way."""
+        nonlocal retired
+        if stop is None or runtime.active_turns or changing > 1:
+            raise HTTPException(409, "Chat owner is busy")
+        retired = True
+        stop()
+        return Response(status_code=204)
 
     @app.get(PREFIX + "/schema")
     async def schema():

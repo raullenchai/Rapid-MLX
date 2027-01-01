@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import asyncio
 import concurrent.futures
 import json
 import os
@@ -103,6 +104,130 @@ def test_two_clients_one_owner_stale_discovery_and_permissions(tmp_path, monkeyp
         assert second["store_uuid"] == first["store_uuid"]
     finally:
         stop_owned(second)
+
+
+def test_newer_build_replaces_an_idle_older_owner(tmp_path, monkeypatch):
+    import rapid_mlx
+
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path))
+    monkeypatch.setenv("RAPID_MLX_CHAT_IDLE_SECONDS", "60")
+    first = second = discover_or_start("update")
+    record = tmp_path / "update/run/discovery.json"
+    try:
+        # A client that stays attached must not pin the old version.
+        httpx.post(
+            first["endpoint"] + "/v1/rapid/chat/clients",
+            json={"client_id": "old-app"},
+            headers={"Authorization": "Bearer " + first["token"]},
+            trust_env=False,
+        ).raise_for_status()
+        # An older or unknown build never replaces a newer one.
+        for version in (rapid_mlx.__version__, "0.dev0", "unknown"):
+            monkeypatch.setattr(rapid_mlx, "__version__", version)
+            assert discover_or_start("update")["pid"] == first["pid"]
+        monkeypatch.setattr(rapid_mlx, "__version__", "999.0")
+        # Owners from before this handover cannot be asked.
+        known = json.loads(record.read_text())
+        old = {**known, "capabilities": {"turn_tools_v1": True}}
+        atomic_write(record, json.dumps(old).encode())
+        assert discover_or_start("update")["pid"] == first["pid"]
+        # A stale record never reaches the process that now has the address.
+        stale = {**known, "process_start_time": 1.0}
+        atomic_write(record, json.dumps(stale).encode())
+        _retire("update")
+        assert psutil.Process(first["pid"]).is_running()
+        atomic_write(record, json.dumps(known).encode())
+        second = discover_or_start("update")
+        assert second["owner_epoch"] != first["owner_epoch"]
+        assert second["store_uuid"] == first["store_uuid"]
+        with pytest.raises(httpx.ConnectError):
+            httpx.get(first["endpoint"], trust_env=False)
+    finally:
+        stop_owned(second)
+
+
+def _retire(profile):
+    from rapid_mlx.chat_runtime import owner
+
+    run = profile_directory(profile) / "run"
+    with open(run / "owner.lock", "r+") as lifetime:
+        owner._retire_older(run, lifetime.fileno(), time.monotonic() + 1)
+
+
+async def test_asking_an_owner_to_retire_ends_its_server(tmp_path, monkeypatch):
+    from rapid_mlx.chat_runtime import owner
+
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path / "chat"))
+    running = asyncio.create_task(owner.run_owner("default"))
+    run = profile_directory("default") / "run"
+    while not (run / "discovery.json").exists():
+        assert not running.done(), running.exception()
+        await asyncio.sleep(0.01)
+    found = json.loads((run / "discovery.json").read_text())
+    token = (run / found["credential_file"]).read_text()
+    async with httpx.AsyncClient(trust_env=False) as client:
+        answer = await client.post(
+            found["endpoint"] + "/v1/rapid/chat/retire",
+            headers={"Authorization": "Bearer " + token},
+        )
+    assert answer.is_success
+    await asyncio.wait_for(running, 10)
+    assert not (run / "discovery.json").exists()
+
+
+def test_owner_does_not_retire_while_it_is_working():
+    from fastapi.testclient import TestClient
+
+    from rapid_mlx.chat_runtime.api import PREFIX, create_app
+
+    runtime = SimpleNamespace(active_turns=1)
+    stopped = []
+    app = create_app(
+        SimpleNamespace(schema_version=SCHEMA_VERSION, store_uuid="test-store"),
+        runtime,
+        "test-token",
+        stop=lambda: stopped.append(True),
+    )
+    client = TestClient(app, headers={"Authorization": "Bearer test-token"})
+    assert client.post(PREFIX + "/retire").status_code == 409
+    assert client.get(PREFIX + "/capabilities").status_code == 200
+    assert not stopped
+    runtime.active_turns = 0
+    assert client.post(PREFIX + "/retire").status_code == 204
+    assert stopped == [True]
+    # Nothing may start once it has agreed to go.
+    assert client.get(PREFIX + "/capabilities").status_code == 401
+
+
+def test_a_busy_older_owner_keeps_serving(tmp_path, monkeypatch):
+    from rapid_mlx.chat_runtime import owner
+
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path))
+    monkeypatch.setattr(owner, "_is_older", lambda build: True)
+    run = tmp_path / "busy/run"
+    run.mkdir(parents=True, mode=0o700)
+    epoch = "6a2bd1a4-7cf1-4b60-9f0f-0b9c0c1a6c11"
+    me = psutil.Process()
+    atomic_write(run / f"bearer-{epoch}", b"token")
+    atomic_write(run / "owner.lock", b"")
+    record = {
+        "owner_epoch": epoch,
+        "credential_file": f"bearer-{epoch}",
+        "endpoint": "http://127.0.0.1:1",
+        "pid": me.pid,
+        "process_start_time": me.create_time(),
+        "capabilities": {"retire_v1": True},
+        "build_version": "1.0",
+    }
+    atomic_write(run / "discovery.json", json.dumps(record).encode())
+    _retire("busy")  # Nothing listens there.
+    busy = httpx.MockTransport(lambda request: httpx.Response(409))
+    client = httpx.Client
+    monkeypatch.setattr(
+        owner.httpx, "Client", lambda **kwargs: client(transport=busy, **kwargs)
+    )
+    _retire("busy")
+    assert (run / "discovery.json").exists()
 
 
 def test_owner_idle_exit(tmp_path, monkeypatch):
