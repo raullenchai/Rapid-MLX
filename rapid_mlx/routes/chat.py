@@ -17,11 +17,6 @@ from typing import Any, cast
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from rapid_mlx.tool_call_diagnostics import (
-    current_rejected_tool_calls,
-    observe_tool_rejections,
-)
-
 from .._env import env_falsey
 from ..api.errors import CHAT_RESPONSE_FORMAT_PARAM, GuidedGenerationCancelledError
 from ..api.models import (
@@ -4542,7 +4537,6 @@ def _build_reasoning_budget_processor(
     )
 
 
-@observe_tool_rejections
 async def _create_chat_completion_impl(
     request: ChatCompletionRequest,
     raw_request: Request,
@@ -7713,7 +7707,6 @@ async def _create_chat_completion_impl(
 
     chat_response = ChatCompletionResponse(
         local_search=request._local_search_metadata,
-        rejected_tool_calls=current_rejected_tool_calls(),
         model=_resolve_model_name(request.model),
         choices=[
             ChatCompletionChoice(
