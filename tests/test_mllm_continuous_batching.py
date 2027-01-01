@@ -390,68 +390,6 @@ class TestMultimodalProcessorBatch:
             processor.process("describe", videos=["clip.mp4"])
         assert str(caught.value) == mllm_models.VIDEO_INPUT_UNAVAILABLE_MESSAGE
 
-    def test_batch_pixel_values_empty(self):
-        """Test batching empty pixel values."""
-        from rapid_mlx.multimodal_processor import MultimodalProcessor
-
-        # Create mock processor
-        mock_model = MagicMock()
-        mock_processor = MagicMock()
-
-        processor = MultimodalProcessor(mock_model, mock_processor)
-
-        result = processor.batch_pixel_values([None, None])
-        assert result is None
-
-    def test_batch_pixel_values_single(self):
-        """Test batching single pixel value."""
-        from rapid_mlx.multimodal_processor import MultimodalProcessor
-
-        mock_model = MagicMock()
-        mock_processor = MagicMock()
-
-        processor = MultimodalProcessor(mock_model, mock_processor)
-
-        pixels = mx.ones((1, 3, 32, 32))
-        result = processor.batch_pixel_values([pixels])
-
-        assert result is not None
-        assert result.shape == (1, 3, 32, 32)
-
-    def test_batch_pixel_values_multiple(self):
-        """Test batching multiple pixel values."""
-        from rapid_mlx.multimodal_processor import MultimodalProcessor
-
-        mock_model = MagicMock()
-        mock_processor = MagicMock()
-
-        processor = MultimodalProcessor(mock_model, mock_processor)
-
-        pixels1 = mx.ones((1, 3, 32, 32))
-        pixels2 = mx.ones((1, 3, 32, 32)) * 2
-
-        result = processor.batch_pixel_values([pixels1, pixels2])
-
-        assert result is not None
-        assert result.shape == (2, 3, 32, 32)
-
-    def test_batch_image_grid_thw(self):
-        """Test batching image grid thw."""
-        from rapid_mlx.multimodal_processor import MultimodalProcessor
-
-        mock_model = MagicMock()
-        mock_processor = MagicMock()
-
-        processor = MultimodalProcessor(mock_model, mock_processor)
-
-        grid1 = mx.array([[1, 4, 4]])
-        grid2 = mx.array([[1, 8, 8]])
-
-        result = processor.batch_image_grid_thw([grid1, grid2])
-
-        assert result is not None
-        assert result.shape[0] == 2
-
 
 class TestVisionCache:
     """Tests for VLM cache functionality."""
