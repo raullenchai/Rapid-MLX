@@ -255,12 +255,11 @@ struct SidecarShimHardeningTests {
             !result.output.contains("9.9.9-cwd-poison"),
             "Bundled sidecar shim at \(shim.path) loaded the poison ``rapid_mlx/cli.py`` from the caller's cwd (\(tmp.path)). The #361 cwd-hijack fix (``-P`` + PYTHONSAFEPATH=1 in sidecar-shim.sh) is not effective in the installed bundle. Output:\n\(result.output)"
         )
-        // Real version line starts with ``rapid-mlx 0.`` (every shipped
-        // version begins with 0. through current). Sanity-check that
+        // Sanity-check that a real version line came back, so that
         // the happy path also fired so the assertion above isn't
         // vacuously true (e.g. shim crashed before reaching the CLI).
         #expect(
-            result.output.contains("rapid-mlx 0."),
+            result.output.contains(/rapid-mlx \d+\.\d+/),
             "Bundled sidecar shim at \(shim.path) did not return a recognisable real version. The shim may have crashed before exec'ing the CLI. Output:\n\(result.output)"
         )
     }
@@ -283,7 +282,7 @@ struct SidecarShimHardeningTests {
             "Bundled sidecar shim at \(shim.path) exited \(result.exitCode) on a clean ``--version`` from /tmp. ``-P`` may have over-isolated the import path. Output:\n\(result.output)"
         )
         #expect(
-            result.output.contains("rapid-mlx 0."),
+            result.output.contains(/rapid-mlx \d+\.\d+/),
             "Bundled sidecar shim at \(shim.path) did not return a recognisable real version from a clean cwd. Output:\n\(result.output)"
         )
     }
