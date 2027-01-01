@@ -219,6 +219,10 @@ class ToolPresentation:
                     args["path"] = match[1]
             elif operation and event["name"] == "terminal":
                 args["command"] = operation.get("summary", "")
+            elif operation and event["name"] == "web_fetch":
+                # The address is what the person is asked about.
+                args["url"] = operation.get("preview", "")
+                event = {**event, "args": args}
             labels = tool_label(event["name"], args, self.workspace)
             self.calls[call_id] = {
                 "name": event["name"],

@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from rapid_mlx.chat_runtime.tools import web
+from rapid_mlx.chat_runtime.tools.page import _read_html, direct_fetch, page_result
 from rapid_mlx.chat_runtime.tools.web import WebTools
 
 CITY = {
@@ -267,9 +268,8 @@ async def test_keyed_errors_are_typed_not_silently_fallback_or_leaked(status, co
     assert "test-secret" not in str(asdict(result))
 
 
-@pytest.mark.parametrize("direct", [False, True], ids=["provider", "direct-page"])
 @pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])
-async def test_response_byte_cap_and_cleanup(public_dns, direct, declared):
+async def test_response_byte_cap_and_cleanup(declared):
     closed = asyncio.Event()
 
     class Stream(httpx.AsyncByteStream):
@@ -281,8 +281,6 @@ async def test_response_byte_cap_and_cleanup(public_dns, direct, declared):
             closed.set()
 
     def handler(request):
-        if direct and request.url.host == "api.keenable.ai":
-            return httpx.Response(503)
         return httpx.Response(
             200,
             stream=Stream(),
@@ -292,12 +290,75 @@ async def test_response_byte_cap_and_cleanup(public_dns, direct, declared):
             },
         )
 
-    tool = client(handler)
-    result = (
-        await tool.fetch("https://example.com") if direct else await tool.search("news")
-    )
+    result = await client(handler).search("news")
     assert result.error.code == "response_too_large"
     assert closed.is_set()
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])
+async def test_a_very_long_page_is_read_up_to_its_limit(public_dns, declared):
+    closed = asyncio.Event()
+    chunks = 0
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal chunks
+            yield b"<main><p>The opening paragraph.</p>"
+            while True:
+                chunks += 1
+                yield b"<p>" + b"x" * web.RESPONSE_CAP
+
+        async def aclose(self):
+            closed.set()
+
+    def handler(request):
+        size = str(web.PAGE_RESPONSE_CAP * 2)
+        return httpx.Response(
+            200,
+            stream=Stream(),
+            headers={
+                "Content-Type": "text/html",
+                **({"Content-Length": size} if declared else {}),
+            },
+        )
+
+    result = await direct_fetch("https://example.com", httpx.MockTransport(handler))
+    assert result.content.startswith("The opening paragraph.")
+    assert chunks == 5
+    assert closed.is_set()
+
+
+def page_text(html):
+    url = "https://example.com/a"
+    return page_result(url, *_read_html(url, html)).content
+
+
+def test_page_furniture_marked_by_role_is_left_out():
+    text = page_text(
+        "<body><div role=navigation><div>Menu</div>More menu</div>"
+        "<ul role=menu><li>Item</ul><p role=menu>Kept<p>Before"
+        "<div role=main><div>Inner</div><p>The article.</p></div>After</body>"
+    )
+    assert text == "Inner\n\nThe article."
+    assert "Kept" in page_text("<body><p role=menu>Kept<p>Before</body>")
+
+
+def test_links_to_other_languages_and_empty_entries_are_left_out():
+    text = page_text(
+        "<main><ul><li><a href=https://de.example.com/a hreflang=de>Deutsch</a></li>"
+        "<li><nav>Menu</nav></li><li>A source: "
+        "<a href=https://fr.example.com/b hreflang=fr>Le titre</a></li></ul></main>"
+    )
+    assert "Deutsch" not in text
+    assert text.startswith("- A source: [Le titre](https://fr.example.com/b)")
+
+
+def test_places_on_the_same_page_are_not_offered_as_links():
+    text = page_text(
+        "<main><p>A fact<a href='#note'>[1]</a> and "
+        "<a href=/b#part>another page</a>.</p></main>"
+    )
+    assert text.startswith("A fact[1] and [another page](https://example.com/b#part).")
 
 
 async def test_search_output_cap_safe_schemes_dedup_and_snippet_cap():
@@ -725,10 +786,6 @@ async def test_fetch_redirect_same_host_revalidates_and_pins_new_address(monkeyp
     "headers,code",
     [
         ({"Content-Type": "image/png"}, "unsupported_content"),
-        (
-            {"Content-Type": "text/plain", "Content-Length": str(web.RESPONSE_CAP + 1)},
-            "response_too_large",
-        ),
         (
             {"Content-Type": "text/plain", "Content-Encoding": "unsupported"},
             "invalid_response",

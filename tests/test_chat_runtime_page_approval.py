@@ -5,7 +5,10 @@ import httpx
 import pytest
 from pydantic_ai import ApprovalRequired
 
-from rapid_mlx.chat_runtime.presentation import permission_presentation
+from rapid_mlx.chat_runtime.presentation import (
+    ToolPresentation,
+    permission_presentation,
+)
 from rapid_mlx.chat_runtime.tools import web_fetch
 from rapid_mlx.chat_runtime.tools.page import direct_fetch
 from rapid_mlx.chat_runtime.tools.web import (
@@ -49,6 +52,15 @@ async def test_a_page_opens_once_after_the_person_agrees(tmp_path):
     events = [row["event"] for row in await store.replay_events("turn")]
     kinds = [event["type"] for event in events]
     assert kinds.count("tool.started") == kinds.count("tool.result") == 1
+    started = next(event for event in events if event["type"] == "tool.started")
+    shown = ToolPresentation().event(
+        started, {"summary": "example.com", "preview": PAGE}
+    )
+    assert shown["args"]["url"] == PAGE
+    assert (shown["target"], shown["summary"]) == (
+        "example.com",
+        "Reading example.com…",
+    )
     asked = next(event for event in events if event["type"] == "permission.request")
     assert permission_presentation(asked)["title"] == "Open this web page?"
     await store.close()
