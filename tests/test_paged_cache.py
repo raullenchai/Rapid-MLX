@@ -486,6 +486,27 @@ class TestEviction:
         assert manager.free_blocks == 2
         assert len(manager.allocated_blocks) == 3  # null block + 2 remaining
 
+    def test_pressure_release_forgets_what_a_freed_block_held(self):
+        """A freed block gives up its memory and can no longer be found."""
+        from rapid_mlx.paged_cache import PagedCacheManager
+
+        manager = PagedCacheManager(block_size=4, max_blocks=5)
+        tokens = [1, 2, 3, 4]
+        freed, in_use = manager.allocate_block(), manager.allocate_block()
+        for block, held in ((freed, tokens), (in_use, [5, 6, 7, 8])):
+            block.token_count = 4
+            block.cache_data = [object()]
+            manager.register_block_hash(block, held)
+        manager.free_block(freed.block_id)
+
+        assert manager.release_pressure_blocks() == 1
+
+        assert freed.cache_data is None
+        assert freed.hash_value is None
+        assert manager.find_cached_block(tokens) is None
+        assert in_use.cache_data is not None
+        assert manager.find_cached_block([5, 6, 7, 8]) is in_use
+
     def test_handle_memory_pressure(self):
         """Test handling memory pressure."""
         from rapid_mlx.paged_cache import PagedCacheManager
