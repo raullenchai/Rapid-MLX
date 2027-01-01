@@ -1860,12 +1860,6 @@ final class ChatViewModel {
             if let rejection = error as? ChatOwnerTurnRejection { lastError = rejection.message }
         }
         guard epoch == conversationEpoch else { return }
-        // Signed out by hand meanwhile. `.signIn` would send the message by
-        // itself under whichever account comes next, so leave it to a press.
-        if problem == .signIn, let cloudAccount, cloudAccount.identity != askedUnder,
-           cloudAccount.problem != .revoked {
-            problem = .temporary
-        }
         let wasRefusedWhileSignedIn = problem == .signIn && cloudAccount?.account != nil
         if problem == .modelUnavailable || problem == .outOfCredit || wasRefusedWhileSignedIn {
             await cloudAccount?.refresh()
@@ -1874,6 +1868,12 @@ final class ChatViewModel {
         // Still connected, so another sign-in would change nothing: offer to
         // try again instead of waiting for one that never comes.
         if wasRefusedWhileSignedIn, cloudAccount?.account != nil { problem = .temporary }
+        // Signed out by hand meanwhile. `.signIn` would send the message by
+        // itself under whichever account comes next, so leave it to a press.
+        if problem == .signIn, let cloudAccount, cloudAccount.identity != askedUnder,
+           cloudAccount.problem != .revoked {
+            problem = .temporary
+        }
         finishCloudTurn(placeholderIndex: placeholderIndex, problem: problem)
     }
 
