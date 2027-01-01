@@ -232,37 +232,3 @@ def validate_config(data: dict[str, Any], tolerant: bool = False) -> MCPConfig:
         agent_local_change_tools=agent_local_change_tools,
         rejected=rejected,
     )
-
-
-def create_example_config() -> str:
-    """
-    Create an example MCP configuration.
-
-    Returns:
-        JSON string with example configuration
-    """
-    example = {
-        "mcpServers": {
-            "filesystem": {
-                "transport": "stdio",
-                "command": "npx",
-                "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
-                "enabled": True,
-                "timeout": 30,
-            },
-            "web-search": {
-                "transport": "sse",
-                "url": "http://localhost:3001/sse",
-                "enabled": True,
-                "timeout": 60,
-            },
-            "sqlite": {
-                "transport": "stdio",
-                "command": "uvx",
-                "args": ["mcp-server-sqlite", "--db-path", "data.db"],
-                "enabled": True,
-            },
-        },
-        "default_timeout": 30.0,
-    }
-    return json.dumps(example, indent=2)

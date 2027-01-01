@@ -13,12 +13,11 @@ loading nothing.
 
 from __future__ import annotations
 
-import json
 import logging
 
 import pytest
 
-from rapid_mlx.mcp.config import create_example_config, validate_config
+from rapid_mlx.mcp.config import validate_config
 from rapid_mlx.mcp.types import MCPConfig, MCPTransport
 
 _SERVER = {"command": "python3", "args": ["-m", "some_mcp_server"]}
@@ -144,14 +143,3 @@ def test_present_but_null_mcpservers_rejected_consistently():
         validate_config(dict(bad))
     with pytest.raises(ValueError, match="mcpServers"):
         MCPConfig.from_dict(dict(bad))
-
-
-def test_example_config_uses_mcpservers_and_roundtrips():
-    data = json.loads(create_example_config())
-    # The emitted example must key under the standard name...
-    assert "mcpServers" in data
-    assert "servers" not in data
-    # ...and must itself be a valid config the loader accepts. (The example's
-    # npx/uvx commands need not be installed — see the autouse PATH stub.)
-    cfg = validate_config(data)
-    assert set(cfg.servers) == set(data["mcpServers"])

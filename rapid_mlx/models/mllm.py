@@ -3489,28 +3489,6 @@ class MLXMultimodalLM:
             self._cache_manager.clear()
             logger.info("MLLM cache cleared")
 
-    def get_model_info(self) -> dict:
-        """Get information about the loaded model."""
-        if not self._loaded:
-            return {"loaded": False, "model_name": self.model_name}
-
-        info = {
-            "loaded": True,
-            "model_name": self.model_name,
-            "type": "multimodal-language-model",
-            "supports_video": True,
-            "supports_streaming": True,
-            "cache_enabled": self.enable_cache,
-        }
-
-        if self.config:
-            info["model_type"] = getattr(self.config, "model_type", "unknown")
-
-        if self._cache_manager is not None:
-            info["cache_stats"] = self._cache_manager.get_stats()
-
-        return info
-
     @staticmethod
     def list_supported_model_families() -> dict[str, str]:
         """

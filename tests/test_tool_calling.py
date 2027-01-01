@@ -8,7 +8,6 @@ from rapid_mlx.api.tool_calling import (
     _is_tool_call_json,
     _parse_raw_json_tool_calls,
     convert_tools_for_template,
-    format_tool_call_for_message,
     parse_tool_calls,
     validate_json_schema,
 )
@@ -428,47 +427,6 @@ class TestConvertToolsForTemplate:
         assert result is not None
         assert result[0]["function"]["name"] == "func"
         assert result[0]["function"]["description"] == ""
-
-
-class TestFormatToolCallForMessage:
-    """Tests for format_tool_call_for_message function."""
-
-    def test_format_tool_call(self):
-        """Test basic ToolCall formatting."""
-        # Create mock ToolCall
-        mock_function = MagicMock()
-        mock_function.name = "get_weather"
-        mock_function.arguments = '{"city": "NYC"}'
-
-        mock_tool_call = MagicMock()
-        mock_tool_call.id = "call_abc123"
-        mock_tool_call.type = "function"
-        mock_tool_call.function = mock_function
-
-        result = format_tool_call_for_message(mock_tool_call)
-
-        assert result["id"] == "call_abc123"
-        assert result["type"] == "function"
-        assert result["function"]["name"] == "get_weather"
-        assert result["function"]["arguments"] == '{"city": "NYC"}'
-
-    def test_format_with_complex_arguments(self):
-        """Test formatting with complex arguments."""
-        mock_function = MagicMock()
-        mock_function.name = "search"
-        mock_function.arguments = (
-            '{"query": "weather", "limit": 10, "filters": {"type": "news"}}'
-        )
-
-        mock_tool_call = MagicMock()
-        mock_tool_call.id = "call_xyz789"
-        mock_tool_call.type = "function"
-        mock_tool_call.function = mock_function
-
-        result = format_tool_call_for_message(mock_tool_call)
-
-        assert result["function"]["name"] == "search"
-        assert "query" in result["function"]["arguments"]
 
 
 class TestValidateJsonSchema:
