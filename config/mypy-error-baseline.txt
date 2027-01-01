@@ -83,7 +83,7 @@ rapid_mlx/offset_reader.py 10
 rapid_mlx/optimizations.py 3
 rapid_mlx/output_collector.py 1
 rapid_mlx/output_router.py 3
-rapid_mlx/paged_cache.py 20
+rapid_mlx/paged_cache.py 16
 rapid_mlx/patches/deepseek_v32_indexer_gate.py 2
 rapid_mlx/patches/qwen3_next_mtp.py 2
 rapid_mlx/pflash.py 4
