@@ -756,6 +756,8 @@ def _is_blocked_address(ip_str: str) -> bool:
         return True
     return (
         ip.is_private
+        # Shared address space (100.64.0.0/10) is neither private nor global.
+        or not ip.is_global
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
@@ -1598,7 +1600,9 @@ def extract_video_frames_smart(
 
         raise ClientRequestError(VIDEO_INPUT_UNAVAILABLE_MESSAGE) from exc
 
-    cap = cv2.VideoCapture(video_path)
+    from rapid_mlx.video_capture import open_video
+
+    cap = open_video(video_path)
     if not cap.isOpened():
         raise ValueError(f"Cannot open video: {video_path}")
 

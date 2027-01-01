@@ -464,7 +464,10 @@ def load_video(
     # validation, cap.read/cvtColor failures); everything from the isOpened
     # check on runs under try/finally so the handle is always released.
     try:
-        cap = cv2.VideoCapture(video_path)
+        # VENDOR-DEVIATION(security): playlists must not open other local files.
+        from rapid_mlx.video_capture import open_video
+
+        cap = open_video(video_path)
         if not cap.isOpened():
             raise ValueError(f"Cannot open video: {video_path}")
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))

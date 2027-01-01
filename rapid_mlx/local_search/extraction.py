@@ -592,7 +592,9 @@ def _decode_media_frames(path: Path, root: Path, root_fd=None):
             return
         import cv2
 
-        capture = cv2.VideoCapture(f"/dev/fd/{stream.fileno()}")
+        from rapid_mlx.video_capture import open_video
+
+        capture = open_video(f"/dev/fd/{stream.fileno()}")
         try:
             if not capture.isOpened():
                 raise SkippedError("undecodable video")
