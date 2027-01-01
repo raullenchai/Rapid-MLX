@@ -711,6 +711,27 @@ def test_literal_special_token_retains_submitted_text(offsets_available):
     assert payload["text_offset"] == [0, 0, 3, 4]
 
 
+def test_a_prompt_that_brings_its_own_bos_is_aligned():
+    from rapid_mlx.prompt_logprobs import prompt_token_spans
+
+    class BosTokenizer(Tokenizer):
+        all_special_ids = [10]
+
+        def __call__(self, prompt, add_special_tokens=True, **kwargs):
+            added = [10] if add_special_tokens else []
+            return {
+                "input_ids": [*added, 10, 97],
+                "offset_mapping": [(0, 0)] * len(added) + [(0, 3), (3, 4)],
+                "special_tokens_mask": [1] * len(added) + [0, 0],
+            }
+
+    assert prompt_token_spans("<s>a", BosTokenizer(), [10, 97]) == ([0, 3], [3, 4])
+    assert prompt_token_spans("<s>a", BosTokenizer(), [10, 10, 97]) == (
+        [0, 0, 3],
+        [0, 3, 4],
+    )
+
+
 def test_decoded_top_token_collisions_keep_maximum():
     from rapid_mlx.prompt_logprobs import legacy_prompt_logprobs
 

@@ -26,6 +26,15 @@ class MistralReasoningParser(DeepSeekV4ReasoningParser):
     )
     parsed_content_is_final = True
 
+    @property
+    def start_token(self) -> str:
+        """The thinking budget is enforced with the model's own markers."""
+        return self._THINK_START
+
+    @property
+    def end_token(self) -> str:
+        return self._THINK_END
+
     def configure_request(self, *, enable_thinking: bool | None = None) -> None:
         self.reset_state(thinking_enabled=enable_thinking is not False)
 
