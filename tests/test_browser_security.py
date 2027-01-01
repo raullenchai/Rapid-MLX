@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import sys
+from types import ModuleType, SimpleNamespace
+
 import httpx
 import pytest
 from fastapi import FastAPI, WebSocket
@@ -393,3 +396,61 @@ def test_host_rejection_is_actionable_and_sanitized(local_app, caplog, host, sho
         (r.levelname, r.message) for r in caplog.records if r.name == security.__name__
     ] == [("WARNING", expected)]
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "arguments,headers,status",
+    [
+        ([], {}, 200),
+        ([], {"Host": "evil.example"}, 400),
+        ([], {"Origin": "https://evil.example"}, 403),
+        (["--trusted-hosts", "mac.local"], {"Host": "mac.local"}, 200),
+        (["--cors-origins", "https://a.example"], {"Origin": "https://a.example"}, 200),
+    ],
+)
+def test_module_entry_point_has_the_same_browser_defaults(
+    arguments, headers, status, monkeypatch
+):
+    """``python -m rapid_mlx.server`` used to start without either check."""
+    from rapid_mlx import cli, server
+    from rapid_mlx.config import get_config
+
+    # These two import MLX, which the Linux test machines do not have.
+    scheduler = ModuleType("rapid_mlx.scheduler")
+    scheduler.SchedulerConfig = SimpleNamespace
+    monkeypatch.setitem(sys.modules, "rapid_mlx.scheduler", scheduler)
+    turboquant = ModuleType("rapid_mlx.turboquant")
+    turboquant.resolve_turboquant_mode_default = lambda *_a, **_k: None
+    turboquant.turboquant_scheduler_kwargs = lambda *_a, **_k: {}
+    monkeypatch.setitem(sys.modules, "rapid_mlx.turboquant", turboquant)
+
+    class LoadReachedError(Exception):
+        pass
+
+    def load_model(*_args, **_kwargs):
+        raise LoadReachedError
+
+    for name in (
+        "RAPID_MLX_TRUSTED_HOSTS",
+        "RAPID_MLX_CORS_ALLOW_ORIGINS",
+        "RAPID_MLX_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(security, "_configured_hosts", None)
+    monkeypatch.setattr(server, "load_model", load_model)
+    monkeypatch.setattr(server, "_ensure_routing_config", lambda name: None)
+    monkeypatch.setattr(server, "_preflight_vision_runtime", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_port_preflight_or_die", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "sys.argv", ["rapid_mlx.server", "--model", "Qwen/Qwen3-7B-4bit", *arguments]
+    )
+    config = get_config()
+    saved_config, saved_server = dict(vars(config)), dict(vars(server))
+    try:
+        with pytest.raises(LoadReachedError):
+            server.main()
+        client = TestClient(server.app, base_url="http://127.0.0.1:8000")
+        assert client.get("/v1/mcp/tools", headers=headers).status_code == status
+    finally:
+        vars(config).update(saved_config)
+        vars(server).update(saved_server)
