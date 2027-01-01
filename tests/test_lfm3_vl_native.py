@@ -397,6 +397,23 @@ def test_native_dispatch_paths(tmp_path, monkeypatch):
         media_backend.load_native_media(tmp_path, {})
 
 
+def test_checkpoint_cannot_bring_its_own_code(tmp_path):
+    from rapid_mlx.models.mllm import MLXMultimodalLM
+
+    marker = tmp_path / "ran"
+    (tmp_path / "custom.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model_type": "lfm3_vl", "model_file": "custom.py"})
+    )
+    mx.save_safetensors(str(tmp_path / "model.safetensors"), {"x": mx.zeros(1)})
+
+    # This is not a real model, so loading still fails, but in our own class and
+    # not in the checkpoint's file.
+    with pytest.raises(TypeError, match="ModelArgs"):
+        MLXMultimodalLM(str(tmp_path)).load()
+    assert not marker.exists()
+
+
 def test_native_processor_and_batch_serving(tmp_path, monkeypatch, model):
     from rapid_mlx.mllm_batch_generator import (
         ClientRequestError,
