@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import hashlib
+import json
 import os
 import shutil
 import signal
@@ -34,6 +35,7 @@ from .action_policy import (
     execution_policy,
     file_policy,
 )
+from .connectors import MAX_PREVIEW_CHARS
 
 MAX_FILE_BYTES = 1024 * 1024
 MAX_OUTPUT_BYTES = 8192
@@ -357,6 +359,12 @@ class ActionTools:
                 self.signals.pop(op_id, None)
 
     def prepare(self, name, args, deps):
+        if connector := deps.connectors.get(name):
+            preview = json.dumps(args, ensure_ascii=False, indent=2)
+            if len(preview) > MAX_PREVIEW_CHARS:
+                # Never ask someone to allow what the request cannot show them.
+                raise ValueError("The arguments are too long to show for approval")
+            return Prepared(name, args, name, preview, connector.policy)
         workspace = deps.workspace
         workspace_root(workspace)
         if name in {"write_file", "patch"}:
@@ -425,7 +433,10 @@ class ActionTools:
 
     async def call(self, ctx, name, args):
         deps = ctx.deps
-        if not actions_enabled() or not deps.action_tools or not deps.workspace:
+        connector = deps.connectors.get(name)
+        if not actions_enabled() or (
+            connector is None and not (deps.action_tools and deps.workspace)
+        ):
             return "Action tools are disabled or this conversation has no workspace."
         async with self.lock(deps.conversation_id):
             key = (deps.turn_id, ctx.tool_call_id)
@@ -477,6 +488,7 @@ class ActionTools:
                         prompt=policy.prompt,
                         allow_conversation=policy.allow_conversation,
                         timeout=self.approval_timeout,
+                        **({"preview_limit": MAX_PREVIEW_CHARS} if connector else {}),
                     )
                     op_id = op["id"]
                     if invalid:
@@ -531,7 +543,10 @@ class ActionTools:
                     return (op["receipt"] or {}).get(
                         "result", f"Operation {op['state']}; it will not be retried."
                     )
-                if str(Path(deps.workspace).resolve()) != deps.workspace:
+                if (
+                    connector is None
+                    and str(Path(deps.workspace).resolve()) != deps.workspace
+                ):
                     await self.store.transition_operation(
                         op_id,
                         op["revision"],
@@ -582,6 +597,13 @@ class ActionTools:
                             "path": str(prepared.path),
                         }
                         state = "succeeded"
+                    elif connector:
+                        reply = await deps.connector_client.run(name, args)
+                        state = "succeeded" if reply["ok"] else "failed_known"
+                        if reply.get("unknown"):
+                            state = "outcome_unknown"
+                            reply["text"] += "\nIt may have run; do not repeat it."
+                        receipt = {"summary": f"Used {name}", "result": reply["text"]}
                     else:
                         argv = (
                             ["/bin/sh", "-c", args["command"]]

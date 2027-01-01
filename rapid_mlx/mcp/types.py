@@ -298,6 +298,8 @@ class MCPToolResult:
     content: Any
     is_error: bool = False
     error_message: str | None = None
+    # No answer came back after the call was sent, so the tool may have acted.
+    may_have_run: bool = False
 
     def to_message(self, tool_call_id: str) -> dict[str, Any]:
         """Convert to OpenAI tool result message format."""

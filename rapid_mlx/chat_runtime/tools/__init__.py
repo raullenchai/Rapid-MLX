@@ -8,7 +8,12 @@ from functools import wraps
 from typing import Any, Literal
 
 from pydantic_ai import RunContext
-from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
+from pydantic_ai.toolsets import (
+    AbstractToolset,
+    CombinedToolset,
+    DynamicToolset,
+    FunctionToolset,
+)
 
 from ..file_worker import serialized_read
 from .web import WebTools
@@ -56,6 +61,10 @@ class TurnDeps:
     delegation: Any = None
     subagent_id: str = ""
     allowed_tools: frozenset[str] | None = None
+    # Turned off by the person in Settings.
+    disabled_tools: frozenset[str] = frozenset()
+    connectors: dict[str, Any] = field(default_factory=dict)
+    connector_client: Any = None
     usage_limits: Any = None
     run_usage: Any = None
     snapshot: Any = None
@@ -85,7 +94,7 @@ def bounded_result(function, *, debit_context=False):
     """Bound model-facing returns; original events and action receipts stay durable."""
 
     @wraps(function)
-    async def bounded(ctx, *args, **kwargs):
+    async def bounded(ctx, /, *args, **kwargs):
         if ctx.deps.subagent_id:
             ctx = replace(ctx, tool_call_id=ctx.deps.call_id(ctx.tool_call_id or ""))
         result = await function(ctx, *args, **kwargs)
@@ -368,14 +377,28 @@ def toolset() -> AbstractToolset[TurnDeps]:
             sequential=spec.risk in {"file", "execution"},
         )
 
-    return inventory.filtered(lambda ctx, tool: tool.name in available_tools(ctx.deps))
+    from .connectors import connector_tools
+
+    return CombinedToolset(
+        [
+            inventory.filtered(
+                lambda ctx, tool: tool.name in available_tools(ctx.deps)
+            ),
+            DynamicToolset(
+                lambda ctx: FunctionToolset(connector_tools(ctx.deps)),
+                per_run_step=False,
+            ),
+        ]
+    )
 
 
 def available_tools(deps):
     """One capability filter for the parent and its strict child subsets."""
-    names = set()
+    names = set(deps.connectors)
     for spec in REGISTRY:
         name = spec.name
+        if name in deps.disabled_tools:
+            continue
         if deps.allowed_tools is not None and name not in deps.allowed_tools:
             continue
         if name == "delegate_task":

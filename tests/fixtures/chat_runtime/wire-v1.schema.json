@@ -944,6 +944,30 @@
           "title": "Approvals",
           "type": "string"
         },
+        "disabled_tools": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Disabled Tools",
+          "type": "array"
+        },
+        "connector_tools": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 512,
+          "title": "Connector Tools",
+          "type": "array"
+        },
+        "approved_connector_tools": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 512,
+          "title": "Approved Connector Tools",
+          "type": "array"
+        },
         "temperature": {
           "default": 0.7,
           "maximum": 2,

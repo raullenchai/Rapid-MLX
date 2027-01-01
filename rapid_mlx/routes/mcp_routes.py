@@ -177,4 +177,5 @@ async def execute_mcp_tool(request: MCPExecuteRequest) -> MCPExecuteResponse:
         content=result.content,
         is_error=result.is_error,
         error_message=result.error_message,
+        may_have_run=result.may_have_run,
     )

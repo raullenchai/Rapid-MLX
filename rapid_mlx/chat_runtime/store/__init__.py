@@ -499,6 +499,9 @@ class Store(ActionLedger, Subruns):
             "reasoning_effort",
             "from_message_id",
             "earlier",
+            "disabled_tools",
+            "connector_tools",
+            "approved_connector_tools",
         )
         clean = {key: request[key] for key in names if key in request}
         if clean.get("workspace") is not None:
@@ -514,6 +517,9 @@ class Store(ActionLedger, Subruns):
             "instructions",
             "reasoning_effort",
             "earlier",
+            "disabled_tools",
+            "connector_tools",
+            "approved_connector_tools",
         ):
             if not clean.get(key):
                 clean.pop(key, None)
@@ -1045,6 +1051,20 @@ class Store(ActionLedger, Subruns):
             return (
                 db.execute(
                     "SELECT 1 FROM turns WHERE conversation_id=? AND COALESCE(json_extract(settings,'$.local_search'),json_extract(settings,'$.local_rows')) IS NOT NULL LIMIT 1",
+                    (conversation_id,),
+                ).fetchone()
+                is not None
+            )
+
+        return bool(await self.writer.call(read))
+
+    async def used_connectors(self, conversation_id) -> bool:
+        """Whether a connector was ever asked for something here."""
+
+        def read(db):
+            return (
+                db.execute(
+                    "SELECT 1 FROM action_operations WHERE conversation_id=? AND risk='connector' LIMIT 1",
                     (conversation_id,),
                 ).fetchone()
                 is not None
