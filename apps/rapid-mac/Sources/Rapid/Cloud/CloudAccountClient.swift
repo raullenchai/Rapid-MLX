@@ -68,8 +68,6 @@ struct CloudAccount: Equatable, Sendable, Decodable {
     let credit: Credit
     let models: [CloudModel]
     let links: Links
-
-    var defaultModel: CloudModel? { models.first(where: \.isDefault) ?? models.first }
 }
 
 struct CloudModel: Equatable, Sendable, Decodable {

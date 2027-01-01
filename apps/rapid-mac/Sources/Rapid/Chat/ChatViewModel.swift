@@ -1843,8 +1843,8 @@ final class ChatViewModel {
         finishCloudTurn(placeholderIndex: placeholderIndex, problem: problem)
     }
 
-    /// The model this conversation uses, or the service's current default when
-    /// that one is no longer offered.
+    /// The model this conversation was given. Never another one in its place:
+    /// that would send the text to, and charge for, something nobody picked.
     private func currentCloudModel(epoch: Int) async throws -> CloudModel {
         guard let cloudAccount else { throw CloudChatError.notAvailableYet }
         guard !cloudAccount.isOff else { throw CloudChatError.turnedOff }
@@ -1862,10 +1862,9 @@ final class ChatViewModel {
         guard let account = cloudAccount.account else {
             throw cloudAccount.problem.map(CloudChatClient.reason(for:)) ?? .signIn
         }
-        guard let model = account.models.first(where: { $0.id == cloudModelID }) ?? account.defaultModel else {
+        guard let model = account.models.first(where: { $0.id == cloudModelID }) else {
             throw CloudChatError.modelUnavailable
         }
-        cloudModelID = model.id
         return model
     }
 

@@ -220,9 +220,14 @@ struct CloudConversationTests {
         await account.refresh()
         #expect(chat.cloudModels.map(\.id) == ["gpt-6-luna", "new"])
 
+        // The account lacks the picked model: nothing goes to another one.
+        chat.send("A", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.cloudProblem == .modelUnavailable && cloud.sent.isEmpty)
+
         chat.changeCloudModel(to: "new")
         #expect(chat.cloudModelName == "New One")
-        chat.send("A", alias: "")
+        chat.answerCloudMessageAgain()
         await chat._testingWaitForCurrentTurn()
         chat.changeCloudModel(to: "gpt-6-luna")
         chat.send("B", alias: "")

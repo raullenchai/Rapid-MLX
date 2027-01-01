@@ -35,7 +35,7 @@ struct CloudChatClientTests {
         var text = ""
         var finish: String?
         try await client.send(
-            [.init(role: "user", content: "Hi")], model: #require(account.defaultModel)
+            [.init(role: "user", content: "Hi")], model: #require(account.models.first)
         ) { event in
             if case .content(let delta) = event { text += delta }
             if case .finished(let reason) = event { finish = reason }

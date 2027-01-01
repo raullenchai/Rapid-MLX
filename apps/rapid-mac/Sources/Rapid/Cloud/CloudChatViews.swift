@@ -104,7 +104,11 @@ struct CloudNoticeCard: View {
         case .temporary:
             return Content(title: String(localized: "The cloud couldn't be reached."), actions: [.retry, .useThisMac])
         case .modelUnavailable:
-            return Content(title: String(localized: "This cloud model is no longer offered."), actions: [.retry, .useThisMac])
+            return Content(
+                title: String(localized: "\(model) isn't available for your account."),
+                detail: String(localized: "Choose another cloud model below, then try again."),
+                actions: [.retry, .useThisMac]
+            )
         case .notAvailableYet:
             return Content(title: String(localized: "Cloud answers aren't available yet."), actions: [.useThisMac])
         case .failed(code: "clock_skew"):
