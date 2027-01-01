@@ -125,7 +125,7 @@ struct CloudAccountClientTests {
         let model = try #require(account.defaultModel)
         #expect(model.id == "gpt-6-luna")
         #expect(model.requestDefaults == .init(reasoningEffort: "none", maxTokens: 2048))
-        #expect(account.models[0].requestDefaults == .init(reasoningEffort: nil, maxTokens: 4096))
+        #expect(account.models[0].requestDefaults == .init(reasoningEffort: nil, maxTokens: 16384))
     }
 
     @Test("Bad request settings are ignored, not fatal", arguments: [
@@ -134,7 +134,7 @@ struct CloudAccountClientTests {
     func badDefaults(raw: String) throws {
         let json = #"{"id":"m","request_defaults":\#(raw)}"#
         let model = try JSONDecoder().decode(CloudModel.self, from: Data(json.utf8))
-        #expect(model.requestDefaults == .init(reasoningEffort: nil, maxTokens: 4096))
+        #expect(model.requestDefaults == .init(reasoningEffort: nil, maxTokens: 16384))
         #expect(model.displayName == "m")
     }
 

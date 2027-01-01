@@ -93,6 +93,12 @@ struct CloudNoticeCard: View {
                 title: String(localized: "You're out of credit"),
                 detail: credit.flatMap(trialNote), actions: [.addCredit, .retry, .useThisMac]
             )
+        case .needsAddedCredit:
+            return Content(
+                title: String(localized: "Add credit to use \(model)"),
+                detail: String(localized: "Your free credit works with some of the other cloud models."),
+                actions: [.addCredit, .retry, .useThisMac]
+            )
         case .busy:
             return Content(title: String(localized: "\(model) is busy right now."), actions: [.retry])
         case .temporary:

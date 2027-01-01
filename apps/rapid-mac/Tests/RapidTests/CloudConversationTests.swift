@@ -261,6 +261,7 @@ struct CloudConversationTests {
 
     @Test("The card offers what helps", arguments: [
         (CloudChatError.outOfCredit, "0", "null", [CloudNoticeCard.Action.addCredit, .retry, .useThisMac]),
+        (.needsAddedCredit, "0.05", "null", [.addCredit, .retry, .useThisMac]),
         (.busy, "1", "null", [.retry]), (.temporary, "1", "null", [.retry, .useThisMac]),
         (.modelUnavailable, "1", "null", [.retry, .useThisMac]), (.notAvailableYet, "1", "null", [.useThisMac]),
         (.failed(code: "clock_skew"), "1", "null", [.retry]), (.failed(code: "x"), "1", "null", [.retry, .useThisMac]),

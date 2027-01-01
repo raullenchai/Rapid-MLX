@@ -6891,6 +6891,16 @@
         }
       }
     },
+    "Your free credit works with some of the other cloud models." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "免费额度可以用其他几个云端模型。"
+          }
+        }
+      }
+    },
     "Model to share" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9518,6 +9528,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜索所有文件类型"
+          }
+        }
+      }
+    },
+    "Add credit to use %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "充值后才能使用 %@"
           }
         }
       }

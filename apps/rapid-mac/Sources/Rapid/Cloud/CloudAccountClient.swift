@@ -78,7 +78,7 @@ struct CloudModel: Equatable, Sendable, Decodable {
     /// the model or the way the answer is delivered.
     struct RequestDefaults: Equatable, Sendable {
         static let efforts: Set<String> = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-        static let fallbackMaxTokens = 4096
+        static let fallbackMaxTokens = 16384
 
         var reasoningEffort: String?
         var maxTokens = fallbackMaxTokens
@@ -91,17 +91,17 @@ struct CloudModel: Equatable, Sendable, Decodable {
     /// the service before that. Afterwards the account's own list counts.
     static let builtIn = [
         CloudModel(id: standardID, displayName: "GPT-6 Luna", isDefault: true),
-        CloudModel(id: "claude-haiku-5-5", displayName: "Claude Haiku 5.5"),
         CloudModel(id: "claude-sonnet-5-6", displayName: "Claude Sonnet 5.6"),
-        CloudModel(id: "deepseek-v4.1-flash-1214", displayName: "DeepSeek V4.1 Flash"),
-        CloudModel(id: "qwen4-35b-a3b", displayName: "Qwen4 35B"),
-        CloudModel(id: "glm-5.3-flash", displayName: "GLM 5.3 Flash"),
-        CloudModel(id: "kimi-k3.1-pro", displayName: "Kimi K3.1 Pro"),
-        CloudModel(id: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro"),
-        CloudModel(id: "qwen4-max", displayName: "Qwen4 Max"),
-        CloudModel(id: "glm-5.4", displayName: "GLM 5.4"),
-        CloudModel(id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra"),
         CloudModel(id: "claude-opus-5-6", displayName: "Claude Opus 5.6"),
+        CloudModel(id: "claude-haiku-5-5", displayName: "Claude Haiku 5.5"),
+        CloudModel(id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra"),
+        CloudModel(id: "gemini-4-neon", displayName: "Gemini 4 Neon"),
+        CloudModel(id: "deepseek-v4.1-flash-1214", displayName: "DeepSeek V4.1 Flash 1214"),
+        CloudModel(id: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro"),
+        CloudModel(id: "glm-5.4", displayName: "GLM 5.4"),
+        CloudModel(id: "kimi-k3.2-flash", displayName: "Kimi K3.2 Flash"),
+        CloudModel(id: "qwen4-max", displayName: "Qwen4-Max"),
+        CloudModel(id: "qwen4-35b-a3b", displayName: "Qwen4-35B-A3B"),
     ]
 
     let id: String
