@@ -142,9 +142,6 @@ _NOTICE_MIGRATION_LINE: Final[str] = (
 REASON_READ_ERROR: Final[str] = "read_error"
 _NO_WRITE_BACK: Final = WriteBack(False, False, False)
 
-_ABSENT_CONSENT: Final = StoredConsent(
-    consent=None, recorded_version=None, notice_revision_seen=None
-)
 
 #: Injectable monotonic clock (Manager Decision 5) so tests can expire the
 #: live-recheck TTL without sleeping.

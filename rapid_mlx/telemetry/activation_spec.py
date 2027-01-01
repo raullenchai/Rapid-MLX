@@ -47,42 +47,6 @@ ACTIVATION_KIND_SURFACE_PAIRS: frozenset[tuple[str, str]] = frozenset(
 ACTIVATION_KINDS: frozenset[str] = frozenset(
     kind for kind, _ in ACTIVATION_KIND_SURFACE_PAIRS
 )
-ACTIVATION_SURFACES: frozenset[str] = frozenset(
-    surface for _, surface in ACTIVATION_KIND_SURFACE_PAIRS
-)
-DESKTOP_ACTIVATION_KINDS: frozenset[str] = frozenset(
-    kind
-    for kind, surface in ACTIVATION_KIND_SURFACE_PAIRS
-    if surface == SURFACE_DESKTOP
-)
-# ``rapid-mlx chat`` spawns its own ephemeral ``serve`` and drives it over
-# HTTP, so first_inference is emitted at the server-side success chokepoint
-# for BOTH surfaces. Rather than invent a new env var, we reuse the marker
-# the chat front-end ALREADY sets on the server it spawns
-# (``RAPID_MLX_CHAT_SPAWN=1``): a chat-spawned server is the ``cli`` surface,
-# a standalone ``serve`` is ``api``. One emission site, no double-counting.
-CHAT_SPAWN_ENV = "RAPID_MLX_CHAT_SPAWN"
-
-# Generative endpoints whose successful, non-empty completion counts as
-# engagement.
-#
-# The engine inference scope is chat-completions engagement.
-# ``/v1/chat/completions`` (streaming + non-streaming) is the dominant surface
-# (all CLI ``chat`` traffic auto-spawns a server that loops through it, plus
-# the bulk of direct API usage) and is the single endpoint instrumented with
-# for the inference milestone.
-#
-# ``/v1/completions`` (routes/completions.py) and ``/v1/messages``
-# (routes/anthropic.py) are separate, generative, and not part of this
-# engagement contract: an install that inferences exclusively through them is
-# out of scope for the engine's engaged metric by definition. Listing them here without
-# wiring would over-promise coverage the code doesn't deliver; wiring them is a
-# deliberate future item.
-INFERENCE_ENDPOINTS: frozenset[str] = frozenset(
-    {
-        "/v1/chat/completions",
-    }
-)
 
 
 def is_successful_inference(status: int, completion_tokens: int) -> bool:

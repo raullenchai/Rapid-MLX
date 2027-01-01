@@ -67,7 +67,6 @@ from .lattice.scheduling import skip_prefix_boundary
 from .memory_cache import _cache_has_non_trimmable
 from .mllm_cache_compat import first_incompatible_mllm_cache_type  # noqa: E402
 from .mllm_prefill import (  # noqa: E402
-    MLLM_PREFILL_CHUNK_TOKENS,
     effective_mllm_prefill_chunk,
 )
 from .multimodal_processor import MultimodalProcessor  # noqa: E402
@@ -265,8 +264,6 @@ def _expand_sized_image_prompt(processor, model_config, prompt, images, settings
         for path in paths:
             _temp_manager.cleanup(path)
 
-
-_MLLM_PREFILL_CHUNK_TOKENS = MLLM_PREFILL_CHUNK_TOKENS
 
 # How many exact hybrid snapshots mlx-vlm's APC keeps in memory for the MLLM
 # lane when ``APC_EXACT_CACHE_ENTRIES`` is unset. mlx-vlm's own default is 2,

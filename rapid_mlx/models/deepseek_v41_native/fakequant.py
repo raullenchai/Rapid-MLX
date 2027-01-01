@@ -39,9 +39,6 @@ FP8_MAX_INV = mx.array(1.0 / 448.0, dtype=mx.float32)
 FP4_MAX_INV = mx.array(1.0 / 6.0, dtype=mx.float32)
 
 _E2M1_LUT = mx.array([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], dtype=mx.float32)
-# comparison per midpoint chosen so exact ties land on the even-mantissa code
-_E2M1_GT = mx.array([0.25, 1.25, 2.5, 5.0], dtype=mx.float32)  # tie rounds DOWN
-_E2M1_GE = mx.array([0.75, 1.75, 3.5], dtype=mx.float32)  # tie rounds UP
 
 
 def _log2_ceil_bits(x: mx.array) -> mx.array:

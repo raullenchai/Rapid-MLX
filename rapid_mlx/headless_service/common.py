@@ -33,21 +33,6 @@ LOG_RELATIVE_DIR = "Library/Logs/Rapid-MLX"
 STDOUT_LOG_NAME = "server.stdout.log"
 STDERR_LOG_NAME = "server.stderr.log"
 
-# Service-account paths established by the one-line installer + the guide:
-#   /Users/<u>/.local/bin/rapid-mlx   stable CLI symlink
-#   /Users/<u>/.rapid-mlx/            venv + app state
-#   /Users/<u>/.cache/huggingface/    model cache resolved from HOME
-DEFAULT_BIN = ".local/bin/rapid-mlx"
-APP_STATE_DIR = ".rapid-mlx"
-
-# Minimum uid for a dedicated service account. Real user accounts on macOS
-# start at 501; system accounts (root=_WHEEL 0-500) are never valid targets.
-MIN_USER_UID = 501
-
-# LaunchDaemons dir requires root to write; also used to gate dry-run vs
-# real mutation (a non-root caller cannot actually install).
-LAUNCH_DAEMONS_DIR_REQUIRES_ROOT = True
-
 
 def is_loopback_host(host: str) -> bool:
     """Whether a persistent service bind stays on the local machine.

@@ -26,7 +26,6 @@ logger = logging.getLogger(__name__)
 # Default models
 DEFAULT_WHISPER_MODEL = "mlx-community/whisper-large-v3-mlx"
 DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v2"
-DEFAULT_SENSEVOICE_MODEL = "mlx-community/SenseVoiceSmall"
 
 # SenseVoice accepts a keyword-only language hint restricted to this set;
 # anything else maps to "auto" so callers passing a Whisper-style code

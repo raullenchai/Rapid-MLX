@@ -15,7 +15,6 @@ from ._vendor.pipeline import DiffusionPipeline
 
 MODEL_REPO = "argmaxinc/mlx-stable-diffusion-3.5-large-4bit-quantized"
 SHARED_REPO = "argmaxinc/stable-diffusion"
-T5_TOKENIZER_REPO = "google/t5-v1_1-xxl"
 MODEL_FILENAME = "sd3.5_large_4bit_quantized.safetensors"
 
 MODEL_FILES = ("config.json", MODEL_FILENAME)

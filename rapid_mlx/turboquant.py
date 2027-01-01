@@ -210,7 +210,6 @@ def auto_select_bits(head_dim: int) -> int:
 
 SKIP_REASON_SLIDING = "sliding-window"
 SKIP_REASON_MLA = "mla"
-SKIP_REASON_OTHER = "other"
 
 # Family-pattern → reason. Patterns are case-insensitive substring
 # matches against the alias key + resolved HF path. Patterns are

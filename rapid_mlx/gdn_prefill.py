@@ -161,13 +161,12 @@ _KERNEL_SRC = """
     }
 """
 
-# fp32 inputs (Qwen3.6's mamba_ssm_dtype) blow the 32 KiB threadgroup-memory
-# limit at TB=32 (40,192 B for the 128/128 layout); TB=16 fits (20,096 B).
-_SUPPORTED_BLOCK_T = (16, 32)
 _kernels: dict[int, object] = {}
 
 
 def _block_t_for(dtype: mx.Dtype) -> int:
+    # fp32 inputs (Qwen3.6's mamba_ssm_dtype) blow the 32 KiB threadgroup-memory
+    # limit at TB=32 (40,192 B for the 128/128 layout); TB=16 fits (20,096 B).
     return 16 if dtype == mx.float32 else 32
 
 
