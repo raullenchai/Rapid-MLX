@@ -86,7 +86,11 @@ async def test_without_the_setting_nothing_is_asked(tmp_path):
         (PAGE, "/b", False),
         (PAGE, "https://www.example.com/x", False),
         ("https://news.example.co.uk/a", "https://example.co.uk/x", False),
+        ("https://news.example.com/a", "https://www.example.com/x", False),
+        ("https://www.example.com/a", "https://au.news.example.com/x", False),
         ("https://example.co.uk/a", "https://b.co.uk/x", True),
+        ("https://ann.example.com/a", "https://bob.example.com/x", True),
+        ("https://example.com/a", "https://badexample.com/x", True),
         (PAGE, "https://b.test/x", True),
     ],
 )

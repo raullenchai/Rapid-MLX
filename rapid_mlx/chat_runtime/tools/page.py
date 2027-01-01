@@ -46,16 +46,19 @@ CHROME_ROLES = {
 CONTAINERS = {"div", "section", "aside", "header", "form", "ul", "ol", "span"}
 
 
-SHARED_SECOND_LEVELS = {"ac", "co", "com", "edu", "go", "gov", "ne", "net", "or", "org"}
-
-
 def _site(url: str) -> list[str]:
-    """The part of a host its owner controls: yahoo.com, or yahoo.co.uk."""
-    labels = (urlsplit(url).hostname or "").split(".")
-    shared = (
-        len(labels[-1]) == 2 and labels[-2:-1] and labels[-2] in SHARED_SECOND_LEVELS
+    return (urlsplit(url).hostname or "").split(".")[-2:]
+
+
+def _same_site(url: str, other: str) -> bool:
+    """Whether one host holds the other: yahoo.com and au.news.yahoo.com.
+
+    Two neighbours under one name can belong to different people.
+    """
+    a, b = (
+        "." + (urlsplit(u).hostname or "").removeprefix("www.") for u in (url, other)
     )
-    return labels[-3:] if shared else labels[-2:]
+    return a.endswith(b) or b.endswith(a)
 
 
 class _Translation(str):
@@ -455,7 +458,7 @@ async def direct_fetch(url: str, transport=None, same_site=False) -> WebResult:
                         "The page redirected too many times or omitted its destination.",
                     )
                 url = urljoin(str(target), location)
-                if same_site and _site(url) != _site(str(target)):
+                if same_site and not _same_site(url, str(target)):
                     raise ProviderError(
                         "redirected",
                         f"The page moved to another site: {url[:2048]} "
