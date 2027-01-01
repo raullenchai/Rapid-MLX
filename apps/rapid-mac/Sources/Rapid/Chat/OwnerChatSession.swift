@@ -7,6 +7,8 @@ actor OwnerChatSession {
     struct Position: Equatable, Sendable {
         var message: String
         var answersAgain = false
+        /// The screen shows one of several versions of this chat.
+        var branched = false
     }
     typealias Upload = (name: String, data: Data)
     /// A row on screen the harness never saw: a chat begun before it, or the
@@ -131,8 +133,9 @@ actor OwnerChatSession {
               case .object(let fields) = selected, case .integer(let revision) = fields["revision"] else { throw SessionError.invalidConversation }
         conversationID = id; branchID = branch
         // No row on screen has an id, yet the harness has answered here: a chat
-        // from before ids were kept. Its own history is the complete one.
-        let continues = position?.message == "" && !earlier.isEmpty && revision > 0
+        // from before ids were kept. Its own history is the complete one, until
+        // a question is edited or asked again and only the screen is right.
+        let continues = position?.message == "" && position?.branched != true && !earlier.isEmpty && revision > 0
         let place = continues ? nil : position
         var unseen: [ChatWireEarlierMessage] = []
         for row in continues ? [] : earlier {

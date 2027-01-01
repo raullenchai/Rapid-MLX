@@ -167,6 +167,28 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(await lastRequest(client)?.earlier == nil)
     }
 
+    @Test func changingAChatFromBeforeIdsFollowsTheScreen() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        for edits in [true, false] {
+            let client = try await fake()
+            let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+            for n in 1...3 {
+                await play(client, user: "u\(n)", answer: "a\(n)")
+                model.send("q\(n)", alias: "m"); await model._testingWaitForCurrentTurn()
+            }
+            model._testingForgetOwnerMessageIDs()
+            await client.alreadyAnswered()
+            await play(client, user: "u4", answer: "a4")
+            if edits { #expect(model.editUserMessage(id: model.messages[2].id, newContent: "Q2", alias: "m")) }
+            else { model.regenerateLast(alias: "m") }
+            await model._testingWaitForCurrentTurn()
+            let request = try #require(await lastRequest(client))
+            #expect(request.fromMessageID == "")
+            #expect(request.text == (edits ? "Q2" : "q3"))
+            #expect(request.earlier?.map(\.text) == (edits ? ["q1", "a1"] : ["q1", "a1", "q2", "a2"]))
+        }
+    }
+
     @Test func askingAgainDoesNotUploadTwice() async throws {
         let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()

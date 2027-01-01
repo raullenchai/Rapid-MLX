@@ -1913,7 +1913,7 @@ final class ChatViewModel {
     private func ownerPosition(beforePlaceholder index: Int) -> OwnerChatSession.Position? {
         guard messages.indices.contains(index - 1) else { return nil }
         if let asked = messages[index - 1].ownerMessageID { return .init(message: asked, answersAgain: true) }
-        return .init(message: messages[..<(index - 1)].last { $0.ownerMessageID != nil }?.ownerMessageID ?? "")
+        return .init(message: messages[..<(index - 1)].last { $0.ownerMessageID != nil }?.ownerMessageID ?? "", branched: !branchedAway.isEmpty)
     }
 
     /// Rows after the last one the harness stored, so it answers what is on screen.
