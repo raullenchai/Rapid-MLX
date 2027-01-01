@@ -7,6 +7,7 @@ enum ChatOwnerConnectionError: Error, Equatable, LocalizedError {
     case invalidRuntime
     case invalidDiscovery(String)
     case incompatibleOwner
+    case olderOwner
     case ownerUnavailable
     case requestFailed(Int)
 
@@ -17,6 +18,7 @@ enum ChatOwnerConnectionError: Error, Equatable, LocalizedError {
         case .invalidRuntime: "The bundled chat runtime is unavailable."
         case .invalidDiscovery: "The chat owner discovery record is invalid."
         case .incompatibleOwner: "The chat owner requires a Desktop update."
+        case .olderOwner: String(localized: "An older copy of Rapid-MLX is still closing. Try again in a few minutes.")
         case .ownerUnavailable: "The chat owner could not be started."
         case .requestFailed(let status): "The chat owner request failed (HTTP \(status))."
         }
@@ -184,6 +186,34 @@ struct ChatOwnerDiscovery: Sendable {
             .appendingPathComponent(profile, isDirectory: true)
     }
 
+    /// The running owner's identity when it comes from an older build than this
+    /// app. Read from the file alone: a request would reset its idle clock.
+    static func olderBuild(
+        profileDirectory: URL,
+        than appVersion: String?,
+        processStartTime: (Int32) -> TimeInterval? = liveProcessStartTime
+    ) -> (epoch: String, canRetire: Bool)? {
+        struct Record: Decodable {
+            struct Capabilities: Decodable {
+                let retire: Bool?
+                enum CodingKeys: String, CodingKey { case retire = "retire_v1" }
+            }
+            let build_version: String
+            let owner_epoch: String
+            let pid: Int32
+            let process_start_time: TimeInterval
+            let capabilities: Capabilities?
+        }
+        let file = profileDirectory.appendingPathComponent("run/discovery.json")
+        guard let appVersion,
+              let data = try? readPrivateFile(file),
+              let record = try? JSONDecoder().decode(Record.self, from: data),
+              record.build_version.compare(appVersion, options: .numeric) == .orderedAscending,
+              let started = processStartTime(record.pid),
+              abs(started - record.process_start_time) <= 0.01 else { return nil }
+        return (record.owner_epoch, record.capabilities?.retire == true)
+    }
+
     /// Returns nil only for absent or demonstrably stale state. Malformed,
     /// insecure, or incompatible records fail closed and never authorize a
     /// replacement launch. PID identity is checked but is never kill authority.
@@ -338,6 +368,8 @@ actor ChatOwnerConnection {
     private let processStartTime: @Sendable (Int32) -> TimeInterval?
     private let clientID = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
     private let transport: ChatOwnerControlTransport
+    private let appVersion: String?
+    private var askedToRetire: Set<String> = []
     private var live: LiveOwner?
     private var heartbeatTask: Task<Void, Never>?
     private var closed = false
@@ -348,6 +380,8 @@ actor ChatOwnerConnection {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         session: URLSession? = nil,
         launcher: (@Sendable (String, URL) async throws -> Void)? = nil,
+        appVersion: String? = Bundle.main.bundleIdentifier == "com.rapidmlx.rapid"
+            ? Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String : nil,
         processStartTime: @escaping @Sendable (Int32) -> TimeInterval? = ChatOwnerDiscovery.liveProcessStartTime
     ) throws {
         self.profile = profile
@@ -359,6 +393,7 @@ actor ChatOwnerConnection {
             try await runtime.ensureOwner(profile: profile, chatHome: home)
         }
         self.processStartTime = processStartTime
+        self.appVersion = appVersion
         transport = ChatOwnerControlTransport(session: session)
     }
 
@@ -428,6 +463,8 @@ actor ChatOwnerConnection {
 
     private func establish() async throws -> LiveOwner {
         guard !closed else { throw CancellationError() }
+        try await replaceOlderOwner()
+        guard !closed else { throw CancellationError() }
         var discovery = try ChatOwnerDiscovery.read(profileDirectory: profileDirectory, processStartTime: processStartTime)
         if let candidate = discovery {
             do {
@@ -465,6 +502,18 @@ actor ChatOwnerConnection {
         live = established
         startHeartbeatIfNeeded()
         return established
+    }
+
+    /// After an update the previous version's owner may still be running. The
+    /// bootstrap asks it to go and starts this build's. One that cannot be asked
+    /// exits by itself once nobody is attached, so this app must not attach.
+    private func replaceOlderOwner() async throws {
+        guard let older = ChatOwnerDiscovery.olderBuild(
+            profileDirectory: profileDirectory, than: appVersion, processStartTime: processStartTime
+        ) else { return }
+        guard older.canRetire else { throw ChatOwnerConnectionError.olderOwner }
+        guard askedToRetire.insert(older.epoch).inserted else { return }
+        try await launcher(profile, profileDirectory.deletingLastPathComponent())
     }
 
     private func startHeartbeatIfNeeded() {

@@ -118,6 +118,37 @@ private final class LaunchCounter: @unchecked Sendable {
         #expect(counter.count == 1)
         #expect(ChatOwnerStub.headers.filter { $0 == "Bearer first" }.count == 3)
     }
+    @Test func olderOwnerIsReplacedOnceAfterAnUpdate() async throws {
+        let (root, run, epoch, store) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        ChatOwnerStub.epoch = epoch; ChatOwnerStub.store = store; ChatOwnerStub.headers = []; ChatOwnerStub.rejected = ""
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChatOwnerStub.self]
+        let session = URLSession(configuration: config)
+        let counter = LaunchCounter()
+        func connection(_ version: String?) throws -> ChatOwnerConnection {
+            try ChatOwnerConnection(runtime: ChatOwnerRuntime(interpreter: URL(fileURLWithPath: "/bin/false")), environment: ["RAPID_MLX_CHAT_HOME": root.path], session: session, launcher: { _, _ in counter.increment() }, appVersion: version, processStartTime: { _ in 100 })
+        }
+        // Too old to be asked: attaching, or even a request, would keep it alive.
+        try write(run, epoch: epoch, store: store, token: "old", changes: ["build_version": "1.2.7"])
+        let updated = try connection("1.10.0")
+        await #expect(throws: ChatOwnerConnectionError.olderOwner) { try await updated.status() }
+        #expect(ChatOwnerStub.headers.isEmpty)
+        #expect(counter.count == 0)
+        // The bootstrap is asked once. If the owner is busy it goes on serving.
+        try write(run, epoch: epoch, store: store, token: "old", changes: ["build_version": "1.9.0", "capabilities": ["retire_v1": true]])
+        _ = try await updated.status()
+        _ = try await updated.status()
+        #expect(counter.count == 1)
+        await updated.close()
+        // The same or an older app leaves it alone.
+        for version in ["1.9.0", "1.2.7", nil] {
+            let other = try connection(version)
+            _ = try await other.status()
+            await other.close()
+        }
+        #expect(counter.count == 1)
+    }
     @Test func invalidDiscoveryAndPermissions() throws {
         let (root, run, epoch, store) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -26730,6 +26730,16 @@
         }
       }
     },
+    "An older copy of Rapid-MLX is still closing. Try again in a few minutes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旧版 Rapid-MLX 还在退出。请过几分钟再试。"
+          }
+        }
+      }
+    },
     "An older copy of Rapid-MLX is still running chat. Quit it, then send again." : {
       "localizations" : {
         "zh-Hans" : {

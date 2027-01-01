@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import psutil
+from packaging.version import InvalidVersion, Version
 
 from rapid_mlx.headless_service.config import atomic_write
 
@@ -40,6 +41,7 @@ CAPABILITIES = {
     "cloud_inference_v1": True,
     "from_message_v1": True,
     "turn_tools_v1": True,
+    "retire_v1": True,
     "streaming": True,
     "replay": True,
     "branches": True,
@@ -125,6 +127,78 @@ def _endpoint(value: str) -> str:
     return value
 
 
+def _is_older(build) -> bool:
+    from rapid_mlx import __version__
+
+    try:
+        return Version(build) < Version(__version__)
+    except (InvalidVersion, TypeError):
+        return False
+
+
+def _authority(run: Path, discovery: dict) -> tuple[str, str] | None:
+    """Endpoint and bearer of the recorded owner, if that process still runs."""
+    epoch = str(uuid.UUID(discovery["owner_epoch"]))
+    credential = discovery["credential_file"]
+    if credential != f"bearer-{epoch}":
+        raise RuntimeError("Invalid chat owner credential reference")
+    endpoint = _endpoint(discovery["endpoint"])
+    token = _read_private(run / credential).strip()
+    # Process identity is an additional stale-discovery check, never kill authority.
+    process = psutil.Process(discovery["pid"])
+    if not token or abs(process.create_time() - discovery["process_start_time"]) > 0.01:
+        return None
+    return endpoint, token
+
+
+_ABSENT = (
+    FileNotFoundError,
+    ProcessLookupError,
+    psutil.NoSuchProcess,
+    httpx.HTTPError,
+    ValueError,
+    KeyError,
+    TypeError,
+)
+
+
+def _retire_older(run: Path, lifetime: int, deadline: float) -> None:
+    """Ask an idle owner from an older build to exit, so this build replaces it.
+
+    An app update would otherwise keep talking to the previous version for as
+    long as any client stays attached. Only a newer build asks, so two installed
+    versions never take turns replacing each other. An owner that is answering,
+    or too old to be asked, is left alone.
+    """
+    try:
+        discovery = json.loads(_read_private(run / "discovery.json"))
+        if not discovery.get("capabilities", {}).get("retire_v1") or not _is_older(
+            discovery.get("build_version")
+        ):
+            return
+        authority = _authority(run, discovery)
+        if authority is None:
+            return
+        endpoint, token = authority
+        with httpx.Client(timeout=2, trust_env=False, follow_redirects=False) as client:
+            response = client.post(
+                endpoint + "/v1/rapid/chat/retire",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        if response.status_code != 204:
+            return
+    except _ABSENT:
+        return
+    while time.monotonic() < deadline:
+        try:
+            fcntl.flock(lifetime, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            time.sleep(0.05)
+        else:
+            fcntl.flock(lifetime, fcntl.LOCK_UN)
+            return
+
+
 def discover(profile: str = "default") -> dict | None:
     """Return a verified owner and its in-memory credential, or no live owner."""
     run = profile_directory(profile) / "run"
@@ -140,18 +214,10 @@ def discover(profile: str = "default") -> dict | None:
             or discovery.get("schema_version") != SCHEMA_VERSION
         ):
             raise RuntimeError("Chat owner protocol requires an upgrade")
-        epoch = str(uuid.UUID(discovery["owner_epoch"]))
-        credential = discovery["credential_file"]
-        if credential != f"bearer-{epoch}":
-            raise RuntimeError("Invalid chat owner credential reference")
-        endpoint = _endpoint(discovery["endpoint"])
-        token = _read_private(run / credential).strip()
-        if not token:
+        authority = _authority(run, discovery)
+        if authority is None:
             return None
-        # Process identity is an additional stale-discovery check, never kill authority.
-        process = psutil.Process(discovery["pid"])
-        if abs(process.create_time() - discovery["process_start_time"]) > 0.01:
-            return None
+        endpoint, token = authority
         with httpx.Client(
             timeout=0.75, trust_env=False, follow_redirects=False
         ) as client:
@@ -163,22 +229,14 @@ def discover(profile: str = "default") -> dict | None:
             return None
         handshake = response.json()
         if (
-            handshake.get("owner_epoch") != epoch
+            handshake.get("owner_epoch") != discovery["owner_epoch"]
             or handshake.get("store_uuid") != discovery["store_uuid"]
         ):
             return None
         if handshake.get("wire_version") != WIRE_VERSION:
             raise RuntimeError("Chat owner protocol requires an upgrade")
         return {**discovery, "token": token}
-    except (
-        FileNotFoundError,
-        ProcessLookupError,
-        psutil.NoSuchProcess,
-        httpx.HTTPError,
-        ValueError,
-        KeyError,
-        TypeError,
-    ):
+    except _ABSENT:
         return None
 
 
@@ -198,12 +256,13 @@ def discover_or_start(profile: str = "default", *, timeout: float = 20.0) -> dic
                 if time.monotonic() >= deadline:
                     raise RuntimeError("Timed out waiting for chat owner startup")
                 time.sleep(0.05)
-        existing = discover(profile)
-        if existing:
-            return existing
         lifetime = _open_private(run / "owner.lock", create=True)
         launched = None
         try:
+            _retire_older(run, lifetime, deadline)
+            existing = discover(profile)
+            if existing:
+                return existing
             try:
                 fcntl.flock(lifetime, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -316,7 +375,13 @@ async def run_owner(profile: str) -> None:
             "capabilities": CAPABILITIES,
             "credential_file": credential.name,
         }
-        app = create_app(store, runtime, token, metadata=metadata, leases=leases)
+
+        def stop():
+            server.should_exit = True
+
+        app = create_app(
+            store, runtime, token, metadata=metadata, leases=leases, stop=stop
+        )
         server = uvicorn.Server(
             uvicorn.Config(
                 app,
