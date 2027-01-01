@@ -123,22 +123,20 @@ identifiers (`ChatView.swift:1275`, `actionIdentifier`): **Copy**, **Edit**
 
 ---
 
-## Flow 5 — Model picker & two-step lifecycle (Download → Start → Stop)
+## Flow 5 — Model picker & two-step lifecycle (Download → Start)
 
-**Trigger.** Use the model picker in the chat header, then the primary action.
+**Trigger.** Use the model picker in the composer, then send a message.
 
 **Expected.**
 
 1. The picker (`ModelPickerBar`) enumerates aliases via `ModelCatalog`, with
    Quickstart / Recommended / HuggingFace entries
    (`ModelPickerBar.ModelMenu`, `ModelPickerBar.Alias.<alias>`, etc.).
-2. The single primary button (`ModelPickerBar.PrimaryButton`) is **two-step**:
-   its label is `"Download"` for an alias not yet on disk and `"Start"` once it
-   is cached (`ModelPickerBar.swift:1487` `startButtonLabel =
-   selectedAliasIsCached ? "Start" : "Download"`). When a model is running the
-   same button becomes **Stop model**, which calls `server.stop()`
-   (`ModelPickerBar.swift:1440`) and is disambiguated from the composer's "Stop
-   response" (see the comment at `:1442`).
+2. There is no start/stop button beside the picker. A model that is not on disk
+   is downloaded from its menu row or from the readiness action; a model on disk
+   is started by the first message (`ServerManager.ensureServing`). Memory is
+   freed from the menu-bar resource card, which unloads one model or all of them
+   (`UI/MenuBarResourceCard.swift`).
 3. Readiness gating for image/audio/chat is centralised in `ModelReadiness`;
    a readiness banner offers the switch action (`Readiness.Action`). In chat,
    download, load and a failed start render inside the composer card instead
@@ -642,9 +640,9 @@ Prompt.Confirm,Prompt.Cancel}`, `Sidebar.DeleteFolder.{Confirm,Keep}`.
 **Conversation search — `UI/ConversationSearchView.swift`:**
 `ConversationSearch.{Panel,Field,Clear,Close,Empty,NewChat,Result.<UUID>}`.
 
-**Model picker — `UI/ModelPickerBar.swift`:** `ModelPickerBar.PrimaryButton`,
-`ModelPickerBar.ModelMenu`, `ModelPickerBar.ModelInfo`,
-`ModelPickerBar.RefreshCatalog`, `ModelPickerBar.Alias.<alias>`,
+**Model picker — `UI/ModelPickerBar.swift`:** `ModelPickerBar.ModelMenu`,
+`ModelPickerBar.ModelInfo`, `ModelPickerBar.RefreshCatalog`,
+`ModelPickerBar.Alias.<alias>`,
 `ModelPickerBar.Quickstart.<alias>`, `ModelPickerBar.Recommended.<alias>`,
 `ModelPickerBar.HuggingFace.<repo>`,
 `ModelPickerBar.Context.{Download,Delete}.<alias>`,

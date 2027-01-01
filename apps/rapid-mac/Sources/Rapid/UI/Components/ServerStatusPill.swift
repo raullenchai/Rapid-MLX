@@ -6,8 +6,7 @@ import SwiftUI
 /// The mapping from lifecycle to colour lives here and only here, so
 /// "Ready is green, Starting is amber, Crashed is red, Idle is neutral"
 /// is a fact about the app rather than a convention each view
-/// re-implements. ``ModelPickerBar`` previously owned a private
-/// `stateColor` / `stateLabel` pair; this replaces it.
+/// re-implements.
 ///
 /// Pure inputs — it takes a ``ServerState``, not a ``ServerManager`` —
 /// so it renders in a snapshot harness with no live subprocess.
