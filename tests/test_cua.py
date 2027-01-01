@@ -1248,6 +1248,9 @@ def test_loop_writes_trace(config_dir, fake_backend, tmp_path, monkeypatch):
         loop_mod.run(config, "Google Chrome", "g", max_steps=2, planner=planner)
     )
     trace_path = Path(trace["run_dir"]) / "trace.json"
+    # Older runs are covered by closing the folder above them.
+    for folder in (trace_path.parent, trace_path.parent.parent):
+        assert folder.stat().st_mode & 0o777 == 0o700
     assert trace_path.exists()
     saved = json.loads(trace_path.read_text())
     assert saved["status"] == "done"

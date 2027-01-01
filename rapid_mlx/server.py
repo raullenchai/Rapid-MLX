@@ -4191,8 +4191,8 @@ app.include_router(_images_router)
 app.include_router(_embeddings_router)
 app.include_router(_rerank_router)
 app.include_router(_mcp_router)
-# ``/v1/mcp/reload`` — separate router so the Bearer-OR-x-api-key gate applies
-# even when ``--api-key`` is unset (mirrors ``_health_admin_router``).
+# ``/v1/mcp/reload`` — separate router for its Bearer-OR-x-api-key gate (mirrors
+# ``_health_admin_router``). Without ``--api-key`` any local process passes it.
 app.include_router(_mcp_admin_router)
 # Task #292: ``_audio_router`` is registered LAZILY (after model load) by
 # :func:`register_audio_routes_if_enabled` — text-only servers (Bo R13/R14

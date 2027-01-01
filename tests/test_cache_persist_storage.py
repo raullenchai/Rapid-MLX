@@ -193,6 +193,16 @@ def test_checkpoint_writer_honors_policy(tmp_path):
     assert len(list(tmp_path.rglob("*.safetensors"))) == 1
 
 
+def test_cached_prompts_are_private_to_the_account(tmp_path):
+    (tmp_path / "default").mkdir(mode=0o755)  # as older versions created it
+    for namespace in ("default", "fresh"):
+        store = apc.DiskBlockStore(tmp_path, namespace)
+        try:
+            assert store.dir.stat().st_mode & 0o777 == 0o700
+        finally:
+            store.close()
+
+
 @pytest.mark.usefixtures("deterministic_apc_host_memory")
 @pytest.mark.parametrize("capacity", [0, 1])
 @pytest.mark.parametrize("value", [None, False, True])

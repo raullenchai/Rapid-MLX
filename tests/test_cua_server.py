@@ -2285,6 +2285,8 @@ def test_loop_gate_callback_wiring(client, tmp_path):
         task = asyncio.create_task(approver())
         approved = await run._request_signin_approval()
         await task
+        # The trace holds the goal and typed text.
+        assert run.run_dir.stat().st_mode & 0o777 == 0o700
         return approved
 
     assert asyncio.run(scenario()) is True

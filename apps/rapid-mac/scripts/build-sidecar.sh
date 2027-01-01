@@ -305,7 +305,8 @@ test -x "$STAGE/python/bin/python3.12" \
 # include GPL codecs and tens of megabytes of unrelated network/protocol
 # surface. The exact corresponding source archive travels in the app.
 FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
-FFMPEG_TAR="/tmp/rapid-ffmpeg-${FFMPEG_VERSION}.tar.xz"
+# TMPDIR is private to this account on macOS; /tmp is shared.
+FFMPEG_TAR="${TMPDIR:-/tmp}/rapid-ffmpeg-${FFMPEG_VERSION}.tar.xz"
 FFMPEG_TAR_TMP="${FFMPEG_TAR}.tmp"
 if [ -f "$FFMPEG_TAR" ]; then
     CACHED_FFMPEG_SHA="$(shasum -a 256 "$FFMPEG_TAR" | awk '{print $1}')"

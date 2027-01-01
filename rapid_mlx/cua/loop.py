@@ -117,7 +117,9 @@ class CUARun:
             str(target["target_id"]): dict(target) for target in (targets or [])
         }
         self.active_target_id = initial_target_id
-        run_dir.mkdir(parents=True, exist_ok=True)
+        # Traces hold the goal and typed text: no other account may read them.
+        run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        run_dir.chmod(0o700)
         self.history: list[dict] = []
         self.trace: dict = {
             "app": app,
@@ -1429,6 +1431,9 @@ async def run(
     initial_target_id: str | None = None,
 ) -> dict:
     """Run the loop. Pass `planner` to inject a custom brain (SDK/testing use)."""
+    # Closing the parent also covers runs recorded by older versions.
+    config_mod.RUNS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config_mod.RUNS_DIR.chmod(0o700)
     run_dir = config_mod.RUNS_DIR / (
         f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
     )
