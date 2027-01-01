@@ -957,6 +957,38 @@
           "title": "Ask Before Fetch",
           "type": "boolean"
         },
+        "web_search_provider": {
+          "anyOf": [
+            {
+              "enum": [
+                "keenable",
+                "parallel",
+                "tavily",
+                "brave"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Web Search Provider"
+        },
+        "web_search_api_key": {
+          "anyOf": [
+            {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Web Search Api Key"
+        },
         "connector_tools": {
           "items": {
             "type": "string"

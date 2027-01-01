@@ -25,6 +25,13 @@ RESPONSE_CAP = 1_048_576
 RESULT_CAP = 5
 SNIPPET_CAP = 240
 OUTPUT_CAP = 4096
+PROVIDER = "RAPID_MLX_WEB_SEARCH_PROVIDER"
+KEYS = {
+    "keenable": "KEENABLE_API_KEY",
+    "parallel": "RAPID_MLX_PARALLEL_API_KEY",
+    "tavily": "RAPID_MLX_TAVILY_API_KEY",
+    "brave": "RAPID_MLX_BRAVE_API_KEY",
+}
 HOSTS = frozenset(
     {
         "geocoding-api.open-meteo.com",
@@ -32,6 +39,7 @@ HOSTS = frozenset(
         "api.keenable.ai",
         "api.search.brave.com",
         "api.tavily.com",
+        "api.parallel.ai",
     }
 )
 
@@ -337,6 +345,13 @@ class WebTools:
         self.transport = transport
         self.environ = os.environ if environ is None else environ
 
+    def choosing(self, provider: str, key: str) -> "WebTools":
+        """The same tools with the search service the person chose in Settings."""
+        chosen: dict[str, str] = {**self.environ, PROVIDER: provider}
+        if key:
+            chosen[KEYS[provider]] = key
+        return WebTools(self.transport, chosen)
+
     async def _request(
         self, client: httpx.AsyncClient, method: str, url: str, **kwargs
     ) -> bytes:
@@ -434,11 +449,10 @@ class WebTools:
 
     async def _search(self, client: httpx.AsyncClient, query: str) -> WebResult:
         keys = {
-            "keenable": self.environ.get("KEENABLE_API_KEY", "").strip(),
-            "tavily": self.environ.get("RAPID_MLX_TAVILY_API_KEY", "").strip(),
-            "brave": self.environ.get("RAPID_MLX_BRAVE_API_KEY", "").strip(),
+            name: self.environ.get(variable, "").strip()
+            for name, variable in KEYS.items()
         }
-        explicit = self.environ.get("RAPID_MLX_WEB_SEARCH_PROVIDER", "").strip().lower()
+        explicit = self.environ.get(PROVIDER, "").strip().lower()
         if explicit and explicit not in keys:
             raise ProviderError(
                 "configuration", "Unsupported RAPID_MLX_WEB_SEARCH_PROVIDER."
@@ -464,7 +478,9 @@ class WebTools:
                     results = await self._search_provider(client, provider, key, query)
                 break
             except ProviderError as exc:
-                if not exc.retryable or index == len(candidates) - 1:
+                # This service also answers without a key, so a bad one is no end.
+                refused = provider == "keenable" and exc.error.code == "access_denied"
+                if not (exc.retryable or refused) or index == len(candidates) - 1:
                     raise
             except (httpx.TransportError, TimeoutError):
                 if index == len(candidates) - 1:
@@ -509,6 +525,31 @@ class WebTools:
                 headers={"X-Subscription-Token": key},
             )
             return _rows(_json(data).get("web", {}).get("results", []), "description")
+        if provider == "parallel":
+            data = await self._request(
+                client,
+                "POST",
+                "https://api.parallel.ai/v1/search",
+                headers={"x-api-key": key},
+                json={
+                    "objective": query,
+                    "search_queries": [query],
+                    "mode": "advanced",
+                    "advanced_settings": {
+                        "max_results": RESULT_CAP,
+                        "excerpt_settings": {"max_chars_per_result": SNIPPET_CAP},
+                    },
+                },
+            )
+            rows = _json(data).get("results")
+            if isinstance(rows, list):
+                rows = [
+                    {**row, "excerpts": " … ".join(row.get("excerpts") or [])}
+                    if isinstance(row, dict)
+                    else row
+                    for row in rows
+                ]
+            return _rows(rows, "excerpts")
         if provider == "tavily":
             data = await self._request(
                 client,

@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from pydantic_ai import ApprovalRequired
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
@@ -274,3 +275,21 @@ async def test_a_timed_out_tool_asks_before_it_runs_again(tmp_path, says):
         await runtime.actions.call(ctx, "notes__add", {})
     assert len(engine.ran) == 1
     await store.close()
+
+
+async def test_a_turn_searches_with_the_chosen_service(tmp_path, monkeypatch):
+    from rapid_mlx.chat_runtime.tools.web import WebTools
+
+    chosen = []
+    monkeypatch.setattr(
+        WebTools, "choosing", lambda self, *args: chosen.append(args) or self
+    )
+    await run_turn(
+        tmp_path,
+        Engine(),
+        web_search_provider="tavily",
+        web_search_api_key=SecretStr("sk-SENTINEL-7"),
+    )
+    assert chosen[0] == ("tavily", "sk-SENTINEL-7")
+    stored = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    assert b"SENTINEL" not in stored

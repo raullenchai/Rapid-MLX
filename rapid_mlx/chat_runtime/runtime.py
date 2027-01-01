@@ -116,6 +116,11 @@ class TurnRequest(BaseModel):
     disabled_tools: list[str] = Field(default_factory=list, max_length=64)
     # Show the person each address before the model opens it.
     ask_before_fetch: bool = False
+    # The search service chosen in Settings; its key is used once and not stored.
+    web_search_provider: Literal["keenable", "parallel", "tavily", "brave"] | None = (
+        None
+    )
+    web_search_api_key: SecretStr | None = Field(default=None, exclude=True)
     # Connector tools the person turned on, and those that need no question.
     connector_tools: list[str] = Field(default_factory=list, max_length=512)
     approved_connector_tools: list[str] = Field(default_factory=list, max_length=512)
@@ -609,6 +614,14 @@ class Runtime:
         cloud = is_cloud(request.inference_url)
         if cloud:
             await _stays_local(self.store, conversation)
+        web = self.web_tools
+        if web is not None and request.web_search_provider:
+            web = web.choosing(
+                request.web_search_provider,
+                request.web_search_api_key.get_secret_value()
+                if request.web_search_api_key
+                else "",
+            )
         deps = TurnDeps(
             self.store,
             request.conversation_id,
@@ -623,7 +636,7 @@ class Runtime:
             workspace=None if cloud else conversation.get("workspace"),
             model=request.model,
             surface=request.surface,
-            web=self.web_tools,
+            web=web,
             action_tools=request.action_tools and not cloud,
             # Helpers ask at the same time; the service reserves cost per request.
             delegation=None if cloud else self.delegation,
