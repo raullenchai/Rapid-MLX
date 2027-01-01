@@ -234,6 +234,38 @@ async def test_run_owner_lifecycle(tmp_path, monkeypatch):
     fake_runtime.close.assert_awaited_once()
 
 
+async def test_an_owner_leaves_the_record_of_a_newer_one(tmp_path, monkeypatch):
+    """The chat folder was deleted, and the app opened again, before this exit."""
+    import uvicorn
+
+    from rapid_mlx.chat_runtime import runtime, store
+
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path))
+    fake_store = SimpleNamespace(
+        store_uuid="s", recover_interrupted=AsyncMock(), close=AsyncMock()
+    )
+    monkeypatch.setattr(store.Store, "open", AsyncMock(return_value=fake_store))
+    monkeypatch.setattr(
+        runtime,
+        "Runtime",
+        lambda s: SimpleNamespace(active_turns={}, close=AsyncMock()),
+    )
+    record = tmp_path / "p/run/discovery.json"
+
+    class Server:
+        should_exit = False
+
+        def __init__(self, config):
+            pass
+
+        async def serve(self, sockets):
+            owner.atomic_write(record, b'{"owner_epoch": "newer"}')
+
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    await owner.run_owner("p")
+    assert json.loads(record.read_text()) == {"owner_epoch": "newer"}
+
+
 def test_owner_main_error(monkeypatch, capsys):
     async def fail(profile):
         raise ValueError("private")
