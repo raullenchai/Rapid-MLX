@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 extension ModelDisplayName {
     /// Raw Hugging Face identities have exactly two components. Local paths,
@@ -65,7 +66,27 @@ extension ModelDisplayName {
         return display + " · " + alias
     }
 
+    /// Every row of the model menu compares its name with all the others, and
+    /// the menu is rebuilt when an answer starts and ends. A name depends on
+    /// nothing but the alias, so each is worked out once.
+    struct Names: Sendable {
+        private let known = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+
+        nonisolated func name(for alias: String, derive: (String) -> String) -> String {
+            if let name = known.withLock({ $0[alias] }) { return name }
+            let name = derive(alias)
+            known.withLock { $0[alias] = name }
+            return name
+        }
+    }
+
+    private nonisolated static let names = Names()
+
     nonisolated static func name(for alias: String) -> String {
+        names.name(for: alias, derive: derivedName)
+    }
+
+    private nonisolated static func derivedName(for alias: String) -> String {
         if let choice = QuickstartCoordinator.onboardingChoices.first(where: { $0.alias == alias }) {
             return choice.displayName
         }
