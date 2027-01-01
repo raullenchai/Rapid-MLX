@@ -186,3 +186,19 @@ async def test_real_stdio_server_discovers_and_calls_tools(tmp_path):
         assert "42" in str(result.content)
     finally:
         await client.disconnect()
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), ConnectionError("pipe closed")])
+async def test_a_call_without_an_answer_says_it_may_have_run(monkeypatch, error):
+    class Silent:
+        async def call_tool(self, name, arguments):
+            raise error
+
+    client = MCPClient(
+        MCPServerConfig(name="s", transport=MCPTransport.STDIO, command="python3")
+    )
+    assert not (await client.call_tool("add", {})).may_have_run
+    monkeypatch.setattr(MCPClient, "is_connected", True)
+    client._session = Silent()
+    result = await client.call_tool("add", {})
+    assert result.is_error and result.may_have_run

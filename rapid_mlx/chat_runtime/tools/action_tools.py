@@ -600,6 +600,9 @@ class ActionTools:
                     elif connector:
                         reply = await deps.connector_client.run(name, args)
                         state = "succeeded" if reply["ok"] else "failed_known"
+                        if reply.get("unknown"):
+                            state = "outcome_unknown"
+                            reply["text"] += "\nIt may have run; do not repeat it."
                         receipt = {"summary": f"Used {name}", "result": reply["text"]}
                     else:
                         argv = (

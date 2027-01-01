@@ -119,11 +119,15 @@ async def test_a_chat_goes_on_without_its_connectors(response):
         ({"content": "ok"}, {"ok": True, "text": "ok"}),
         ({"content": [{"id": 1}]}, {"ok": True, "text": '[{"id": 1}]'}),
         ({"content": None}, {"ok": True, "text": "(the tool returned no content)"}),
-        ({"is_error": True, "error_message": "no"}, {"ok": False, "text": "no"}),
+        (
+            {"is_error": True, "error_message": "no", "may_have_run": False},
+            {"ok": False, "text": "no"},
+        ),
     ],
 )
 async def test_replies(reply, expected):
-    assert await Engine(reply=reply).client().run("notes__add", {}) == expected
+    result = await Engine(reply=reply).client().run("notes__add", {})
+    assert result == {**expected, "unknown": False}
 
 
 async def test_only_a_call_that_may_have_run_is_unknown():
@@ -160,7 +164,9 @@ async def test_a_call_waits_for_the_person_and_runs_once(tmp_path):
 
 
 async def test_an_approved_tool_asks_nothing(tmp_path):
-    engine = Engine(reply={"is_error": True, "error_message": "full"})
+    engine = Engine(
+        reply={"is_error": True, "error_message": "full", "may_have_run": False}
+    )
     store, runtime, ctx = await prepared(tmp_path, engine, approved=["notes__add"])
     assert await runtime.actions.call(ctx, "notes__add", {"text": "a"}) == "full"
     assert await states(store, ctx) == ["failed_known"]
@@ -243,3 +249,16 @@ async def test_helpers_get_no_connector(tmp_path):
 
 def test_a_connector_says_who_it_belongs_to():
     assert "notes" in Connector("n__a", "notes", "", {}, False).policy.reason
+
+
+@pytest.mark.parametrize("says", [{"may_have_run": True}, {}])
+async def test_a_timed_out_tool_asks_before_it_runs_again(tmp_path, says):
+    engine = Engine(reply={"is_error": True, "error_message": "timed out", **says})
+    store, runtime, ctx = await prepared(tmp_path, engine, approved=["notes__add"])
+    assert "may have run" in await runtime.actions.call(ctx, "notes__add", {})
+    assert await states(store, ctx) == ["outcome_unknown"]
+    ctx.tool_call_id = "second"
+    with pytest.raises(ApprovalRequired):
+        await runtime.actions.call(ctx, "notes__add", {})
+    assert len(engine.ran) == 1
+    await store.close()

@@ -3016,6 +3016,7 @@ class MCPExecuteResponse(BaseModel):
     content: str | list | dict | None = None
     is_error: bool = False
     error_message: str | None = None
+    may_have_run: bool = False
 
 
 # =============================================================================

@@ -442,6 +442,7 @@ class MCPClient:
                 content=None,
                 is_error=True,
                 error_message=f"Tool call timed out after {timeout}s",
+                may_have_run=True,
             )
         except Exception as e:
             return MCPToolResult(
@@ -449,6 +450,7 @@ class MCPClient:
                 content=None,
                 is_error=True,
                 error_message=str(e),
+                may_have_run=True,
             )
 
     def _extract_content(self, result) -> Any:

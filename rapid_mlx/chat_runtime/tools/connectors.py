@@ -123,6 +123,8 @@ class ConnectorClient:
             "ok": not reply.get("is_error"),
             # Nothing at all invites the model to invent an answer.
             "text": content or "(the tool returned no content)",
+            # An engine that does not say could not tell either.
+            "unknown": bool(reply.get("is_error") and reply.get("may_have_run", True)),
         }
 
 
