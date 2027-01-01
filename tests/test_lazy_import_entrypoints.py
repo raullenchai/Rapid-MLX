@@ -9,6 +9,9 @@ All are stdlib-light by design, so they run in the no-MLX CI lane.
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
 
 from rapid_mlx.agents.testing import TestStatus, _test_tag_suppression
@@ -63,7 +66,6 @@ def test_tag_suppression_probe_fails_when_tag_leaks(monkeypatch):
         def flush(self):
             return ""
 
-    import sys
     import types
 
     stub = types.ModuleType("rapid_mlx.api.utils")
@@ -77,3 +79,16 @@ def test_tag_suppression_probe_fails_when_tag_leaks(monkeypatch):
         extra_tags=[("open", "close")],
     )
     assert result.status == TestStatus.FAIL
+
+
+def test_building_the_command_parser_does_not_load_the_request_models():
+    """Every command builds the full parser, so it must stay cheap."""
+    probe = (
+        "import sys; from rapid_mlx.cli_parser import build_parser; build_parser(); "
+        "print([m for m in ('pydantic', 'jsonschema', 'rapid_mlx.api.models') "
+        "if m in sys.modules])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"
