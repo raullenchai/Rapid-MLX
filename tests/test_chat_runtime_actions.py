@@ -148,7 +148,6 @@ def test_dangerous_patterns(command, tmp_path):
         "df -h",
         "pwd",
         "ls -la",
-        "git status --short",
         "echo hello",
         "command -v curl",
         "command -V wget",
@@ -157,10 +156,11 @@ def test_dangerous_patterns(command, tmp_path):
         "df -h / > /dev/null",
         "ls 2>&1 | head -3",
         "ls &>/dev/null",
+        "ls>/dev/null",
         # Quoted or escaped punctuation is an argument, not a separator.
-        "echo ';' \\( 'a|b'",
-        "echo ok # ; curl",
-        'echo "a\\"b"',
+        "echo ';' 'a|b' \"it's\"",
+        "grep -n 'end$' notes.txt",
+        "cat 2>/dev/null 'a b.txt'",
         "[ -f README.md ] && echo ok",
         "ls *.py",
         "find . -name '*.py' -type f | sort -rn -k2 | uniq -c",
@@ -186,12 +186,9 @@ def test_commands_that_only_read_run_unasked(command, tmp_path):
         "cargo build",
         "osascript -e beep",
         "open notes.txt",
-        "git commit -m x",
-        "git",
-        "git -c core.pager=x log",
-        "git diff --output=notes.txt",
-        "git diff --outp=notes.txt",
-        "git log --ext-diff",
+        # A repository's configuration can name programs that these run.
+        "git status",
+        "git diff",
         '2 ""',
         # Anything that replaces a file.
         "cp a b",
@@ -227,12 +224,38 @@ def test_commands_that_only_read_run_unasked(command, tmp_path):
         # An escaped backslash does not continue the line, so make would run.
         "echo \\\\\nmake",
         "echo \\2>/dev/null\nmake",
+        # Forms that a shell reads differently from a simple tokenizer.
+        "echo $'\\'' ; ./x #'",
+        'echo "a\\"b"',
+        "echo ok # ; x",
+        "sort \\\n-o notes.txt a",
+        "rg \\\n--pre=./x y a",
+        "sort $'-o' notes.txt a",
+        'sort $"-o" notes.txt a',
+        "sort $@-o notes.txt a",
+        "sort $1-o notes.txt a",
+        "find d -?elete",
+        "find d -name *",
+        "rg -?pre=./x y a",
+        "printf -v PATH %s .; ls",
+        "printf -vPATH .; ls",
+        "uniq - -notes.txt",
+        "uniq -- -a -notes.txt",
+        "touch {.zlogin,x}",
+        "ls a2>&1",
+        "echo 2>&1x",
     ],
 )
 def test_everything_else_asks_and_can_be_remembered(command, tmp_path):
     policy = execution_policy(command, str(tmp_path))
     assert policy.prompt and policy.allow_conversation
     assert policy.risk == "execution"
+
+
+@pytest.mark.parametrize("command", ["echo a\r# ; ./x", "ls\x00", "ls \x0b-l"])
+def test_control_characters_ask_every_time(command, tmp_path):
+    policy = execution_policy(command, str(tmp_path))
+    assert policy.prompt and not policy.allow_conversation
 
 
 @pytest.mark.parametrize(

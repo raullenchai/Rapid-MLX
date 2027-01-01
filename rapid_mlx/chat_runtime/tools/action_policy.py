@@ -275,6 +275,8 @@ def scan_code(text, workspace, *, python=False):
     if len(text.encode()) > 65536:
         return "Code exceeds the inspection limit"
     if not python:
+        if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
+            return "Invisible command characters"
         text = strip_workspace_cd(text, workspace)
     normalized = unicodedata.normalize("NFKC", text).replace("\\\n", "")
     if not python:
@@ -504,7 +506,7 @@ def execution_policy(text, workspace, *, python=False):
         return Policy(
             True, "dangerous", reason + "; approval is required every time.", False
         )
-    if not python and is_read_only(shell_words(strip_workspace_cd(text, workspace))):
+    if not python and is_read_only(strip_workspace_cd(text, workspace)):
         return Policy(False, "execution", "Reads only.")
     return Policy(
         True,
