@@ -6,7 +6,7 @@ import re
 import socket
 import unicodedata
 from html.parser import HTMLParser
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import httpx
 
@@ -44,6 +44,10 @@ CHROME_ROLES = {
     "alertdialog",
 }
 CONTAINERS = {"div", "section", "aside", "header", "form", "ul", "ol", "span"}
+
+
+def _site(url: str) -> list[str]:
+    return (urlsplit(url).hostname or "").split(".")[-2:]
 
 
 class _Translation(str):
@@ -194,9 +198,12 @@ class _PageParser(HTMLParser):
             # A place on this same page, such as a footnote, leads nowhere new.
             if urldefrag(destination)[0] == urldefrag(self.url)[0]:
                 destination = ""
-            self.links.append(
-                (destination, len(self.parts), bool(dict(attrs).get("hreflang")))
+            # Only this site's own language versions: a source elsewhere may
+            # name its language too, and is part of what the page says.
+            translated = bool(dict(attrs).get("hreflang")) and (
+                _site(destination) == _site(self.url)
             )
+            self.links.append((destination, len(self.parts), translated))
             if destination:
                 self.parts.append("[")
 

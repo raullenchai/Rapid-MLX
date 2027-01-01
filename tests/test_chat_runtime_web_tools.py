@@ -346,11 +346,13 @@ def test_page_furniture_marked_by_role_is_left_out():
 def test_links_to_other_languages_and_empty_entries_are_left_out():
     text = page_text(
         "<main><ul><li><a href=https://de.example.com/a hreflang=de>Deutsch</a></li>"
+        "<li><a href=https://other.org/b hreflang=fr>Rapport</a></li>"
         "<li><nav>Menu</nav></li><li>A source: "
         "<a href=https://fr.example.com/b hreflang=fr>Le titre</a></li></ul></main>"
     )
     assert "Deutsch" not in text
-    assert text.startswith("- A source: [Le titre](https://fr.example.com/b)")
+    assert text.startswith("- [Rapport](https://other.org/b)")
+    assert "- A source: [Le titre](https://fr.example.com/b)" in text
 
 
 def test_places_on_the_same_page_are_not_offered_as_links():
