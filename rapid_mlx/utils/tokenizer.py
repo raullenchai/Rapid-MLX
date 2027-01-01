@@ -196,6 +196,50 @@ def _decoder_has_metaspace_replace(decoder) -> bool:
     return _walk(state)
 
 
+def _restore_byte_level_input(inner) -> bool:
+    """Put back the byte-level splitting rules that a wrong class replaced.
+
+    Distills such as ``DeepSeek-R1-0528-Qwen3-8B`` declare
+    ``LlamaTokenizerFast`` over a GPT-2 byte-level vocabulary. transformers 5
+    builds that class with SentencePiece rules of its own and ignores the ones
+    in ``tokenizer.json``. Spaces then become ``▁``, which the vocabulary does
+    not have, so every space and newline in a prompt is silently dropped:
+    "Name one planet." reaches the model as "Nameoneplanet.".
+
+    Acts only when the vocabulary is byte-level without ``▁``, the live rules
+    are not byte-level, and the model's own ``tokenizer.json`` says they are.
+    The decoder comes from the same file, so output is right as well.
+    """
+    backend = inner.backend_tokenizer
+    try:
+        if (
+            "ByteLevel" in str(backend.pre_tokenizer)
+            or backend.token_to_id("Ġ") is None
+            or backend.token_to_id(_METASPACE_MARKER) is not None
+        ):
+            return False
+        path = Path(inner.name_or_path) / "tokenizer.json"
+        if not path.is_file():
+            return False
+        from tokenizers import Tokenizer
+
+        source = Tokenizer.from_file(str(path))
+        if "ByteLevel" not in str(source.pre_tokenizer):
+            return False
+        backend.normalizer = source.normalizer
+        backend.pre_tokenizer = source.pre_tokenizer
+        backend.decoder = source.decoder
+    except Exception as exc:  # noqa: BLE001 — a repair must not block loading
+        logger.warning("could not check the tokenizer's splitting rules: %s", exc)
+        return False
+    logger.info(
+        "%s replaced this model's byte-level rules; restored them from %s",
+        type(inner).__name__,
+        path.name,
+    )
+    return True
+
+
 def repair_byte_level_decoder(tokenizer) -> bool:
     """Repair a mis-configured byte-level BPE decoder in place.
 
@@ -204,7 +248,8 @@ def repair_byte_level_decoder(tokenizer) -> bool:
     Qwen3-8B-4bit``, ``DeepSeek-R1-Distill-Qwen-32B-4bit``, etc.) ships
     a ``tokenizer_config.json`` declaring ``tokenizer_class:
     LlamaTokenizerFast``. The Rust fast tokenizer is loaded with the
-    correct GPT-2 ``ByteLevel`` *encoder* (so encode is fine), but
+    correct GPT-2 ``ByteLevel`` *encoder* (transformers 5 replaces that too,
+    see ``_restore_byte_level_input``), but
     transformers' ``LlamaTokenizerFast`` then *overrides* the decoder
     chain with the SentencePiece convention::
 
@@ -283,6 +328,10 @@ def repair_byte_level_decoder(tokenizer) -> bool:
         # is healthy by construction.
         return False
     backend = inner.backend_tokenizer
+
+    # The input side first: it restores the decoder from the same file.
+    if _restore_byte_level_input(inner):
+        return True
 
     # Gate 2 (issue #950): HYBRID tokenizers (SentencePiece metaspace +
     # legit GPT-2-pretty byte tokens) — e.g. Gemma 4 — keep their
