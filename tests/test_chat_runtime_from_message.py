@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from pydantic import ValidationError
 from pydantic_ai.messages import TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
@@ -93,6 +94,45 @@ def test_edit_retry_and_switch(tmp_path):
     assert turns[2]["user"] == turns[0]["user"]
 
 
+def test_rows_the_owner_never_saw_come_along_once(tmp_path):
+    earlier = [
+        {"role": "user", "text": "old question"},
+        {"role": "assistant", "text": "old answer"},
+    ]
+    turns, heard, saved = chat(
+        tmp_path,
+        [
+            lambda t: {"text": "new", "from_message_id": "", "earlier": earlier},
+            lambda t: {"text": "next", "from_message_id": t[0]["final"]},
+        ],
+    )
+    assert heard[0] == ["old question", "old answer", "new"]
+    assert heard[1] == ["old question", "old answer", "new", "answer 1", "next"]
+    assert len(saved["messages"]) == 6
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"earlier": [{"role": "user", "text": " "}]},
+        {"earlier": [{"role": "assistant", "text": "x", "attachment_ids": ["a"]}]},
+        {"earlier": [{"role": "user", "text": "x"}], "mode": "regenerate"},
+    ],
+)
+def test_earlier_rows_are_checked(changes):
+    with pytest.raises(ValidationError):
+        TurnRequest(
+            turn_id="t",
+            conversation_id="c",
+            branch_id="b",
+            expected_revision=0,
+            inference_url="http://localhost:18800",
+            model="local",
+            text="x",
+            **changes,
+        )
+
+
 @pytest.mark.parametrize(
     "step",
     [
@@ -108,3 +148,12 @@ def test_unknown_or_unanswerable_message_is_refused(tmp_path, step):
 def test_without_it_a_stale_revision_still_conflicts(tmp_path):
     with pytest.raises(Conflict):
         chat(tmp_path, [lambda t: {"text": "one"}, lambda t: {"text": "two"}])
+
+
+def test_earlier_row_cannot_name_an_unknown_attachment(tmp_path):
+    earlier = [{"role": "user", "text": "see this", "attachment_ids": ["missing"]}]
+    with pytest.raises(ValueError, match="attachment not found"):
+        chat(
+            tmp_path,
+            [lambda t: {"text": "new", "from_message_id": "", "earlier": earlier}],
+        )

@@ -456,6 +456,21 @@ class Store(ActionLedger, Subruns):
             ).fetchone()
         return dict(row)
 
+    @staticmethod
+    def _typed_parts(db, conversation_id, message):
+        parts = [{"type": "text", "text": message.get("text", "")}]
+        for aid in message.get("attachment_ids", []):
+            attachment = db.execute(
+                "SELECT * FROM attachments WHERE id=? AND conversation_id=?",
+                (aid, conversation_id),
+            ).fetchone()
+            if attachment is None:
+                raise ValueError("attachment not found")
+            parts.append(
+                {"type": "attachment", "attachment_id": aid, "name": attachment["name"]}
+            )
+        return parts
+
     async def begin_turn(self, request):
         # Only public request fields enter the hash. Credentials and arbitrary
         # provider metadata are intentionally outside the storage boundary.
@@ -483,6 +498,7 @@ class Store(ActionLedger, Subruns):
             "instructions",
             "reasoning_effort",
             "from_message_id",
+            "earlier",
         )
         clean = {key: request[key] for key in names if key in request}
         if clean.get("workspace") is not None:
@@ -497,6 +513,7 @@ class Store(ActionLedger, Subruns):
             "repetition_penalty",
             "instructions",
             "reasoning_effort",
+            "earlier",
         ):
             if not clean.get(key):
                 clean.pop(key, None)
@@ -549,21 +566,16 @@ class Store(ActionLedger, Subruns):
                 text = clean.get("text", "")
                 if not text.strip() and not clean.get("attachment_ids"):
                     raise ValueError("empty prompt")
-                parts = [{"type": "text", "text": text}]
-                for aid in clean.get("attachment_ids", []):
-                    attachment = db.execute(
-                        "SELECT * FROM attachments WHERE id=? AND conversation_id=?",
-                        (aid, branch["conversation_id"]),
-                    ).fetchone()
-                    if attachment is None:
-                        raise ValueError("attachment not found")
-                    parts.append(
-                        {
-                            "type": "attachment",
-                            "attachment_id": aid,
-                            "name": attachment["name"],
-                        }
+                for row in clean.get("earlier", []):
+                    head = self._insert(
+                        db,
+                        branch["conversation_id"],
+                        head,
+                        row["role"],
+                        self._typed_parts(db, branch["conversation_id"], row),
                     )
+                parent = head
+                parts = self._typed_parts(db, branch["conversation_id"], clean)
                 head = self._insert(
                     db, branch["conversation_id"], head, "user", parts, clean["turn_id"]
                 )
@@ -582,6 +594,8 @@ class Store(ActionLedger, Subruns):
                 )
                 if key in clean
             }
+            if any(row.get("local_only") for row in clean.get("earlier", [])):
+                settings["local_rows"] = True
             db.execute(
                 "INSERT INTO turns(id,conversation_id,branch_id,input_id,revision,request_hash,status,settings,created_at) VALUES(?,?,?,?,?,?,'running',?,?)",
                 (
@@ -1025,12 +1039,12 @@ class Store(ActionLedger, Subruns):
         await self.writer.call(save)
 
     async def asked_folders(self, conversation_id) -> bool:
-        """Whether any turn was ever answered from selected folders."""
+        """Whether any answer here was ever written from selected folders."""
 
         def read(db):
             return (
                 db.execute(
-                    "SELECT 1 FROM turns WHERE conversation_id=? AND json_extract(settings,'$.local_search') IS NOT NULL LIMIT 1",
+                    "SELECT 1 FROM turns WHERE conversation_id=? AND COALESCE(json_extract(settings,'$.local_search'),json_extract(settings,'$.local_rows')) IS NOT NULL LIMIT 1",
                     (conversation_id,),
                 ).fetchone()
                 is not None
