@@ -111,7 +111,7 @@ FILE_TASK_INSTRUCTIONS = (
 )
 
 LANGUAGE_INSTRUCTIONS = (
-    "Reply in the human user's language and script (Simplified/Traditional Chinese), unless"
+    "Reply in the human user's language and script, unless"
     " asked otherwise. Checkpoint language does not override this."
 )
 
