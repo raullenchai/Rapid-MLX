@@ -556,16 +556,15 @@ struct RapidApp: App {
                     guard let alias = server.servingAlias else { return }
                     let baseURL = ChatStreamClient.loopbackURL(port: server.activePort)
                     let bearer = server.activeBearer
-                    guard let profile = await ServerProfileFetcher.fetch(
+                    let profile = await ServerProfileFetcher.fetch(
                         baseURL: baseURL,
                         alias: alias,
                         bearer: bearer
-                    ) else {
-                        return
-                    }
+                    )
                     guard !Task.isCancelled,
                           server.servingAlias == alias else { return }
-                    sampling.applyServerProfile(profile)
+                    if let profile { sampling.applyServerProfile(profile) }
+                    await chatViewModel.prepareFirstAnswer(alias: alias)
                 }
                 .task {
                     // Flush any crash markers the previous launch left,

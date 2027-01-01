@@ -60,6 +60,28 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(text.contains("Keep it to one line."))
         #expect(!text.contains("Current date"))
     }
+    @Test func aLoadedModelReadsWhatTheFirstQuestionBeginsWith() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let instructions = CustomInstructionsConfig.ephemeral()
+        instructions.global = "Answer like a pirate."
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, customInstructions: instructions, persistsConversations: false)
+        await model.prepareFirstAnswer(alias: "m")
+        let ahead = try #require(await client.prepared.first)
+        #expect(ahead.text.isEmpty)
+        #expect(await client.workspaces.isEmpty)
+        model.send("hello", alias: "m"); await model._testingWaitForCurrentTurn()
+        let sent = try #require(await lastRequest(client))
+        #expect(ahead.instructions?.contains("pirate") == true)
+        #expect(ahead.instructions == sent.instructions)
+        #expect(ahead.model == sent.model && ahead.inferenceURL == sent.inferenceURL)
+        #expect(ahead.thinking == sent.thinking && ahead.disabledTools == sent.disabledTools)
+
+        config.chatBackend = .legacy
+        let old = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        await old.prepareFirstAnswer(alias: "m")
+        #expect(await client.prepared.count == 1)
+    }
     /// Plays one turn whose question and answer the harness calls `user` and `answer`.
     private func play(_ client: FakeChatTurnClient, user: String, answer: String) async {
         let events = OwnerChatSessionTests()

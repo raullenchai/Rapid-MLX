@@ -26,6 +26,10 @@ actor OwnerChatSession {
         var settings = Settings()
         /// Answered by the cloud service, with `bearer` as its key.
         var isCloud = false
+
+        func request(turnID: String, conversationID: String, branchID: String, revision: Int = 0, text: String = "", attachmentIDs: [String] = [], place: Position? = nil, earlier: [ChatWireEarlierMessage] = [], localSearch: FolderChatScope? = nil) -> ChatTurnRequest {
+            ChatTurnRequest(turnID: turnID, conversationID: conversationID, branchID: branchID, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: url.absoluteString, model: model, thinking: settings.thinking, actionTools: localSearch == nil, approvals: .default, temperature: settings.temperature, topP: settings.topP, repetitionPenalty: settings.repetitionPenalty, instructions: settings.instructions, reasoningEffort: settings.reasoningEffort, maxTokens: settings.maxTokens, mode: place?.answersAgain == true ? .regenerate : .append, fromMessageID: place?.message, earlier: earlier.isEmpty ? nil : earlier, inferenceAPIKey: bearer, localSearch: localSearch, disabledTools: settings.tools.disabled.isEmpty ? nil : settings.tools.disabled, askBeforeFetch: settings.tools.askBeforeFetch ? true : nil, webSearchProvider: settings.tools.searchProvider, webSearchAPIKey: settings.tools.searchKey, connectorTools: settings.tools.connectors.isEmpty ? nil : settings.tools.connectors, approvedConnectorTools: settings.tools.approvedConnectors.isEmpty ? nil : settings.tools.approvedConnectors)
+        }
     }
     /// What Settings, this chat and saved memory ask of a turn, fixed when it is sent.
     struct Settings: Equatable, Sendable {
@@ -169,7 +173,7 @@ actor OwnerChatSession {
         if localSearch != nil || object["local_search"] != nil { try await client.setFolderScope(conversationID: id, scope: localSearch) }
         try checkPreparation()
         let turnID = UUID().uuidString.lowercased()
-        let request = ChatTurnRequest(turnID: turnID, conversationID: id, branchID: branch, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: target.url.absoluteString, model: target.model, thinking: target.settings.thinking, actionTools: localSearch == nil, approvals: .default, temperature: target.settings.temperature, topP: target.settings.topP, repetitionPenalty: target.settings.repetitionPenalty, instructions: target.settings.instructions, reasoningEffort: target.settings.reasoningEffort, maxTokens: target.settings.maxTokens, mode: place?.answersAgain == true ? .regenerate : .append, fromMessageID: place?.message, earlier: unseen.isEmpty ? nil : unseen, inferenceAPIKey: target.bearer, localSearch: localSearch, disabledTools: tools.disabled.isEmpty ? nil : tools.disabled, askBeforeFetch: tools.askBeforeFetch ? true : nil, webSearchProvider: tools.searchProvider, webSearchAPIKey: tools.searchKey, connectorTools: tools.connectors.isEmpty ? nil : tools.connectors, approvedConnectorTools: tools.approvedConnectors.isEmpty ? nil : tools.approvedConnectors)
+        let request = target.request(turnID: turnID, conversationID: id, branchID: branch, revision: revision, text: text, attachmentIDs: attachmentIDs, place: place, earlier: unseen, localSearch: localSearch)
         try await onAuthority(id, storeUUID, turnID)
         try checkPreparation()
         reducer = ChatTurnReducer(turnID: turnID); unavailable = [:]; answered = []; state = .streaming; publish()

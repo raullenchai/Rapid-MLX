@@ -15,6 +15,8 @@ protocol ChatTurnClient: Sendable {
     func supportsTurnTools() async throws -> Bool
     func supportsFromMessage() async throws -> Bool
     func supportsCloud() async throws -> Bool
+    /// Lets the model read what every chat begins with. Nothing is stored.
+    func prepare(_ request: ChatTurnRequest) async throws
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics?
     func setFolderScope(conversationID: String, scope: FolderChatScope?) async throws
     func sourcePreview(conversationID: String, attachmentID: String) async throws -> FolderSourcePreview
@@ -45,6 +47,7 @@ extension ChatTurnClient {
     func supportsTurnTools() async throws -> Bool { false }
     func supportsFromMessage() async throws -> Bool { false }
     func supportsCloud() async throws -> Bool { false }
+    func prepare(_ request: ChatTurnRequest) async throws {}
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics? { nil }
     func setFolderScope(conversationID: String, scope: FolderChatScope?) async throws { throw ChatTurnClientError.invalidResponse }
     func sourcePreview(conversationID: String, attachmentID: String) async throws -> FolderSourcePreview { throw ChatTurnClientError.invalidResponse }
@@ -137,6 +140,11 @@ actor URLSessionChatTurnClient: ChatTurnClient {
 
     func supportsFromMessage() async throws -> Bool { try await supports("from_message_v1") }
     func supportsCloud() async throws -> Bool { try await supports("cloud_inference_v1") }
+
+    func prepare(_ request: ChatTurnRequest) async throws {
+        guard try await supports("prepare_v1") else { return }
+        let _: ChatWireJSON = try await json(["prepare"], method: "POST", body: validatedBody(request))
+    }
 
     private func supports(_ capability: String) async throws -> Bool {
         let response: ChatWireJSON = try await json(["capabilities"])

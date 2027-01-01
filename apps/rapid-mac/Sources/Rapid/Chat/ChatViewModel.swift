@@ -1981,9 +1981,28 @@ final class ChatViewModel {
             }
     }
 
+    /// Lets a model that was just loaded read what every new chat begins with,
+    /// so the first answer starts as fast as the next ones. Best effort: a
+    /// question that comes first simply reads it itself.
+    func prepareFirstAnswer(alias: String) async {
+        guard isOwnerBackedChat, !isCloudChat, folderChatScope == nil, !isStreaming else { return }
+        let settings = ownerTurnSettings(global: customInstructions.global, conversation: conversationInstructions, memoryContext: memoryStore?.formattedForPrompt())
+        let request = ownerTarget(alias: alias, settings: settings).request(turnID: "new", conversationID: "new", branchID: "new")
+        if let ownerClientFactory {
+            try? await ownerClientFactory().prepare(request)
+        } else if let connection = try? await ChatOwnerConnection.connectIfEnabled(backend: .ownerV1, environment: ownerEnvironment) {
+            try? await connection.turnClient().prepare(request)
+            await connection.close()
+        }
+    }
+
+    private func ownerTarget(alias: String, settings: OwnerChatSession.Settings) -> OwnerChatSession.Target {
+        .init(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias, settings: settings)
+    }
+
     private func sendViaOwner(text: String, alias: String, settings: OwnerChatSession.Settings, placeholderIndex: Int, epoch: Int) async {
         let id = messages[placeholderIndex].id
-        let target = OwnerChatSession.Target(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias, settings: settings)
+        let target = ownerTarget(alias: alias, settings: settings)
         do {
             let terminal: ChatWireTurnTerminal?
             do {
