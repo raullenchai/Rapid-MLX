@@ -27,7 +27,8 @@ PLAIN = frozenset({
 })
 # fmt: on
 # Git is not here: a repository's own configuration can name programs that
-# even ``git status`` runs.
+# even ``git status`` runs. Nor is ``printf``: the shell's own one can assign to
+# a variable such as PATH (``printf 'x%n' PATH``).
 
 _SAFE = r"A-Za-z0-9_./:@%+=,^~\-"
 TOKEN = re.compile(
@@ -55,7 +56,6 @@ def _options(arguments):
 CHECKED = {
     "command": lambda a: a[:1] in (["-v"], ["-V"]),
     "find": lambda a: not any(FIND_ACTIONS.match(word) for word in a),
-    "printf": lambda a: not a or not a[0].startswith("-"),
     "rg": lambda a: not any(w.startswith(("--pre", "--hostname-bin")) for w in a),
     "sort": lambda a: all(SORT_OPTION.fullmatch(word) for word in _options(a)),
     # An operand could be the output file.

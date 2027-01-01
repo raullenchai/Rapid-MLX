@@ -238,6 +238,8 @@ def test_commands_that_only_read_run_unasked(command, tmp_path):
         "rg -?pre=./x y a",
         "printf -v PATH %s .; ls",
         "printf -vPATH .; ls",
+        "printf 'x%n' PATH; cat a",
+        "printf '%-*n' 1 PATH; cat a",
         "uniq - -notes.txt",
         "uniq -- -a -notes.txt",
         "touch {.zlogin,x}",
