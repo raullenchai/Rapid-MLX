@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import io
 import math
+import wave
 
 import numpy as np
 
@@ -26,7 +28,7 @@ def convert_audio_output(
     if len(shape) == 1:
         source_channels = 1
     elif len(shape) == 2:
-        # The public contract is sample-first, matching scipy.wavfile,
+        # The public contract is sample-first, matching wavfile readers,
         # soundfile, and TTSEngine.to_bytes: (samples, channels).
         source_channels = shape[1]
     else:
@@ -80,7 +82,7 @@ def convert_audio_output(
     if target_rate <= 0:
         raise ValueError("sample_rate must be positive")
     if target_rate != source_rate:
-        from scipy.signal import resample_poly
+        from .resampling import resample_poly
 
         divisor = math.gcd(source_rate, target_rate)
         value = resample_poly(
@@ -94,3 +96,14 @@ def convert_audio_output(
     if target_channels == 1:
         value = value[:, 0]
     return value, target_rate, target_channels
+
+
+def encode_wav(samples: np.ndarray, sample_rate: int) -> bytes:
+    """Encode sample-first int16 audio as a 16-bit PCM WAV file."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setnchannels(1 if samples.ndim == 1 else samples.shape[1])
+        output.setsampwidth(2)
+        output.setframerate(sample_rate)
+        output.writeframes(samples.astype("<i2", copy=False).tobytes())
+    return buffer.getvalue()

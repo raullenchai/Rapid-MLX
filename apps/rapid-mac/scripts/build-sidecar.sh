@@ -136,7 +136,8 @@ FFMPEG_BUILD_JOBS="${FFMPEG_BUILD_JOBS:-4}"
 # The 17 removed Mach-Os (234 measured before) were all theirs; nothing new is signed.
 # Re-locked at 206 on 2026-12-28: matplotlib's 11 extension modules are gone too.
 # Re-locked at 205 on 2027-01-01: hf_transfer's extension module is gone.
-MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-205}"
+# Re-locked at 105 on 2027-01-01: SciPy's 100 native libraries are gone.
+MACHO_BASELINE_COUNT="${MACHO_BASELINE_COUNT:-105}"
 # Allow modest drift without blocking — wheel updates sometimes shift
 # 1-2 .so files. Bigger drift means a new dependency, needs review.
 # Kept at 5 across the 51 → 77 baseline rebase to give Pillow and
@@ -893,12 +894,7 @@ rm -rf \
 # they carry no Mach-Os (verified: pure .py + data fixtures).
 find "$STAGE/site-packages/numpy" -type d -name tests -prune -exec rm -rf {} + 2>/dev/null || true
 
-# Audio adds SciPy and mlx-audio, whose wheels include ~23 MB of their own
-# unit suites. Runtime never imports those suites. Keep
-# numpy.testing._private.extbuild above, however: SciPy 1.18's Array API
-# compatibility bootstrap clones NumPy's public attributes and imports
-# numpy.testing while `from scipy import signal` initializes.
-find "$STAGE/site-packages/scipy" -type d -name tests -prune -exec rm -rf {} + 2>/dev/null || true
+# Runtime never imports mlx-audio's own unit suites either.
 find "$STAGE/site-packages/mlx_audio" -type d -name tests -prune -exec rm -rf {} + 2>/dev/null || true
 
 # pyobjc-core wheels include their upstream extension test bundle and dSYM
@@ -908,23 +904,44 @@ find "$STAGE/site-packages/mlx_audio" -type d -name tests -prune -exec rm -rf {}
 rm -rf "$STAGE/site-packages/PyObjCTest"
 find "$STAGE/site-packages" -type d -name '*.dSYM' -prune -exec rm -rf {} +
 
-# The desktop Audio surface uses scipy.signal for input resampling. Speech WAV
-# output uses the standard-library `wave` writer, so scipy.io is not required.
-# SciPy's
-# signal import closure covers _lib/_external plus constants, fft, integrate,
-# interpolate, linalg, ndimage, optimize, sparse, spatial, special, and stats;
-# the subpackages below remain outside that closure (verified in the bundled
-# interpreter) and are not referenced anywhere in mlx_audio. Removing them
-# saves several MB and their native extensions while keeping the resampler
-# under the build smoke below.
-rm -rf \
-    "$STAGE/site-packages/scipy/cluster" \
-    "$STAGE/site-packages/scipy/datasets" \
-    "$STAGE/site-packages/scipy/differentiate" \
-    "$STAGE/site-packages/scipy/fftpack" \
-    "$STAGE/site-packages/scipy/io" \
-    "$STAGE/site-packages/scipy/misc" \
-    "$STAGE/site-packages/scipy/odr"
+# Speech recognition and Phi-4 multimodal use SciPy for one thing: resampling
+# audio. rapid_mlx.audio.resampling has the same two functions in NumPy, so
+# point them there and drop SciPy (52 MB and 100 native libraries). Fail when an
+# upstream import changes, so the patch is reviewed and not skipped.
+"$STAGE/python/bin/python3.12" - "$STAGE/site-packages" <<'PY'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+patches = (
+    (
+        "mlx_audio/resample.py",
+        r"^from scipy import signal$",
+        "from rapid_mlx.audio import resampling as signal",
+        1,
+    ),
+    (
+        "mlx_vlm/models/phi4mm/processing_phi4mm.py",
+        r"\bimport scipy\.signal$",
+        "from rapid_mlx.audio import resampling",
+        3,
+    ),
+    (
+        "mlx_vlm/models/phi4mm/processing_phi4mm.py",
+        r"\bscipy\.signal\.resample_poly\(",
+        "resampling.resample_poly(",
+        3,
+    ),
+)
+for name, old, new, expected in patches:
+    path = root / name
+    source, count = re.subn(old, new, path.read_text(encoding="utf-8"), flags=re.M)
+    if count != expected:
+        raise SystemExit(f"ERR: {name} uses SciPy differently; re-check its resampling")
+    path.write_text(source, encoding="utf-8")
+PY
+rm -rf "$STAGE/site-packages/scipy" "$STAGE/site-packages/"scipy-*.dist-info
 
 # mlx-audio ships implementations for dozens of TTS families. The desktop
 # picker deliberately exposes only Qwen3 CustomVoice: it offers real named
@@ -1279,7 +1296,7 @@ from rapid_mlx.image.sd35_runtime import SD35Large
 from rapid_mlx.image.sdxl_runtime import SDXL
 assert importlib.util.find_spec("torch") is None, "PyTorch must stay out of the DMG (size)"
 assert importlib.util.find_spec("matplotlib") is None, "matplotlib must stay out of the DMG (size)"
-for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six"):
+for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", "scipy"):
     assert importlib.util.find_spec(unused) is None, unused + " must stay out of the DMG (unused)"
 importlib.import_module("fontTools.ttLib")
 import transformers
@@ -1310,7 +1327,7 @@ print("mlx_vlm", mlx_vlm.__version__, "mflux", importlib.metadata.version("mflux
         PYTHONPATH="$STAGE/site-packages" \
         PYTHONNOUSERSITE=1 \
         "$STAGE/python/bin/python3.12" -s -c \
-        'from importlib.metadata import version; import numpy as np; import mlx_audio; from mlx_audio.stt.utils import load_model as load_stt_model; from transformers.models.whisper.feature_extraction_whisper import WhisperFeatureExtractor; from mlx_audio.tts.generate import load_model as load_tts_model; from mlx_audio.tts.models.qwen3_tts import Model as Qwen3TTSModel; from scipy import signal; import soundfile; from rapid_mlx.audio.tts import AudioOutput, TTSEngine; payload = TTSEngine.__new__(TTSEngine).to_bytes(AudioOutput(audio=np.zeros(8, dtype=np.float32), sample_rate=24000, duration=8/24000), format="wav"); assert payload.startswith(b"RIFF"); print("mlx_audio", version("mlx-audio"))' 2>&1)" || {
+        'from importlib.metadata import version; import numpy as np; import mlx_audio; from mlx_audio.stt.utils import load_model as load_stt_model; from transformers.models.whisper.feature_extraction_whisper import WhisperFeatureExtractor; from mlx_audio.tts.generate import load_model as load_tts_model; from mlx_audio.tts.models.qwen3_tts import Model as Qwen3TTSModel; from mlx_audio.resample import resample_audio_array; assert resample_audio_array(np.zeros(441, dtype=np.float32), 44100, 16000).shape == (160,); import mlx_vlm.models.phi4mm.processing_phi4mm; import soundfile; from rapid_mlx.audio.tts import AudioOutput, TTSEngine; payload = TTSEngine.__new__(TTSEngine).to_bytes(AudioOutput(audio=np.zeros(8, dtype=np.float32), sample_rate=24000, duration=8/24000), format="wav"); assert payload.startswith(b"RIFF"); print("mlx_audio", version("mlx-audio"))' 2>&1)" || {
         echo "ERR: bundled audio runtime import failed — desktop Audio would be unusable:" >&2
         echo "$AUDIO_OUT" >&2
         exit 3

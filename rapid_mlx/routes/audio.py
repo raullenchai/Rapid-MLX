@@ -4262,35 +4262,27 @@ def _convert_music_wav(
     with wave.open(io.BytesIO(payload), "rb") as source:
         source_rate = source.getframerate()
         source_channels = source.getnchannels()
+        sample_width = source.getsampwidth()
+        frames = source.readframes(source.getnframes())
     if sample_rate is None and channels is None:
         # Keep the backend's byte-for-byte output, including any metadata
         # chunks a future SA3 encoder adds. Conversion is strictly opt-in.
         return payload, source_rate, source_channels
 
-    import scipy.io.wavfile as wav
+    import numpy as np
 
-    from ..audio.output_format import convert_audio_output
+    from ..audio.output_format import convert_audio_output, encode_wav
 
-    decoded_rate, encoded = wav.read(io.BytesIO(payload))
-    if encoded.dtype == "int16":
-        audio = encoded.astype("float32") / 32768.0
-    elif encoded.dtype == "float32":
-        audio = encoded
-    else:
-        raise ValueError(f"unsupported music WAV sample type: {encoded.dtype}")
+    if sample_width != 2:
+        raise ValueError(f"unsupported music WAV sample width: {sample_width}")
     converted, output_rate, output_channels = convert_audio_output(
-        audio,
-        int(decoded_rate),
+        np.frombuffer(frames, dtype="<i2").reshape(-1, source_channels),
+        source_rate,
         sample_rate=sample_rate,
         channels=channels,
     )
-    output = io.BytesIO()
-    wav.write(
-        output,
-        output_rate,
-        (converted * 32767.0).round().astype("int16"),
-    )
-    return output.getvalue(), output_rate, output_channels
+    samples = (converted * 32767.0).round().astype("int16")
+    return encode_wav(samples, output_rate), output_rate, output_channels
 
 
 def _resolve_music_model(model: str | None) -> tuple[str, str]:

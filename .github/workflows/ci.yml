@@ -650,6 +650,8 @@ jobs:
             tests/test_tool_logits.py \
             tests/test_no_mllm_flag.py \
             tests/test_audio_music_route.py \
+            tests/test_audio_output_format.py \
+            tests/test_audio_resampling.py \
             tests/test_stt_vad_pretrim.py \
             tests/test_stt_openai_shape.py \
             tests/test_stt_impossible_tail.py \

@@ -181,10 +181,10 @@ class AudioProcessor:
 
             save_audio(audio, str(path), sample_rate=sr)
         except ImportError:
-            import scipy.io.wavfile as wav
+            from .output_format import encode_wav
 
-            audio_int16 = (audio * 32767).astype(np.int16)
-            wav.write(str(path), sr, audio_int16)
+            audio_int16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
+            Path(path).write_bytes(encode_wav(audio_int16, sr))
 
         logger.info(f"Audio saved to {path}")
 
