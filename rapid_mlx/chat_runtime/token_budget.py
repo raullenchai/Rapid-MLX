@@ -41,16 +41,26 @@ def text_value(value):
     )
 
 
+def tool_result_text(part):
+    """What a tool call got back, including a refusal of its arguments."""
+    if part.part_kind == "tool-return":
+        return part.model_response_str()
+    if part.part_kind == "retry-prompt" and part.tool_name:
+        return part.model_response()
+    return None
+
+
 def part_tokens(part):
+    refusal = tool_result_text(part) if part.part_kind == "retry-prompt" else None
     cost = 8 + estimate_text(
-        text_value(getattr(part, "content", getattr(part, "args", "")))
+        refusal or text_value(getattr(part, "content", getattr(part, "args", "")))
     )
     content = getattr(part, "content", None)
     if isinstance(content, (list, tuple)):
         cost += IMAGE_TOKEN_ESTIMATE * sum(
             isinstance(item, BinaryContent) for item in content
         )
-    if getattr(part, "part_kind", "") in {"tool-call", "tool-return"}:
+    if part.part_kind in {"tool-call", "tool-return"} or refusal:
         cost += 8 + estimate_text(part.tool_name) + estimate_text(part.tool_call_id)
     return cost
 
@@ -85,12 +95,12 @@ def count_payload(messages, parameters=None, model=""):
                         "input": part.args_as_dict(),
                     }
                 )
-            elif kind == "tool-return":
+            elif (result := tool_result_text(part)) is not None:
                 blocks.append(
                     {
                         "type": "tool_result",
                         "tool_use_id": part.tool_call_id,
-                        "content": part.model_response_str(),
+                        "content": result,
                     }
                 )
         if blocks:
@@ -137,7 +147,7 @@ class TokenCounter:
             conversation += 8  # Role/template boundary, independent of part payload.
             for part in message.parts:
                 cost = part_tokens(part)
-                if part.part_kind == "tool-return":
+                if tool_result_text(part) is not None:
                     tool_output += cost
                 elif part.part_kind != "system-prompt":
                     conversation += cost

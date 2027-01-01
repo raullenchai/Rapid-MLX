@@ -25,6 +25,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import (
     IncompleteToolCall,
     ModelHTTPError,
+    UnexpectedModelBehavior,
     UsageLimitExceeded,
 )
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
@@ -45,6 +46,7 @@ from .execution_metrics import final_generation_metrics
 from .history import _project_messages
 from .model_client import ModelClients, inference_url
 from .presentation import ToolPresentation
+from .token_budget import tool_result_text
 from .tools import TurnDeps, available_tools, toolset, turn_result_byte_limit
 from .tools.action_tools import ActionTools
 from .tools.web import WebTools
@@ -210,7 +212,10 @@ def chat_agent(instructions, *, tools=True):
         toolsets=[toolset()] if tools else [],
         output_type=[str, DeferredToolRequests] if tools else str,
         capabilities=[BoundedHistory()],
-        retries=0,
+        # A call is checked before its tool runs, so telling the model what was
+        # wrong and letting it call again repeats no action. Small models often
+        # invent an argument. Empty answers have their own recovery below.
+        retries={"tools": 2, "output": 0},
     )
 
 
@@ -744,7 +749,7 @@ class Runtime:
                     deps.result_budget_exhausted
                     or deps.context_compacted
                     or any(
-                        part.part_kind == "tool-return"
+                        tool_result_text(part) is not None
                         for message in new_messages
                         for part in message.parts
                     )
@@ -1234,6 +1239,16 @@ class Runtime:
                     _completed_messages(run.new_messages(), history),
                     run.usage,
                 )
+            except UnexpectedModelBehavior:
+                if attempt or deps.subagent_id:
+                    raise
+                # The model kept calling a tool with arguments it does not take.
+                # Nothing ran, so answer from what there is instead of failing.
+                return (
+                    "",
+                    _completed_messages(run.new_messages(), history),
+                    run.usage,
+                )
             except (
                 UsageLimitExceeded,
                 ModelHTTPError,
@@ -1276,7 +1291,7 @@ def _completed_messages(messages, prior_messages=()):
         p.tool_call_id
         for m in messages
         for p in m.parts
-        if p.part_kind == "tool-return"
+        if tool_result_text(p) is not None
     }
     paired = calls & returns
     result = []
@@ -1284,7 +1299,7 @@ def _completed_messages(messages, prior_messages=()):
         parts = [
             p
             for p in message.parts
-            if p.part_kind not in {"tool-call", "tool-return"}
+            if (p.part_kind != "tool-call" and tool_result_text(p) is None)
             or p.tool_call_id in paired
         ]
         if parts:
@@ -1309,13 +1324,13 @@ def _durable_messages(messages) -> list[dict]:
                         "args": part.args_as_dict(),
                     }
                 )
-            elif part.part_kind == "tool-return":
+            elif (result := tool_result_text(part)) is not None:
                 parts.append(
                     {
                         "type": "tool_result",
                         "call_id": part.tool_call_id,
                         "name": part.tool_name,
-                        "result": part.model_response_str(),
+                        "result": result,
                     }
                 )
         if parts:
