@@ -606,6 +606,13 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
     let earlier: [ChatWireEarlierMessage]?
     let inferenceAPIKey: String?
     let localSearch: FolderChatScope?
+    /// Left out when unused, so an owner that predates them still answers.
+    let disabledTools: [String]?
+    let askBeforeFetch: Bool?
+    let webSearchProvider: String?
+    let webSearchAPIKey: String?
+    let connectorTools: [String]?
+    let approvedConnectorTools: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case v = "v"
@@ -634,6 +641,12 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
         case earlier = "earlier"
         case inferenceAPIKey = "inference_api_key"
         case localSearch = "local_search"
+        case disabledTools = "disabled_tools"
+        case askBeforeFetch = "ask_before_fetch"
+        case webSearchProvider = "web_search_provider"
+        case webSearchAPIKey = "web_search_api_key"
+        case connectorTools = "connector_tools"
+        case approvedConnectorTools = "approved_connector_tools"
     }
 
     init(
@@ -662,7 +675,13 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
         fromMessageID: String? = nil,
         earlier: [ChatWireEarlierMessage]? = nil,
         inferenceAPIKey: String? = nil,
-        localSearch: FolderChatScope? = nil
+        localSearch: FolderChatScope? = nil,
+        disabledTools: [String]? = nil,
+        askBeforeFetch: Bool? = nil,
+        webSearchProvider: String? = nil,
+        webSearchAPIKey: String? = nil,
+        connectorTools: [String]? = nil,
+        approvedConnectorTools: [String]? = nil
     ) {
         self.v = v
         self.turnID = turnID
@@ -690,10 +709,16 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
         self.earlier = earlier
         self.inferenceAPIKey = inferenceAPIKey
         self.localSearch = localSearch
+        self.disabledTools = disabledTools
+        self.askBeforeFetch = askBeforeFetch
+        self.webSearchProvider = webSearchProvider
+        self.webSearchAPIKey = webSearchAPIKey
+        self.connectorTools = connectorTools
+        self.approvedConnectorTools = approvedConnectorTools
     }
 
     init(from decoder: Decoder) throws {
-        try checkWireKeys(decoder, allowed: ["v", "turn_id", "conversation_id", "workspace", "branch_id", "expected_revision", "text", "attachment_ids", "inference_url", "model", "surface", "thinking", "action_tools", "approvals", "temperature", "top_p", "repetition_penalty", "instructions", "reasoning_effort", "max_tokens", "context_tokens", "mode", "from_message_id", "earlier", "inference_api_key", "local_search"])
+        try checkWireKeys(decoder, allowed: ["v", "turn_id", "conversation_id", "workspace", "branch_id", "expected_revision", "text", "attachment_ids", "inference_url", "model", "surface", "thinking", "action_tools", "approvals", "temperature", "top_p", "repetition_penalty", "instructions", "reasoning_effort", "max_tokens", "context_tokens", "mode", "from_message_id", "earlier", "inference_api_key", "local_search", "disabled_tools", "ask_before_fetch", "web_search_provider", "web_search_api_key", "connector_tools", "approved_connector_tools"])
         let c = try decoder.container(keyedBy: CodingKeys.self)
         v = try c.value(Int.self, forKey: .v, default: 1)
         guard v == 1 else { throw ChatWireError.invalidField("v") }
@@ -736,6 +761,12 @@ struct ChatTurnRequest: Codable, Equatable, Sendable {
         guard (earlier?.count ?? 0) <= 4096 else { throw ChatWireError.invalidField("earlier") }
         inferenceAPIKey = try c.decodeIfPresent(String.self, forKey: .inferenceAPIKey)
         localSearch = try c.decodeIfPresent(FolderChatScope.self, forKey: .localSearch)
+        disabledTools = try c.decodeIfPresent([String].self, forKey: .disabledTools)
+        askBeforeFetch = try c.decodeIfPresent(Bool.self, forKey: .askBeforeFetch)
+        webSearchProvider = try c.decodeIfPresent(String.self, forKey: .webSearchProvider)
+        webSearchAPIKey = try c.decodeIfPresent(String.self, forKey: .webSearchAPIKey)
+        connectorTools = try c.decodeIfPresent([String].self, forKey: .connectorTools)
+        approvedConnectorTools = try c.decodeIfPresent([String].self, forKey: .approvedConnectorTools)
     }
 }
 

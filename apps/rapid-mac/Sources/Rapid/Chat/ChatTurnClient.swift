@@ -12,6 +12,7 @@ protocol ChatTurnClient: Sendable {
     func deleteConversation(id: String) async throws
     func supportsFolderChat() async throws -> Bool
     func supportsTurnSettings() async throws -> Bool
+    func supportsTurnTools() async throws -> Bool
     func supportsFromMessage() async throws -> Bool
     func supportsCloud() async throws -> Bool
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics?
@@ -41,6 +42,7 @@ extension ChatTurnClient {
     func deleteConversation(id: String) async throws { throw ChatTurnClientError.invalidResponse }
     func supportsFolderChat() async throws -> Bool { false }
     func supportsTurnSettings() async throws -> Bool { false }
+    func supportsTurnTools() async throws -> Bool { false }
     func supportsFromMessage() async throws -> Bool { false }
     func supportsCloud() async throws -> Bool { false }
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics? { nil }
@@ -131,6 +133,7 @@ actor URLSessionChatTurnClient: ChatTurnClient {
     func supportsFolderChat() async throws -> Bool { try await supports("grounded_folder_chat_v1") }
 
     func supportsTurnSettings() async throws -> Bool { try await supports("turn_settings_v1") }
+    func supportsTurnTools() async throws -> Bool { try await supports("turn_tools_v1") }
 
     func supportsFromMessage() async throws -> Bool { try await supports("from_message_v1") }
     func supportsCloud() async throws -> Bool { try await supports("cloud_inference_v1") }

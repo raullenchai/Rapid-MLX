@@ -108,6 +108,12 @@ final class MCPToolApprovalStore {
         mode == .autoApproveAll || grantedTools.contains(toolName)
     }
 
+    /// Remember that this tool needs no question, until it is revoked.
+    func grant(_ toolName: String) {
+        defaults.set(true, forKey: Self.grantKey(toolName))
+        grantedTools.insert(toolName)
+    }
+
     /// Forget every remembered grant. The blanket auto-approve mode is a
     /// separate switch and is left alone — a user resetting individual grants
     /// has not asked to change the global posture.
@@ -214,10 +220,7 @@ final class MCPToolApprovalStore {
     /// Called by the SwiftUI dialog with the user's choice; resumes the tool.
     func answer(_ decision: Decision) {
         guard let pending = pendingRequest else { return }
-        if decision == .alwaysAllowTool {
-            defaults.set(true, forKey: Self.grantKey(pending.toolName))
-            grantedTools.insert(pending.toolName)
-        }
+        if decision == .alwaysAllowTool { grant(pending.toolName) }
         pendingRequest = nil
         pendingContinuation?.resume(returning: decision)
         pendingContinuation = nil

@@ -323,6 +323,7 @@ final class ChatViewModel {
     private var ownerConnections: [UUID: ChatOwnerConnection] = [:]
     struct OwnerApproval: Equatable {
         let opID: String
+        let tool: String
         let title: String
         let summary: String
         let preview: String
@@ -1826,6 +1827,10 @@ final class ChatViewModel {
                 var settings = OwnerChatSession.Settings()
                 settings.maxTokens = min(model.requestDefaults.maxTokens, settings.maxTokens)
                 settings.reasoningEffort = model.requestDefaults.reasoningEffort
+                settings.tools = ownerTools()
+                // Connectors can read this Mac, so they never answer to a cloud model.
+                settings.tools.connectors = []
+                settings.tools.approvedConnectors = []
                 return try await ownerTurn(
                     text: messages[placeholderIndex - 1].content,
                     target: .init(url: credential.baseURL, bearer: credential.apiKey, model: model.id, settings: settings, isCloud: true),
@@ -2052,7 +2057,13 @@ final class ChatViewModel {
             guard let projection = snapshot.projection else { continue }
             terminal = projection.terminal
             let approvals = ownerProjectionApprovals(projection, unavailable: snapshot.unavailablePermissions)
-            if approvals != ownerApprovals { ownerApprovals = approvals }
+            if approvals != ownerApprovals {
+                ownerApprovals = approvals
+                // "Always allow" also covers what the same answer asks next.
+                for approval in approvals.values where !approval.unavailable && isAlwaysAllowed(approval) {
+                    resolveOwnerPermission(opID: approval.opID, allow: true)
+                }
+            }
             var rows = ownerProjectionMessages(projection, thinking: snapshot.thinking, assistantID: placeholder.id, createdAt: placeholder.createdAt)
             if case .failed(let message) = snapshot.state { rows[0].status = .failed; rows[0].errorMessage = message }
             rows[0].parentID = placeholder.parentID
@@ -2165,6 +2176,7 @@ final class ChatViewModel {
     /// The same instruction layers and sampling the built-in loop sends.
     private func ownerTurnSettings(global: String, conversation: String, memoryContext: String?) -> OwnerChatSession.Settings {
         var settings = OwnerChatSession.Settings()
+        settings.tools = ownerTools()
         settings.instructions = Self.normalizedInstruction(Self.effectiveSystemPrompt(
             baseInstruction: nil, dateContext: "", memoryContext: memoryContext,
             global: global, conversation: conversation
@@ -2179,6 +2191,56 @@ final class ChatViewModel {
         // Left out until the person moves it, so the model's own default applies.
         settings.repetitionPenalty = sampling.repetitionPenaltyIsImplicitDefault ? nil : sampling.repetitionPenalty
         return settings
+    }
+
+    /// The tool switches, page approval, search service and connectors in
+    /// Settings, under the names the harness uses.
+    private func ownerTools() -> OwnerChatSession.Tools {
+        let harnessNames = ["web_search": "web_search", "browse": "web_fetch", "weather": "weather", "read_document": "read_attachment"]
+        var result = OwnerChatSession.Tools()
+        result.disabled = disabledTools.compactMap { harnessNames[$0] }.sorted()
+        guard let registry = tools as? CompositeToolRegistry else { return result }
+        result.askBeforeFetch = registry.builtin.browseApproval.mode == .ask
+        let search = registry.builtin.webSearch
+        // The harness has no DuckDuckGo; its own free service answers instead.
+        if search.provider != .duckduckgo {
+            result.searchProvider = search.provider.rawValue
+            result.searchKey = search.apiKey(for: search.provider)
+        }
+        result.connectors = registry.mcp.definitions.map(\.function.name).sorted()
+        result.approvedConnectors = result.connectors.filter(registry.mcp.approval.isGranted)
+        return result
+    }
+
+    enum StandingApproval { case webPages, connectorTool }
+
+    /// What "Always allow" would cover. Nil when each request needs its own answer.
+    func standingApproval(for approval: OwnerApproval) -> StandingApproval? {
+        guard let registry = tools as? CompositeToolRegistry else { return nil }
+        if approval.tool == "web_fetch" { return .webPages }
+        return registry.mcp.definitions.contains { $0.function.name == approval.tool } ? .connectorTool : nil
+    }
+
+    private func isAlwaysAllowed(_ approval: OwnerApproval) -> Bool {
+        guard let registry = tools as? CompositeToolRegistry else { return false }
+        return switch standingApproval(for: approval) {
+        case .webPages: registry.builtin.browseApproval.mode == .autoApproveAll
+        case .connectorTool: registry.mcp.approval.isGranted(approval.tool)
+        case nil: false
+        }
+    }
+
+    /// Keeps the same setting the Settings window shows, then allows this request.
+    func alwaysAllowOwnerTool(_ approval: OwnerApproval) {
+        guard let registry = tools as? CompositeToolRegistry else { return }
+        switch standingApproval(for: approval) {
+        case .webPages: registry.builtin.browseApproval.mode = .autoApproveAll
+        case .connectorTool: registry.mcp.approval.grant(approval.tool)
+        case nil: return
+        }
+        for waiting in ownerApprovals.values where !waiting.unavailable && isAlwaysAllowed(waiting) {
+            resolveOwnerPermission(opID: waiting.opID, allow: true)
+        }
     }
 
     func resolveOwnerPermission(opID: String, allow: Bool) {

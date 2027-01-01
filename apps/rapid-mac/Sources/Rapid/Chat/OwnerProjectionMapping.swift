@@ -5,7 +5,7 @@ func ownerProjectionApprovals(_ projection: ChatTurnProjection, unavailable: Set
     Dictionary(uniqueKeysWithValues: projection.parts.compactMap { part -> (String, ChatViewModel.OwnerApproval)? in
         guard case .tool(let tool) = part, case .string(let opID) = tool.started?.args["op_id"],
               let request = projection.pendingPermissions.first(where: { $0.opID == opID }) else { return nil }
-        return (tool.callID, .init(opID: opID, title: request.title.isEmpty ? request.tool : request.title,
+        return (tool.callID, .init(opID: opID, tool: request.tool, title: request.title.isEmpty ? request.tool : request.title,
                                    summary: request.summary, preview: request.preview, unavailable: unavailable.contains(opID)))
     })
 }
