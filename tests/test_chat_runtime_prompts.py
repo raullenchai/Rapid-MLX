@@ -249,3 +249,40 @@ def test_synthesis_and_child_capability_boundaries():
     assert "For software engineering tasks" in child
     assert "with the terminal tool" not in child
     assert "Delegate independent" not in child
+
+
+def test_user_instructions_come_last_and_stay_out_of_helpers():
+    asked = "Answer like a pirate."
+    main = build_instructions(deps(user_instructions=asked), {"web_search"})
+    assert main.endswith("# User instructions and memory\n" + asked)
+    assert asked in build_instructions(
+        deps(user_instructions=asked), set(), synthesis=True
+    )
+    assert asked not in build_instructions(
+        deps(user_instructions=asked), {"web_search"}, child=True
+    )
+    assert "# User instructions" not in build_instructions(deps(), {"web_search"})
+
+
+def test_only_chosen_sampling_reaches_the_server():
+    from rapid_mlx.chat_runtime.runtime import _model_settings
+
+    base = {
+        "turn_id": "t",
+        "conversation_id": "c",
+        "branch_id": "b",
+        "expected_revision": 0,
+        "inference_url": "http://localhost:18800",
+        "model": "m",
+    }
+    plain = _model_settings(TurnRequest(**base))
+    assert "top_p" not in plain
+    assert plain["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    chosen = _model_settings(
+        TurnRequest(**base, top_p=0.5, repetition_penalty=1.2, thinking=True)
+    )
+    assert chosen["top_p"] == 0.5
+    assert chosen["extra_body"]["repetition_penalty"] == 1.2
+    assert chosen["extra_body"]["chat_template_kwargs"] == {"enable_thinking": True}
+    with pytest.raises(ValidationError):
+        TurnRequest(**base, top_p=0)

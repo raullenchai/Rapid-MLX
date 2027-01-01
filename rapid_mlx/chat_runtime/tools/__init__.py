@@ -38,6 +38,7 @@ class TurnDeps:
     actions: Any = None
     action_tools: bool = True
     approvals_always: bool = False
+    user_instructions: str = ""
     web: WebTools | None = None
     sources: dict[str, dict] = field(default_factory=dict)
     context_budget: int = 16384

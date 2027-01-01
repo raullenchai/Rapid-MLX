@@ -429,3 +429,16 @@ async def test_history_summaries_derive_title_and_selected_branch_message_count(
     )
     assert summary["display_title"] == "New chat"
     assert summary["message_count"] == 0
+
+
+async def test_turn_settings_are_part_of_idempotency_but_not_old_hashes(store):
+    conversation = await store.create_conversation()
+    plain = request(conversation)
+    await store.begin_turn(plain)
+    # An older client's replay, without the newer fields, is the same request.
+    _, created = await store.begin_turn(
+        {**plain, "top_p": None, "repetition_penalty": None, "instructions": ""}
+    )
+    assert not created
+    with pytest.raises(Conflict):
+        await store.begin_turn({**plain, "instructions": "Be brief."})

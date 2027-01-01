@@ -6,6 +6,16 @@ actor OwnerChatSession {
         let url: URL
         let bearer: String?
         let model: String
+        var settings = Settings()
+    }
+    /// What Settings, this chat and saved memory ask of a turn, fixed when it is sent.
+    struct Settings: Equatable, Sendable {
+        var thinking = false
+        var temperature = 0.7
+        var topP: Double?
+        var repetitionPenalty: Double?
+        var maxTokens = 32768
+        var instructions: String?
     }
     enum State: Equatable, Sendable { case idle, streaming, reconnecting, finished, failed(String) }
     enum SessionError: Error { case busy, invalidConversation, permissionUnavailable }
@@ -77,6 +87,12 @@ actor OwnerChatSession {
             }
         }
         try checkPreparation()
+        let needsTurnSettings = target.settings.topP != nil || target.settings.repetitionPenalty != nil || target.settings.instructions != nil
+        if needsTurnSettings, try await !client.supportsTurnSettings() {
+            // Never answer while quietly ignoring what the person asked for.
+            throw ChatOwnerTurnRejection(message: String(localized: "An older copy of Rapid-MLX is still running chat. Quit it, then send again."))
+        }
+        try checkPreparation()
         let storeUUID = try await client.ownerStoreUUID()
         try checkPreparation()
         let conversation: ChatWireJSON
@@ -101,7 +117,7 @@ actor OwnerChatSession {
         if localSearch != nil || object["local_search"] != nil { try await client.setFolderScope(conversationID: id, scope: localSearch) }
         try checkPreparation()
         let turnID = UUID().uuidString.lowercased()
-        let request = ChatTurnRequest(turnID: turnID, conversationID: id, branchID: branch, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: target.url.absoluteString, model: target.model, actionTools: localSearch == nil, approvals: .default, inferenceAPIKey: target.bearer, localSearch: localSearch)
+        let request = ChatTurnRequest(turnID: turnID, conversationID: id, branchID: branch, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: target.url.absoluteString, model: target.model, thinking: target.settings.thinking, actionTools: localSearch == nil, approvals: .default, temperature: target.settings.temperature, topP: target.settings.topP, repetitionPenalty: target.settings.repetitionPenalty, instructions: target.settings.instructions, maxTokens: target.settings.maxTokens, inferenceAPIKey: target.bearer, localSearch: localSearch)
         try await onAuthority(id, storeUUID, turnID)
         try checkPreparation()
         reducer = ChatTurnReducer(turnID: turnID); unavailable = [:]; state = .streaming; publish()

@@ -11,6 +11,7 @@ protocol ChatTurnClient: Sendable {
     func ownerStoreUUID() async throws -> UUID?
     func deleteConversation(id: String) async throws
     func supportsFolderChat() async throws -> Bool
+    func supportsTurnSettings() async throws -> Bool
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics?
     func setFolderScope(conversationID: String, scope: FolderChatScope?) async throws
     func sourcePreview(conversationID: String, attachmentID: String) async throws -> FolderSourcePreview
@@ -37,6 +38,7 @@ extension ChatTurnClient {
     func ownerStoreUUID() async throws -> UUID? { nil }
     func deleteConversation(id: String) async throws { throw ChatTurnClientError.invalidResponse }
     func supportsFolderChat() async throws -> Bool { false }
+    func supportsTurnSettings() async throws -> Bool { false }
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics? { nil }
     func setFolderScope(conversationID: String, scope: FolderChatScope?) async throws { throw ChatTurnClientError.invalidResponse }
     func sourcePreview(conversationID: String, attachmentID: String) async throws -> FolderSourcePreview { throw ChatTurnClientError.invalidResponse }
@@ -122,11 +124,15 @@ actor URLSessionChatTurnClient: ChatTurnClient {
         guard http.statusCode == 204 else { throw ChatTurnClientError.http(status: http.statusCode) }
     }
 
-    func supportsFolderChat() async throws -> Bool {
+    func supportsFolderChat() async throws -> Bool { try await supports("grounded_folder_chat_v1") }
+
+    func supportsTurnSettings() async throws -> Bool { try await supports("turn_settings_v1") }
+
+    private func supports(_ capability: String) async throws -> Bool {
         let response: ChatWireJSON = try await json(["capabilities"])
         guard case .object(let value) = response,
               case .object(let capabilities) = value["capabilities"] else { return false }
-        return capabilities["grounded_folder_chat_v1"] == .bool(true)
+        return capabilities[capability] == .bool(true)
     }
 
     func generationMetrics(conversationID: String, turnID: String) async throws -> SavedGenerationMetrics? {

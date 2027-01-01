@@ -36,6 +36,9 @@ actor FakeChatTurnClient: ChatTurnClient {
     func setFolderGate(capability: Bool, gate: @escaping @Sendable () async -> Void) {
         if capability { capabilityGate = gate } else { scopeGate = gate }
     }
+    private(set) var turnSettingsSupported = true
+    func pretendToBeOlder() { turnSettingsSupported = false }
+    func supportsTurnSettings() async throws -> Bool { turnSettingsSupported }
     var folderChatSupported = false
     private(set) var folderScopes: [FolderChatScope?] = []
     func enableFolderChat() { folderChatSupported = true }

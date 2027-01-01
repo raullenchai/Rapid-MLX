@@ -517,6 +517,11 @@ final class SamplingConfig {
         return Self.clamped(max(maxTokens, effectiveChatFloor), to: Self.maxTokensRange)
     }
 
+    /// The limit the person set, or ``nil`` while it is the default or our own raise.
+    var chosenMaxTokens: Int? {
+        maxTokensIsAutoScaled || maxTokens == Self.maxTokensDefault ? nil : maxTokens
+    }
+
     /// Resolve the current global sampling knobs into a wire-ready value.
     /// The minimal menu-bar app has a single ephemeral conversation with no
     /// per-session overrides, so this reads the Settings-backed properties

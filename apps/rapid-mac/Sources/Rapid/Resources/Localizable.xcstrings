@@ -26690,6 +26690,16 @@
         }
       }
     },
+    "An older copy of Rapid-MLX is still running chat. Quit it, then send again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还有一个旧版 Rapid-MLX 在处理聊天。请先退出它，再重新发送。"
+          }
+        }
+      }
+    },
     "Update the chat owner to use folder chat." : {
       "localizations" : {
         "zh-Hans" : {

@@ -241,4 +241,7 @@ def build_instructions(deps, names, *, synthesis=False, child=False) -> str:
             + json.dumps(deps.workspace)
             + "; file paths may be absolute, relative to this workspace, or ~/path."
         )
+    # Last, so it outranks the general style rules above it.
+    if deps.user_instructions and not child:
+        parts.append("# User instructions and memory\n" + deps.user_instructions)
     return "\n\n".join(parts)

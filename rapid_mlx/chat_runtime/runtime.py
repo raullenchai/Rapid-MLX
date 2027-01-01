@@ -92,6 +92,12 @@ class TurnRequest(BaseModel):
     action_tools: bool = True
     approvals: Literal["default", "always"] = "default"
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
+    top_p: float | None = Field(default=None, gt=0, le=1, allow_inf_nan=False)
+    repetition_penalty: float | None = Field(
+        default=None, ge=0.5, le=2, allow_inf_nan=False
+    )
+    # What the user asked for in Settings, this chat, or saved memory.
+    instructions: str = Field(default="", max_length=65536)
     max_tokens: int = Field(default=32768, ge=1, le=32768)
     context_tokens: int = Field(default=32768, ge=512, le=131072)
     mode: Literal["append", "regenerate"] = "append"
@@ -183,6 +189,21 @@ class BoundedHistory(AbstractCapability[TurnDeps]):
         from .context import prepare_helper_context
 
         return await prepare_helper_context(ctx, request_context)
+
+
+def _model_settings(request: TurnRequest) -> dict:
+    """Sampling the client chose; an omitted knob keeps the server's default."""
+    extra: dict = {"chat_template_kwargs": {"enable_thinking": request.thinking}}
+    if request.repetition_penalty is not None:
+        extra["repetition_penalty"] = request.repetition_penalty
+    settings: dict = {
+        "max_tokens": request.max_tokens,
+        "temperature": request.temperature,
+        "extra_body": extra,
+    }
+    if request.top_p is not None:
+        settings["top_p"] = request.top_p
+    return settings
 
 
 def chat_instructions(ctx: RunContext[TurnDeps]) -> str:
@@ -531,6 +552,7 @@ class Runtime:
             turn_id=request.turn_id if running else "",
             actions=self.actions if running else None,
             approvals_always=request.approvals == "always",
+            user_instructions=request.instructions.strip(),
             usage_limits=self.usage_limits,
         )
         model = self.model_override or self.clients.model(
@@ -663,13 +685,7 @@ class Runtime:
             deps.prepare_context = manager.prepare
             deps.token_counter = manager.counter
             self._presentations[tid] = ToolPresentation(deps.workspace)
-            settings = {
-                "max_tokens": request.max_tokens,
-                "temperature": request.temperature,
-                "extra_body": {
-                    "chat_template_kwargs": {"enable_thinking": request.thinking}
-                },
-            }
+            settings = _model_settings(request)
             final = ""
             for attempt in range(3):
                 # An exhausted turn gets one retry if its summary is empty.
