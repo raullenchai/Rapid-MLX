@@ -69,6 +69,9 @@ AXApplication title="Rapid-MLX"
               AXButton id="Settings.Category.performance" desc="Performance" enabled=true
           AXRow subrole=AXOutlineRow
             AXCell enabled=true
+              AXButton id="Settings.Category.cloud" desc="Cloud" enabled=true
+          AXRow subrole=AXOutlineRow
+            AXCell enabled=true
               AXButton id="Settings.Category.experimentalFeatures" desc="Experimental" enabled=true
           AXRow subrole=AXOutlineRow
             AXCell enabled=true

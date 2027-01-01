@@ -6,6 +6,8 @@ enum CloudChatError: Error, Equatable, Sendable {
     /// The person turned the cloud off in Settings.
     case turnedOff
     case outOfCredit
+    /// The free credit does not cover this model; added credit does.
+    case needsAddedCredit
     /// Too many requests, or the model is at capacity.
     case busy
     /// The model is no longer offered: read the account again.
@@ -64,7 +66,7 @@ struct CloudChatClient: CloudAnswering {
         do {
             try await attempt(turns, model: model, credential: credential, onEvent: onEvent)
         } catch let refused as CloudChatError where refused == .signIn {
-            // The key ran out or was replaced. One new one, then its answer
+            // The key ran out, was replaced, or is older than the model. One new one, then its answer
             // stands. A refusal comes before any text, so nothing is repeated.
             let renewed = try await self.credential(renewing: true, for: identity)
             try await attempt(turns, model: model, credential: renewed, onEvent: onEvent)
@@ -127,7 +129,9 @@ struct CloudChatClient: CloudAnswering {
         // Refused in the middle of an answer: asking again would repeat it.
         case (0, "invalid_api_key"): return .temporary
         case (402, _), (_, "insufficient_quota"): return .outOfCredit
-        case (401, _), (_, "invalid_api_key"): return .signIn
+        case (_, "model_not_unlocked"): return .needsAddedCredit
+        // A key older than the model: a renewed one can use it.
+        case (401, _), (_, "invalid_api_key"), (_, "model_not_allowed_for_key"): return .signIn
         case (429, _), (_, "rate_limit_exceeded"), (_, "model_at_capacity"): return .busy
         case (_, "model_not_found"): return .modelUnavailable
         case (500..., _), (0, _): return .temporary

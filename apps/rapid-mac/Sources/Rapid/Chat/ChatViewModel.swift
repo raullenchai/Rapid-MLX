@@ -238,6 +238,24 @@ final class ChatViewModel {
     /// Mac can never be sent anywhere else.
     private(set) var cloudModelID: String?
     var isCloudChat: Bool { cloudModelID != nil }
+
+    /// The cloud models to choose from: the account's, once one is connected.
+    var cloudModels: [CloudModel] {
+        guard let models = cloudAccount?.account?.models, !models.isEmpty else { return CloudModel.builtIn }
+        return models
+    }
+
+    /// What to call this conversation's model.
+    var cloudModelName: String {
+        (cloudModels + CloudModel.builtIn).first { $0.id == cloudModelID }?.displayName ?? cloudModelID ?? ""
+    }
+
+    /// Later messages of this cloud conversation go to another cloud model.
+    func changeCloudModel(to id: String) {
+        guard isCloudChat, !isStreaming else { return }
+        cloudModelID = id
+    }
+
     /// Tied to the row it happened on, so deleting or branching away from that
     /// row can never leave an instruction that acts on another one.
     private var cloudStop: (row: UUID?, problem: CloudChatError, credit: Decimal?)?
@@ -263,12 +281,12 @@ final class ChatViewModel {
 
     /// A cloud model was picked: the text being written moves to a new cloud
     /// conversation, and goes out only if Send was already pressed.
-    func continueInCloud() {
+    func continueInCloud(model: String = CloudModel.standardID) {
         let wasSent = startAndSendIntent.pending?.conversationID == activeConversationID
         let text = composerDraft
         let source = composerDraftKey
         if wasSent { clearComposerDraft() }
-        startCloudConversation()
+        startCloudConversation(model: model)
         if wasSent {
             send(text, alias: "")
         } else if !text.isEmpty, composerDraft.isEmpty {
@@ -1827,8 +1845,8 @@ final class ChatViewModel {
         finishCloudTurn(placeholderIndex: placeholderIndex, problem: problem)
     }
 
-    /// The model this conversation uses, or the service's current default when
-    /// that one is no longer offered.
+    /// The model this conversation was given. Never another one in its place:
+    /// that would send the text to, and charge for, something nobody picked.
     private func currentCloudModel(epoch: Int) async throws -> CloudModel {
         guard let cloudAccount else { throw CloudChatError.notAvailableYet }
         guard !cloudAccount.isOff else { throw CloudChatError.turnedOff }
@@ -1846,10 +1864,9 @@ final class ChatViewModel {
         guard let account = cloudAccount.account else {
             throw cloudAccount.problem.map(CloudChatClient.reason(for:)) ?? .signIn
         }
-        guard let model = account.models.first(where: { $0.id == cloudModelID }) ?? account.defaultModel else {
+        guard let model = account.models.first(where: { $0.id == cloudModelID }) else {
             throw CloudChatError.modelUnavailable
         }
-        cloudModelID = model.id
         return model
     }
 

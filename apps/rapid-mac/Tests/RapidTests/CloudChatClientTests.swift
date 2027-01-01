@@ -35,7 +35,7 @@ struct CloudChatClientTests {
         var text = ""
         var finish: String?
         try await client.send(
-            [.init(role: "user", content: "Hi")], model: #require(account.defaultModel)
+            [.init(role: "user", content: "Hi")], model: #require(account.models.first)
         ) { event in
             if case .content(let delta) = event { text += delta }
             if case .finished(let reason) = event { finish = reason }
@@ -61,9 +61,9 @@ struct CloudChatClientTests {
         ] as NSDictionary)
     }
 
-    @Test("A refused key is replaced once")
-    func renewal() async throws {
-        let result = try await send([(401, error("invalid_api_key")), (200, Self.answer)])
+    @Test("A refused key is replaced once", arguments: [(401, "invalid_api_key"), (403, "model_not_allowed_for_key")])
+    func renewal(status: Int, code: String) async throws {
+        let result = try await send([(status, error(code)), (200, Self.answer)])
         #expect(result.text == "Hello")
         #expect(InferenceStub.sent.map { $0.request.value(forHTTPHeaderField: "Authorization") }
             == ["Bearer one", "Bearer two"])
@@ -75,6 +75,7 @@ struct CloudChatClientTests {
 
     @Test("Each refusal maps to what the person can do", arguments: [
         (402, "insufficient_quota", CloudChatError.outOfCredit),
+        (403, "model_not_unlocked", .needsAddedCredit),
         (429, "rate_limit_exceeded", .busy), (429, "model_at_capacity", .busy),
         (400, "model_not_found", .modelUnavailable), (503, "upstream_error", .temporary),
         (400, "unsupported_parameter", .failed(code: "unsupported_parameter")),

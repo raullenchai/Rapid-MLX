@@ -52,7 +52,8 @@ struct ModelPickerBar: View {
     /// initialization fills an empty selection.
     var onUserSelection: (String) -> Void = { _ in }
     /// Offers a cloud model at the top of the menu; nil hides it.
-    var onCloudSelection: (() -> Void)? = nil
+    var cloudModels: [CloudModel] = []
+    var onCloudSelection: (String) -> Void = { _ in }
 
     /// The alias the Quickstart flow is currently aimed at — the wizard's
     /// live selection (#1524) while a coordinator is attached, else the
@@ -423,6 +424,7 @@ struct ModelPickerBar: View {
         let servingAlias: String?
         let downloading: Set<String>
         var discoveryFailure: CachedModelDiscoveryFailure? = nil
+        var cloudModels: [CloudModel] = []
     }
 
     private var menuContentKey: MenuContentKey {
@@ -431,8 +433,21 @@ struct ModelPickerBar: View {
             showAll: showAllModels, hardware: hardware, deleting: deleting,
             servingAlias: server.servingAlias,
             downloading: Set(catalog.filter { downloads.isDownloading($0.alias) }.map(\.alias)),
-            discoveryFailure: discoveryFailure
+            discoveryFailure: discoveryFailure, cloudModels: cloudModels
         )
+    }
+
+    /// So many cloud models come first; the rest wait in a submenu, and the
+    /// models on this Mac stay in view.
+    static let firstCloudModels = 4
+
+    private func cloudRows(_ models: some RandomAccessCollection<CloudModel>) -> some View {
+        ForEach(Array(models), id: \.id) { model in
+            Button { onCloudSelection(model.id) } label: {
+                Label(model.displayName, systemImage: "cloud")
+            }
+            .accessibilityIdentifier("ModelPickerBar.Cloud.\(model.id)")
+        }
     }
 
     static func browseAllModels(router: SettingsRouter, open: () -> Void) {
@@ -441,12 +456,13 @@ struct ModelPickerBar: View {
 
     @ViewBuilder
     private var menuContent: some View {
-        if let onCloudSelection {
+        if !cloudModels.isEmpty {
             Section("Cloud") {
-                Button(action: onCloudSelection) {
-                    Label(CloudModel.standardName, systemImage: "cloud")
+                cloudRows(cloudModels.prefix(Self.firstCloudModels))
+                if cloudModels.count > Self.firstCloudModels {
+                    Menu("More cloud models") { cloudRows(cloudModels.dropFirst(Self.firstCloudModels)) }
+                        .accessibilityIdentifier("ModelPickerBar.Cloud.More")
                 }
-                .accessibilityIdentifier("ModelPickerBar.Cloud")
             }
         }
         let state = ModelPickerVisibility.menuState(

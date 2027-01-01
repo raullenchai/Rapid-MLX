@@ -19,16 +19,27 @@ struct CloudChatHeader: View {
     }
 }
 
-/// Takes the model picker's place: one cloud model, and the way back.
+/// Takes the model picker's place: the cloud models, and the way back.
 struct CloudModelMenu: View {
+    let models: [CloudModel]
+    let selectedID: String?
+    let name: String
+    let onSelect: (String) -> Void
     let onUseThisMac: () -> Void
 
     var body: some View {
         Menu {
+            ForEach(models, id: \.id) { model in
+                Toggle(model.displayName, isOn: Binding(
+                    get: { model.id == selectedID }, set: { _ in onSelect(model.id) }
+                ))
+                .accessibilityIdentifier("Chat.Cloud.Menu.Model.\(model.id)")
+            }
+            Divider()
             Button("New chat on this Mac", action: onUseThisMac)
                 .accessibilityIdentifier("Chat.Cloud.Menu.UseThisMac")
         } label: {
-            Label(CloudModel.standardName, systemImage: "cloud").font(RapidFont.secondary)
+            Label(name, systemImage: "cloud").font(RapidFont.secondary)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -38,6 +49,7 @@ struct CloudModelMenu: View {
 
 /// What a person can do about a cloud message that has no answer yet.
 struct CloudNoticeCard: View {
+    let model: String
     let problem: CloudChatError?
     let creditWhenStopped: Decimal?
     let account: CloudAccountModel?
@@ -53,9 +65,9 @@ struct CloudNoticeCard: View {
     }
 
     static func content(
-        for problem: CloudChatError?, state: CloudAccountModel.State?, creditWhenStopped: Decimal? = nil
+        for problem: CloudChatError?, state: CloudAccountModel.State?, creditWhenStopped: Decimal? = nil,
+        model: String = ""
     ) -> Content {
-        let model = CloudModel.standardName
         guard let state else {
             return Content(title: String(localized: "Cloud answers are turned off."), actions: [.useThisMac])
         }
@@ -81,12 +93,22 @@ struct CloudNoticeCard: View {
                 title: String(localized: "You're out of credit"),
                 detail: credit.flatMap(trialNote), actions: [.addCredit, .retry, .useThisMac]
             )
+        case .needsAddedCredit:
+            return Content(
+                title: String(localized: "Add credit to use \(model)"),
+                detail: String(localized: "Your free credit works with some of the other cloud models."),
+                actions: [.addCredit, .retry, .useThisMac]
+            )
         case .busy:
             return Content(title: String(localized: "\(model) is busy right now."), actions: [.retry])
         case .temporary:
             return Content(title: String(localized: "The cloud couldn't be reached."), actions: [.retry, .useThisMac])
         case .modelUnavailable:
-            return Content(title: String(localized: "This cloud model is no longer offered."), actions: [.retry, .useThisMac])
+            return Content(
+                title: String(localized: "\(model) isn't available for your account."),
+                detail: String(localized: "Choose another cloud model below, then try again."),
+                actions: [.retry, .useThisMac]
+            )
         case .notAvailableYet:
             return Content(title: String(localized: "Cloud answers aren't available yet."), actions: [.useThisMac])
         case .failed(code: "clock_skew"):
@@ -118,7 +140,7 @@ struct CloudNoticeCard: View {
     }
 
     var body: some View {
-        let content = Self.content(for: problem, state: account?.isOff == false ? account?.state : nil, creditWhenStopped: creditWhenStopped)
+        let content = Self.content(for: problem, state: account?.isOff == false ? account?.state : nil, creditWhenStopped: creditWhenStopped, model: model)
         VStack(alignment: .leading, spacing: RapidTheme.Space.sm) {
             Text(content.title).font(RapidFont.bodyEmphasis)
             if let detail = content.detail {

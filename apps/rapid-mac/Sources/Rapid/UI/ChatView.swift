@@ -981,6 +981,7 @@ struct ChatView: View {
             // which readiness has no opinion about.
             if viewModel.cloudMessageIsUnanswered {
                 CloudNoticeCard(
+                    model: viewModel.cloudModelName,
                     problem: viewModel.cloudProblem, creditWhenStopped: viewModel.cloudCreditWhenStopped, account: cloud,
                     onRetry: { viewModel.answerCloudMessageAgain() },
                     onUseThisMac: { viewModel.continueOnThisMac() }
@@ -1113,7 +1114,7 @@ struct ChatView: View {
                         ? String(localized: "Speak now…") : loadStatus?.phase == .stopped
                         ? String(localized: "Resume the download to chat…")
                         : viewModel.isCloudChat
-                        ? String(localized: "Message \(CloudModel.standardName)…") : readiness.composerPlaceholder,
+                        ? String(localized: "Message \(viewModel.cloudModelName)…") : readiness.composerPlaceholder,
                     onSubmit: send,
                     onCancel: {
                         endVoiceConversation()
@@ -1187,7 +1188,10 @@ struct ChatView: View {
         if viewModel.isCloudChat {
             HStack(spacing: RapidTheme.Space.sm) {
                 Spacer(minLength: 0)
-                CloudModelMenu { viewModel.continueOnThisMac() }
+                CloudModelMenu(
+                    models: viewModel.cloudModels, selectedID: viewModel.cloudModelID,
+                    name: viewModel.cloudModelName, onSelect: viewModel.changeCloudModel
+                ) { viewModel.continueOnThisMac() }
                 sendOrStopButton.fixedSize()
             }
         } else {
@@ -1326,7 +1330,8 @@ struct ChatView: View {
                 quickstart: quickstart,
                 composerStyle: true,
                 onUserSelection: onUserModelSelection,
-                onCloudSelection: offersCloud ? { viewModel.continueInCloud() } : nil
+                cloudModels: offersCloud ? viewModel.cloudModels : [],
+                onCloudSelection: { viewModel.continueInCloud(model: $0) }
             )
             // Require the live residency snapshot, not merely a ready process:
             // legacy engines and the brief pre-refresh window can expose a

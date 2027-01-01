@@ -272,12 +272,12 @@
         }
       }
     },
-    "This cloud model is no longer offered." : {
+    "%@ isn't available for your account." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个云端模型已不再提供。"
+            "value" : "你的账户暂时不能用 %@。"
           }
         }
       }
@@ -6403,6 +6403,16 @@
         }
       }
     },
+    "Choose another cloud model below, then try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在下面换一个云端模型，再试一次。"
+          }
+        }
+      }
+    },
     "Memory when loaded" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6877,6 +6887,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "提供商状态"
+          }
+        }
+      }
+    },
+    "Your free credit works with some of the other cloud models." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "免费额度可以用其他几个云端模型。"
           }
         }
       }
@@ -9508,6 +9528,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜索所有文件类型"
+          }
+        }
+      }
+    },
+    "Add credit to use %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "充值后才能使用 %@"
+          }
+        }
+      }
+    },
+    "More cloud models" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更多云端模型"
           }
         }
       }
