@@ -601,6 +601,7 @@ class TestGuidedGenerator:
         adapter; selecting the proxy regresses the standard loader path.
         """
         import rapid_mlx.api.guided as guided
+        import rapid_mlx.api.tool_grammar as tool_grammar
 
         tokenizer = _build_byte_level_fast_tokenizer()
 
@@ -618,11 +619,64 @@ class TestGuidedGenerator:
             captured.append(candidate)
             return sentinel
 
-        monkeypatch.setattr(guided._llguidance_hf, "from_tokenizer", _from_tokenizer)
+        monkeypatch.setattr(tool_grammar, "_lltokenizer_from_hf", _from_tokenizer)
         generator = guided.GuidedGenerator(object(), _ForwardingWrapper(tokenizer))
 
         assert generator._get_lltokenizer() is sentinel
         assert captured == [tokenizer]
+
+    @requires_guided
+    def test_generators_share_one_table_per_tokenizer(self, monkeypatch):
+        """The engine makes a generator per request; the table must not be."""
+        import rapid_mlx.api.guided as guided
+        import rapid_mlx.api.tool_grammar as tool_grammar
+
+        builds = []
+        build = tool_grammar.build_lltokenizer
+        monkeypatch.setattr(
+            tool_grammar,
+            "build_lltokenizer",
+            lambda tok: builds.append(tok) or build(tok),
+        )
+        tokenizer = _build_byte_level_fast_tokenizer()
+
+        first = guided.GuidedGenerator(object(), tokenizer)._get_lltokenizer()
+        second = guided.GuidedGenerator(object(), tokenizer)._get_lltokenizer()
+
+        assert first is not None
+        assert second is first
+        assert tool_grammar.get_lltokenizer(tokenizer) is first
+        assert builds == [tokenizer]
+
+    @requires_guided
+    @pytest.mark.parametrize("padded", [False, True], ids=["direct", "padded"])
+    def test_direct_table_matches_llguidance(self, monkeypatch, padded):
+        """Skipping llguidance's copy must not change the table it builds."""
+        import rapid_mlx.api.tool_grammar as tool_grammar
+
+        tokenizer = _build_byte_level_fast_tokenizer()
+        expected = tool_grammar._llguidance_hf.from_tokenizer(tokenizer)
+        calls = []
+        original = tool_grammar._llguidance_hf.from_tokenizer
+        monkeypatch.setattr(
+            tool_grammar._llguidance_hf,
+            "from_tokenizer",
+            lambda tok: calls.append(tok) or original(tok),
+        )
+        if padded:
+            tokenizer.backend_tokenizer.enable_padding(length=8)
+            tokenizer.backend_tokenizer.enable_truncation(4)
+
+        table = tool_grammar._lltokenizer_from_hf(tokenizer)
+
+        assert calls == ([tokenizer] if padded else [])
+        assert table.vocab_size == expected.vocab_size
+        assert table.eos_token == expected.eos_token
+        text = '{"q": "caf\u00e9 \u4e16\u754c"}</s>'
+        assert table.tokenize_str(text) == expected.tokenize_str(text)
+        for token in range(table.vocab_size):
+            assert table.is_special_token(token) == expected.is_special_token(token)
+            assert table.decode_bytes([token]) == expected.decode_bytes([token])
 
 
 # ---------------------------------------------------------------------------

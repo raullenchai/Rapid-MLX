@@ -382,67 +382,30 @@ class GuidedGenerator:
         self._lltokenizer: Any = False
 
     def _get_lltokenizer(self):
-        """Get or build the llguidance ``LLTokenizer``.
+        """Return the model's shared llguidance ``LLTokenizer``, or ``None``.
 
-        llguidance needs the *fast* (Rust-backed) transformers tokenizer.
-        Standard ``mlx_lm`` loads expose it through ``TokenizerWrapper``'s
-        ``._tokenizer``; vendored loaders can return it directly. Models
-        loaded with a slow (pure-Python) tokenizer have neither supported
-        shape; in that case we log once and return ``None`` so the caller can
-        degrade to unconstrained generation instead of raising.
+        The engine creates one ``GuidedGenerator`` per request, while the table
+        depends only on the tokenizer and takes about a second and a few hundred
+        MB to build for a large vocabulary. ``get_lltokenizer`` keeps one per
+        tokenizer and shares it with tool calls and the scheduler's JSON path.
 
-        Returns:
-            An ``LLTokenizer`` instance, or ``None`` if one cannot be
-            built for this model.
+        A slow (pure-Python) tokenizer has no table: log once per generator and
+        return ``None`` so the caller can fall back to unconstrained generation.
         """
         # Cached (either a real tokenizer or the ``None`` "unavailable"
         # sentinel after a prior failed attempt).
         if self._lltokenizer is not False:
             return self._lltokenizer
 
-        # ``mlx_lm`` normally passes a TokenizerWrapper whose ``._tokenizer``
-        # is the HF fast tokenizer. Vendored model loaders may instead return
-        # that HF tokenizer directly; in that shape ``._tokenizer`` is the
-        # lower-level Rust object, which llguidance.hf intentionally rejects.
-        # Normalize both supported shapes to the HF wrapper that owns
-        # ``backend_tokenizer``.
-        # Prefer the inner object: mlx_lm's wrapper forwards unknown
-        # attributes, so probing the wrapper first can make it masquerade as
-        # the HF tokenizer even though llguidance requires the HF object
-        # itself. For a directly returned HF tokenizer the inner object is a
-        # raw Rust tokenizer and fails the shape check, so the outer object is
-        # selected next.
-        candidates = (getattr(self._tokenizer, "_tokenizer", None), self._tokenizer)
-        hf_tok = next(
-            (
-                candidate
-                for candidate in candidates
-                if candidate is not None
-                and getattr(candidate, "is_fast", False) is True
-                and hasattr(candidate, "backend_tokenizer")
-            ),
-            None,
-        )
-        if hf_tok is None:
+        from .tool_grammar import get_lltokenizer
+
+        self._lltokenizer = get_lltokenizer(self._tokenizer)
+        if self._lltokenizer is None:
             logger.warning(
                 "Guided generation unavailable: the model's tokenizer has "
                 "no supported fast Hugging Face tokenizer, which llguidance "
                 "requires. Falling back to unconstrained generation."
             )
-            self._lltokenizer = None
-            return None
-
-        try:
-            self._lltokenizer = _llguidance_hf.from_tokenizer(hf_tok)
-        except Exception:
-            logger.exception(
-                "Guided generation unavailable: failed to build an "
-                "llguidance LLTokenizer from the model's fast tokenizer. "
-                "Falling back to unconstrained generation."
-            )
-            self._lltokenizer = None
-            return None
-
         return self._lltokenizer
 
     def _decode_constrained(

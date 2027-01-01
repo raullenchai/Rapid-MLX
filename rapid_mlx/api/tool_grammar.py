@@ -2697,6 +2697,23 @@ class GrammarLogitsProcessor:
         self._aborted = False
 
 
+def _lltokenizer_from_hf(tokenizer: Any) -> Any:
+    """``llguidance.hf.from_tokenizer`` without its spare copy.
+
+    llguidance copies the whole Rust tokenizer so that it can drop padding and
+    truncation before serializing. That copy is a second serialize-and-parse of
+    the vocabulary (about a third of the build on a 248k-token model) with the
+    GIL held. A tokenizer that sets neither serializes to the same text without
+    it, so build from that text directly. Everything else, including the error
+    for an unsupported tokenizer, stays with llguidance.
+    """
+    if isinstance(tokenizer, _llguidance_hf.transformers.PreTrainedTokenizerFast):
+        backend = tokenizer.backend_tokenizer
+        if backend.padding is None and backend.truncation is None:
+            return LLTokenizer(backend.to_str(), eos_token=tokenizer.eos_token_id)
+    return _llguidance_hf.from_tokenizer(tokenizer)
+
+
 def build_lltokenizer(tokenizer: Any) -> Any:
     """Build an llguidance ``LLTokenizer`` from an mlx-lm ``TokenizerWrapper``.
 
@@ -2714,9 +2731,8 @@ def build_lltokenizer(tokenizer: Any) -> Any:
     Candidate 3 is the spike-proven fallback for the transformers gotcha: on
     some transformers revisions ``from_tokenizer``'s ``isinstance`` gate
     rejects a ``Qwen2Tokenizer``-family object even though its serialized
-    ``tokenizer.json`` builds a valid ``LLTokenizer`` directly. ``guided.py``
-    has no such fallback, so tool-calling models on those revisions would
-    silently degrade to free-form; candidate 3 closes that gap.
+    ``tokenizer.json`` builds a valid ``LLTokenizer`` directly. Without it,
+    tool-calling models on those revisions would silently degrade to free-form.
 
     Returns ``None`` if none of the candidates yields an ``LLTokenizer`` (the
     caller degrades to today's free-form-then-parse behavior).
@@ -2737,7 +2753,7 @@ def build_lltokenizer(tokenizer: Any) -> Any:
         if getattr(cand, "is_fast", True) is False:
             continue
         try:
-            return _llguidance_hf.from_tokenizer(cand)
+            return _lltokenizer_from_hf(cand)
         except Exception:
             continue
 
