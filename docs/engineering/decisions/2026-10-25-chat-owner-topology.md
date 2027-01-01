@@ -79,7 +79,7 @@ runtime dependency is required. Images remain typed unsupported until model
 capabilities, image tool parts, and durable history can be handled together.
 The action ledger, checkpoints, grants, branch approval freshness, hidden child
 runs, and child event journal use one schema for this unreleased harness. Discovery and
-storage share schema version 4; existing v4 stores reopen unchanged. Earlier
+storage share schema version 5; existing v4 stores are upgraded in place. Earlier
 experimental and future schemas are refused before journal or schema writes.
 
 A single registry selects delegation, attachment, file, action, and web tools per turn.
@@ -172,3 +172,6 @@ exclusion, idempotency/CAS, projection, tool rounds, empty-final recovery,
 cancellation, auth/replay, owner races/leases/permissions, and a PTY journey.
 The broader model qualification and final packaged-dependency notice gates in
 the original decision remain required before a default flip or Desktop rollout.
+Desktop uses the harness by default since
+[2027-01-01](2027-01-01-desktop-chat-harness-default.md), which also records how an
+update replaces a running owner and how temporary chats run.
