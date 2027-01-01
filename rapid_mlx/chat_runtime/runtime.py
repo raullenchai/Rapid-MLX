@@ -851,7 +851,9 @@ class Runtime:
                     usage[key] += getattr(consumed, key, 0)
                 if final.strip() or summary_failed:
                     break
-            if deps.result_budget_exhausted:
+            if deps.result_budget_exhausted and not (
+                deps.web_lookups_spent and final.strip()
+            ):
                 notice = _localized(
                     human_text,
                     "\n\n本轮工具预算已用尽。可以说“继续”来继续未完成的工作。",
@@ -1272,12 +1274,14 @@ class Runtime:
                         await deps.snapshot(run.all_messages(), run.usage)
                     if Agent.is_model_request_node(node):
                         pending_text = ""
-                        if attempt == 0 and (
+                        cut_short = (
                             deps.result_budget_exhausted
                             or deps.result_bytes >= deps.result_byte_limit
-                            or (deps.web is not None and deps.web_calls >= 4)
                             or (round_no and deps.read_budget_bytes <= 768)
-                        ):
+                        )
+                        web_spent = deps.web is not None and deps.web_calls >= 4
+                        if attempt == 0 and (cut_short or web_spent):
+                            deps.web_lookups_spent = not cut_short
                             deps.result_budget_exhausted = True
                             new_messages = list(run.new_messages())
                             if not any(
@@ -1421,6 +1425,7 @@ class Runtime:
                 ):
                     raise
                 deps.result_budget_exhausted = True
+                deps.web_lookups_spent = False
                 return (
                     "",
                     _completed_messages(run.new_messages(), history),
