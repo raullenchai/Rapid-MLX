@@ -7,23 +7,31 @@ import Testing
 struct CloudConversationTests {
     @MainActor
     final class Answers: CloudAnswering {
-        enum Reply { case text(String, finish: String), partial(String, CloudChatError), refuse(CloudChatError) }
+        enum Reply { case text(String, finish: String), calls([ToolCall]), partial(String, CloudChatError), refuse(CloudChatError) }
         var replies: [Reply]
         private(set) var sent: [[CloudChatClient.Turn]] = []
         private(set) var models: [String] = []
+        private(set) var tools: [CloudChatClient.Tools] = []
+        private(set) var dates: [String] = []
 
         init(_ replies: [Reply]) { self.replies = replies }
 
         func send(
-            _ turns: [CloudChatClient.Turn], model: CloudModel,
+            _ turns: [CloudChatClient.Turn], tools: CloudChatClient.Tools, model: CloudModel,
             onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
         ) async throws {
-            sent.append(turns)
+            #expect(turns.first?.role == "system")
+            dates.append(turns.first?.content ?? "")
+            sent.append(Array(turns.dropFirst()))
+            self.tools.append(tools)
             models.append(model.id)
             switch replies.removeFirst() {
             case .text(let text, let finish):
                 onEvent(.content(text))
                 onEvent(.finished(reason: finish))
+            case .calls(let calls):
+                onEvent(.toolCalls(calls))
+                onEvent(.finished(reason: "tool_calls"))
             case .partial(let text, let error):
                 onEvent(.content(text))
                 throw error
@@ -45,8 +53,115 @@ struct CloudConversationTests {
         )
     }
 
-    private func chat(_ account: CloudAccountModel?, _ answers: Answers) -> ChatViewModel {
-        ChatViewModel(persistsConversations: false, cloudAccount: account, cloudAnswers: answers)
+    private func chat(
+        _ account: CloudAccountModel?, _ answers: Answers, tools: any ToolRegistry = EmptyToolRegistry()
+    ) -> ChatViewModel {
+        ChatViewModel(
+            tools: tools, toolDefaults: UserDefaults(suiteName: "cloud-tools-\(UUID().uuidString)") ?? .standard,
+            persistsConversations: false, cloudAccount: account, cloudAnswers: answers
+        )
+    }
+
+    @MainActor
+    private final class Kit: ToolRegistry {
+        var ran: [String] = []
+        var whileRunning: (@MainActor () async -> Void)?
+        let definitions = ["weather", "web_search", "read_document"].map {
+            ToolDefinition(name: $0, description: "d", parameters: .object(["type": .string("object")]))
+        }
+        func run(_ call: ToolCall) async -> ToolCallResult {
+            ran.append(call.function.name)
+            await whileRunning?()
+            return ToolCallResult(toolCallID: call.id, content: "found \(call.id)")
+        }
+    }
+
+    private func call(_ id: String, _ name: String = "weather") -> ToolCall { .init(id: id, name: name, arguments: "{}") }
+
+    @Test("A cloud model can have this Mac look things up, and pays for what it found once")
+    func usesTools() async throws {
+        let kit = Kit()
+        let cloud = Answers([
+            .calls([call("a"), call("b", "read_document")]), .text("Dry", finish: "stop"), .text("Yes", finish: "stop"),
+        ])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud, tools: kit)
+        chat.startCloudConversation()
+        chat.send("Rain?", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(kit.ran == ["weather"]) // never a document, even when asked for
+        #expect(cloud.tools.allSatisfy { $0.definitions.map(\.function.name) == ["weather", "web_search"] && $0.mayCall })
+        #expect(cloud.dates.allSatisfy { $0.contains("Today is") })
+        #expect(cloud.sent[1].map(\.role) == ["user", "assistant", "tool", "tool"])
+        #expect(cloud.sent[1][1].content == nil && cloud.sent[1][1].toolCalls?.map(\.id) == ["a", "b"])
+        #expect(cloud.sent[1][2] == .init(role: "tool", content: "found a", toolCallID: "a"))
+        #expect(chat.messages.map(\.role) == [.user, .assistant, .tool, .tool, .assistant])
+        #expect(chat.messages.last?.content == "Dry" && !chat.isStreaming && chat.cloudProblem == nil)
+
+        chat.send("Sure?", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(cloud.sent[2] == [turn("user", "Rain?"), turn("assistant", "Dry"), turn("user", "Sure?")])
+    }
+
+    @Test("A model that never stops asking is told to answer, then ends")
+    func toolLimit() async throws {
+        let kit = Kit()
+        let many = (0...ChatViewModel.maxCloudToolCalls).map { call("c\($0)") }
+        let cloud = Answers([.calls(many), .calls([call("z")])])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud, tools: kit)
+        chat.startCloudConversation()
+        chat.send("Rain?", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(kit.ran.count == ChatViewModel.maxCloudToolCalls)
+        #expect(cloud.sent[1].filter { $0.role == "tool" }.count == many.count)
+        #expect(cloud.tools.map(\.mayCall) == [true, false])
+        #expect(chat.cloudProblem == .failed(code: "tool_limit") && !chat.isStreaming)
+        #expect(chat.messages.map(\.content) == ["Rain?"])
+    }
+
+    @Test("When the answer after a lookup is refused, the message waits and asks anew")
+    func refusedAfterTools() async throws {
+        let cloud = Answers([.calls([call("a")]), .refuse(.busy), .text("Dry", finish: "stop")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud, tools: Kit())
+        chat.startCloudConversation()
+        chat.send("Rain?", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.cloudProblem == .busy && chat.messages.map(\.content) == ["Rain?"])
+        chat.answerCloudMessageAgain()
+        await chat._testingWaitForCurrentTurn()
+        #expect(cloud.sent[2] == [turn("user", "Rain?")])
+        #expect(chat.messages.map(\.content) == ["Rain?", "Dry"])
+    }
+
+    @Test("Stop, or another account, during a lookup sends nothing more", arguments: [true, false])
+    func interruptedLookup(stops: Bool) async throws {
+        let kit = Kit()
+        let cloud = Answers([.calls([call("a")])])
+        let account = try account([.success(CloudAccountModelTests.account())])
+        let chat = chat(account, cloud, tools: kit)
+        kit.whileRunning = {
+            if stops { chat.stop() } else {
+                await account.signOut()
+                account.signIn()
+                await account.refresh()
+            }
+        }
+        chat.startCloudConversation()
+        chat.send("Rain?", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(cloud.sent.count == 1 && !chat.isStreaming)
+        #expect(chat.cloudProblem == (stops ? nil : .temporary))
+        #expect(chat.messages.last?.toolCalls == nil && !chat.messages.contains { $0.role == .tool })
+    }
+
+    @Test("A tool turned off in Settings is not offered")
+    func toolTurnedOff() async throws {
+        let cloud = Answers([.text("Hello", finish: "stop")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud, tools: Kit())
+        chat.setToolEnabled("web_search", false)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        #expect(cloud.tools.first?.definitions.map(\.function.name) == ["weather"])
     }
 
     private func turn(_ role: String, _ content: String) -> CloudChatClient.Turn {

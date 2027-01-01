@@ -22,20 +22,44 @@ enum CloudChatError: Error, Equatable, Sendable {
 @MainActor
 protocol CloudAnswering {
     func send(
-        _ turns: [CloudChatClient.Turn], model: CloudModel,
+        _ turns: [CloudChatClient.Turn], tools: CloudChatClient.Tools, model: CloudModel,
         onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
     ) async throws
 }
 
-/// Sends one text-only cloud conversation and streams the answer.
+/// Sends one cloud conversation and streams the answer.
 ///
-/// The request holds the conversation, the model and the settings the service
-/// chose, and nothing else from this Mac.
+/// The request holds the conversation, the model, the tools it may ask this
+/// Mac to run and the settings the service chose, and nothing else.
 @MainActor
 struct CloudChatClient: CloudAnswering {
     struct Turn: Encodable, Equatable, Sendable {
         let role: String
-        let content: String
+        var content: String?
+        var toolCalls: [ToolCall]?
+        var toolCallID: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case role, content
+            case toolCalls = "tool_calls"
+            case toolCallID = "tool_call_id"
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(role, forKey: .role)
+            // Present even when null: some providers refuse a row without it.
+            try container.encode(content, forKey: .content)
+            try container.encodeIfPresent(toolCalls, forKey: .toolCalls)
+            try container.encodeIfPresent(toolCallID, forKey: .toolCallID)
+        }
+    }
+
+    /// The tools stay in the request once no more calls are allowed: providers
+    /// refuse earlier calls without the definitions they belong to.
+    struct Tools: Equatable, Sendable {
+        var definitions: [ToolDefinition] = []
+        var mayCall = true
     }
 
     let account: CloudAccountModel
@@ -55,26 +79,28 @@ struct CloudChatClient: CloudAnswering {
         let stream_options = StreamOptions()
         let max_tokens: Int
         let reasoning_effort: String?
+        let tools: [ToolDefinition]?
+        let tool_choice: String?
     }
 
     func send(
-        _ turns: [Turn], model: CloudModel,
+        _ turns: [Turn], tools: Tools, model: CloudModel,
         onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
     ) async throws {
         let identity = account.identity
         let credential = try await credential(renewing: false, for: identity)
         do {
-            try await attempt(turns, model: model, credential: credential, onEvent: onEvent)
+            try await attempt(turns, tools: tools, model: model, credential: credential, onEvent: onEvent)
         } catch let refused as CloudChatError where refused == .signIn {
             // The key ran out, was replaced, or is older than the model. One new one, then its answer
             // stands. A refusal comes before any text, so nothing is repeated.
             let renewed = try await self.credential(renewing: true, for: identity)
-            try await attempt(turns, model: model, credential: renewed, onEvent: onEvent)
+            try await attempt(turns, tools: tools, model: model, credential: renewed, onEvent: onEvent)
         }
     }
 
     private func attempt(
-        _ turns: [Turn], model: CloudModel, credential: CloudCredential,
+        _ turns: [Turn], tools: Tools, model: CloudModel, credential: CloudCredential,
         onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
     ) async throws {
         var request = URLRequest(url: credential.baseURL.appendingPathComponent("chat/completions"))
@@ -84,7 +110,9 @@ struct CloudChatClient: CloudAnswering {
         request.setValue("Bearer \(credential.apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONEncoder().encode(Body(
             model: model.id, messages: turns, max_tokens: model.requestDefaults.maxTokens,
-            reasoning_effort: model.requestDefaults.reasoningEffort
+            reasoning_effort: model.requestDefaults.reasoningEffort,
+            tools: tools.definitions.isEmpty ? nil : tools.definitions,
+            tool_choice: tools.definitions.isEmpty || tools.mayCall ? nil : "none"
         ))
         do {
             try await ChatStreamClient(session: session).stream(

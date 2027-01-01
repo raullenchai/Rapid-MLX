@@ -49,11 +49,11 @@ final class CloudFixture: CloudAnswering, CloudAccountServing {
     func disconnect() async throws { connected = false }
 
     func send(
-        _ turns: [CloudChatClient.Turn], model: CloudModel,
+        _ turns: [CloudChatClient.Turn], tools: CloudChatClient.Tools, model: CloudModel,
         onEvent: @escaping @MainActor (ChatStreamClient.Event) -> Void
     ) async throws {
         // "credit" in the newest message plays an account that has run out.
-        if turns.last?.content.contains("credit") == true { throw CloudChatError.outOfCredit }
+        if turns.last?.content?.contains("credit") == true { throw CloudChatError.outOfCredit }
         onEvent(.content("Cloud answer to: \(turns.last?.content ?? "")"))
         onEvent(.finished(reason: "stop"))
     }

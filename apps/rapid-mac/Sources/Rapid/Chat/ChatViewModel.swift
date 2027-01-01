@@ -270,7 +270,8 @@ final class ChatViewModel {
     /// The newest message has no answer: refused, waiting for sign-in, or left
     /// over from an earlier launch.
     var cloudMessageIsUnanswered: Bool {
-        isCloudChat && !isStreaming && (cloudProblem != nil || messages.last?.role == .user)
+        isCloudChat && !isStreaming
+            && (cloudProblem != nil || messages.last?.role == .user || messages.last?.role == .tool)
     }
 
     func startCloudConversation(model: String = CloudModel.standardID) {
@@ -339,6 +340,9 @@ final class ChatViewModel {
     /// a user wait through a long local-model loop. After the budget is spent
     /// we give the model one tools-disabled round to synthesize what it has.
     private let maxToolExecutions: Int = 3
+
+    /// A cloud model answers quickly, and often asks for several at once.
+    static let maxCloudToolCalls = 8
 
     /// Local document paging does not consume the general external-tool budget.
     private let maxDocumentReads: Int = 12
@@ -1807,30 +1811,87 @@ final class ChatViewModel {
         }
     }
 
-    /// Answers the turn from the cloud. The request carries this conversation's
-    /// text and nothing else: no instructions, memories, tools or files.
-    private func sendViaCloud(placeholderIndex: Int, epoch: Int) async {
-        let turns = messages.prefix(placeholderIndex).compactMap { message -> CloudChatClient.Turn? in
-            guard message.role == .user || message.role == .assistant,
-                  !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return .init(role: message.role.rawValue, content: message.content)
+    /// What a cloud model may ask this Mac to do: the built-in web tools that
+    /// are on in Settings. Connectors and documents can hold private data.
+    private var cloudTools: [ToolDefinition] {
+        builtinDefinitions.filter {
+            !disabledTools.contains($0.function.name) && !Self.documentToolNames.contains($0.function.name)
         }
-        var problem: CloudChatError?
-        _ = await runOneStream(
-            placeholderIndex: placeholderIndex,
-            request: ChatStreamClient.Request(alias: cloudModelID ?? "", messages: []),
-            wireCarriesAttachmentGrounding: false,
-            epoch: epoch,
-            answeredBy: { [weak self] onEvent in
-                do {
-                    guard let self, let answers = self.cloudAnswers else { throw CloudChatError.notAvailableYet }
-                    try await answers.send(turns, model: self.currentCloudModel(epoch: epoch), onEvent: onEvent)
-                } catch let error as CloudChatError {
-                    problem = error
-                    throw error
+    }
+
+    /// This conversation's text, today's date, and what the tools found for the
+    /// newest question. Earlier findings are in the answers already, and
+    /// sending them again would cost credit every time.
+    private func cloudTurns(before placeholder: Int, now: Date) -> [CloudChatClient.Turn] {
+        let path = messages.prefix(placeholder)
+        let question = path.lastIndex { $0.role == .user } ?? 0
+        return [.init(role: "system", content: Self.currentDateContext(now: now))]
+            + path.enumerated().compactMap { index, message in
+                let text = message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? nil : message.content
+                let calls = message.toolCalls.flatMap { $0.isEmpty ? nil : $0 }
+                switch message.role {
+                case .tool:
+                    guard index > question, let id = message.toolCallID else { return nil }
+                    return .init(role: "tool", content: message.content, toolCallID: id)
+                case .assistant where calls != nil:
+                    return index > question ? .init(role: "assistant", content: text, toolCalls: calls) : nil
+                case .user, .assistant:
+                    return text.map { .init(role: message.role.rawValue, content: $0) }
+                default: return nil
                 }
             }
-        )
+    }
+
+    /// Answers the turn from the cloud: no instructions, memories or files.
+    /// The model may have this Mac run a few tools first.
+    private func sendViaCloud(placeholderIndex: Int, epoch: Int) async {
+        let identity = cloudAccount?.identity
+        let now = Date()
+        let definitions = cloudTools
+        var placeholder = placeholderIndex
+        var callsLeft = Self.maxCloudToolCalls
+        var sources: [GroundingSource] = []
+        var problem: CloudChatError?
+        while true {
+            let turns = cloudTurns(before: placeholder, now: now)
+            let offered = CloudChatClient.Tools(definitions: definitions, mayCall: callsLeft > 0)
+            let outcome = await runOneStream(
+                placeholderIndex: placeholder,
+                request: ChatStreamClient.Request(alias: cloudModelID ?? "", messages: []),
+                wireCarriesAttachmentGrounding: false,
+                epoch: epoch,
+                answeredBy: { [weak self] onEvent in
+                    do {
+                        guard let self, let answers = self.cloudAnswers else { throw CloudChatError.notAvailableYet }
+                        let model = try await self.currentCloudModel(identity: identity, epoch: epoch)
+                        try await answers.send(turns, tools: offered, model: model, onEvent: onEvent)
+                    } catch let error as CloudChatError {
+                        problem = error
+                        throw error
+                    }
+                }
+            )
+            guard epoch == conversationEpoch else { return }
+            guard case .toolCallsPending(let calls) = outcome else { break }
+            guard offered.mayCall, !definitions.isEmpty else {
+                problem = .failed(code: "tool_limit")
+                dropUnansweredCalls(at: placeholder)
+                break
+            }
+            guard let results = await runCloudTools(calls, offered: definitions, callsLeft: &callsLeft) else {
+                finaliseCancelledPlaceholder(at: placeholder, epoch: epoch)
+                break
+            }
+            guard epoch == conversationEpoch else { return }
+            for (call, result) in zip(calls, results) {
+                if call.function.name == "web_search" {
+                    sources.append(contentsOf: Self.groundingSources(from: result.content))
+                }
+                _ = appendMessage(Self.toolRow(for: result, of: call))
+            }
+            placeholder = appendMessage(ChatMessage(role: .assistant, status: .streaming))
+        }
         guard epoch == conversationEpoch else { return }
         let wasRefusedWhileSignedIn = problem == .signIn && cloudAccount?.account != nil
         if problem == .modelUnavailable || problem == .outOfCredit || wasRefusedWhileSignedIn {
@@ -1840,15 +1901,57 @@ final class ChatViewModel {
         // Still connected, so another sign-in would change nothing: offer to
         // try again instead of waiting for one that never comes.
         if wasRefusedWhileSignedIn, cloudAccount?.account != nil { problem = .temporary }
-        finishCloudTurn(placeholderIndex: placeholderIndex, problem: problem)
+        appendGroundingSources(sources, to: placeholder, epoch: epoch)
+        finishCloudTurn(placeholderIndex: placeholder, problem: problem)
+    }
+
+    /// Nil when Stop was pressed. Every call gets a result, as providers
+    /// refuse a conversation in which one is missing.
+    private func runCloudTools(
+        _ calls: [ToolCall], offered: [ToolDefinition], callsLeft: inout Int
+    ) async -> [ToolCallResult]? {
+        let executor = NativeToolCallExecutor(registry: tools)
+        var results: [ToolCallResult] = []
+        for call in calls {
+            if Task.isCancelled { return nil }
+            if callsLeft > 0 {
+                callsLeft -= 1
+                results.append(await executor.execute(call, advertised: offered))
+            } else {
+                results.append(ToolCallResult(
+                    toolCallID: call.id,
+                    content: "Tool budget exhausted. Answer using the results already available.",
+                    isError: true, failureKind: .toolFailed, executed: false
+                ))
+            }
+        }
+        return Task.isCancelled ? nil : results
+    }
+
+    private static func toolRow(for result: ToolCallResult, of call: ToolCall) -> ChatMessage {
+        let failure = result.failureKind ?? FailureDiagnoser.toolFailureKind(
+            toolName: call.function.name, content: result.content, isError: result.isError
+        )
+        return ChatMessage(
+            role: .tool, content: result.content,
+            status: (result.isError || failure != nil) ? .failed : .complete,
+            errorMessage: failure.map { FailureDiagnoser.diagnosis(for: $0).message },
+            failureKind: failure, toolCallID: call.id
+        )
+    }
+
+    private func dropUnansweredCalls(at index: Int) {
+        guard var row = currentMessage(index: index) else { return }
+        row.toolCalls = nil
+        if row.content.isEmpty { row.status = .failed }
+        updateMessage(at: index, with: row)
     }
 
     /// The model this conversation was given. Never another one in its place:
     /// that would send the text to, and charge for, something nobody picked.
-    private func currentCloudModel(epoch: Int) async throws -> CloudModel {
+    private func currentCloudModel(identity: Int?, epoch: Int) async throws -> CloudModel {
         guard let cloudAccount else { throw CloudChatError.notAvailableYet }
         guard !cloudAccount.isOff else { throw CloudChatError.turnedOff }
-        let identity = cloudAccount.identity
         if cloudAccount.account == nil { await cloudAccount.refresh() }
         try Task.checkCancellation()
         // The account changed meanwhile, and whoever signs in next did not send
@@ -1878,7 +1981,9 @@ final class ChatViewModel {
             let hasOtherAnswers = siblings(of: row.id).count > 1
             if row.content.isEmpty, !hasOtherAnswers {
                 // Nothing arrived, so the message is simply still waiting.
-                messages.remove(at: placeholderIndex)
+                // What its tools found goes too: asking again runs them anew.
+                let question = messages[..<placeholderIndex].lastIndex { $0.role == .user }
+                messages.removeSubrange(((question ?? placeholderIndex - 1) + 1)...placeholderIndex)
                 treeShapeVersion += 1
             } else {
                 row.errorMessage = row.content.isEmpty

@@ -2606,7 +2606,7 @@ private struct MessageRow: View {
                     .font(.rapid(.footnote))
                     .foregroundStyle(.secondary)
             }
-            if isCloudAnswer {
+            if isCloudAnswer, message.toolCalls?.isEmpty ?? true {
                 Label(String(localized: "Cloud"), systemImage: "cloud")
                     .font(.rapid(.caption))
                     .foregroundStyle(.secondary)

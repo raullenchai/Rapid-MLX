@@ -21,7 +21,9 @@ struct CloudChatClientTests {
         _ replies: [(Int, String)],
         credentials: [Result<CloudCredential, CloudAccountError>] = [
             .success(CloudAccountModelTests.key("one")), .success(CloudAccountModelTests.key("two")),
-        ]
+        ],
+        turns: [CloudChatClient.Turn] = [.init(role: "user", content: "Hi")],
+        tools: CloudChatClient.Tools = .init()
     ) async throws -> (text: String, finish: String?) {
         InferenceStub.start(replies)
         let store = CloudDeviceKeyStore(keychain: InMemoryKeychain())
@@ -35,7 +37,7 @@ struct CloudChatClientTests {
         var text = ""
         var finish: String?
         try await client.send(
-            [.init(role: "user", content: "Hi")], model: #require(account.models.first)
+            turns, tools: tools, model: #require(account.models.first)
         ) { event in
             if case .content(let delta) = event { text += delta }
             if case .finished(let reason) = event { finish = reason }
@@ -59,6 +61,33 @@ struct CloudChatClientTests {
             "messages": [["role": "user", "content": "Hi"]],
             "max_tokens": 4096, "reasoning_effort": "none",
         ] as NSDictionary)
+    }
+
+    @Test("Tools travel in the service's format, and stay when no more calls are allowed", arguments: [true, false])
+    func tools(mayCall: Bool) async throws {
+        let definition = ToolDefinition(name: "weather", description: "d", parameters: .object(["type": .string("object")]))
+        _ = try await send(
+            [(200, Self.answer)],
+            turns: [
+                .init(role: "user", content: "Rain?"),
+                .init(role: "assistant", content: nil, toolCalls: [ToolCall(id: "c1", name: "weather", arguments: "{}")]),
+                .init(role: "tool", content: "Dry", toolCallID: "c1"),
+            ],
+            tools: .init(definitions: [definition], mayCall: mayCall)
+        )
+        let sent = try #require(InferenceStub.sent.first)
+        let body = try #require(JSONSerialization.jsonObject(with: sent.body) as? NSDictionary)
+        #expect(body["messages"] as? NSArray == [
+            ["role": "user", "content": "Rain?"],
+            ["role": "assistant", "content": NSNull(), "tool_calls": [
+                ["id": "c1", "type": "function", "function": ["name": "weather", "arguments": "{}"]],
+            ]],
+            ["role": "tool", "content": "Dry", "tool_call_id": "c1"],
+        ] as NSArray)
+        #expect(body["tools"] as? NSArray == [["type": "function", "function": [
+            "name": "weather", "description": "d", "parameters": ["type": "object"],
+        ]]] as NSArray)
+        #expect(body["tool_choice"] as? String == (mayCall ? nil : "none"))
     }
 
     @Test("A refused key is replaced once", arguments: [(401, "invalid_api_key"), (403, "model_not_allowed_for_key")])

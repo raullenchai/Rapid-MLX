@@ -460,7 +460,10 @@ distributions are out of scope but we will help triage.
   Pro (`quicksilverpro.io`) and the provider of the model you use, under their
   privacy policies. Your other conversations, memories, custom instructions,
   attachments and folders are not sent, and a conversation on this Mac never
-  moves to the cloud by itself. Signing in sends this Mac's name and a public
+  moves to the cloud by itself. The request also carries today's date and your
+  time zone. The cloud model may ask this Mac to use the web search, web page
+  and weather tools that are on in Settings → Tools; what they return is part of
+  that conversation and is sent with it. Connectors are not offered to it. Signing in sends this Mac's name and a public
   key; the matching private key stays in macOS Keychain. While you are signed
   in, the App asks the service for your account's email and remaining credit.
   Settings → Cloud signs you out or turns all of this off.
