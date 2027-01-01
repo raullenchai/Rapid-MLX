@@ -67,13 +67,20 @@ def load_native_media(model_path, config):
     from mlx_lm.utils import load_model, load_tokenizer
     from transformers import PretrainedConfig
 
-    from ..model_load_errors import typed_mlx_load_boundaries
+    from ..model_load_errors import load_model_checked
     from .lfm3_vl import Model, ModelArgs
     from .lfm3_vl_processor import LFM3VLProcessor
 
     path = Path(model_path)
-    with typed_mlx_load_boundaries():
-        model, _ = load_model(path, get_model_classes=lambda config: (Model, ModelArgs))
+    model, _ = load_model_checked(
+        load_model,
+        path,
+        # The architecture ships with Rapid-MLX, so a checkpoint has no reason to
+        # bring its own. mlx-lm runs ``model_file`` before it looks at
+        # ``get_model_classes``; clearing it is what keeps repository code out.
+        model_config={"model_file": None, "auto_map": None},
+        get_model_classes=lambda config: (Model, ModelArgs),
+    )
     tokenizer = load_tokenizer(
         path,
         # Preserve checkpoint tokenizer selection without asking HF to load a
