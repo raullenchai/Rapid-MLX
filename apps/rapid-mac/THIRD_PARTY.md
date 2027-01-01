@@ -66,10 +66,9 @@ downloaded at runtime carry their own separate licenses from their publishers.
 
 ## Swift packages
 
-Declared in `Package.swift`. `Package.resolved` is git-ignored (see
-`.gitignore`), so the manifest range is the shipped contract; the
-"resolved" column is what a clean `swift package resolve` produced at the
-time of writing. Run that command for the exact revisions in your build.
+Declared in `Package.swift`. The committed `Package.resolved` holds the exact
+revisions, and `scripts/build.sh` refuses to build any other. To take newer
+ones, run `swift package update` and commit the changed file.
 
 ### Direct
 
@@ -80,7 +79,7 @@ time of writing. Run that command for the exact revisions in your build.
 
 * **swift-markdown** — the Swift project (Apple) — Apache-2.0 with the
   Runtime Library Exception
-  `from: "0.6.0"`
+  `from: "0.6.0"` (resolved 0.9.0)
   https://github.com/swiftlang/swift-markdown
   Markdown parsing (GFM tables + strikethrough) on the chat streaming path,
   which `MarkdownUI`'s string-only entry point cannot provide (#1843). Its
@@ -124,7 +123,7 @@ even though the manifest names neither of these products directly.
   https://github.com/gonzalezreal/NetworkImage
 
 * **swift-cmark** — John MacFarlane and contributors — BSD-2-Clause
-  (resolved 0.8.0)
+  (resolved 0.9.0)
   The CommonMark parser underlying both `swift-markdown-ui` and the direct
   `swift-markdown` dependency above.
   https://github.com/swiftlang/swift-cmark

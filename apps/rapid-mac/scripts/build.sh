@@ -223,7 +223,9 @@ fi
 cd "$ROOT"
 echo "==> swift build -c $CONFIG"
 SWIFT_BUILD_STARTED=$SECONDS
-swift build -c "$CONFIG"
+# Build exactly the package revisions in the committed Package.resolved; fail
+# instead of fetching a newer one. To update: `swift package update`, commit.
+swift build -c "$CONFIG" --force-resolved-versions
 SWIFT_BUILD_SECONDS=$((SECONDS - SWIFT_BUILD_STARTED))
 echo "==> Swift compilation completed in ${SWIFT_BUILD_SECONDS}s"
 join_parallel_sidecar
