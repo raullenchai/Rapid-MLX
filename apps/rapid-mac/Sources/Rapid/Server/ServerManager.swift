@@ -555,8 +555,17 @@ final class ServerManager {
     /// Feed the existing readiness resolver an alias-specific view of a
     /// process that may now hold several ready engines.
     func readinessState(for alias: String) -> ServerState {
-        isModelResident(alias) ? .ready(alias: alias) : state
+        if isModelResident(alias) { return .ready(alias: alias) }
+        switch state {
+        case .idle, .stopped, .crashed: return preparingStart.map { .starting(alias: $0.alias) } ?? state
+        case .missing, .starting, .ready: return state
+        }
     }
+
+    /// An accepted start that is still checking the model and the engine, which
+    /// takes seconds on the first launch after an install. Without it the
+    /// window keeps asking for the Start the person has just pressed.
+    private var preparingStart: (id: UUID, alias: String)?
 
     @discardableResult
     func refreshResidency() async -> Bool {
@@ -2935,6 +2944,9 @@ final class ServerManager {
         // launch a visual checkpoint in its text lane. Keeping this await
         // before `isOperating = true` preserves the cancellable startup
         // contract; re-check every entry guard after actor reentrancy.
+        let preparation = UUID()
+        preparingStart = (preparation, trimmedAlias)
+        defer { if preparingStart?.id == preparation { preparingStart = nil } }
         guard let catalogObservation = await stableFreshCatalogSnapshot(binary: binary) else {
             return
         }
@@ -3033,6 +3045,7 @@ final class ServerManager {
         startupByteMonitor = nil
         startedAt = Date()
         state = .starting(alias: trimmedAlias)
+        preparingStart = nil
         expectedStop = false
         // Issue #270: clear the "this spawn ever became ready" flag —
         // the auto-respawn path in ``handleChildExit`` consults it to
