@@ -3982,6 +3982,53 @@ def test_dflash_slow_prompt_render_is_charged_against_deadline(
     )
 
 
+def test_dflash_chat_route_checks_the_key_itself() -> None:
+    """The key check must hold even if the admission middleware did not
+    recognise the path (older routers match "/path\\n" as "/path")."""
+    import re
+
+    from fastapi.testclient import TestClient
+
+    from rapid_mlx.middleware.browser_security import BrowserSecurityMiddleware
+    from rapid_mlx.speculative.dflash.runtime import DFlashRuntime
+    from rapid_mlx.speculative.dflash.server import _build_app
+
+    app = _build_app(
+        model=MagicMock(),
+        processor=MagicMock(),
+        runtime=DFlashRuntime(
+            drafter=MagicMock(),
+            kind="dflash",
+            drafter_repo="z-lab/Qwen3.5-27B-DFlash",
+        ),
+        served_model_name="qwen3.5-27b-8bit",
+        default_max_tokens=64,
+        cors_origins=[],
+        api_key="secret",
+    )
+    body = {
+        "model": "qwen3.5-27b-8bit",
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+    url = "/v1/chat/completions%0A"
+    assert (
+        TestClient(app, base_url="http://127.0.0.1").post(url, json=body).status_code
+        == 400
+    )
+
+    app.middleware_stack = None
+    app.user_middleware = [
+        m for m in app.user_middleware if m.cls is not BrowserSecurityMiddleware
+    ]
+    route = next(
+        r for r in app.routes if getattr(r, "path", None) == "/v1/chat/completions"
+    )
+    route.path_regex = re.compile("^/v1/chat/completions$")
+    r = TestClient(app, base_url="http://127.0.0.1").post(url, json=body)
+    assert r.status_code == 401, r.text
+    assert r.headers["www-authenticate"] == "Bearer"
+
+
 def test_dflash_unauthenticated_request_does_not_reserve_slot() -> None:
     """codex round-3 #3: auth is enforced BEFORE the admission slot is
     reserved. A missing / wrong API key must return 401 and must NOT occupy

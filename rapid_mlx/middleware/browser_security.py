@@ -19,6 +19,7 @@ _configured_hosts: list[str] | None = None
 DEFAULT_TRUSTED_HOSTS = ("localhost", "127.0.0.1", "[::1]", "*.localhost")
 # Closed set of URL hostname spellings; do not expand via DNS or IP ranges.
 _LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 _EXTENSION_UUID_HOST = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 EXTENSION_ORIGIN_PATTERNS = {
@@ -139,6 +140,11 @@ class BrowserSecurityMiddleware:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
+        # No route has control characters in its path, but some router versions
+        # match "/path\n" as "/path" while path-based guards compare exactly.
+        if _CONTROL_CHARACTERS.search(scope.get("path") or ""):
+            await self._refuse(scope, receive, send, 400, "Invalid request path")
+            return
         headers = scope.get("headers", [])
         host_values = [v.decode("latin-1") for k, v in headers if k.lower() == b"host"]
         raw_scheme = scope.get("scheme") or "http"
@@ -207,15 +213,18 @@ class BrowserSecurityMiddleware:
                     "Configure --trusted-hosts <name> to allow this hostname."
                 )
                 logging.getLogger(__name__).warning(message)
-            if scope["type"] == "websocket":
-                await send({"type": "websocket.close", "code": 1008})
-            else:
-                await PlainTextResponse(
-                    message,
-                    status_code=status,
-                )(scope, receive, send)
+            await self._refuse(scope, receive, send, status, message)
             return
         await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _refuse(
+        scope: Scope, receive: Receive, send: Send, status: int, message: str
+    ) -> None:
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+        else:
+            await PlainTextResponse(message, status_code=status)(scope, receive, send)
 
 
 def install_browser_security(

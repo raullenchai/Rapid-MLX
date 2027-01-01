@@ -359,11 +359,9 @@ class _DFlashAdmissionMiddleware:
         # 401'd or 429'd (e.g. one dribbling a slow body upload) still holds a
         # scarce DFlash slot for the whole request, denying service to
         # authorized callers. These checks are header-only — no body is read —
-        # and they run OUTSIDE the admission gate. Because the chat route's
-        # ``verify_api_key`` / ``check_rate_limit`` dependencies are dropped
-        # for this path (this middleware is now the single source of truth on
-        # ``/v1/chat/completions``), the rate limiter is consulted exactly
-        # once per request, so counting stays correct.
+        # and they run OUTSIDE the admission gate. The chat route repeats the
+        # key check but not the rate limit, so the limiter is consulted exactly
+        # once per request and counting stays correct.
         from starlette.requests import Request as _StarletteRequest
 
         from ...middleware.auth import (
@@ -1093,16 +1091,20 @@ def _build_app(
 
     # codex round-3 #3: auth + rate-limit for this route are enforced in
     # ``_DFlashAdmissionMiddleware`` BEFORE the admission slot is reserved and
-    # before the body is read — NOT as route dependencies here. Keeping them
-    # here too would consult the rate limiter twice per request (halving the
-    # effective limit) and would run only AFTER a slot was already reserved.
+    # before the body is read. The rate limiter stays there only: consulting it
+    # twice per request would halve the effective limit. The key check is also
+    # a route dependency, so the route never relies on the middleware having
+    # recognised its path.
     from ...routes.completions import install_unsupported_completions
 
     install_unsupported_completions(
         app, dependencies=[Depends(_verify_api_key_with_bearer_challenge)]
     )
 
-    @app.post("/v1/chat/completions")
+    @app.post(
+        "/v1/chat/completions",
+        dependencies=[Depends(_verify_api_key_with_bearer_challenge)],
+    )
     async def create_chat_completion(
         request: ChatCompletionRequest, http_request: Request
     ):
