@@ -1913,10 +1913,30 @@ final class ChatViewModel {
     private func ownerPosition(beforePlaceholder index: Int) -> OwnerChatSession.Position? {
         guard messages.indices.contains(index - 1) else { return nil }
         if let asked = messages[index - 1].ownerMessageID { return .init(message: asked, answersAgain: true) }
-        let earlier = messages[..<(index - 1)]
-        if let last = earlier.last(where: { $0.ownerMessageID != nil })?.ownerMessageID { return .init(message: last) }
-        // Rows from before ids were kept: continue where the harness left off.
-        return earlier.isEmpty ? .init(message: "") : nil
+        return .init(message: messages[..<(index - 1)].last { $0.ownerMessageID != nil }?.ownerMessageID ?? "")
+    }
+
+    /// Rows after the last one the harness stored, so it answers what is on screen.
+    /// Without any stored id that is the whole chat: one begun before the harness,
+    /// or before it reported ids.
+    private func rowsOwnerNeverSaw(beforePlaceholder index: Int) throws -> [OwnerChatSession.Earlier] {
+        guard messages.indices.contains(index - 1), messages[index - 1].ownerMessageID == nil else { return [] }
+        let before = messages[..<(index - 1)]
+        let start = before.lastIndex { $0.ownerMessageID != nil }.map { $0 + 1 } ?? before.startIndex
+        // An answer may quote a passage found turns ago, so one marks them all.
+        let quotesFiles = liveTree().contains { $0.ownerSource?.sourceID.hasPrefix("local-search:") == true }
+        return try before[start...].filter {
+            ($0.role == .user || $0.role == .assistant) && $0.wireVisibility == .model
+        }.map {
+            .init(role: $0.role, text: String($0.content.prefix(200_000)), attachments: $0.role == .user ? try Self.ownerUploads($0) : [], localOnly: quotesFiles)
+        }.filter { !$0.attachments.isEmpty || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.suffix(4096)
+    }
+
+    private static func ownerUploads(_ message: ChatMessage) throws -> [OwnerChatSession.Upload] {
+        try message.imageAttachments.enumerated().map { try $1.ownerUpload(index: $0 + 1) }
+            + message.fileAttachments.map { file in
+                (name: file.kind == .txt || file.kind == .csv ? file.filename : file.filename + ".txt", data: Data(file.extractedText.utf8))
+            }
     }
 
     private func sendViaOwner(text: String, alias: String, settings: OwnerChatSession.Settings, placeholderIndex: Int, epoch: Int) async {
@@ -1950,18 +1970,13 @@ final class ChatViewModel {
                 ownerSessions[conversationID] = session
             }
             let target = OwnerChatSession.Target(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias, settings: settings)
-            let userFiles = messages.indices.contains(placeholderIndex - 1) ? messages[placeholderIndex - 1].fileAttachments : []
-            let userImages = messages.indices.contains(placeholderIndex - 1) ? messages[placeholderIndex - 1].imageAttachments : []
-            let images = try userImages.enumerated().map { index, image in
-                try image.ownerUpload(index: index + 1)
-            }
             let position = ownerPosition(beforePlaceholder: placeholderIndex)
             // A question asked again keeps the attachments it was first sent with.
-            let attachments = position?.answersAgain == true ? [] : images + userFiles.map { file in
-                (name: file.kind == .txt || file.kind == .csv ? file.filename : file.filename + ".txt", data: Data(file.extractedText.utf8))
-            }
+            let attachments = messages.indices.contains(placeholderIndex - 1) && position?.answersAgain != true
+                ? try Self.ownerUploads(messages[placeholderIndex - 1]) : []
+            let earlier = try rowsOwnerNeverSaw(beforePlaceholder: placeholderIndex)
             ownerDeletions.scheduleRetry()
-            try await session.submit(text: text, target: target, position: position, attachments: attachments, localSearch: folderChatScope, onAuthority: { [weak self] id, store, turn in
+            try await session.submit(text: text, target: target, position: position, earlier: earlier, attachments: attachments, localSearch: folderChatScope, onAuthority: { [weak self] id, store, turn in
                 try await self?.captureOwnerAuthority(localID: conversationID, ownerID: id, store: store, turn: turn)
             })
             if Task.isCancelled { try? await session.stop() }

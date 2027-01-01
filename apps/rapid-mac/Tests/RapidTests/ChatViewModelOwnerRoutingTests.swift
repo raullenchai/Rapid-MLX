@@ -113,6 +113,46 @@ struct ChatViewModelOwnerRoutingTests {
         #expect(model.messages.map(\.content) == ["ONE", "a5"])
     }
 
+    @Test func aStoppedAnswerIsNotForgotten() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        let events = OwnerChatSessionTests()
+        await client.setFrames([
+            events.frame(#"{"type":"turn.started","message_id":"u1","parent_message_id":null,"branch_id":"b","model":"m","thinking":false}"#, 1),
+            events.frame(#"{"type":"text.delta","part_id":"p","text":"half an answer"}"#, 2),
+            events.frame(#"{"type":"turn.terminal","outcome":"cancelled"}"#, 3)
+        ])
+        model.send("one", alias: "m"); await model._testingWaitForCurrentTurn()
+        await play(client, user: "u2", answer: "a2")
+        model.send("go on", alias: "m"); await model._testingWaitForCurrentTurn()
+        let request = try #require(await lastRequest(client))
+        #expect(request.fromMessageID == "u1")
+        #expect(request.earlier == [.init(role: "assistant", text: "half an answer", attachmentIDs: [])])
+        // Stored now, so it is not sent again.
+        await play(client, user: "u3", answer: "a3")
+        model.send("more", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(await lastRequest(client)?.fromMessageID == "a2")
+        #expect(await lastRequest(client)?.earlier == nil)
+    }
+
+    /// A new harness conversation must still know what the old one had read.
+    @Test func rowsQuotingFilesAreMarked() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        for quotes in [true, false] {
+            let client = try await fake()
+            let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+            var passage = ChatMessage(role: .system, content: "Contract", wireVisibility: .transcriptOnly)
+            passage.ownerSource = try JSONDecoder().decode(ChatWireSource.self, from: Data(#"{"source_id":"\#(quotes ? "local-search:t:1" : "1")","call_id":"c","title":"Contract"}"#.utf8))
+            model.devSeedMessages([.init(role: .user, content: "what does it say"), .init(role: .assistant, content: "it says 42"), passage])
+            await play(client, user: "u1", answer: "a1")
+            model.send("go on", alias: "m"); await model._testingWaitForCurrentTurn()
+            let earlier = try #require(await lastRequest(client)?.earlier)
+            #expect(earlier.map(\.text) == ["what does it say", "it says 42"])
+            #expect(earlier.allSatisfy { $0.localOnly == (quotes ? true : nil) })
+        }
+    }
+
     @Test func askingAgainDoesNotUploadTwice() async throws {
         let config = config(); config.chatBackend = .ownerV1
         let client = try await fake()

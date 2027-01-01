@@ -152,6 +152,7 @@ private actor DeletionFixtureClient: ChatTurnClient {
         self.failure = failure; self.replacement = replacement
         self.cancelledStillRunning = cancelledStillRunning; self.foreignTurn = foreignTurn
     }
+    func supportsFromMessage() async throws -> Bool { true }
     func ownerStoreUUID() async throws -> UUID? {
         calls.append("identity")
         if let gate = identityGate { identityGate = nil; await gate.wait() }

@@ -8,6 +8,15 @@ actor OwnerChatSession {
         var message: String
         var answersAgain = false
     }
+    typealias Upload = (name: String, data: Data)
+    /// A row on screen the harness never saw: a chat begun before it, or the
+    /// part of an answer that was stopped.
+    struct Earlier: Sendable {
+        let role: ChatMessage.Role
+        let text: String
+        var attachments: [Upload] = []
+        var localOnly = false
+    }
     struct Target: Sendable {
         let url: URL
         let bearer: String?
@@ -79,7 +88,7 @@ actor OwnerChatSession {
     private func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
     private func publish() { let value = snapshot(); for observer in observers.values { observer.yield(value) } }
 
-    func submit(text: String, target: Target, position: Position? = nil, attachments: [(name: String, data: Data)] = [], localSearch: FolderChatScope? = nil, onConversation: @Sendable (String) async -> Void = { _ in }, onAuthority: @Sendable (String, UUID?, String?) async throws -> Void = { _, _, _ in }) async throws {
+    func submit(text: String, target: Target, position: Position? = nil, earlier: [Earlier] = [], attachments: [Upload] = [], localSearch: FolderChatScope? = nil, onConversation: @Sendable (String) async -> Void = { _ in }, onAuthority: @Sendable (String, UUID?, String?) async throws -> Void = { _, _, _ in }) async throws {
         guard task == nil, !preparing else { throw SessionError.busy }
         preparing = true
         stoppedWhilePreparing = false
@@ -102,7 +111,7 @@ actor OwnerChatSession {
         try checkPreparation()
         // A chat the harness has not seen has only one place to go.
         let position = conversationID == nil ? nil : position
-        if position != nil, try await !client.supportsFromMessage() {
+        if position != nil || !earlier.isEmpty, try await !client.supportsFromMessage() {
             throw ChatOwnerTurnRejection(message: String(localized: "An older copy of Rapid-MLX is still running chat. Quit it, then send again."))
         }
         try checkPreparation()
@@ -121,20 +130,28 @@ actor OwnerChatSession {
               let selected = branches.first(where: { if case .object(let b) = $0 { return b["id"] == .string(branch) }; return false }),
               case .object(let fields) = selected, case .integer(let revision) = fields["revision"] else { throw SessionError.invalidConversation }
         conversationID = id; branchID = branch
-        var attachmentIDs: [String] = []
-        for attachment in attachments {
-            try checkPreparation()
-            attachmentIDs.append(try await client.uploadAttachment(conversationID: id, name: attachment.name, data: attachment.data))
-            try checkPreparation()
+        var unseen: [ChatWireEarlierMessage] = []
+        for row in earlier {
+            unseen.append(.init(role: row.role.rawValue, text: row.text, attachmentIDs: try await upload(row.attachments, to: id, client: client), localOnly: row.localOnly ? true : nil))
         }
+        let attachmentIDs = try await upload(attachments, to: id, client: client)
         if localSearch != nil || object["local_search"] != nil { try await client.setFolderScope(conversationID: id, scope: localSearch) }
         try checkPreparation()
         let turnID = UUID().uuidString.lowercased()
-        let request = ChatTurnRequest(turnID: turnID, conversationID: id, branchID: branch, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: target.url.absoluteString, model: target.model, thinking: target.settings.thinking, actionTools: localSearch == nil, approvals: .default, temperature: target.settings.temperature, topP: target.settings.topP, repetitionPenalty: target.settings.repetitionPenalty, instructions: target.settings.instructions, maxTokens: target.settings.maxTokens, mode: position?.answersAgain == true ? .regenerate : .append, fromMessageID: position?.message, inferenceAPIKey: target.bearer, localSearch: localSearch)
+        let request = ChatTurnRequest(turnID: turnID, conversationID: id, branchID: branch, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: target.url.absoluteString, model: target.model, thinking: target.settings.thinking, actionTools: localSearch == nil, approvals: .default, temperature: target.settings.temperature, topP: target.settings.topP, repetitionPenalty: target.settings.repetitionPenalty, instructions: target.settings.instructions, maxTokens: target.settings.maxTokens, mode: position?.answersAgain == true ? .regenerate : .append, fromMessageID: position?.message, earlier: unseen.isEmpty ? nil : unseen, inferenceAPIKey: target.bearer, localSearch: localSearch)
         try await onAuthority(id, storeUUID, turnID)
         try checkPreparation()
         reducer = ChatTurnReducer(turnID: turnID); unavailable = [:]; state = .streaming; publish()
         task = Task { await self.run(request, client: client) }
+    }
+    private func upload(_ attachments: [Upload], to id: String, client: any ChatTurnClient) async throws -> [String] {
+        var ids: [String] = []
+        for attachment in attachments {
+            try checkPreparation()
+            ids.append(try await client.uploadAttachment(conversationID: id, name: attachment.name, data: attachment.data))
+            try checkPreparation()
+        }
+        return ids
     }
     private func checkPreparation() throws {
         try Task.checkCancellation()
