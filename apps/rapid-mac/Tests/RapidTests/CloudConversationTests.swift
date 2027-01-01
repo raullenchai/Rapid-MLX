@@ -266,12 +266,16 @@ struct CloudConversationTests {
         let defaults = try #require(UserDefaults(suiteName: "cloud-off-\(UUID().uuidString)"))
         _ = try store.existingOrNew()
         let service = CloudAccountModelTests.Service([.success(try CloudAccountModelTests.account())])
+        var opened: [URL] = []
         func model() -> CloudAccountModel {
-            CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { _ in }, defaults: defaults)
+            CloudAccountModel(store: store, makeClient: { _ in service }, openPage: { opened.append($0) }, defaults: defaults)
         }
         let account = model()
         await account.refresh()
+        #expect(QuickstartView.offersAccount(account, isCached: false) == false)
         account.isOff = true
+        account.signIn()
+        #expect(opened.isEmpty)
         let cloud = Answers([.text("Hello", finish: "stop")])
         let chat = chat(account, cloud)
         chat.startCloudConversation()
@@ -311,6 +315,24 @@ struct CloudConversationTests {
             try await account.inferenceCredential(renewing: true, for: account.identity)
         }
         #expect(account.account != nil)
+    }
+
+    @Test("Setup offers an account only where the cloud saves a wait")
+    func accountPage() throws {
+        let account = try account([.failure(.notConnected)], connected: false)
+        #expect(QuickstartView.offersAccount(account, isCached: false))
+        #expect(!QuickstartView.offersAccount(account, isCached: true))
+        #expect(!QuickstartView.offersAccount(nil, isCached: false))
+    }
+
+    @Test("Settings names the credit left and what stops a sign-in")
+    func settings() throws {
+        let us = Locale(identifier: "en_US")
+        #expect(CloudSettingsPanel.amount(try #require(Decimal(string: "0.05")), locale: us) == "$0.05")
+        #expect(CloudSettingsPanel.amount(0, locale: us) == "$0.00")
+        #expect(CloudSettingsPanel.amount(try #require(Decimal(string: "0.004")), locale: us).contains("$0.01"))
+        #expect(CloudSettingsPanel.reason(nil) == nil && CloudSettingsPanel.reason(.revoked) == nil)
+        #expect(CloudSettingsPanel.reason(.clockIsOff) != nil)
     }
 
     @Test("The card knows about sign-in, a switched-off cloud and a missing trial")

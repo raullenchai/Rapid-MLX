@@ -1702,6 +1702,7 @@ struct ContentView: View {
                 VoiceOverAnnouncer.announce(String(localized: "Opening your first chat. You can type now."))
                 composerFocusRequest &+= 1
             },
+            onStartInCloud: { chat.startCloudConversation() },
             // No `onBrowseAll` any more. It existed to lower this sheet while a
             // Settings window took over the catalogue; Browse all models is now
             // a micro-stage inside Step 2, so there is nothing to lower and
