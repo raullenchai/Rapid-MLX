@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import io
+import sys
 import wave
 
 import numpy as np
@@ -12,6 +13,7 @@ from pydantic import ValidationError
 
 from rapid_mlx.api.models import AudioMusicRequest, AudioSpeechRequest
 from rapid_mlx.audio.output_format import convert_audio_output
+from rapid_mlx.audio.processor import AudioProcessor
 from rapid_mlx.audio.tts import AudioOutput, TTSEngine
 from rapid_mlx.routes.audio import _convert_music_wav
 
@@ -26,31 +28,52 @@ def _wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
     return payload.getvalue()
 
 
-def test_tts_wav_encoding_does_not_require_scipy_io(monkeypatch) -> None:
+@pytest.fixture
+def no_scipy(monkeypatch) -> None:
+    """The desktop app ships without SciPy."""
     real_import = builtins.__import__
 
-    def reject_scipy_io(name, *args, **kwargs):
-        if name.startswith("scipy.io"):
-            raise ModuleNotFoundError("No module named 'scipy.io'")
+    def reject_scipy(name, *args, **kwargs):
+        if name.split(".")[0] == "scipy":
+            raise ModuleNotFoundError("No module named 'scipy'")
         return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", reject_scipy_io)
+    monkeypatch.setattr(builtins, "__import__", reject_scipy)
+
+
+def test_saved_speech_is_a_wav_file(tmp_path, no_scipy) -> None:
     audio = AudioOutput(
-        audio=np.array([0.0, 0.5, -0.5], dtype=np.float32),
+        audio=np.array([0.0, 0.5, -0.5, 1.5], dtype=np.float32),
         sample_rate=24_000,
-        duration=3 / 24_000,
+        duration=4 / 24_000,
     )
+    path = tmp_path / "speech.wav"
 
-    payload = TTSEngine.__new__(TTSEngine).to_bytes(audio, format="wav")
+    TTSEngine.__new__(TTSEngine).save(audio, path)
 
-    with wave.open(io.BytesIO(payload), "rb") as result:
+    with wave.open(str(path), "rb") as result:
         assert result.getframerate() == 24_000
         assert result.getnchannels() == 1
         assert result.getsampwidth() == 2
-        assert result.getnframes() == 3
+        samples = np.frombuffer(result.readframes(4), dtype="<i2")
+    np.testing.assert_array_equal(samples, [0, 16_383, -16_383, 32_767])
 
 
-def test_tts_mono_can_be_resampled_and_expanded_to_stereo() -> None:
+def test_saved_separation_is_a_wav_file(tmp_path, monkeypatch, no_scipy) -> None:
+    monkeypatch.setitem(sys.modules, "mlx_audio.sts", None)
+    path = tmp_path / "voice.wav"
+
+    AudioProcessor().save(
+        np.array([0.0, 0.5, -1.5], dtype=np.float32), path, sample_rate=44_100
+    )
+
+    with wave.open(str(path), "rb") as result:
+        assert result.getframerate() == 44_100
+        samples = np.frombuffer(result.readframes(3), dtype="<i2")
+    np.testing.assert_array_equal(samples, [0, 16_383, -32_767])
+
+
+def test_tts_mono_can_be_resampled_and_expanded_to_stereo(no_scipy) -> None:
     source = np.sin(2 * np.pi * 440 * np.arange(24_000) / 24_000).astype(np.float32)
 
     converted, sample_rate, channels = convert_audio_output(
@@ -70,7 +93,7 @@ def test_tts_mono_can_be_resampled_and_expanded_to_stereo() -> None:
     assert peak_hz == pytest.approx(440, abs=1)
 
 
-def test_music_stereo_can_be_resampled_and_downmixed_to_mono() -> None:
+def test_music_stereo_can_be_resampled_and_downmixed_to_mono(no_scipy) -> None:
     left = np.full(44_100, 8_000, dtype=np.int16)
     right = np.full(44_100, -4_000, dtype=np.int16)
     source = np.column_stack((left, right))
@@ -90,6 +113,28 @@ def test_music_stereo_can_be_resampled_and_downmixed_to_mono() -> None:
     assert samples.std() < 20
     assert sample_rate == 24_000
     assert channels == 1
+
+
+def test_music_keeps_its_samples_when_only_its_own_format_is_asked_for() -> None:
+    source = np.array([[8_000, -4_000], [32_767, -32_768]], dtype=np.int16)
+
+    payload, _, _ = _convert_music_wav(_wav_bytes(source, 44_100), 44_100, 2)
+
+    with wave.open(io.BytesIO(payload), "rb") as result:
+        samples = np.frombuffer(result.readframes(2), dtype="<i2").reshape(-1, 2)
+    np.testing.assert_allclose(samples, source, atol=1)
+
+
+def test_music_in_an_unknown_sample_width_is_refused() -> None:
+    payload = io.BytesIO()
+    with wave.open(payload, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(3)
+        output.setframerate(44_100)
+        output.writeframes(b"\0" * 6)
+
+    with pytest.raises(ValueError, match="sample width"):
+        _convert_music_wav(payload.getvalue(), 24_000, None)
 
 
 def test_omitted_output_format_preserves_native_audio() -> None:

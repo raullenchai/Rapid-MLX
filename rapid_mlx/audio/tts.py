@@ -16,7 +16,6 @@ import json
 import logging
 import re
 import threading
-import wave
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -25,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .output_format import encode_wav
 from .time_stretch import time_stretch
 
 # These mlx-audio families accept but ignore speed, or lack a native tempo
@@ -1278,19 +1278,8 @@ class TTSEngine:
             path: Output file path
             format: Output format (wav, mp3)
         """
-        try:
-            from mlx_audio.tts import save_audio
-
-            save_audio(audio.audio, str(path), sample_rate=audio.sample_rate)
-            logger.info(f"Audio saved to {path}")
-        except ImportError:
-            # Fallback to scipy
-            import scipy.io.wavfile as wav
-
-            # Ensure audio is in correct format
-            audio_int16 = (audio.audio * 32767).astype(np.int16)
-            wav.write(str(path), audio.sample_rate, audio_int16)
-            logger.info(f"Audio saved to {path} (scipy fallback)")
+        Path(path).write_bytes(self.to_bytes(audio, format))
+        logger.info(f"Audio saved to {path}")
 
     def to_bytes(
         self,
@@ -1309,9 +1298,7 @@ class TTSEngine:
         non-wav format. The handler now branches on ``format`` and
         encodes via the appropriate codec:
 
-        * ``wav`` → Python's standard-library ``wave`` writer. Keeping this
-          path independent of SciPy IO lets bounded clients retain only the
-          ``scipy.signal`` resampling closure.
+        * ``wav`` → Python's standard-library ``wave`` writer.
         * ``flac`` / ``ogg`` / ``opus`` → ``soundfile`` (libsndfile
           ≥1.0). Always shipped via ``rapid-mlx[audio]``.
         * ``mp3`` → ``soundfile`` when libsndfile ≥1.1 (the version
@@ -1336,14 +1323,7 @@ class TTSEngine:
         audio_int16 = (np.clip(audio.audio, -1.0, 1.0) * 32767).astype(np.int16)
 
         if fmt == "wav":
-            buffer = io.BytesIO()
-            channels = 1 if audio_int16.ndim == 1 else audio_int16.shape[1]
-            with wave.open(buffer, "wb") as output:
-                output.setnchannels(channels)
-                output.setsampwidth(2)
-                output.setframerate(audio.sample_rate)
-                output.writeframes(audio_int16.astype("<i2", copy=False).tobytes())
-            return buffer.getvalue()
+            return encode_wav(audio_int16, audio.sample_rate)
 
         if fmt == "pcm":
             # OpenAI ``response_format="pcm"`` is raw 16-bit signed LE
