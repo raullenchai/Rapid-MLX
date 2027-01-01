@@ -65,6 +65,30 @@ final class MainWindowCloseInterceptor: NSObject, NSWindowDelegate {
         self.previousDelegate = window.delegate
         super.init()
         window.delegate = self
+        for shown in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(windowMayHaveAppeared), name: shown, object: window
+            )
+        }
+        windowMayHaveAppeared()
+    }
+
+    /// The Dock icon is hidden only while the window is closed. Without it an
+    /// open window is also missing from Command-Tab, so once another app
+    /// covers it there is no ordinary way back.
+    @objc private func windowMayHaveAppeared() {
+        guard let window = attachedWindow, NSApp != nil,
+              Self.needsDockIcon(windowIsVisible: window.isVisible, policy: NSApp.activationPolicy())
+        else { return }
+        if NSApp.isActive {
+            DockVisibilityPromptStore.applyHide(false)
+        } else {
+            NSApp.setActivationPolicy(.regular)
+        }
+    }
+
+    static func needsDockIcon(windowIsVisible: Bool, policy: NSApplication.ActivationPolicy) -> Bool {
+        windowIsVisible && policy == .accessory
     }
 
     // MARK: - NSWindowDelegate
