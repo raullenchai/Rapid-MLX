@@ -138,23 +138,33 @@ struct CloudAccountClientTests {
         #expect(model.displayName == "m")
     }
 
-    @Test("Links that are not https web pages are refused")
-    func links() async {
-        let body = Self.account.replacingOccurrences(of: "https://quicksilverpro.io/m", with: "file:///etc/hosts")
+    static let foreignPages = [
+        "file:///etc/hosts", "http://quicksilverpro.io/m", "https://elsewhere.example/m",
+        "https://quicksilverpro.io.elsewhere.example/m", "https://notquicksilverpro.io/m",
+        "https://quicksilverpro.io@elsewhere.example/m", "https://user@quicksilverpro.io/m",
+        "https://quicksilverpro.io:8443/m",
+    ]
+
+    @Test("Links that are not the service's own pages are refused", arguments: foreignPages)
+    func links(page: String) async {
+        let body = Self.account.replacingOccurrences(of: "https://quicksilverpro.io/m", with: page)
         let client = client([.init(status: 200, body: body)])
         await #expect(throws: CloudAccountError.unexpected(code: "bad_reply")) { try await client.account() }
     }
 
-    @Test("A credential is returned for https only, and never prints itself")
+    @Test("A credential is returned for the service's https address only, and never prints itself")
     func credential() async throws {
         let good = #"{"api_key":"sk-secret","base_url":"https://api.quicksilverpro.io/v1","expires_at":"x"}"#
         let credential = try await client([.init(status: 200, body: good)]).credential()
         #expect(credential.apiKey == "sk-secret")
         #expect(!"\(credential) \(String(reflecting: credential))".contains("sk-secret"))
 
-        let plain = client([.init(status: 200, body: good.replacingOccurrences(of: "https", with: "http"))])
-        await #expect(throws: CloudAccountError.unexpected(code: "bad_credential")) {
-            try await plain.credential()
+        for address in Self.foreignPages {
+            let bad = good.replacingOccurrences(of: "https://api.quicksilverpro.io/v1", with: address)
+            let client = client([.init(status: 200, body: bad)])
+            await #expect(throws: CloudAccountError.unexpected(code: "bad_credential")) {
+                try await client.credential()
+            }
         }
     }
 

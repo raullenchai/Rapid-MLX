@@ -261,7 +261,7 @@ final class ChatViewModel {
         cloudModelID = model
     }
 
-    /// "Don't want to wait?": the text being written moves to a new cloud
+    /// A cloud model was picked: the text being written moves to a new cloud
     /// conversation, and goes out only if Send was already pressed.
     func continueInCloud() {
         let wasSent = startAndSendIntent.pending?.conversationID == activeConversationID

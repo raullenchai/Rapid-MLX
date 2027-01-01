@@ -319,7 +319,6 @@ struct ChatView: View {
     @Environment(\.controlActiveState) private var controlActiveState
     /// Present only when cloud answers are switched on.
     @Environment(CloudAccountModel.self) private var cloud: CloudAccountModel?
-    @State private var localModelBecameReady = false
 
     private var draft: String { viewModel.composerDraft }
     private var draftBinding: Binding<String> {
@@ -478,9 +477,6 @@ struct ChatView: View {
         .onChange(of: cloud?.account != nil, initial: true) { _, connected in
             if connected { viewModel.answerAfterSignIn() }
         }
-        .onChange(of: readiness.sendAllowed) { _, ready in
-            localModelBecameReady = ready && viewModel.isCloudChat
-        }
         .onChange(of: viewModel.isStreaming) { _, _ in resolveStartAndSend() }
         .onChange(of: downloads.job(for: alias)?.status) { _, _ in resolveStartAndSend() }
         .onChange(of: attachmentDraft.isImportingFiles) { _, _ in resolveStartAndSend() }
@@ -509,7 +505,6 @@ struct ChatView: View {
             }
             pruneAttachmentDrafts()
             photoCapabilityNotice.dismiss()
-            localModelBecameReady = false
         }
         .onChange(of: alias) { _, _ in
             viewModel.startAndSendIntent = StartAndSendIntent()
@@ -833,7 +828,7 @@ struct ChatView: View {
     /// Whether a turn can start now. The cloud does not wait for this Mac.
     private var turnsAllowed: Bool { viewModel.isCloudChat || readiness.sendAllowed }
 
-    /// Offered while this Mac is still getting ready, never as a default.
+    /// Listed in the model menu, never chosen by itself.
     private var offersCloud: Bool {
         cloud?.isOff == false && !isTemporary && !viewModel.isCloudChat && viewModel.folderChatScope == nil
             && !attachmentDraft.hasAttachments && !viewModel.isStreaming
@@ -992,15 +987,6 @@ struct ChatView: View {
                 )
                 .frame(maxWidth: contentMaxWidth)
                 .frame(maxWidth: .infinity)
-            } else if viewModel.isCloudChat, localModelBecameReady {
-                InlineNotice(
-                    message: String(localized: "The model on this Mac is ready."), tone: .info,
-                    actionTitle: String(localized: "New chat on this Mac"),
-                    actionIdentifier: "Chat.Cloud.LocalReady",
-                    action: { viewModel.continueOnThisMac() }
-                )
-                .frame(maxWidth: contentMaxWidth)
-                .frame(maxWidth: .infinity)
             } else if !viewModel.isCloudChat && !readiness.isReady && loadStatus == nil {
                 // Stands down while the composer's own status slot is
                 // showing a download, a load or a failed start: that slot
@@ -1093,7 +1079,6 @@ struct ChatView: View {
                     .transition(.opacity)
                 }
                 if queuedSendIsVisible { queuedSendRow }
-                if offersCloud, !readiness.sendAllowed { cloudOfferRow }
                 if let title = viewModel.folderChatTitle {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -1647,20 +1632,6 @@ struct ChatView: View {
         .accessibilityIdentifier("Composer.QueuedSend")
     }
 
-    private var cloudOfferRow: some View {
-        HStack(spacing: RapidTheme.Space.sm) {
-            Label(String(localized: "Don't want to wait?"), systemImage: "cloud")
-                .font(RapidFont.secondary)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(String(localized: "Answer in the cloud")) { viewModel.continueInCloud() }
-                .buttonStyle(RapidSecondaryButtonStyle(height: RapidTheme.ControlHeight.small))
-                .fixedSize()
-                .accessibilityIdentifier("Composer.AnswerInCloud")
-        }
-        .padding(.horizontal, RapidTheme.Space.xs)
-    }
-
     /// Nothing from this Mac's files goes into a cloud conversation.
     private func refusesCloudAttachment() -> Bool {
         guard viewModel.isCloudChat else { return false }
@@ -1694,7 +1665,6 @@ struct ChatView: View {
             viewModel.submitComposerDraft(
                 hasAttachments: false, canSubmit: { !viewModel.isStreaming },
                 submit: { text in
-                    localModelBecameReady = false
                     composeFocusToken &+= 1
                     viewModel.send(text, alias: "", supportsImageInput: false)
                 }

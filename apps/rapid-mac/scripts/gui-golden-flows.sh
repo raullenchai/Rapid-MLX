@@ -2693,7 +2693,7 @@ start_chatting_in_one_press() {
     cleanup_persona
 }
 
-# "Don't want to wait?": the message queued behind the download moves to a cloud
+# Picking a cloud model moves the message queued behind the download to a cloud
 # conversation, waits for sign-in there, and is answered without being retyped.
 # The local engine must never see it.
 answer_in_the_cloud_while_downloading() {
@@ -2712,7 +2712,7 @@ answer_in_the_cloud_while_downloading() {
     see_main "$OUT/draft.json"
     press "$OUT/draft.json" ChatView.SendOrStopButton "$OUT/send.json"
     wait_identifier Composer.CancelQueuedSend "$OUT/queued.json"
-    press "$OUT/queued.json" Composer.AnswerInCloud "$OUT/cloud.json"
+    "$AX_DRIVER" select-menu-item "$APP_PID" ModelPickerBar.ModelMenu ModelPickerBar.Cloud > "$OUT/cloud.json"
     wait_identifier Chat.Cloud.Card.signIn "$OUT/sign-in.json"
     assert_tree_text "$OUT/sign-in.json" "Sign in to use GPT-6 Luna"
     assert_tree_text "$OUT/sign-in.json" "sent to QuickSilver Pro and its model providers"

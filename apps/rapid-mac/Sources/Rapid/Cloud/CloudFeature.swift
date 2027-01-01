@@ -39,7 +39,7 @@ final class CloudFixture: CloudAnswering, CloudAccountServing {
         {"email":"golden@example.com","device":{"id":"d","name":"Mac"},
          "credit":{"available_usd":"0.05","has_paid":false},
          "models":[{"id":"gpt-6-luna","display_name":"GPT-6 Luna","default":true}],
-         "links":{"top_up":"https://example.com/t","manage":"https://example.com/m"}}
+         "links":{"top_up":"https://quicksilverpro.io/t","manage":"https://quicksilverpro.io/m"}}
         """#.utf8))
     }
 

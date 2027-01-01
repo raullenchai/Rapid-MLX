@@ -278,7 +278,7 @@ struct CloudConversationTests {
             func account() async throws -> CloudAccount { try await CloudAccountModelTests.account() }
             func credential() async throws -> CloudCredential {
                 await whileAsked()
-                return CloudCredential(apiKey: "k", baseURL: URL(string: "https://q.example/v1")!)
+                return CloudCredential(apiKey: "k", baseURL: URL(string: "https://quicksilverpro.io/v1")!)
             }
             func disconnect() async throws {}
         }

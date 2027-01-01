@@ -402,16 +402,6 @@
         }
       }
     },
-    "The model on this Mac is ready." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本机模型准备好了。"
-          }
-        }
-      }
-    },
     "Answers come from the cloud, not from this Mac." : {
       "localizations" : {
         "zh-Hans" : {
@@ -428,26 +418,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "给 %@ 发消息…"
-          }
-        }
-      }
-    },
-    "Don't want to wait?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "不想等？"
-          }
-        }
-      }
-    },
-    "Answer in the cloud" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用云端回答"
           }
         }
       }
