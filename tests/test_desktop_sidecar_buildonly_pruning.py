@@ -36,6 +36,7 @@ def test_packages_nothing_imports_are_removed_before_the_import_smoke() -> None:
         "_distutils_hack",
         "distutils-precedence.pth",
         "pyparsing",
+        "tzdata",
         "dateutil",
         "six.py",
     ):
@@ -44,7 +45,8 @@ def test_packages_nothing_imports_are_removed_before_the_import_smoke() -> None:
         assert f'"$STAGE/site-packages/"{package}-*.dist-info' in unused[0]
     smoke = (
         'for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", '
-        '"scipy", "fontTools", "cryptography"):'
+        '"scipy", "fontTools", "cryptography",\n'
+        '               "tzdata", "sounddevice"):'
     )
     assert script.index(unused[0]) < script.index(smoke)
 
