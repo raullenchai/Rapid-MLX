@@ -568,8 +568,12 @@ jobs:
         # test_dflash_integration.py. The ``or serial_lane`` clause re-admits
         # its mlx_vlm-gated serial-lane tests (#3714) — the only coverage of
         # the DFlash ``_render_prompt`` chat_template_kwargs path on Apple.
+        # Three workers, one test file per worker at a time, as in the
+        # mac-only job below. ``sysmon`` is the interpreter's own line
+        # monitoring: the same covered lines for much less tracing time.
         env:
           COVERAGE_FILE: coverage-apple.data
+          COVERAGE_CORE: sysmon
         run: |
           pytest \
             tests/test_cancellation_protocol.py \
@@ -853,6 +857,7 @@ jobs:
             -v --tb=short \
             -m "not slow" \
             -k "not Integration or serial_lane or explicit_context" \
+            -n 3 --dist loadfile \
             --cov=rapid_mlx \
             --cov-append \
             --cov-report=term-missing
