@@ -46,8 +46,16 @@ CHROME_ROLES = {
 CONTAINERS = {"div", "section", "aside", "header", "form", "ul", "ol", "span"}
 
 
+SHARED_SECOND_LEVELS = {"ac", "co", "com", "edu", "go", "gov", "ne", "net", "or", "org"}
+
+
 def _site(url: str) -> list[str]:
-    return (urlsplit(url).hostname or "").split(".")[-2:]
+    """The part of a host its owner controls: yahoo.com, or yahoo.co.uk."""
+    labels = (urlsplit(url).hostname or "").split(".")
+    shared = (
+        len(labels[-1]) == 2 and labels[-2:-1] and labels[-2] in SHARED_SECOND_LEVELS
+    )
+    return labels[-3:] if shared else labels[-2:]
 
 
 class _Translation(str):
@@ -447,7 +455,7 @@ async def direct_fetch(url: str, transport=None, same_site=False) -> WebResult:
                         "The page redirected too many times or omitted its destination.",
                     )
                 url = urljoin(str(target), location)
-                if same_site and httpx.URL(url).host != target.host:
+                if same_site and _site(url) != _site(str(target)):
                     raise ProviderError(
                         "redirected",
                         f"The page moved to another site: {url[:2048]} "

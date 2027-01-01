@@ -80,9 +80,18 @@ async def test_without_the_setting_nothing_is_asked(tmp_path):
     await store.close()
 
 
-@pytest.mark.parametrize("target, stops", [("/b", False), ("https://b.test/x", True)])
+@pytest.mark.parametrize(
+    "start, target, stops",
+    [
+        (PAGE, "/b", False),
+        (PAGE, "https://www.example.com/x", False),
+        ("https://news.example.co.uk/a", "https://example.co.uk/x", False),
+        ("https://example.co.uk/a", "https://b.co.uk/x", True),
+        (PAGE, "https://b.test/x", True),
+    ],
+)
 async def test_a_redirect_to_another_site_needs_its_own_question(
-    monkeypatch, target, stops
+    monkeypatch, start, target, stops
 ):
     async def resolve(url):
         return httpx.URL(url), "93.184.216.34"
@@ -97,9 +106,9 @@ async def test_a_redirect_to_another_site_needs_its_own_question(
     transport = httpx.MockTransport(page)
     if stops:
         with pytest.raises(ProviderError) as error:
-            await direct_fetch(PAGE, transport, same_site=True)
-        assert "https://b.test/x" in error.value.error.message
-    assert "moved" in (await direct_fetch(PAGE, transport, not stops)).content
+            await direct_fetch(start, transport, same_site=True)
+        assert target in error.value.error.message
+    assert "moved" in (await direct_fetch(start, transport, not stops)).content
 
 
 async def test_an_approved_page_is_opened_from_this_mac(monkeypatch):
