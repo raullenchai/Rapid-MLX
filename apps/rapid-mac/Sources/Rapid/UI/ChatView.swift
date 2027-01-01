@@ -1340,7 +1340,7 @@ struct ChatView: View {
             }
             if voice.isAvailable {
                 if !talk.isOn {
-                    VoiceInputButton(session: voice) { startVoiceInput() }
+                    VoiceInputButton(session: voice, start: { startVoiceInput() }, send: { send() })
                         .fixedSize()
                 }
                 if talk.isOn || !voice.isActive {

@@ -52,6 +52,7 @@ final class VoiceInputSession {
     private var written = ""
     private var heard = ""
     private var afterFinish: (() -> Void)?
+    private var onlyIfHeard = false
     private var pause: (limit: Duration, action: () -> Void)?
     private var deadline: Task<Void, Never>?
 
@@ -123,15 +124,19 @@ final class VoiceInputSession {
     }
 
     /// Stops listening and keeps what was said; `then` runs once the last
-    /// words are in, and not at all if they could not be recognized.
-    func finish(then: (() -> Void)? = nil) {
-        if let then { afterFinish = then }
+    /// words are in, and not at all if they could not be recognized or, with
+    /// `onlyIfHeard`, if nothing was said.
+    func finish(onlyIfHeard: Bool = false, then: (() -> Void)? = nil) {
+        if let then {
+            afterFinish = then
+            self.onlyIfHeard = onlyIfHeard
+        }
         switch phase {
         case .idle, .finishing:
             return
         case .starting where transcriber == nil:
             // Nothing was recorded yet, so there is nothing to wait for.
-            let next = afterFinish
+            let next = self.onlyIfHeard ? nil : afterFinish
             end(nil)
             next?()
         case .starting, .listening:
@@ -191,7 +196,7 @@ final class VoiceInputSession {
             }
         case .finished(let text):
             put(text)
-            let next = afterFinish
+            let next = text.isEmpty && onlyIfHeard ? nil : afterFinish
             end(text.isEmpty && next == nil ? .nothingHeard : nil)
             next?()
         case .fetching(let language):
@@ -224,6 +229,7 @@ final class VoiceInputSession {
         read = nil
         write = nil
         afterFinish = nil
+        onlyIfHeard = false
         pause = nil
         fetching = nil
         level = 0

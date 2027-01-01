@@ -1,14 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// The chat box's microphone. While it listens, it becomes a meter with "Done".
+/// The chat box's microphone. While it listens, it becomes a meter with
+/// "Done", which sends what was said. Esc keeps it in the chat box instead.
 struct VoiceInputButton: View {
     let session: VoiceInputSession
     let start: () -> Void
+    let send: () -> Void
 
     var body: some View {
         Button {
-            if session.isActive { session.finish() } else { start() }
+            if session.isActive { session.finish(onlyIfHeard: true, then: send) } else { start() }
         } label: {
             if session.isActive {
                 HStack(spacing: 6) {
@@ -34,7 +36,7 @@ struct VoiceInputButton: View {
         .buttonStyle(.plain)
         .disabled(session.phase == .finishing)
         .help(session.isActive
-            ? String(localized: "Stop and keep the text") : String(localized: "Speak instead of typing"))
+            ? String(localized: "Stop and send") : String(localized: "Speak instead of typing"))
         .accessibilityLabel(session.isActive
             ? String(localized: "Finish voice input") : String(localized: "Voice input"))
         .accessibilityIdentifier("ChatView.VoiceInput")
