@@ -2056,7 +2056,7 @@ final class ChatViewModel {
             guard !Task.isCancelled, epoch == conversationEpoch else { break }
             guard let projection = snapshot.projection else { continue }
             terminal = projection.terminal
-            let approvals = ownerProjectionApprovals(projection, unavailable: snapshot.unavailablePermissions)
+            let approvals = ownerProjectionApprovals(projection, unavailable: snapshot.unavailablePermissions, answered: snapshot.answeredPermissions)
             if approvals != ownerApprovals {
                 ownerApprovals = approvals
                 // "Always allow" also covers what the same answer asks next.

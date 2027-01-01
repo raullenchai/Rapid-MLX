@@ -96,7 +96,7 @@ struct OwnerToolSettingsTests {
         #expect(parts.model.messages.last?.errorMessage?.contains("older copy") == true)
     }
 
-    private func ask(_ parts: Parts, tool: String) async throws -> ChatViewModel.OwnerApproval {
+    private func send(_ parts: Parts, asking tool: String) async throws {
         let events = OwnerChatSessionTests()
         await parts.client.setFrames([
             events.frame(#"{"type":"tool.started","call_id":"op","name":"\#(tool)","args":{"op_id":"op"}}"#, 1),
@@ -104,6 +104,10 @@ struct OwnerToolSettingsTests {
         ])
         await parts.client.setReceipt(.object(["id": .string("op"), "state": .string("intent"), "revision": .integer(1), "expires_at": .integer(4_000_000_000)]))
         parts.model.send("hello", alias: "model")
+    }
+
+    private func ask(_ parts: Parts, tool: String) async throws -> ChatViewModel.OwnerApproval {
+        try await send(parts, asking: tool)
         for _ in 0..<200 where parts.model.ownerApprovals["op"] == nil { try await Task.sleep(for: .milliseconds(10)) }
         return try #require(parts.model.ownerApprovals["op"])
     }
@@ -129,10 +133,33 @@ struct OwnerToolSettingsTests {
         parts.model.stop()
     }
 
+    /// A helper keeps its own steps to itself, so only its question arrives here.
+    @Test func questionsFromAHelperCanBeAnswered() async throws {
+        let parts = try await make()
+        let events = OwnerChatSessionTests()
+        func question(_ id: String, _ seq: Int) -> Data {
+            events.frame(#"{"type":"permission.request","op_id":"\#(id)","revision":1,"tool":"web_fetch","summary":"example.com","preview":"https://example.com/\#(id)","risk":"web","reason":"r","options":["once","deny"],"expires_at":4000000000,"subagent_id":"sa"}"#, seq)
+        }
+        await parts.client.setFrames([
+            events.frame(#"{"type":"tool.started","call_id":"task","name":"delegate_task","args":{"task":"Read"}}"#, 1),
+            events.frame(#"{"type":"subagent.started","id":"sa","call_id":"task","title":"Read","status":"queued"}"#, 2),
+            question("op", 3), question("two", 4),
+        ])
+        await parts.client.setReceipt(.object(["id": .string("op"), "state": .string("intent"), "revision": .integer(1), "expires_at": .integer(4_000_000_000)]))
+        parts.model.send("hello", alias: "model")
+        for _ in 0..<200 where parts.model.ownerApprovals["task"] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(parts.model.ownerApprovals["task"]?.opID == "op")
+        parts.model.resolveOwnerPermission(opID: "op", allow: true)
+        for _ in 0..<200 where parts.model.ownerApprovals["task"]?.opID != "two" { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(parts.model.ownerApprovals["task"]?.opID == "two")
+        #expect(parts.model.ownerApprovals["task"]?.unavailable == false)
+        parts.model.stop()
+    }
+
     @Test func whatIsAlwaysAllowedIsNotAskedAgain() async throws {
         let parts = try await make()
         parts.registry.builtin.browseApproval.mode = .autoApproveAll
-        _ = try await ask(parts, tool: "web_fetch")
+        try await send(parts, asking: "web_fetch")
         #expect(try await answers(parts).map(\.decision) == [.allow])
         parts.model.stop()
     }

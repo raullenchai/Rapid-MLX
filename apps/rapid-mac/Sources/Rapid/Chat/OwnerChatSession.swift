@@ -56,6 +56,8 @@ actor OwnerChatSession {
         var thinking: [Int: String] = [:]
         let state: State
         let unavailablePermissions: Set<String>
+        /// Answered here and accepted; the harness is already acting on it.
+        var answeredPermissions: Set<String> = []
     }
     private enum Resume: Error { case gap }
     private let clientProvider: @Sendable () async throws -> any ChatTurnClient
@@ -63,6 +65,7 @@ actor OwnerChatSession {
     private var reducer: ChatTurnReducer?
     private var state: State = .idle
     private var unavailable: [String: Int] = [:]
+    private var answered: Set<String> = []
     private var observers: [UUID: AsyncStream<Snapshot>.Continuation] = [:]
     /// The folder the model may work in. None unless the person chose one.
     private let workspace: URL?
@@ -94,7 +97,7 @@ actor OwnerChatSession {
         observers.removeAll()
     }
     func ownerConversationID() -> String? { conversationID }
-    func snapshot() -> Snapshot { Snapshot(projection: reducer?.projection, thinking: reducer?.thinking ?? [:], state: state, unavailablePermissions: Set((reducer?.projection.pendingPermissions ?? []).filter { unavailable[$0.opID] == $0.revision }.map(\.opID))) }
+    func snapshot() -> Snapshot { Snapshot(projection: reducer?.projection, thinking: reducer?.thinking ?? [:], state: state, unavailablePermissions: Set((reducer?.projection.pendingPermissions ?? []).filter { unavailable[$0.opID] == $0.revision }.map(\.opID)), answeredPermissions: answered) }
     func snapshots() -> AsyncStream<Snapshot> {
         let id = UUID()
         return AsyncStream { continuation in
@@ -169,7 +172,7 @@ actor OwnerChatSession {
         let request = ChatTurnRequest(turnID: turnID, conversationID: id, branchID: branch, expectedRevision: revision, text: text, attachmentIDs: attachmentIDs, inferenceURL: target.url.absoluteString, model: target.model, thinking: target.settings.thinking, actionTools: localSearch == nil, approvals: .default, temperature: target.settings.temperature, topP: target.settings.topP, repetitionPenalty: target.settings.repetitionPenalty, instructions: target.settings.instructions, reasoningEffort: target.settings.reasoningEffort, maxTokens: target.settings.maxTokens, mode: place?.answersAgain == true ? .regenerate : .append, fromMessageID: place?.message, earlier: unseen.isEmpty ? nil : unseen, inferenceAPIKey: target.bearer, localSearch: localSearch, disabledTools: tools.disabled.isEmpty ? nil : tools.disabled, askBeforeFetch: tools.askBeforeFetch ? true : nil, webSearchProvider: tools.searchProvider, webSearchAPIKey: tools.searchKey, connectorTools: tools.connectors.isEmpty ? nil : tools.connectors, approvedConnectorTools: tools.approvedConnectors.isEmpty ? nil : tools.approvedConnectors)
         try await onAuthority(id, storeUUID, turnID)
         try checkPreparation()
-        reducer = ChatTurnReducer(turnID: turnID); unavailable = [:]; state = .streaming; publish()
+        reducer = ChatTurnReducer(turnID: turnID); unavailable = [:]; answered = []; state = .streaming; publish()
         task = Task { await self.run(request, client: client) }
     }
     private func upload(_ attachments: [Upload], to id: String, client: any ChatTurnClient) async throws -> [String] {
@@ -291,6 +294,7 @@ actor OwnerChatSession {
                   permission.expiresAt > Date().timeIntervalSince1970,
                   reducer?.projection.pendingPermissions.contains(permission) == true else { throw SessionError.permissionUnavailable }
             _ = try await client.respond(ChatPermissionResponse(opID: opID, revision: permission.revision, decision: decision))
+            answered.insert(opID)
             unavailable[opID] = permission.revision; publish()
         } catch {
             if case SessionError.permissionUnavailable = error {

@@ -1,13 +1,23 @@
 import Foundation
 import CryptoKit
 
-func ownerProjectionApprovals(_ projection: ChatTurnProjection, unavailable: Set<String>) -> [String: ChatViewModel.OwnerApproval] {
-    Dictionary(uniqueKeysWithValues: projection.parts.compactMap { part -> (String, ChatViewModel.OwnerApproval)? in
-        guard case .tool(let tool) = part, case .string(let opID) = tool.started?.args["op_id"],
-              let request = projection.pendingPermissions.first(where: { $0.opID == opID }) else { return nil }
-        return (tool.callID, .init(opID: opID, tool: request.tool, title: request.title.isEmpty ? request.tool : request.title,
-                                   summary: request.summary, preview: request.preview, unavailable: unavailable.contains(opID)))
-    })
+/// Questions to show, keyed by the tool call each one belongs to. A helper's
+/// steps are not listed, so its questions appear on the call that started it.
+func ownerProjectionApprovals(_ projection: ChatTurnProjection, unavailable: Set<String>, answered: Set<String> = []) -> [String: ChatViewModel.OwnerApproval] {
+    var callIDs: [String: String] = [:]
+    for case .tool(let tool) in projection.parts {
+        if case .string(let opID) = tool.started?.args["op_id"] { callIDs[opID] = tool.callID }
+    }
+    var approvals: [String: ChatViewModel.OwnerApproval] = [:]
+    for request in projection.pendingPermissions where !answered.contains(request.opID) {
+        let helper = projection.children.first { $0.id == request.subagentID }
+        guard let callID = callIDs[request.opID] ?? helper?.callID else { continue }
+        // Several helper questions wait their turn: one that can be answered first.
+        if let shown = approvals[callID], !shown.unavailable || unavailable.contains(request.opID) { continue }
+        approvals[callID] = .init(opID: request.opID, tool: request.tool, title: request.title.isEmpty ? request.tool : request.title,
+                                  summary: request.summary, preview: request.preview, unavailable: unavailable.contains(request.opID))
+    }
+    return approvals
 }
 
 /// Converts sanitized owner state to transcript rows; reasoning is never copied.
