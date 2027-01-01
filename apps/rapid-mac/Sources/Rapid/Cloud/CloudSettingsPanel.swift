@@ -41,6 +41,9 @@ struct CloudSettingsPanel: View {
                 title: String(localized: "Credit left: \(Self.amount(signedIn.credit.availableUSD))"),
                 detail: CloudNoticeCard.trialNote(for: signedIn.credit), id: "Credit"
             ) {
+                button("Add credit", id: "AddCredit") {
+                    NSWorkspace.shared.open(CloudAccountModel.topUpPage(for: signedIn))
+                }
                 button("Manage account", id: "Manage") { NSWorkspace.shared.open(signedIn.links.manage) }
             }
         case .waiting:

@@ -46,10 +46,12 @@ struct CloudAccountModelTests {
         func add(_ wait: TimeInterval) { waits.append(wait) }
     }
 
-    static func account(credit: String = "0.050000", trialReason: String = "null") throws -> CloudAccount {
+    static func account(
+        credit: String = "0.050000", trialReason: String = "null", hasPaid: Bool = false
+    ) throws -> CloudAccount {
         try JSONDecoder().decode(CloudAccount.self, from: Data("""
         {"email":"a@example.com","device":{"id":"d","name":"Mac"},
-         "credit":{"available_usd":"\(credit)","has_paid":false,"trial_withheld_reason":\(trialReason)},
+         "credit":{"available_usd":"\(credit)","has_paid":\(hasPaid),"trial_withheld_reason":\(trialReason)},
          "models":[{"id":"gpt-6-luna","default":true,
            "request_defaults":{"reasoning_effort":"none","max_tokens":4096}}],
          "links":{"top_up":"https://quicksilverpro.io/t","manage":"https://quicksilverpro.io/m"}}
