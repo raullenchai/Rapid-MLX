@@ -42,7 +42,7 @@ class ModelClients:
         http_client: httpx.AsyncClient | None = None,
         cloud_client: httpx.AsyncClient | None = None,
     ):
-        self._cloud = cloud_client or cloud_http_client()
+        self._cloud_client = cloud_client
         self._http = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(180, connect=5),
             trust_env=False,
@@ -51,6 +51,17 @@ class ModelClients:
         )
         self._clients: dict[tuple[str, str], AsyncOpenAI] = {}
         self._models: dict[tuple[str, str, str], ExecutionChatModel] = {}
+
+    @property
+    def _cloud(self) -> httpx.AsyncClient:
+        # Made when first needed: a proxy setting it cannot read must not keep
+        # the models on this Mac from answering.
+        if self._cloud_client is None:
+            try:
+                self._cloud_client = cloud_http_client()
+            except (ValueError, ImportError) as error:
+                raise httpx.UnsupportedProtocol("unusable proxy setting") from error
+        return self._cloud_client
 
     def model(self, endpoint: str, model: str, credential: str | None = None):
         if service := cloud_url(endpoint):
@@ -214,6 +225,7 @@ class ModelClients:
         for client in self._clients.values():
             await client.close()
         await self._http.aclose()
-        await self._cloud.aclose()
+        if self._cloud_client is not None:
+            await self._cloud_client.aclose()
         self._clients.clear()
         self._models.clear()
