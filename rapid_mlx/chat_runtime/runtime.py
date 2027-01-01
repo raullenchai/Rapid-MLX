@@ -105,6 +105,9 @@ class TurnRequest(BaseModel):
     max_tokens: int = Field(default=32768, ge=1, le=32768)
     context_tokens: int = Field(default=32768, ge=512, le=131072)
     mode: Literal["append", "regenerate"] = "append"
+    # Follow this message instead of the end of the branch; "" is the start of
+    # the chat. Editing, asking again and switching answers all come down to it.
+    from_message_id: str | None = Field(default=None, max_length=80)
     inference_api_key: SecretStr | None = Field(default=None, exclude=True)
     local_search: LocalSearchGroundingRequest | None = None
 
@@ -349,7 +352,7 @@ class Runtime:
             if request.local_search is not None:
                 from .folder_chat import text_history
 
-                rows = await self.store.branch_messages(request.branch_id)
+                rows = await self.store.history(request)
                 if request.mode == "regenerate":
                     latest = next(
                         (
@@ -372,7 +375,7 @@ class Runtime:
                 text_history(rows)
             ids = request.attachment_ids
             if request.mode == "regenerate":
-                rows = await self.store.branch_messages(request.branch_id)
+                rows = await self.store.history(request)
                 # Regenerate replays the latest user message, even when the
                 # branch ends with the assistant reply being replaced.
                 replayed = next(
@@ -410,6 +413,7 @@ class Runtime:
                     )
             turn, created = await self.store.begin_turn(request.model_dump())
             if created:
+                request = request.model_copy(update={"branch_id": turn["branch_id"]})
                 self._signals[request.turn_id] = asyncio.Event()
                 self._volatile[request.turn_id] = {}
                 task = asyncio.create_task(self._run(request, turn))

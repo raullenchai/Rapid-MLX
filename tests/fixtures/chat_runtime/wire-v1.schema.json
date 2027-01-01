@@ -983,6 +983,19 @@
           "title": "Mode",
           "type": "string"
         },
+        "from_message_id": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Message Id"
+        },
         "inference_api_key": {
           "anyOf": [
             {
