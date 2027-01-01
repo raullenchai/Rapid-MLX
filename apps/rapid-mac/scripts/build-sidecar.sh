@@ -781,13 +781,12 @@ find "$STAGE" -type d -name __pycache__ -prune -exec rm -rf {} +
 # step trims ~80 MB of code we never load at runtime.
 #
 # Two safe drops:
-#   1. transformers/models/*/modeling_*.py — our inference path goes
-#      through mlx-lm's own model classes; we never instantiate
-#      transformers' AutoModel/PreTrainedModel (PyTorch is not bundled;
-#      the build smoke imports every advertised vision/image/video lane
-#      after this trim). We DO still need the
-#      tokenizer + config dispatch in transformers/models/auto/, so
-#      that path is pruned out of the find.
+#   1. transformers/models/*/modeling_*.py — PyTorch model classes. PyTorch
+#      is not bundled, so none of them can be imported, whichever family
+#      they belong to. transformers/models/auto/ stays: it holds the
+#      tokenizer + config dispatch we do need. modular_*.py go too: they
+#      are what the other files are generated from, and transformers' lazy
+#      loader skips them.
 #   2. image_processing_*.py + feature_extraction_*.py — historically
 #      treated as text-only-sidecar dead code. NO LONGER TRUE: as of
 #      v0.7.41 the bundled rapid-mlx ships multimodal aliases
@@ -803,11 +802,11 @@ find "$STAGE" -type d -name __pycache__ -prune -exec rm -rf {} +
 # `Application startup failed`. Same shape for qwen3-vl.
 #
 # Fix: build an allowlist of transformers/models/<dir>/ subtrees to
-# PRESERVE at trim time by enumerating mlx-vlm's bundled model dirs
+# PRESERVE their processors by enumerating mlx-vlm's bundled model dirs
 # at $STAGE/site-packages/mlx_vlm/models/. Any transformers/models/
-# subdir whose basename matches an mlx-vlm model dir is held back
-# from both deletes. The allowlist is regenerated each build, so
-# a future v0.7.42 that adds another VLM family to mlx-vlm
+# subdir whose basename matches an mlx-vlm model dir keeps its image
+# processors and feature extractors. The allowlist is regenerated each
+# build, so a future v0.7.42 that adds another VLM family to mlx-vlm
 # automatically picks up the new dir with no script edit.
 #
 # Edge cases handled below:
@@ -839,7 +838,7 @@ echo "==> mlx-vlm bundled model dirs: ${#VLM_DIRS[@]}"
 
 # Compose the find -path ... -prune args once. Each preserved dir
 # contributes ` -o -path "*/transformers/models/<dir>/*" -prune` so the
-# two finds below both honour the allowlist. `auto/` stays pruned for
+# media-processor find below honours the allowlist. `auto/` stays pruned for
 # the same reason as before (tokenizer/config dispatch we DO need).
 #
 # Note on array under `set -u`: the script enables `set -u` at top.
@@ -855,11 +854,12 @@ if (( ${#VLM_DIRS[@]} > 0 )); then
     done
 fi
 
-echo "==> trimming transformers PyTorch model implementations (preserving multimodal allowlist)"
-find "$STAGE/site-packages/transformers/models" \
-    "${PRUNE_ARGS[@]}" -o \
-    -name "modeling_*.py" -not -name "modeling_tf_*" -not -name "modeling_flax_*" \
+echo "==> trimming transformers PyTorch model implementations and their templates"
+find "$STAGE/site-packages/transformers/models" -type f \
+    \( -name "modeling_*.py" -o -name "modular_*.py" \) \
+    -not -path "*/transformers/models/auto/*" \
     -print -delete
+echo "==> trimming transformers media processors (preserving multimodal allowlist)"
 find "$STAGE/site-packages/transformers/models" \
     "${PRUNE_ARGS[@]}" -o \
     \( -name "image_processing_*.py" -o -name "feature_extraction_*.py" \) \
