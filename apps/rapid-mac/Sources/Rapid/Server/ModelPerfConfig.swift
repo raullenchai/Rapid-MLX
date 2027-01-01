@@ -174,19 +174,6 @@ struct ModelPerfConfig: Codable, Equatable, Sendable {
             }
         }
     }
-
-    /// Flag names this config can emit. Used by ``ServerManager`` to drop the
-    /// RAM-tier recommendation's value for a knob the user has an explicit
-    /// opinion about, so the two never both land on argv.
-    static let ownedFlagNames: Set<String> = [
-        "--kv-cache-dtype",
-        "--kv-cache-turboquant",
-        "--enable-prefix-cache",
-        "--disable-prefix-cache",
-        "--cache-memory-mb",
-        "--speculative-config",
-        "--no-spec-decode",
-    ]
 }
 
 /// The KV-cache precision options the audit cleared for exposure.

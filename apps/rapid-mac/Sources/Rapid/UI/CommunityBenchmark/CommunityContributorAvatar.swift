@@ -98,10 +98,6 @@ enum CommunityContributorAvatar {
         String(format: "cheetah-avatar-%02d", plate)
     }
 
-    static func assetName(for contributor: CommunityBenchmarkContributor?) -> String {
-        assetName(plate: plate(for: contributor))
-    }
-
     static func assetName(forKey key: String) -> String {
         assetName(plate: plate(forKey: key))
     }
@@ -113,10 +109,6 @@ enum CommunityContributorAvatar {
     static func image(forKey key: String) -> NSImage? {
         loadResource(named: assetName(forKey: key), extension: "webp")
             ?? loadResource(named: fallbackAssetName, extension: "png")
-    }
-
-    static func image(for contributor: CommunityBenchmarkContributor?) -> NSImage? {
-        image(forKey: key(for: contributor))
     }
 
     /// True when every selectable plate is present in the running bundle. Used

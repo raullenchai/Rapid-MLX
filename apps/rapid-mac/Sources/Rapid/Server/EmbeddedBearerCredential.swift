@@ -8,14 +8,6 @@ enum EmbeddedBearerLifetime: String, CaseIterable, Equatable, Sendable {
 
     var storageKey: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .perLaunch: return String(localized: "Every start")
-        case .daily: return String(localized: "Daily")
-        case .explicit: return String(localized: "Until I rotate")
-        }
-    }
-
     var summary: String {
         switch self {
         case .perLaunch:

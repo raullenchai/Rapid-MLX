@@ -559,20 +559,6 @@ struct DictationView: View {
         }
     }
 
-    /// Steady-state only. An error is not a subtitle for the word "Ready" —
-    /// it gets its own row below, where it reads as a problem rather than as a
-    /// description of a working feature.
-    private var readyDetail: String {
-        var parts = [controller.modelAlias]
-        if let latency = controller.lastLatency {
-            parts.append(String(localized: "\(String(format: "%.2f", latency)) s last"))
-        }
-        if let detail = controller.lastLatencyDetail {
-            parts.append(detail)
-        }
-        return parts.joined(separator: " · ")
-    }
-
     // MARK: - Vocabulary
 
     private var vocabularySection: some View {

@@ -170,17 +170,6 @@ actor ModelCatalogCache {
     private var inFlight: InFlight?
     private var nextInFlightID: UInt64 = 0
 
-    /// A snapshot only if one is currently valid; never triggers a load.
-    ///
-    /// Views use this to decide whether to show a loading state: `nil` means
-    /// "nothing to display yet", not "nothing exists".
-    func cached(binary: URL, generation: UInt) -> [ModelEntry]? {
-        guard let snapshot, isFresh(snapshot, binary: binary, generation: generation) else {
-            return nil
-        }
-        return snapshot.entries
-    }
-
     /// The catalog, served from cache when possible.
     ///
     /// Returns immediately with a valid snapshot; on a same-inputs TTL expiry
@@ -330,13 +319,5 @@ actor ModelCatalogCache {
         snapshot.generation == generation
             && snapshot.overridePath == overridePath
             && snapshot.binaryPath == binaryPath
-    }
-
-    private func isFresh(_ snapshot: Snapshot, binary: URL, generation: UInt) -> Bool {
-        guard snapshotMatchesInputs(
-            snapshot, binaryPath: binary.path, generation: generation,
-            overridePath: requestedOverride()?.path
-        ) else { return false }
-        return Date().timeIntervalSince(snapshot.fetchedAt) < cacheTTL
     }
 }

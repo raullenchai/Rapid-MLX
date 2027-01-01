@@ -491,16 +491,6 @@ enum CommunityDataState<Value: Sendable>: Sendable {
         if case let .unavailable(reason) = self { return reason }
         return nil
     }
-
-    func map<Other: Sendable>(
-        _ transform: (Value) -> Other
-    ) -> CommunityDataState<Other> {
-        switch self {
-        case .loading: return .loading
-        case let .unavailable(reason): return .unavailable(reason)
-        case let .ready(value): return .ready(transform(value))
-        }
-    }
 }
 
 extension CommunityDataState: Equatable where Value: Equatable {}

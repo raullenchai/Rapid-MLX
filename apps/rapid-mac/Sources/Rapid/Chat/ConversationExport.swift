@@ -15,13 +15,6 @@ enum ConversationExport {
 
         var id: String { rawValue }
 
-        var displayName: String {
-            switch self {
-            case .markdown: return "Markdown"
-            case .json: return "JSON"
-            }
-        }
-
         var fileExtension: String {
             switch self {
             case .markdown: return "md"

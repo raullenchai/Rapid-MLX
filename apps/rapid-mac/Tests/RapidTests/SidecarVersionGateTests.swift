@@ -47,18 +47,9 @@ struct SidecarVersionGateTests {
         sourceRoot.appendingPathComponent("scripts").appendingPathComponent("build-sidecar-tarball.sh")
     }
 
-    private static var releaseYamlPath: URL {
-        sourceRoot
-            .appendingPathComponent(".github")
-            .appendingPathComponent("workflows")
-            .appendingPathComponent("release.yml")
-    }
-
     private static func load(_ url: URL) throws -> String {
         try String(contentsOf: url, encoding: .utf8)
     }
-
-    // MARK: - layer 1: release.yml fetches submodule tags
 
     // MARK: - layer 2: scripts/build.sh derives SemVer from git tags
 
@@ -147,7 +138,4 @@ struct SidecarVersionGateTests {
             "scripts/build-sidecar-tarball.sh's regex-gate error message must name the specific Swift function (``BootstrapCoordinator.isValidVersionString``) so a future maintainer reading the CI log can grep straight to the validator and confirm the two regexes are in lockstep (#411)."
         )
     }
-
-    // MARK: - layer 4: release.yml gates both compose-time and post-publish
-
 }

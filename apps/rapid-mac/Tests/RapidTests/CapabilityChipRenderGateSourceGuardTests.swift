@@ -11,8 +11,7 @@ import Testing
 /// the sessions sidebar) could silently re-introduce the #133
 /// over-promise bug by going straight to the un-gated static catalog.
 ///
-/// Same shape as ``ChatViewAssistantContentBidiTests`` (PR #329) —
-/// scan the source files literally and assert every chip-set
+/// Scan the source files literally and assert every chip-set
 /// construction site goes through the gate. The unit test isn't a
 /// substitute for behavioural coverage (``CapabilityChipsAliasGateTests``
 /// pins the function-level contract); it's a tripwire against
@@ -56,9 +55,7 @@ struct CapabilityChipRenderGateSourceGuardTests {
     ///   a) ``ForEach(Self.capabilityChipKinds,`` (the literal old call)
     ///   b) ``ForEach(ChatView.capabilityChipKinds,`` (qualified)
     ///
-    /// The matched-call helper at the bottom of
-    /// ``ChatViewAssistantContentBidiTests`` was the model for this
-    /// search but we deliberately keep this match narrower because
+    /// We deliberately keep this match narrow because
     /// the chip-row body is a small file slice — a fuzzy regex would
     /// pull in unrelated identifier mentions in long comment blocks.
     @Test("ChatView.swift chip-row body contains NO un-gated ForEach over capabilityChipKinds")
@@ -492,7 +489,7 @@ struct CapabilityChipRenderGateSourceGuardTests {
         }
     }
 
-    // MARK: - Strip helper (mirrors ChatViewAssistantContentBidiTests)
+    // MARK: - Strip helper
 
     /// Strip comments and whitespace without mistaking comment markers inside
     /// string or extended-regex literals for comments.

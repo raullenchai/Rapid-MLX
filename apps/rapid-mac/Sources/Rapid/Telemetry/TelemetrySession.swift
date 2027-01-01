@@ -37,8 +37,4 @@ enum TelemetrySession {
             platform: TelemetryClient.currentPlatform()
         ))
     }
-
-    static func resetForTesting() {
-        startFired = false
-    }
 }

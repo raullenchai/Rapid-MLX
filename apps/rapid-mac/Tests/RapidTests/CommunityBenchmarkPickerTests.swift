@@ -5,7 +5,6 @@ import Testing
 @MainActor
 @Suite("Model picker search, grouping, and counting")
 struct CommunityBenchmarkPickerTests {
-    private static let profile = CommunityMacProfile(chip: "Apple M3 Pro", memoryGiB: 18)
 
     private static func entry(
         _ alias: String,

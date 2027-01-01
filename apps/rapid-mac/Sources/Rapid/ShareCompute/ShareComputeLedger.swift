@@ -669,18 +669,6 @@ enum ShareComputeLedgerState: Equatable, Sendable {
         }
     }
 
-    var isLoading: Bool {
-        if case .loading = self { return true }
-        return false
-    }
-
-    var isRefreshing: Bool {
-        if case .refreshing = self { return true }
-        return false
-    }
-
-    var isBusy: Bool { isLoading || isRefreshing }
-
     /// True only for the onboarding surface.
     var needsKey: Bool {
         if self == .noKey || self == .unauthorized { return true }

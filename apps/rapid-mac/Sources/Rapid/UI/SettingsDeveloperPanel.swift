@@ -13,11 +13,6 @@ import SwiftUI
 /// `scripts/build.sh` needs `RAPID_BUILD_CONFIG=debug` before this appears.
 struct SettingsDeveloperPanel: View {
     @Environment(QuickstartCoordinator.self) private var quickstart
-    @Environment(ServerManager.self) private var server
-
-    /// Always on and not offered as a choice: without it this button does
-    /// nothing that deserves a restart.
-    private let onboardingAlwaysIncluded = true
 
     @State private var erasePreferences = false
     @State private var eraseConversations = false

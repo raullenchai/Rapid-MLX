@@ -714,15 +714,6 @@ enum ModelCatalog {
 
     // MARK: - Parsing helpers
 
-    /// Runs ``rapid-mlx models`` and parses the column-aligned text
-    /// output. Returns ``(alias, hfRepo)`` pairs — ``hfRepo`` is unset
-    /// because the bare ``models`` listing doesn't include it (cached
-    /// rows do, but available rows don't). Empty array on any failure.
-    private static func listAvailable(binary: URL) async -> [(String, String?)] {
-        let output = await runRapidMlx(binary: binary, args: ["models"])
-        return parseAvailable(output)
-    }
-
     /// Merges the ``models`` and ``ls`` listings into catalog rows.
     ///
     /// Pure so the exclusion rule is testable without spawning the
@@ -736,18 +727,6 @@ enum ModelCatalog {
         mergeAvailableAndCached(
             available: available,
             cached: cached.map { ($0.0, $0.1, $0.2, ModelSize.legacy($0.3), nil, $0.4) },
-            excluded: excluded
-        )
-    }
-
-    static func mergeAvailableAndCached(
-        available: [(String, String?)],
-        cached: [(String, String?, String?, String?)],
-        excluded: Set<String>
-    ) -> [ModelEntry] {
-        mergeAvailableAndCached(
-            available: available,
-            cached: cached.map { ($0.0, $0.1, $0.2, ModelSize.legacy($0.3), nil, nil) },
             excluded: excluded
         )
     }
@@ -1513,18 +1492,6 @@ enum ModelCatalog {
         mergeAtomicAndCached(
             atomic: atomic,
             cached: cached.map { ($0.0, $0.1, $0.2, ModelSize.legacy($0.3), nil, $0.4) },
-            excluded: excluded
-        )
-    }
-
-    static func mergeAtomicAndCached(
-        atomic: [ModelEntry],
-        cached: [(String, String?, String?, String?)],
-        excluded: Set<String>
-    ) -> [ModelEntry] {
-        mergeAtomicAndCached(
-            atomic: atomic,
-            cached: cached.map { ($0.0, $0.1, $0.2, ModelSize.legacy($0.3), nil, nil) },
             excluded: excluded
         )
     }

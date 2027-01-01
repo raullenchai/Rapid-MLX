@@ -33,14 +33,4 @@ extension Trait where Self == ConditionTrait {
             "pixel snapshots are host/OS-specific; set RAPID_UI_SNAPSHOT_TESTS=1 to run (SNAPSHOT_RECORD=1 to rebaseline)"
         )
     }
-
-    /// Wall-clock perf-budget tests. Elapsed ceilings are machine- and
-    /// load-dependent and flake under the parallel test pool. Opt in with
-    /// `RAPID_PERF_TESTS=1`.
-    static var perfBudget: Self {
-        .enabled(
-            if: ProcessInfo.processInfo.environment["RAPID_PERF_TESTS"] == "1",
-            "wall-clock perf budgets are machine/load-dependent; set RAPID_PERF_TESTS=1 to run"
-        )
-    }
 }

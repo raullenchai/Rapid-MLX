@@ -33,13 +33,6 @@ enum WebSearchTool {
         let query: String
     }
 
-    /// Compatibility shim — the legacy single-arg form runs against
-    /// DuckDuckGo. Used by tests and any caller that hasn't
-    /// migrated to the provider-aware overload yet.
-    static func run(arguments: String) async -> ToolCallResult {
-        await run(arguments: arguments, provider: .duckduckgo, apiKey: nil)
-    }
-
     /// Provider-aware entry point. Dispatches on the configured
     /// ``WebSearchProvider``:
     ///

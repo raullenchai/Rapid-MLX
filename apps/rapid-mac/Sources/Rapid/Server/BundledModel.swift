@@ -84,15 +84,6 @@ enum BundledModel {
         "models--" + bundledRepoID.replacingOccurrences(of: "/", with: "--")
     }
 
-    /// Path inside the .app where ``scripts/build.sh`` stages the
-    /// pre-downloaded HF Hub snapshot. ``nil`` when running outside
-    /// a bundle (unit tests link the executable target directly and
-    /// ``Bundle.main.resourceURL`` is the test binary's resource dir,
-    /// which doesn't have the bundled snapshot).
-    static var bundledSnapshotURL: URL? {
-        bundledSnapshotURL(bundleResourceURL: Bundle.main.resourceURL)
-    }
-
     /// Test-injectable form of ``bundledSnapshotURL``. Production
     /// callers use the no-arg accessor above; tests synthesize a
     /// fake ``bundleResourceURL`` pointing at a tmpdir with the

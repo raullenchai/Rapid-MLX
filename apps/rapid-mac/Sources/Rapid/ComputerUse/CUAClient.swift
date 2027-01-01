@@ -275,7 +275,6 @@ struct CUAEvent: Codable, Equatable, Sendable {
     }
 
     var isTerminal: Bool { kind == "terminal" }
-    var isGate: Bool { kind == "gate" }
 }
 
 private struct CUAApprovalRequest: Codable {

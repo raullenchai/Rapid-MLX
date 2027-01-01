@@ -42,48 +42,8 @@ struct BootstrapperNotarizeIntegrationShapeTests {
             .appendingPathComponent("notarize.sh")
     }
 
-    private static var releaseYamlPath: URL {
-        sourceRoot
-            .appendingPathComponent(".github")
-            .appendingPathComponent("workflows")
-            .appendingPathComponent("release.yml")
-    }
-
     private static func loadNotarizeScript() throws -> String {
         try String(contentsOf: notarizeScriptPath, encoding: .utf8)
-    }
-
-    private static func loadReleaseYaml() throws -> String {
-        try String(contentsOf: releaseYamlPath, encoding: .utf8)
-    }
-
-    /// Strip whitespace from every character so substring matches
-    /// survive reformatting. Mirrors the helper in
-    /// ``BootstrapperDMGShapeTests`` / ``SidecarShimHardeningTests``.
-    private static func stripWhitespace(_ s: String) -> String {
-        s.filter { !$0.isWhitespace }
-    }
-
-    /// Extract the *actual* ``if:`` clause from the given step's
-    /// block. Returns the substring after ``if:`` (trimmed of
-    /// leading/trailing whitespace) so callers can assert against
-    /// the real conditional rather than relying on substring
-    /// matches across the whole step (which would match comments
-    /// and pass when the actual ``if:`` line is wrong — codex r4
-    /// NIT). Returns nil if the step has no ``if:`` line (which is
-    /// itself a regression for steps that REQUIRE one — callers
-    /// should fail the test loudly).
-    private static func extractIfClause(stepBlock: String) -> String? {
-        // Walk lines, pick the first one whose trimmed form starts
-        // with ``if:``. GHA permits a single ``if:`` per step.
-        for line in stepBlock.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("if:") {
-                let after = String(trimmed.dropFirst("if:".count))
-                return after.trimmingCharacters(in: .whitespaces)
-            }
-        }
-        return nil
     }
 
     // MARK: - notarize.sh interface (parametrized, accepts arbitrary DMG)
@@ -123,11 +83,4 @@ struct BootstrapperNotarizeIntegrationShapeTests {
             "scripts/notarize.sh must skip cleanly (exit 0 with a notice) when AC_API_KEY_ID / AC_API_ISSUER_ID / AC_API_KEY_PATH are unset. Slice ε.1 relies on this for fork-dry-run + local-dev paths."
         )
     }
-
-    // MARK: - release.yml: slim DMG notarise step
-
-    // MARK: - release.yml: GH Release preview-asset attach
-
-    // MARK: - slice ε.2 cutover invariants (slim DMG is load-bearing, schema unchanged)
-
 }

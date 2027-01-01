@@ -240,32 +240,6 @@ enum ShareComputeRewardTracking: Equatable, Sendable {
         case .ready, .failed: return .notSharing
         }
     }
-
-    var headline: String {
-        switch self {
-        case .waitingForPool: return String(localized: "Waiting for pool connection.")
-        case .trackedByProvider: return String(localized: "Reward activity is managed in QuickSilver.")
-        case .sessionEnded: return String(localized: "Reward activity continues in QuickSilver.")
-        case .notSharing: return String(localized: "Reward eligible when work is accepted.")
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .waitingForPool:
-            return String(localized: "Tracking begins after QuickSilver accepts the node.")
-        case .trackedByProvider:
-            return String(localized: "Final usage and rewards appear in QuickSilver.")
-        case .sessionEnded:
-            return String(localized: "Payment timing and destination remain managed by the provider.")
-        case .notSharing:
-            return String(localized: "QuickSilver verifies accepted work and finalizes reward activity.")
-        }
-    }
-
-    /// The "No reward is counted yet" line only belongs on the preparing
-    /// surface; repeating it while online would contradict the tracking state.
-    var showsNoRewardCountedYet: Bool { self == .waitingForPool }
 }
 
 // MARK: - Duration formatting

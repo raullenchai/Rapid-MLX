@@ -134,10 +134,6 @@ final class DictationVocabulary {
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
-    func dismissSuggestion(_ text: String) {
-        suggestions.removeAll { $0 == text }
-    }
-
     /// Wait until all mutations queued before this call have reached disk.
     /// Used by deterministic tests and any future shutdown flush path.
     func waitForPersistence() async {

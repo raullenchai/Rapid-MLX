@@ -17,9 +17,6 @@ import UniformTypeIdentifiers
 /// isn't tool-shaped (e.g. "Default model alias") slots in
 /// without inverting the dependency.
 struct SettingsView: View {
-    // #547 §4/§14: category switches and the save-status banner animate via
-    // the shared spring and drop to instant under Reduce Motion.
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppearanceConfig.self) private var appearance
     @Environment(CustomInstructionsConfig.self) private var customInstructions
     @Environment(SettingsRouter.self) private var router

@@ -73,14 +73,4 @@ struct RelativeTimestampTests {
 /// silently, since no UI test can click a hover.
 @Suite("Hover toolbar — reachability source guards")
 struct HoverToolbarSourceGuardTests {
-
-    private static func chatViewSource() throws -> String {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Rapid/UI/ChatView.swift")
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
 }

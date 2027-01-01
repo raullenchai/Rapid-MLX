@@ -74,27 +74,6 @@ struct DynamicTypeScaledFontTests {
         let _ = MarkdownUI.Theme.rapidChat
     }
 
-    // MARK: - Source guard: no pinned numeric system-font on text content
-
-    /// Files intentionally kept on the fixed `.font(.system(size:))`
-    /// rail, with the rationale documented at each site:
-    ///
-    ///   * ``SystemPills.swift`` / ``MemoryPill.swift`` — ambient
-    ///     live-telemetry chips (CPU / GPU / RAM / tok-s) in the
-    ///     fixed-height bottom status bar. Scaling them with Dynamic
-    ///     Type would clip the bar without aiding a reading task; this
-    ///     matches the platform convention for menu-bar telemetry
-    ///     (Activity Monitor, iStat). This is chrome, not content.
-    ///
-    /// The ``Bootstrapper`` module is excluded wholesale (see the scan
-    /// root): it renders the transient pre-launch splash / gate, shown
-    /// for well under a second, with its own display typography — not a
-    /// content-reading surface.
-    private static let telemetryAllowlist: Set<String> = [
-        "SystemPills.swift",
-        "MemoryPill.swift",
-    ]
-
     // MARK: - Guard self-tests (meta-pins)
 
     /// The detector must FLAG a pinned numeric literal and NOT flag the

@@ -19,8 +19,7 @@ import Testing
 /// per-alias matrix today but creates an unbounded edit-as-you-go
 /// surface that's exactly what #342 fixed.
 ///
-/// Pattern follows ``CapabilityChipRenderGateSourceGuardTests`` and
-/// ``ChatViewAssistantContentBidiTests`` — strip comments / whitespace
+/// Pattern follows ``CapabilityChipRenderGateSourceGuardTests`` — strip comments / whitespace
 /// then scan for forbidden shapes.
 @Suite("ToolUseCapability source-grep regression guard (#342 followup)")
 struct ToolUseCapabilitySourceGuardTests {

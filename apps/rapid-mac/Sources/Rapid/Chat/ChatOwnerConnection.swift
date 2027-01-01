@@ -637,21 +637,3 @@ private final class ChatOwnerControlTransport: @unchecked Sendable {
         }
     }
 }
-
-/// A fresh value is captured from ServerManager for every owner turn so a
-/// sidecar restart cannot reuse its old port or inference bearer.
-struct ChatOwnerInferenceTarget: Sendable, Equatable {
-    let inferenceURL: String
-    let inferenceAPIKey: String
-
-    @MainActor
-    init?(server: ServerManager) {
-        guard let model = server.servingAlias,
-              !model.isEmpty,
-              let bearer = server.activeBearer,
-              !bearer.isEmpty,
-              (1...65_535).contains(server.activePort) else { return nil }
-        inferenceURL = "http://127.0.0.1:\(server.activePort)/v1"
-        inferenceAPIKey = bearer
-    }
-}

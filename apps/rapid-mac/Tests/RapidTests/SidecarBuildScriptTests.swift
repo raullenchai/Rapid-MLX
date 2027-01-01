@@ -283,10 +283,6 @@ struct SidecarBuildScriptTests {
             .appendingPathComponent("scripts/build-sidecar.sh")
     }
 
-    private static var appBuildScriptURL: URL {
-        scriptURL.deletingLastPathComponent().appendingPathComponent("build.sh")
-    }
-
     private static var constraintsURL: URL {
         scriptURL.deletingLastPathComponent().appendingPathComponent("sidecar-constraints.txt")
     }

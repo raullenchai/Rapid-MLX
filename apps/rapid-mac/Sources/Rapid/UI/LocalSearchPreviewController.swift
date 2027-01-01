@@ -4,7 +4,6 @@ import SwiftUI
 
 /// Small seam for exercising lifetime and scheduling without a system preview panel.
 @MainActor protocol LocalSearchPreviewPanelDriving: AnyObject {
-    var isVisible: Bool { get }
     func acquire(_ controller: LocalSearchPreviewController) -> Bool
     func reload()
     func show()

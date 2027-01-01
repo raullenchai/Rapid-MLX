@@ -205,15 +205,6 @@ actor DesktopFunnelReporter {
         enqueue(milestone, detail: milestone == .engineStartFailed ? engineCause.map { .engine($0) } : nil, flowToken: flowToken)
     }
 
-    /// Enrols only a genuinely new install. The empty cohort marker is local
-    /// state, written before and independently of consent or network delivery,
-    /// so later milestones cannot accidentally include upgrading installs.
-    nonisolated static func enqueueOnboardingShown(flowToken: FlowToken) {
-        Task.detached(priority: .utility) {
-            await shared.report(.onboardingShown, flowToken: flowToken)
-        }
-    }
-
     func beginFirstRunFlow(isFirstRun: Bool) -> FlowToken? {
         guard isFirstRun else { return nil }
         let cohort = cohortMarkerURL

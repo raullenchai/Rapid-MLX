@@ -88,11 +88,6 @@ struct CPUPill: View {
         }
     }
 
-    /// Retained for callers/tests that ask for the resolved colour.
-    static func color(for pressure: CPUProbe.Pressure) -> Color {
-        level(for: pressure).tint
-    }
-
     static func tooltip(percent: Double, pressure: CPUProbe.Pressure) -> String {
         let header: String
         switch pressure {
@@ -306,11 +301,6 @@ struct GPUPill: View {
         case .warning:  return .warning
         case .critical: return .critical
         }
-    }
-
-    /// Retained for callers/tests that ask for the resolved colour.
-    static func color(for pressure: GPUProbe.Pressure) -> Color {
-        level(for: pressure).tint
     }
 
     @MainActor

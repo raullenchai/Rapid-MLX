@@ -347,21 +347,6 @@ final class BuiltinToolsTests {
     }
 }
 
-@MainActor
-private final class DeclinedBrowseRegistry: ToolRegistry {
-    let definitions = [BrowseTool.definition]
-
-    func run(_ call: ToolCall) async -> ToolCallResult {
-        ToolCallResult(
-            toolCallID: call.id,
-            content: "User declined to open this page.",
-            isError: true,
-            failureKind: .userDeclined,
-            executed: false
-        )
-    }
-}
-
 /// Keychain double so the web-search key tests never touch the real login
 /// keychain (which would prompt, and would leak between runs).
 private final class InMemoryKeychain: KeychainStoring, @unchecked Sendable {
@@ -407,5 +392,4 @@ private final class InMemoryKeychain: KeychainStoring, @unchecked Sendable {
             #expect(rejection.reason.contains("unknown argument(s)"))
         }
     }
-
 }

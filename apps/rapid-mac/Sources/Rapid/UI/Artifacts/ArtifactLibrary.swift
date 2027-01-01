@@ -112,8 +112,6 @@ final class ArtifactLibrary {
         self.audioStore = audioStore
     }
 
-    var imageArtifacts: ImageArtifactStore { imageStore }
-
     /// Rebuild the list. The newest call wins; an earlier one still in flight
     /// is dropped rather than overwriting it.
     func refresh(conversations: [ChatConversation]) async {

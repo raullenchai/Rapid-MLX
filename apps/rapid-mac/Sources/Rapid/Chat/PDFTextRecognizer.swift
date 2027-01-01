@@ -10,10 +10,6 @@ enum PDFTextRecognizer {
     /// Receives the rendered image, remaining character budget, and zero-based page index.
     typealias VisionRequest = @Sendable (CGImage, Int, Int) -> String?
 
-    static func needsRecognition(_ page: PDFPage) -> Bool {
-        (page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
-    }
-
     struct Extraction {
         let text: String
         /// False when the character budget, cancellation, or a failed
