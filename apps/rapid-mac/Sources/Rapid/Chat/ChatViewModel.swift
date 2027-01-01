@@ -884,7 +884,7 @@ final class ChatViewModel {
               last.role == .assistant,
               last.status == .complete,
               // ``finaliseCancellation`` marks a stopped turn this way.
-              last.errorMessage != "Stopped.",
+              last.errorMessage != ChatMessage.stoppedMarker,
               !last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               // A tool-dispatch shell is scaffolding, not an answer.
               (last.toolCalls?.isEmpty ?? true),
@@ -2137,9 +2137,12 @@ final class ChatViewModel {
             showOwnerRows(rows, at: index)
             if let asked = projection.started?.messageID, index > 0, messages[index - 1].ownerMessageID != asked { messages[index - 1].ownerMessageID = asked }
             if voiceOverActive {
-                let cue = terminal == nil
-                    ? announcer.firstTokenCue(fullContent: text) ?? announcer.onDelta(fullContent: text, now: Date())
-                    : announcer.onTerminal(terminal?.outcome == .completed ? .complete : .failed, errorMessage: rows.last { $0.role == .assistant }?.errorMessage)
+                let cue = switch terminal?.outcome {
+                case nil: announcer.firstTokenCue(fullContent: text) ?? announcer.onDelta(fullContent: text, now: Date())
+                case .completed: announcer.onTerminal(.complete, errorMessage: nil)
+                case .cancelled: announcer.onTerminal(.cancelled, errorMessage: nil)
+                case .error: announcer.onTerminal(.failed, errorMessage: rows.last { $0.role == .assistant }?.errorMessage)
+                }
                 if let cue { VoiceOverAnnouncer.announce(cue) }
             }
             if snapshot.state == .finished {
@@ -2563,7 +2566,7 @@ final class ChatViewModel {
     /// ``role: "tool"`` results (which most chat templates 400 on).
     nonisolated static func finaliseCancellation(message: inout ChatMessage) {
         message.status = .complete
-        message.errorMessage = "Stopped."
+        message.errorMessage = ChatMessage.stoppedMarker
         message.toolCalls = nil
     }
 
@@ -2611,7 +2614,7 @@ final class ChatViewModel {
             // prompt as the last historical turn, so the next send answers
             // the cancelled request instead of the new one. Remove the pair
             // from the wire history while keeping both rows visible in the UI.
-            if msg.errorMessage == "Stopped.", filtered.last?.role == .user {
+            if msg.errorMessage == ChatMessage.stoppedMarker, filtered.last?.role == .user {
                 filtered.removeLast()
             }
         }

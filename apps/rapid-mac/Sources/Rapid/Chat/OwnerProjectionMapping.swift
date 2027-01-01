@@ -75,11 +75,14 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: S
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let terminal = projection.terminal
-    let status: ChatMessage.Status = terminal == nil ? .streaming : (terminal?.outcome == .completed ? .complete : .failed)
-    let error: String? = terminal.flatMap { event in
-        guard event.outcome != .completed else { return nil }
-        if event.outcome == .cancelled { return String(localized: "Interrupted.") }
-        return ownerFailureMessage(event.errorCode)
+    let status: ChatMessage.Status
+    let error: String?
+    switch terminal?.outcome {
+    case nil: (status, error) = (.streaming, nil)
+    case .completed: (status, error) = (.complete, nil)
+    // Stopping is a choice, not a failure.
+    case .cancelled: (status, error) = (.complete, ChatMessage.stoppedMarker)
+    case .error: (status, error) = (.failed, ownerFailureMessage(terminal?.errorCode))
     }
     let failureKind = terminal?.outcome == .error ? ownerFailureKind(terminal?.errorCode) : nil
     var rows: [ChatMessage] = []

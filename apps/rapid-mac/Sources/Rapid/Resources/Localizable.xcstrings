@@ -26620,16 +26620,6 @@
         }
       }
     },
-    "Interrupted." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已中断。"
-          }
-        }
-      }
-    },
     "The answer was interrupted because Rapid-MLX restarted. Try again." : {
       "localizations" : {
         "zh-Hans" : {
