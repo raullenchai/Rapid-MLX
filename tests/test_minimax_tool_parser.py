@@ -8,6 +8,16 @@ import pytest
 from rapid_mlx.tool_parsers import MiniMaxToolParser, ToolParserManager
 
 
+def _invoke(name, value="1"):
+    return (
+        f'<invoke name="{name}">\n<parameter name="a">{value}</parameter>\n</invoke>\n'
+    )
+
+
+def _block(*invokes):
+    return "<minimax:tool_call>\n" + "".join(invokes) + "</minimax:tool_call>\n"
+
+
 class TestMiniMaxRegistration:
     """Test that MiniMax parser is registered correctly."""
 
@@ -526,3 +536,62 @@ class TestStreamingExtraction:
         names = [tc["function"]["name"] for tc in emitted]
         assert "func1" in names
         assert "func2" in names
+
+    @pytest.mark.parametrize("chunk_size", [1, 7])
+    @pytest.mark.parametrize(
+        ("text", "names"),
+        [
+            pytest.param(
+                _block(_invoke("f1"), _invoke("f2")) + _block(_invoke("f3")),
+                ["f1", "f2", "f3"],
+                id="block-of-two-then-block",
+            ),
+            pytest.param(
+                _block('<invoke name="junk"></invoke>\n') + _block(_invoke("f1")),
+                ["f1"],
+                id="block-without-a-call-then-block",
+            ),
+            pytest.param(
+                _block(_invoke("f1", '[Calling tool="x" a="1"]')),
+                ["f1"],
+                id="text-format-inside-a-value",
+            ),
+            pytest.param(
+                _invoke("f1") + _invoke("f2") + _invoke("f3"),
+                ["f1", "f2", "f3"],
+                id="bare-invokes",
+            ),
+            pytest.param(
+                '<invoke name="junk"></invoke>\n' + _invoke("f1"),
+                ["f1"],
+                id="bare-junk-then-invoke",
+            ),
+            pytest.param(
+                '[Calling tool="f1" a="1"]\n[Calling tool="f2" a="1"]',
+                ["f1", "f2"],
+                id="text-format",
+            ),
+            pytest.param(
+                '[Calling tool: junk({bad})]\n[Calling tool: f1({"a": 1})]',
+                ["f1"],
+                id="text-format-junk-then-call",
+            ),
+        ],
+    )
+    def test_every_call_is_streamed_once(self, parser, text, names, chunk_size):
+        """The stream sends the calls of the whole text, each once and in order."""
+        emitted = []
+        for start in range(0, len(text), chunk_size):
+            end = start + chunk_size
+            delta = parser.extract_tool_calls_streaming(
+                previous_text=text[:start],
+                current_text=text[:end],
+                delta_text=text[start:end],
+            )
+            emitted += (delta or {}).get("tool_calls", [])
+
+        whole = parser.extract_tool_calls(text).tool_calls
+        assert [call["name"] for call in whole] == names
+        assert [(call["index"], call["function"]["name"]) for call in emitted] == list(
+            enumerate(names)
+        )

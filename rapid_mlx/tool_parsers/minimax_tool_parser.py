@@ -229,16 +229,12 @@ class MiniMaxToolParser(ToolParser):
         if self._has_tool_end(current_text, previous_text):
             result = self.extract_tool_calls(current_text, request)
             if result.tools_called:
-                # Count previously completed blocks to only emit NEW tool calls.
-                prev_complete = previous_text.count("</minimax:tool_call>")
-                if prev_complete == 0:
-                    # Check bare </invoke> completions (not in wrapped mode)
-                    if "<minimax:tool_call>" not in previous_text:
-                        prev_complete = previous_text.count("</invoke>")
-                # Also count text-format completions from previous text
-                prev_complete += len(
-                    TEXT_TOOL_CALL_KV_PATTERN.findall(previous_text)
-                ) + len(TEXT_TOOL_CALL_FN_PATTERN.findall(previous_text))
+                # Only emit NEW tool calls. Count the calls themselves: a block can
+                # hold several or none, and a value can contain the text format.
+                prev_complete = 0
+                if self._has_tool_end(previous_text, ""):
+                    previous = self.extract_tool_calls(previous_text, request)
+                    prev_complete = len(previous.tool_calls)
                 new_calls = result.tool_calls[prev_complete:]
                 if new_calls:
                     return {
