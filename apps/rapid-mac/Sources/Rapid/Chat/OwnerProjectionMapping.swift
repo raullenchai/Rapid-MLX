@@ -14,10 +14,35 @@ func ownerProjectionApprovals(_ projection: ChatTurnProjection, unavailable: Set
         guard let callID = callIDs[request.opID] ?? helper?.callID else { continue }
         // Several helper questions wait their turn: one that can be answered first.
         if let shown = approvals[callID], !shown.unavailable || unavailable.contains(request.opID) { continue }
-        approvals[callID] = .init(opID: request.opID, tool: request.tool, title: request.title.isEmpty ? request.tool : request.title,
+        approvals[callID] = .init(opID: request.opID, tool: request.tool, title: ownerApprovalTitle(request.tool),
                                   summary: request.summary, preview: request.preview, unavailable: unavailable.contains(request.opID))
     }
     return approvals
+}
+
+private func ownerApprovalTitle(_ tool: String) -> String {
+    switch tool {
+    case "web_fetch": String(localized: "Open this web page?")
+    case "terminal": String(localized: "Run this command?")
+    case "execute_code": String(localized: "Run this Python code?")
+    case "write_file", "patch": String(localized: "Make this file change?")
+    default: String(localized: "Allow this action?")
+    }
+}
+
+/// The web pages to list under a finished answer: those it cites as [n], or the
+/// first few when it cites none and does not link to them itself.
+func ownerCitedSources(_ sources: [ChatWireSource], in answer: String) -> [ChatWireSource] {
+    let web = sources.filter { source in
+        guard let url = source.url.flatMap(URL.init(string:)), url.host?.isEmpty == false else { return false }
+        return url.scheme == "https" || url.scheme == "http"
+    }
+    var cited: Set<String> = []
+    for match in answer.matches(of: /[\[【]\s*(\d{1,3}(?:\s*[,，、]\s*\d{1,3})*)\s*[\]】]/) {
+        for number in match.1.split(whereSeparator: { !$0.isNumber }) { cited.insert(String(number)) }
+    }
+    let named = web.filter { cited.contains($0.sourceID) }
+    return named.isEmpty ? Array(web.filter { !answer.contains($0.url ?? "") }.prefix(3)) : named
 }
 
 /// What would help after a failed answer. Nil when the harness already says it,
@@ -92,17 +117,19 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, thinking: [Int: S
     if let index = rows.lastIndex(where: { $0.role == .assistant }) { rows[index].failureKind = failureKind }
     if let index = rows.lastIndex(where: { $0.role == .assistant }) { rows[index].ownerMessageID = terminal?.finalMessageID }
     for permission in projection.pendingPermissions {
-        rows.append(ChatMessage(id: rowID("permission:" + permission.opID), role: .tool, content: "Waiting for approval", status: .streaming, toolCallID: permission.opID, createdAt: createdAt))
+        rows.append(ChatMessage(id: rowID("permission:" + permission.opID), role: .tool, content: String(localized: "Waiting for approval"), status: .streaming, toolCallID: permission.opID, createdAt: createdAt))
     }
-    for source in projection.sources {
-        let isFolderSource = source.sourceID.hasPrefix("local-search:" + projection.turnID + ":") && source.attachmentID != nil && source.url == nil
-        let detail = source.url ?? source.attachmentID ?? ""
-        var row = ChatMessage(id: rowID("source:" + source.sourceID), role: .system, content: isFolderSource ? source.title : (detail.isEmpty ? source.title : "\(source.title): \(detail)"), wireVisibility: .transcriptOnly, createdAt: createdAt)
-        if isFolderSource { row.ownerSource = source }
+    let passages = projection.sources.filter { $0.sourceID.hasPrefix("local-search:" + projection.turnID + ":") && $0.attachmentID != nil && $0.url == nil }
+    let answer = rows.last { $0.role == .assistant }?.content ?? ""
+    let pages = terminal?.outcome == .completed ? ownerCitedSources(projection.sources, in: answer) : []
+    for source in passages + pages {
+        // The address stays in the text for copies and exports.
+        var row = ChatMessage(id: rowID("source:" + source.sourceID), role: .system, content: source.url.map { "[\(source.sourceID)] \(source.title): \($0)" } ?? source.title, wireVisibility: .transcriptOnly, createdAt: createdAt)
+        row.ownerSource = source
         rows.append(row)
     }
     if let context = projection.context, context.compacted || (projection.sources.contains { $0.sourceID.hasPrefix("local-search:" + projection.turnID + ":") } && !context.notice.isEmpty) {
-        rows.append(ChatMessage(id: rowID("context"), role: .system, content: context.notice.isEmpty ? "Context compacted." : context.notice, wireVisibility: .transcriptOnly, createdAt: createdAt))
+        rows.append(ChatMessage(id: rowID("context"), role: .system, content: context.compacted ? String(localized: "Older messages were summarized to make room.") : context.notice, wireVisibility: .transcriptOnly, createdAt: createdAt))
     }
     if terminal?.outcome == .completed, let generation, generation.turnID == projection.turnID,
        generation.messageID == terminal?.finalMessageID,

@@ -167,7 +167,7 @@ struct OwnerChatSessionTests {
         try await wait(session) { $0.projection?.pendingPermission != nil }
         let projection = try #require(await session.snapshot().projection)
         let approval = try #require(ownerProjectionApprovals(projection, unavailable: [])["call"])
-        #expect(approval.title == "Update config")
+        #expect(approval.title == String(localized: "Make this file change?"))
         #expect(approval.summary == "Change the setting")
         #expect(approval.preview == "+enabled = true")
         let rows = ownerProjectionMessages(projection, assistantID: UUID(), createdAt: Date())

@@ -28,6 +28,19 @@ struct ModelDisplayNameTests {
             == ModelDisplayName.name(for: "qwen3.5-4b-4bit"))
     }
 
+    @Test func eachNameIsWorkedOutOnce() {
+        // A menu of n models asks for n × n names.
+        let names = ModelDisplayName.Names()
+        let aliases = ["one", "two", "three"]
+        var derived: [String] = []
+        for alias in aliases {
+            for other in [alias] + aliases {
+                #expect(names.name(for: other) { derived.append($0); return $0.capitalized } == other.capitalized)
+            }
+        }
+        #expect(derived == aliases)
+    }
+
     @Test func collidingFriendlyNamesIncludeTheAlias() {
         let pair = ["qwen3.5-4b", "qwen3.5-4b-4bit"]
         // Precondition: two distinct aliases share one friendly name.

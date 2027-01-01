@@ -4,6 +4,7 @@ import concurrent.futures
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -260,6 +261,113 @@ def test_owner_idle_exit(tmp_path, monkeypatch):
             stop_owned(owner)
 
 
+def _temporary_owner(tmp_path, monkeypatch):
+    app = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path / "chat"))
+    monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", str(app.pid))
+    # Only the app and its directory decide, however long nobody asks anything.
+    monkeypatch.setenv("RAPID_MLX_CHAT_IDLE_SECONDS", "0.1")
+    (tmp_path / "chat").mkdir(mode=0o700)
+    return app, discover_or_start()
+
+
+@pytest.mark.parametrize("ending", ["closed", "app_gone"])
+def test_temporary_owner_keeps_nothing_and_ends_with_its_chat(
+    tmp_path, monkeypatch, ending
+):
+    app, owner = _temporary_owner(tmp_path, monkeypatch)
+    process = psutil.Process(owner["pid"])
+    try:
+        with httpx.Client(
+            base_url=owner["endpoint"] + "/v1/rapid/chat",
+            headers={"Authorization": "Bearer " + owner["token"]},
+            trust_env=False,
+        ) as client:
+            chat = client.post("/conversations", json={}).json()["id"]
+            uploaded = client.post(
+                f"/conversations/{chat}/attachments",
+                params={"name": "private.txt"},
+                content=b"private words",
+            )
+            assert uploaded.is_success
+        time.sleep(0.5)
+        assert process.is_running()
+        kept = {
+            path.name.split("-")[0]
+            for path in tmp_path.rglob("*")
+            if path.is_file() and path.name != "startup.lock"
+        }
+        assert kept == {"owner.lock", "discovery.json", "bearer"}
+        if ending == "closed":
+            shutil.rmtree(tmp_path / "chat")
+        else:
+            app.communicate(b"\n")
+        process.wait(timeout=10)
+        assert (tmp_path / "chat").exists() == (ending == "app_gone")
+    finally:
+        if process.is_running():
+            stop_owned(owner)
+        app.kill()
+        app.wait()
+
+
+async def test_owner_stops_once_its_temporary_chat_is_deleted(tmp_path, monkeypatch):
+    from rapid_mlx.chat_runtime import owner
+
+    home = tmp_path / "chat"
+    home.mkdir(mode=0o700)
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(home))
+    monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", str(os.getpid()))
+    monkeypatch.setenv("RAPID_MLX_CHAT_IDLE_SECONDS", "0.1")
+    running = asyncio.create_task(owner.run_owner("default"))
+    while not list(home.rglob("discovery.json")):
+        assert not running.done(), running.exception()
+        await asyncio.sleep(0.01)
+    shutil.rmtree(home)
+    await asyncio.wait_for(running, 10)
+    assert not home.exists()
+
+
+def test_closed_temporary_chat_does_not_get_its_directory_back(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path / "chat"))
+    monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", str(os.getpid()))
+    with pytest.raises(FileNotFoundError):
+        discover_or_start()
+    assert not (tmp_path / "chat").exists()
+    monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", "not-a-process")
+    with pytest.raises(RuntimeError, match="is gone"):
+        discover_or_start()
+
+
+async def test_temporary_chat_closed_during_startup_stays_gone(tmp_path, monkeypatch):
+    from rapid_mlx.chat_runtime import owner
+    from rapid_mlx.chat_runtime.store import Store
+
+    home = tmp_path / "chat"
+    home.mkdir(mode=0o700)
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(home))
+    monkeypatch.setenv("RAPID_MLX_CHAT_TEMPORARY_FOR", str(os.getpid()))
+    opened = Store.open
+
+    async def open_then_close_the_chat(*args, **options):
+        store = await opened(*args, **options)
+        shutil.rmtree(home)
+        return store
+
+    monkeypatch.setattr(Store, "open", open_then_close_the_chat)
+    with pytest.raises(FileNotFoundError):
+        await owner.run_owner("default")
+    assert not home.exists()
+
+
+def test_looking_for_an_owner_creates_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAPID_MLX_CHAT_HOME", str(tmp_path / "chat"))
+    # As when the chat closes right after its directory was seen.
+    monkeypatch.setattr("pathlib.Path.exists", lambda self, **_: True)
+    assert discover() is None
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_ensure_bootstrap_is_credential_silent(tmp_path):
     environment = {
         **os.environ,
@@ -372,7 +480,7 @@ async def test_owner_resets_idle_after_recovery_before_serving(tmp_path, monkeyp
     async def close():
         pass
 
-    async def open_store(_directory):
+    async def open_store(_directory, **_options):
         return SimpleNamespace(
             store_uuid="test-store", recover_interrupted=recover, close=close
         )

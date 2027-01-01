@@ -41,7 +41,9 @@ class ModelClients:
         *,
         http_client: httpx.AsyncClient | None = None,
         cloud_client: httpx.AsyncClient | None = None,
+        cache_persist: bool = True,
     ):
+        self._cache_persist = cache_persist
         self._cloud_client = cloud_client
         self._http = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(180, connect=5),
@@ -77,7 +79,7 @@ class ModelClients:
             )
         model_key = (*key, model)
         if model_key not in self._models:
-            self._models[model_key] = ExecutionChatModel(
+            self._models[model_key] = local = ExecutionChatModel(
                 model,
                 provider=OpenAIProvider(openai_client=self._clients[key]),
                 profile=OpenAIModelProfile(
@@ -86,6 +88,7 @@ class ModelClients:
                     openai_supports_strict_tool_definition=False,
                 ),
             )
+            local.cache_persist = self._cache_persist
         return self._models[model_key]
 
     def _cloud_model(self, endpoint, model, credential):

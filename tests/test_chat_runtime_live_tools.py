@@ -464,6 +464,8 @@ def test_four_web_calls_force_synthesis_and_preserve_complete_tool_rounds(tmp_pa
             assert calls == [True, True, True, True, False]
             assert len(web.calls) == 4
             assert events[-1]["event"]["outcome"] == "completed"
+            # The answer is complete: nothing is left to continue.
+            assert "budget" not in json.dumps(events)
             from rapid_mlx.chat_runtime.history import _project_messages
 
             projected = _project_messages(

@@ -444,3 +444,15 @@ async def test_turn_settings_are_part_of_idempotency_but_not_old_hashes(store):
     assert not created
     with pytest.raises(Conflict):
         await store.begin_turn({**plain, "instructions": "Be brief."})
+
+
+async def test_temporary_store_reads_attachments_back_without_writing(tmp_path):
+    store = await Store.open(tmp_path / "chat", temporary=True)
+    try:
+        chat = await store.create_conversation()
+        saved = await store.put_attachment(chat["id"], "a.txt", b"private words")
+        text = await store.read_attachment(chat["id"], saved["id"])
+        assert text == "private words"
+        assert not (tmp_path / "chat").exists()
+    finally:
+        await store.close()
