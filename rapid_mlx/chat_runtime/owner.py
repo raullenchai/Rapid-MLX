@@ -416,8 +416,12 @@ async def run_owner(profile: str) -> None:
             await store.close()
             listener.close()
             credential.unlink(missing_ok=True)
-            # Still under the lifetime lock; no new owner's discovery can exist.
-            (run / "discovery.json").unlink(missing_ok=True)
+            # Once someone deletes the chat folder, a new owner can already be
+            # running at this same path; its discovery is not ours to remove.
+            with contextlib.suppress(OSError, ValueError):
+                discovery = json.loads(_read_private(run / "discovery.json"))
+                if discovery.get("owner_epoch") == epoch:
+                    (run / "discovery.json").unlink()
     finally:
         os.close(lifetime)
 
