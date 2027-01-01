@@ -1691,7 +1691,7 @@ def _add_serve_parser(
         "Only active when --tool-call-parser is also set. Currently supports minimax.",
     )
     # Reasoning parser options - choices loaded dynamically from registry
-    from .api.models import _VALID_REASONING_EFFORTS
+    from .model_profile import VALID_REASONING_EFFORTS
     from .reasoning import list_parsers
 
     reasoning_choices = list_parsers()
@@ -1710,7 +1710,7 @@ def _add_serve_parser(
         "--default-reasoning-effort",
         type=str,
         default=None,
-        choices=list(_VALID_REASONING_EFFORTS),
+        choices=list(VALID_REASONING_EFFORTS),
         metavar="EFFORT",
         help=(
             "OpenAI reasoning_effort applied to requests that send no "
