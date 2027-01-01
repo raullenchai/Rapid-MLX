@@ -136,15 +136,21 @@ struct CloudConversationTests {
         #expect(!chat.isStreaming && cloud.sent.isEmpty && chat.cloudProblem == nil)
     }
 
-    @Test("A message waiting for one account is not sent under the next one", arguments: [true, false])
-    func accountChangedWhileWaiting(nextIsAlreadyIn: Bool) async throws {
+    @Test("A message waiting for one account is not sent under the next one", arguments: [true, false], [true, false])
+    func accountChangedWhileWaiting(nextIsAlreadyIn: Bool, whileFetchingKey: Bool) async throws {
         final class Slow: CloudAccountServing, @unchecked Sendable {
             var whileAsked: (@MainActor () async -> Void)?
+            var whileFetchingKey: (@MainActor () async -> Void)?
             func account() async throws -> CloudAccount {
                 if let change = whileAsked { whileAsked = nil; await change() }
                 return try await CloudAccountModelTests.account()
             }
-            func credential() async throws -> CloudCredential { throw CloudAccountError.offline }
+            func credential() async throws -> CloudCredential {
+                guard let change = whileFetchingKey else { throw CloudAccountError.offline }
+                whileFetchingKey = nil
+                await change()
+                return await CloudAccountModelTests.key("k")
+            }
             func disconnect() async throws {}
         }
         _ = try store.existingOrNew()
@@ -152,12 +158,13 @@ struct CloudConversationTests {
         let account = CloudAccountModel(
             store: store, makeClient: { _ in service }, openPage: { _ in }, pause: { _ in throw CancellationError() }
         )
-        service.whileAsked = {
+        let change: @MainActor () async -> Void = {
             await account.signOut()
             guard nextIsAlreadyIn else { return }
             account.signIn()
             await account.refresh()
         }
+        if whileFetchingKey { service.whileFetchingKey = change } else { service.whileAsked = change }
         let cloud = Answers([.text("Hello")])
         let chat = chat(account, cloud)
         chat.startCloudConversation()

@@ -1814,6 +1814,7 @@ final class ChatViewModel {
     /// this Mac. Custom instructions, memories, files and folders stay here.
     private func sendViaCloud(placeholderIndex: Int, epoch: Int) async {
         let placeholder = messages[placeholderIndex]
+        let askedUnder = cloudAccount?.identity
         var problem: CloudChatError?
         do {
             let model = try await currentCloudModel(epoch: epoch)
@@ -1859,6 +1860,12 @@ final class ChatViewModel {
             if let rejection = error as? ChatOwnerTurnRejection { lastError = rejection.message }
         }
         guard epoch == conversationEpoch else { return }
+        // Signed out by hand meanwhile. `.signIn` would send the message by
+        // itself under whichever account comes next, so leave it to a press.
+        if problem == .signIn, let cloudAccount, cloudAccount.identity != askedUnder,
+           cloudAccount.problem != .revoked {
+            problem = .temporary
+        }
         let wasRefusedWhileSignedIn = problem == .signIn && cloudAccount?.account != nil
         if problem == .modelUnavailable || problem == .outOfCredit || wasRefusedWhileSignedIn {
             await cloudAccount?.refresh()
