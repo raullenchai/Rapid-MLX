@@ -266,11 +266,15 @@ final class ChatViewModel {
     func continueInCloud() {
         let wasSent = startAndSendIntent.pending?.conversationID == activeConversationID
         let text = composerDraft
-        clearComposerDraft()
+        let source = composerDraftKey
+        if wasSent { clearComposerDraft() }
         startCloudConversation()
         if wasSent {
             send(text, alias: "")
-        } else if !text.isEmpty {
+        } else if !text.isEmpty, composerDraft.isEmpty {
+            // With a new chat already being written, that text is shown and
+            // this one stays in the conversation it belongs to.
+            drafts.set("", for: source)
             composerDraft = text
         }
     }

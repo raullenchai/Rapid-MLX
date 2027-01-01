@@ -197,6 +197,25 @@ struct CloudConversationTests {
         #expect(!chat.isCloudChat && chat.composerDraft.isEmpty)
     }
 
+    @Test("Moving to the cloud never overwrites another draft", arguments: ["", "New chat text"])
+    func movingKeepsDrafts(waiting: String) async throws {
+        let cloud = Answers([.text("Hello", finish: "stop")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        await chat._testingWaitForCurrentTurn()
+        let saved = chat.activeConversationID
+        chat.newConversation()
+        chat.composerDraft = waiting
+        chat.selectConversation(saved)
+        chat.composerDraft = "Saved chat text"
+
+        chat.continueInCloud()
+        #expect(chat.composerDraft == (waiting.isEmpty ? "Saved chat text" : waiting))
+        chat.selectConversation(saved)
+        #expect(chat.composerDraft == (waiting.isEmpty ? "" : "Saved chat text"))
+    }
+
     @Test("An unanswered message comes back to this Mac as a draft")
     func back() async throws {
         let chat = chat(try account([.success(CloudAccountModelTests.account())]), Answers([.refuse(.outOfCredit)]))
