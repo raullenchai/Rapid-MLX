@@ -199,7 +199,6 @@ Key design points (following vLLM's paged-attention design):
 | **vLLM-style structures** | FreeKVCacheBlockQueue, cumulative prefix hashing |
 | **Real tensor storage** | Extracts actual KV data via mlx-lm's `KVCache.state` |
 | **Block deduplication** | Hash-based detection prevents duplicate storage |
-| **Copy-on-Write (COW)** | Shared blocks only copied when modified |
 | **O(1) LRU eviction** | Doubly linked free-block list for efficient cleanup |
 
 ## Hardware Detection

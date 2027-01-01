@@ -8,12 +8,11 @@ architecture (vllm/v1/core/block_pool.py), adapted for MLX on Apple Silicon.
 Key components:
 - KVCacheBlock: Metadata for each cache block with doubly linked list pointers
 - FreeKVCacheBlockQueue: O(1) doubly linked list for LRU block allocation
-- PagedCacheManager: Main manager with block allocation, prefix caching, and COW
+- PagedCacheManager: Main manager with block allocation and prefix caching
 
 Features:
 - Block-based allocation (configurable tokens per block)
 - Reference counting for shared blocks
-- Copy-on-Write (COW) for efficient prefix sharing
 - LRU eviction using doubly linked list (O(1) operations)
 - Cumulative prefix hashing (a block's identity covers all tokens before it)
 
@@ -105,14 +104,6 @@ class CacheBlock:
     hash_value: str | None = None  # Prefix identity (None if not registered)
     last_access: float = field(default_factory=time.time)
     access_count: int = 0  # Total times this block was touched/reused
-
-    def is_full(self, block_size: int) -> bool:
-        """Check if block is at capacity."""
-        return self.token_count >= block_size
-
-    def is_shared(self) -> bool:
-        """Check if block is shared (ref_count > 1)."""
-        return self.ref_count > 1
 
     def reset_hash(self) -> None:
         """Reset block hash when evicted from cache."""
@@ -392,7 +383,6 @@ class CacheStats:
     total_tokens_cached: int = 0
     cache_hits: int = 0
     cache_misses: int = 0
-    cow_copies: int = 0
     evictions: int = 0
 
 
@@ -408,7 +398,6 @@ class PagedCacheManager:
     Features:
     - Block allocation/deallocation with reference counting
     - Prefix sharing via cumulative-prefix hash deduplication
-    - Copy-on-Write for efficient forking
     - O(1) LRU eviction using doubly linked list
 
     Args:
@@ -501,41 +490,6 @@ class PagedCacheManager:
             self.stats.free_blocks -= 1
 
             return block
-
-    def get_new_blocks(self, num_blocks: int) -> list[CacheBlock]:
-        """
-        Allocate multiple blocks at once (vLLM style).
-
-        Args:
-            num_blocks: Number of blocks to allocate
-
-        Returns:
-            List of allocated blocks
-
-        Raises:
-            ValueError: If not enough free blocks
-        """
-        with self._lock:
-            if num_blocks > self.free_block_queue.num_free_blocks:
-                raise ValueError(
-                    f"Cannot allocate {num_blocks} blocks, "
-                    f"only {self.free_block_queue.num_free_blocks} available"
-                )
-
-            blocks = self.free_block_queue.popleft_n(num_blocks)
-
-            for block in blocks:
-                if self.enable_caching:
-                    self._maybe_evict_cached_block(block)
-
-                block.ref_count = 1
-                block.touch()
-                self.allocated_blocks[block.block_id] = block
-
-            self.stats.allocated_blocks += num_blocks
-            self.stats.free_blocks -= num_blocks
-
-            return blocks
 
     def _maybe_evict_cached_block(self, block: CacheBlock) -> bool:
         """
@@ -652,28 +606,6 @@ class PagedCacheManager:
         token_bytes = b"".join(t.to_bytes(4, "big") for t in tokens)
         return hashlib.sha256(token_bytes).hexdigest()[:16]
 
-    def find_cached_block(
-        self, tokens: list[int], *, record_stats: bool = True
-    ) -> CacheBlock | None:
-        """
-        Find a cached block whose identity hash matches ``tokens``.
-
-        ``tokens`` must be the FULL token prefix ending at the block — the
-        block's own chunk preceded by every earlier token of the sequence.
-        Block KV state depends on its entire history, so the identity/dedup
-        key must cover the whole prefix; matching a chunk alone would let
-        sequences with divergent histories share KV silently.
-
-        ``record_stats=False`` makes this a pure lookup: transactional
-        callers (fetch/store in ``BlockAwarePrefixCache``) probe candidates
-        here and commit hit/miss counters only once the outcome is known,
-        so a candidate that later fails reconstruction is never exposed as
-        a successful cache hit.
-        """
-        return self.find_cached_block_by_hash(
-            self.compute_block_hash(tokens), record_stats=record_stats
-        )
-
     def find_cached_block_by_hash(
         self, hash_value: str, *, record_stats: bool = True
     ) -> CacheBlock | None:
@@ -683,6 +615,12 @@ class PagedCacheManager:
         reallocated for other tokens re-registers under a different hash,
         so a mapping whose target no longer carries ``hash_value`` is stale
         — it is pruned and reported as a miss, never served as a false hit.
+
+        ``record_stats=False`` makes this a pure lookup: transactional
+        callers (fetch/store in ``BlockAwarePrefixCache``) probe candidates
+        here and commit hit/miss counters only once the outcome is known,
+        so a candidate that later fails reconstruction is never exposed as
+        a successful cache hit.
         """
         with self._lock:
             block_id = self.hash_to_block.get(hash_value)
@@ -699,14 +637,6 @@ class PagedCacheManager:
             if record_stats:
                 self.stats.cache_misses += 1
             return None
-
-    def register_block_hash(self, block: CacheBlock, tokens: list[int]) -> None:
-        """Register a block's identity hash for deduplication.
-
-        ``tokens`` must be the full token prefix ending at this block (see
-        ``find_cached_block``).
-        """
-        self.register_block_hash_value(block, self.compute_block_hash(tokens))
 
     def register_block_hash_value(self, block: CacheBlock, hash_value: str) -> None:
         """Register a block under a precomputed identity hash."""
@@ -745,21 +675,8 @@ class PagedCacheManager:
                 for block_id in table.block_ids:
                     self.free_block(block_id)
 
-    def add_block_to_table(
-        self,
-        table: BlockTable,
-        block: CacheBlock,
-        tokens_in_block: int,
-    ) -> None:
-        """Add a block to a block table."""
-        with self._lock:
-            table.block_ids.append(block.block_id)
-            block.token_count = tokens_in_block
-            table.num_tokens += tokens_in_block
-            self.stats.total_tokens_cached += tokens_in_block
-
     # =========================================================================
-    # Prefix Sharing & COW
+    # Prefix Sharing
     # =========================================================================
 
     def find_shared_prefix(
@@ -778,7 +695,7 @@ class PagedCacheManager:
         KV was computed under different context and must never be reused.
 
         ``record_stats=False`` keeps the lookup counter-neutral for
-        transactional callers (see ``find_cached_block``).
+        transactional callers (see ``find_cached_block_by_hash``).
         """
         with self._lock:
             shared_blocks = []
@@ -802,104 +719,6 @@ class PagedCacheManager:
                     break
 
             return shared_blocks, tokens[consumed:]
-
-    def fork_block_table(
-        self,
-        source_table: BlockTable,
-        new_request_id: str,
-    ) -> BlockTable:
-        """
-        Fork a block table for a new request (COW).
-
-        Forking a table onto the id it is already registered under
-        (self-fork) is a no-op returning the table itself: copying would
-        bump every block's refcount and then overwrite the only owning
-        registration, leaking one reference per block forever.
-        """
-        with self._lock:
-            existing = self.request_tables.get(new_request_id)
-            if existing is source_table:
-                # Self-fork: the id already owns exactly this table.
-                return source_table
-            if existing is not None:
-                # A reused target id must not silently leak its old
-                # table's block references.
-                self.delete_block_table(new_request_id)
-
-            new_table = source_table.copy(new_request_id)
-
-            for block_id in new_table.block_ids:
-                self.increment_ref(block_id)
-
-            self.request_tables[new_request_id] = new_table
-
-            logger.debug(
-                f"Forked block table: {source_table.request_id} -> {new_request_id}, "
-                f"blocks={len(new_table.block_ids)}"
-            )
-
-            return new_table
-
-    def get_blocks_for_generation(
-        self,
-        table: BlockTable,
-    ) -> tuple[list[CacheBlock], bool]:
-        """
-        Get blocks for generation, applying COW if needed.
-        """
-        with self._lock:
-            blocks = []
-            was_copied = False
-
-            for i, block_id in enumerate(table.block_ids):
-                block = self.allocated_blocks.get(block_id)
-                if not block:
-                    continue
-
-                if block.is_shared():
-                    new_block = self._cow_copy_block(block)
-                    if new_block:
-                        table.block_ids[i] = new_block.block_id
-                        blocks.append(new_block)
-                        was_copied = True
-                        self.stats.cow_copies += 1
-                    else:
-                        blocks.append(block)
-                else:
-                    blocks.append(block)
-
-                block.touch()
-
-            return blocks, was_copied
-
-    def _cow_copy_block(self, source_block: CacheBlock) -> CacheBlock | None:
-        """Create a copy of a block for COW."""
-        new_block = self.allocate_block()
-        if not new_block:
-            return None
-
-        new_block.token_count = source_block.token_count
-        new_block.cache_data = source_block.cache_data
-        # cache_class_name is part of the (cache_data, cache_class_name)
-        # invariant required by ``BlockAwarePrefixCache.reconstruct_cache``.
-        new_block.cache_class_name = source_block.cache_class_name
-
-        source_block.ref_count -= 1
-        if source_block.ref_count == 1:
-            self.stats.shared_blocks -= 1
-
-        logger.debug(f"COW copy: block {source_block.block_id} -> {new_block.block_id}")
-
-        return new_block
-
-    # =========================================================================
-    # Legacy allocation methods (for backwards compatibility)
-    # =========================================================================
-
-    def allocate_blocks_for_tokens(self, num_tokens: int) -> list[CacheBlock]:
-        """Allocate enough blocks to hold num_tokens."""
-        num_blocks_needed = (num_tokens + self.block_size - 1) // self.block_size
-        return self.get_new_blocks(num_blocks_needed)
 
     # =========================================================================
     # Eviction
@@ -1116,7 +935,6 @@ class PagedCacheManager:
         with self._lock:
             self.stats.cache_hits = 0
             self.stats.cache_misses = 0
-            self.stats.cow_copies = 0
             self.stats.evictions = 0
 
     def clear(self, *, reset_stats: bool = True) -> None:
@@ -1143,7 +961,6 @@ class PagedCacheManager:
                 free_blocks=self.max_blocks - 1,
                 cache_hits=0 if reset_stats else previous_stats.cache_hits,
                 cache_misses=0 if reset_stats else previous_stats.cache_misses,
-                cow_copies=0 if reset_stats else previous_stats.cow_copies,
                 evictions=0 if reset_stats else previous_stats.evictions,
             )
 
