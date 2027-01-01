@@ -2976,7 +2976,14 @@ private struct MessageRow: View {
 
     private var systemNote: some View {
         Group {
-            if let source = message.ownerSource {
+            if let source = message.ownerSource, let url = source.url.flatMap(URL.init(string:)) {
+                Link(destination: url) {
+                    Label("[\(source.sourceID)] \(source.title)", systemImage: "link")
+                        .lineLimit(2).multilineTextAlignment(.leading)
+                }
+                .help(url.absoluteString)
+                .accessibilityIdentifier("Chat.WebSource.\(source.sourceID)")
+            } else if let source = message.ownerSource {
                 Button {
                     sourcePreview = nil; sourceError = nil; sourcePresented = true
                 } label: {
