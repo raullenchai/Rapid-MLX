@@ -834,6 +834,10 @@ async def lifespan(app: FastAPI):
 
     start_agent_service_lifecycle()
 
+    from .runtime.disk_kv_checkpoint import protect_existing_root
+
+    protect_existing_root()
+
     from .local_search_runtime import startup as start_local_search
 
     await start_local_search(app)

@@ -277,6 +277,12 @@ def test_files_that_run_later_ask_every_time(path, tmp_path, monkeypatch):
     assert policy.prompt and not policy.allow_conversation
 
 
+def test_a_workspace_inside_a_hidden_folder_asks(tmp_path):
+    workspace = tmp_path / ".config" / "app"
+    workspace.mkdir(parents=True)
+    assert file_policy(workspace, "settings.toml").prompt
+
+
 def test_ordinary_files_in_the_home_folder_do_not_ask(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert not file_policy(tmp_path, "Documents/Library/notes.txt").prompt
