@@ -58,6 +58,23 @@ def test_image_processors_stay_reachable_without_torch() -> None:
     assert '"SmolVLM", "Idefics2", "Idefics3"' in script
 
 
+def test_torch_model_files_go_but_media_processors_stay() -> None:
+    script = SIDECAR_BUILD.read_text()
+    models = 'find "$STAGE/site-packages/transformers/models"'
+    torch_only, processors = (
+        models + part.split("-print -delete")[0] for part in script.split(models)[1:]
+    )
+
+    # No family is exempt: without PyTorch none of these files can load.
+    assert '-name "modeling_*.py" -o -name "modular_*.py"' in torch_only
+    assert '-not -path "*/transformers/models/auto/*"' in torch_only
+    assert "PRUNE_ARGS" not in torch_only
+    # The processors of every family mlx-vlm serves are kept (#312).
+    assert '"${PRUNE_ARGS[@]}"' in processors
+    assert '-name "image_processing_*.py"' in processors
+    assert "modeling_" not in processors
+
+
 def test_build_payload_pruning_precedes_compileall() -> None:
     script = SIDECAR_BUILD.read_text()
     compileall = script.index('"$STAGE/python/bin/python3.12" -m compileall')
