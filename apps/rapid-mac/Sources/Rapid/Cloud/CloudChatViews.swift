@@ -151,13 +151,13 @@ struct CloudNoticeCard: View {
         case .retry: String(localized: "Try again")
         case .useThisMac: String(localized: "New chat on this Mac")
         }
-        let button = Button(label) { perform(action) }.fixedSize()
+        let button = Button(label) { perform(action) }
+            .accessibilityIdentifier("Chat.Cloud.Card.\(action)")
+            .fixedSize()
         if isFirst {
             button.buttonStyle(RapidPrimaryButtonStyle(height: RapidTheme.ControlHeight.small))
-                .accessibilityIdentifier("Chat.Cloud.Card.\(action)")
         } else {
             button.buttonStyle(RapidSecondaryButtonStyle(height: RapidTheme.ControlHeight.small))
-                .accessibilityIdentifier("Chat.Cloud.Card.\(action)")
         }
     }
 
