@@ -699,6 +699,20 @@ def test_an_existing_open_folder_is_closed_on_the_next_write(root: str) -> None:
     assert os.stat(root).st_mode & 0o777 == 0o700
 
 
+def test_starting_the_server_closes_an_open_folder(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = _dkc.get_default_root()
+    _dkc.protect_existing_root()
+    assert not os.path.exists(root)
+
+    os.makedirs(root)
+    os.chmod(root, 0o755)
+    _dkc.protect_existing_root()
+    assert os.stat(root).st_mode & 0o777 == 0o700
+
+
 def test_a_folder_that_cannot_be_closed_still_takes_checkpoints(
     root: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

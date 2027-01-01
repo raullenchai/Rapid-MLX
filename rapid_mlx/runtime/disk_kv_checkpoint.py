@@ -287,10 +287,25 @@ def _make_private_root(root: str) -> None:
     earlier versions left readable by other accounts on the machine.
     """
     os.makedirs(root, mode=0o700, exist_ok=True)
+    _close_root(root)
+
+
+def _close_root(root: str) -> None:
     try:
         os.chmod(root, 0o700)
     except OSError as exc:
         logger.warning("[disk_kv_checkpoint] cannot protect %s: %s", root, exc)
+
+
+def protect_existing_root() -> None:
+    """Close the folder an earlier version left open, when the server starts.
+
+    Checkpoints are off by default, so waiting for the next one to be written
+    could leave old ones readable for good.
+    """
+    root = get_default_root()
+    if os.path.isdir(root) and not os.path.islink(root):
+        _close_root(root)
 
 
 def resolve_max_disk_bytes(default: int = DEFAULT_MAX_DISK_BYTES) -> int:

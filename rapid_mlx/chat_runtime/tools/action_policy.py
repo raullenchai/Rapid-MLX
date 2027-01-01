@@ -35,9 +35,10 @@ def resolve_path(workspace, path):
     return resolve_candidate(workspace, path)[2]
 
 
-def runs_later(root, target):
+def runs_later(target):
     """Startup items, editor tasks, hooks and the like live in these places."""
-    if any(part.startswith(".") for part in target.relative_to(root).parts):
+    # The whole path: the workspace itself may be a settings folder.
+    if any(part.startswith(".") for part in target.parts):
         return True
     home = Path.home().resolve()
     # Compare without case: the default Mac file system ignores it.
@@ -72,7 +73,7 @@ def file_policy(workspace, path):
         return Policy(
             True, "dangerous", "Repository metadata or shell startup file.", False
         )
-    if runs_later(root, target):
+    if runs_later(target):
         return Policy(
             True,
             "dangerous",
