@@ -1906,7 +1906,9 @@ final class ChatViewModel {
     private func finishCloudTurn(placeholderIndex: Int, problem: CloudChatError?) {
         // Its own rows only: an answer can come with tool and source rows.
         let rows = messages[placeholderIndex...]
-        if let failed = rows.lastIndex(where: { $0.role == .assistant && $0.status == .failed }) {
+        // An answer the person stopped is not a problem to offer help with.
+        let wasStopped = ownerStopRequested && problem == nil
+        if !wasStopped, let failed = rows.lastIndex(where: { $0.role == .assistant && $0.status == .failed }) {
             let hasAnswer = rows.contains { !$0.content.isEmpty || $0.toolCalls?.isEmpty == false }
             if !hasAnswer, siblings(of: messages[placeholderIndex].id).count <= 1 {
                 // Nothing arrived, so the message is simply still waiting.

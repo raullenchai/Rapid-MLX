@@ -8,9 +8,10 @@ struct CloudConversationTests {
     /// Plays the harness: each turn gets the next reply, as the app would see it.
     @MainActor
     final class Answers: ChatTurnClient {
-        enum Reply { case text(String), partial(String, String), refuse(String) }
+        enum Reply { case text(String), partial(String, String), refuse(String), stopped(String) }
         var replies: [Reply]
         private(set) var sent: [ChatTurnRequest] = []
+        private var cancelled = false
 
         init(_ replies: [Reply]) { self.replies = replies }
 
@@ -37,14 +38,18 @@ struct CloudConversationTests {
                 events.append(#"{"type":"turn.terminal","outcome":"completed","final_message_id":"a\#(n)"}"#)
             case .partial(let value, let code): text(value); failed(code)
             case .refuse(let code): failed(code)
+            case .stopped(let value):
+                text(value)
+                events.append(#"{"type":"turn.terminal","outcome":"cancelled"}"#)
             }
             for (index, event) in events.enumerated() {
+                while event.contains("cancelled"), !cancelled { try await Task.sleep(for: .milliseconds(1)) }
                 let frame = #"{"turn_id":"\#(request.turnID)","seq":\#(index + 1),"event":\#(event)}"#
                 try await onEvent(JSONDecoder().decode(ChatWireEnvelope.self, from: Data(frame.utf8)))
             }
         }
         private struct Unused: Error {}
-        func cancel(turnID: String) async throws -> ChatWireJSON { .object([:]) }
+        func cancel(turnID: String) async throws -> ChatWireJSON { cancelled = true; return .object([:]) }
         func stream(turnID: String, after: Int, onEvent: @escaping ChatTurnEventHandler) async throws { throw Unused() }
         func turn(turnID: String) async throws -> ChatWireJSON { throw Unused() }
         func uploadAttachment(conversationID: String, name: String, data: Data) async throws -> String { throw Unused() }
@@ -577,6 +582,19 @@ struct CloudConversationTests {
         for _ in 0..<50 where chat.isStreaming { await Task.yield() }
         #expect(!chat.isStreaming && chat.cloudProblem == nil && cloud.sent.isEmpty)
         #expect(chat.messages.first?.content == "Hi")
+    }
+
+    @Test("Stopping half way keeps the text and blames nothing")
+    func stoppingHalfWay() async throws {
+        let cloud = Answers([.stopped("Hel")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        chat.send("Hi", alias: "")
+        for _ in 0..<500 where chat.messages.last?.content != "Hel" { try await Task.sleep(for: .milliseconds(2)) }
+        chat.stop()
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.messages.map(\.content) == ["Hi", "Hel"])
+        #expect(!chat.isStreaming && chat.cloudProblem == nil)
     }
 
     @Test("A cloud conversation never falls back to this Mac, nor the reverse")
