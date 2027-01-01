@@ -57,6 +57,8 @@ class TurnDeps:
     context_compacted: bool = False
     web_calls: int = 0
     web_failures: int = 0
+    # Only the web lookups ran out: an answer written from them is complete.
+    web_lookups_spent: bool = False
     web_bytes: int = 0
     # Lifetime totals are independent of the remaining model-context estimate.
     result_bytes: int = 0

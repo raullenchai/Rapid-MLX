@@ -86,7 +86,10 @@ from .subruns import Subruns
 class Store(ActionLedger, Subruns):
     schema_version = SCHEMA_VERSION
 
-    def __init__(self, profile_dir):
+    def __init__(self, profile_dir, *, temporary=False):
+        # A temporary chat's text and attachments stay in this process.
+        self.temporary = temporary
+        self.blobs: dict[str, bytes] = {}
         self.directory = Path(profile_dir)
         self.path = self.directory / "history.sqlite"
         self.blob_dir = self.directory / "blobs" / "sha256"
@@ -94,17 +97,21 @@ class Store(ActionLedger, Subruns):
         self.writer = Writer(self._connect)
 
     @classmethod
-    async def open(cls, profile_dir):
-        store = cls(profile_dir)
+    async def open(cls, profile_dir, *, temporary=False):
+        store = cls(profile_dir, temporary=temporary)
         await store.writer.start()
         return store
 
     def _connect(self):
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.blob_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
+        if self.temporary:
+            db = sqlite3.connect(":memory:", isolation_level=None)
+            db.execute("PRAGMA temp_store=MEMORY")
+        else:
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.blob_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
+            os.chmod(self.path, 0o600)
         db.row_factory = sqlite3.Row
-        os.chmod(self.path, 0o600)
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
@@ -967,7 +974,9 @@ class Store(ActionLedger, Subruns):
         self._live(db, conversation_id)
         name = Path(name).name[:200] or "attachment.txt"
         target = self.blob_dir / digest
-        if not target.exists():
+        if self.temporary:
+            self.blobs[digest] = content
+        elif not target.exists():
             atomic_write(target, content)
         attachment = {
             "id": uid(),
@@ -1135,7 +1144,11 @@ class Store(ActionLedger, Subruns):
         return await self.writer.call(read)
 
     def _attachment_bytes(self, row):
-        content = (self.blob_dir / row["digest"]).read_bytes()
+        content = (
+            self.blobs[row["digest"]]
+            if self.temporary
+            else (self.blob_dir / row["digest"]).read_bytes()
+        )
         if hashlib.sha256(content).hexdigest() != row["digest"]:
             raise ValueError("attachment integrity check failed")
         return content

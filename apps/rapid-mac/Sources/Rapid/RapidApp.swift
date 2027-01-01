@@ -316,6 +316,7 @@ struct RapidApp: App {
         let temporaryChatController = TemporaryChatController(
             server: manager,
             sampling: samplingConfig,
+            backend: { chatBackendConfig.chatBackend },
             makeTools: { documents, pages, network in
                 CompositeToolRegistry(
                     builtin: BuiltinToolRegistry(

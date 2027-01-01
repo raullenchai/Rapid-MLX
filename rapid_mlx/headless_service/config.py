@@ -296,9 +296,11 @@ def atomic_write(
     mode: int = 0o600,
     uid: int | None = None,
     gid: int | None = None,
+    create_parent: bool = True,
 ) -> None:
     """Durably replace ``path`` without exposing a partial definition."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create_parent:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, raw_tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     tmp = Path(raw_tmp)
     try:

@@ -199,6 +199,8 @@ final class ChatViewModel {
     let ownerDeletions: OwnerConversationDeletion
     private let ownerWorkspace: URL?
     private let ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)?
+    /// Where this chat's process keeps itself; a temporary chat has its own.
+    private let ownerEnvironment: [String: String]
     private(set) var folderChatScope: FolderChatScope?
     private(set) var folderChatTitle: String?
     var folderChatAvailable: Bool { chatBackendConfig.harnessEnabled }
@@ -208,7 +210,7 @@ final class ChatViewModel {
               let attachmentID = source.attachmentID, source.url == nil,
               source.sourceID.hasPrefix("local-search:") else { throw ChatTurnClientError.invalidResponse }
         if let ownerClientFactory { return try await ownerClientFactory().sourcePreview(conversationID: id, attachmentID: attachmentID) }
-        guard let connection = try await ChatOwnerConnection.connectIfEnabled(backend: .ownerV1) else { throw ChatOwnerConnectionError.ownerUnavailable }
+        guard let connection = try await ChatOwnerConnection.connectIfEnabled(backend: .ownerV1, environment: ownerEnvironment) else { throw ChatOwnerConnectionError.ownerUnavailable }
         do {
             let client = try await connection.reconnect()
             let preview = try await client.sourcePreview(conversationID: id, attachmentID: attachmentID)
@@ -599,6 +601,7 @@ final class ChatViewModel {
         chatBackendConfig: ChatBackendConfig? = nil,
         ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)? = nil,
         ownerWorkspace: URL? = nil,
+        ownerEnvironment: [String: String] = ProcessInfo.processInfo.environment,
         tools: any ToolRegistry = EmptyToolRegistry(),
         toolDefaults: UserDefaults = .standard,
         sampling: SamplingConfig? = nil,
@@ -619,7 +622,8 @@ final class ChatViewModel {
         self.chatBackendConfig = chatBackendConfig ?? ChatBackendConfig()
         self.ownerClientFactory = ownerClientFactory
         self.ownerWorkspace = ownerWorkspace
-        self.ownerDeletions = OwnerConversationDeletion(url: persistsConversations ? OwnerConversationDeletion.companionURL(for: conversationStoreURL) : nil, clientProvider: ownerClientFactory ?? { try await ChatOwnerConnection.existingDeletionClient() })
+        self.ownerEnvironment = ownerEnvironment
+        self.ownerDeletions = OwnerConversationDeletion(url: persistsConversations ? OwnerConversationDeletion.companionURL(for: conversationStoreURL) : nil, clientProvider: ownerClientFactory ?? { try await ChatOwnerConnection.existingDeletionClient(environment: ownerEnvironment) })
         self.tools = tools
         self.toolDefaults = toolDefaults
         self.sampling = sampling
@@ -1999,7 +2003,15 @@ final class ChatViewModel {
         let id = messages[placeholderIndex].id
         let target = OwnerChatSession.Target(url: server.map { ChatStreamClient.loopbackURL(port: $0.activePort) } ?? client.baseURL, bearer: server?.activeBearer, model: alias, settings: settings)
         do {
-            let terminal = try await ownerTurn(text: text, target: target, placeholderIndex: placeholderIndex, epoch: epoch)
+            let terminal: ChatWireTurnTerminal?
+            do {
+                terminal = try await ownerTurn(text: text, target: target, placeholderIndex: placeholderIndex, epoch: epoch)
+            } catch ChatTurnClientError.http(status: 404) where !persistsConversations && epoch == conversationEpoch {
+                // Only the process knew this chat and it was replaced. What is
+                // on screen is complete, so a new one continues from that.
+                forgetOwnerConversation()
+                terminal = try await ownerTurn(text: text, target: target, placeholderIndex: placeholderIndex, epoch: epoch)
+            }
             guard epoch == conversationEpoch else { return }
             if terminal?.outcome == .error, let kind = ownerFailureKind(terminal?.errorCode) {
                 lastFailureKind = kind
@@ -2023,6 +2035,17 @@ final class ChatViewModel {
         persistActive()
     }
 
+    private func forgetOwnerConversation() {
+        discardOwnerSessions()
+        for index in messages.indices { messages[index].ownerMessageID = nil }
+        for index in branchedAway.indices { branchedAway[index].ownerMessageID = nil }
+        if let index = conversations.firstIndex(where: { $0.id == activeConversationID }) {
+            conversations[index].ownerConversationID = nil
+            conversations[index].ownerStoreUUID = nil
+            conversations[index].ownerTurnID = nil
+        }
+    }
+
     /// Runs one harness turn and shows it as it arrives. The caller settles it.
     @discardableResult
     private func ownerTurn(text: String, target: OwnerChatSession.Target, placeholderIndex: Int, epoch: Int) async throws -> ChatWireTurnTerminal? {
@@ -2036,7 +2059,7 @@ final class ChatViewModel {
             if let ownerClientFactory {
                 session = OwnerChatSession(client: try await ownerClientFactory(), conversationID: storedID, workspace: ownerWorkspace)
             } else {
-                guard let connection = try await ChatOwnerConnection.connectIfEnabled(backend: .ownerV1) else { throw ChatOwnerConnectionError.ownerUnavailable }
+                guard let connection = try await ChatOwnerConnection.connectIfEnabled(backend: .ownerV1, environment: ownerEnvironment) else { throw ChatOwnerConnectionError.ownerUnavailable }
                 newConnection = connection
                 session = OwnerChatSession(connection: connection, conversationID: storedID, workspace: ownerWorkspace)
             }

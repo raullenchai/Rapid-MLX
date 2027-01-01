@@ -55,6 +55,19 @@ class ExecutionStreamedResponse(OpenAIStreamedResponse):
 
 
 class ExecutionChatModel(OpenAIChatModel):
+    #: False keeps the server from saving this chat's prompt cache to disk.
+    cache_persist = True
+
+    def prepare_request(self, model_settings, model_request_parameters):
+        if not self.cache_persist:
+            settings = dict(model_settings or {})
+            settings["extra_body"] = {
+                **(settings.get("extra_body") or {}),
+                "cache_persist": False,
+            }
+            model_settings = settings
+        return super().prepare_request(model_settings, model_request_parameters)
+
     @property
     def _streamed_response_cls(self):
         return ExecutionStreamedResponse

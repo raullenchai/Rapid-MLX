@@ -26710,6 +26710,76 @@
         }
       }
     },
+    "Open this web page?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开这个网页？"
+          }
+        }
+      }
+    },
+    "Run this command?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行这条命令？"
+          }
+        }
+      }
+    },
+    "Run this Python code?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行这段 Python 代码？"
+          }
+        }
+      }
+    },
+    "Make this file change?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进行这项文件修改？"
+          }
+        }
+      }
+    },
+    "Allow this action?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许这项操作？"
+          }
+        }
+      }
+    },
+    "Waiting for approval" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待你的许可"
+          }
+        }
+      }
+    },
+    "Older messages were summarized to make room." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "较早的消息已总结，以腾出空间。"
+          }
+        }
+      }
+    },
     "Chat could not start. Quit Rapid-MLX and open it again." : {
       "localizations" : {
         "zh-Hans" : {
