@@ -1,14 +1,15 @@
 import Foundation
 
-/// Whether cloud answers exist in this build at all. Off until the service is
-/// live: without it nothing is created, offered or contacted.
+/// Whether cloud answers exist in this build at all. On unless the key is set
+/// to false, which removes them entirely: nothing is created, offered or
+/// contacted. People turn them off in Settings → Cloud instead.
 enum CloudFeature {
     static let enabledKey = "Rapid.experimental.cloudChatEnabled"
 
     @MainActor
     static func makeAccount(defaults: UserDefaults = .standard) -> CloudAccountModel? {
         if let fixture = CloudFixture.current { return fixture.account }
-        return defaults.bool(forKey: enabledKey) ? CloudAccountModel() : nil
+        return defaults.object(forKey: enabledKey) as? Bool ?? true ? CloudAccountModel() : nil
     }
 
     @MainActor

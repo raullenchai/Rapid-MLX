@@ -350,13 +350,14 @@ struct CloudConversationTests {
         #expect(CloudNoticeCard.trialNote(for: try CloudAccountModelTests.account(credit: "0").credit) == nil)
     }
 
-    @Test("Cloud answers do not exist until they are switched on")
+    @Test("Cloud answers are offered unless the build switch removes them")
     func feature() throws {
         let defaults = try #require(UserDefaults(suiteName: "cloud-feature-\(UUID().uuidString)"))
-        #expect(CloudFeature.makeAccount(defaults: defaults) == nil)
+        let account = try #require(CloudFeature.makeAccount(defaults: defaults))
+        #expect(account.state == .signedOut && !account.isOff)
         #expect(CloudFeature.makeAnswers() == nil)
-        defaults.set(true, forKey: CloudFeature.enabledKey)
-        #expect(CloudFeature.makeAccount(defaults: defaults) != nil)
+        defaults.set(false, forKey: CloudFeature.enabledKey)
+        #expect(CloudFeature.makeAccount(defaults: defaults) == nil)
     }
 
     @Test("A refused message stays and can be asked again")
