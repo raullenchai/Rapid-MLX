@@ -10,7 +10,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from rapid_mlx.chat_runtime.history import _project_messages
 from rapid_mlx.chat_runtime.runtime import ImageCapabilityError, Runtime, TurnRequest
-from rapid_mlx.chat_runtime.store import Store
+from rapid_mlx.chat_runtime.store import MAX_ATTACHMENT_BYTES, Store
 from rapid_mlx.chat_runtime.token_budget import (
     IMAGE_TOKEN_ESTIMATE,
     TokenCounter,
@@ -206,10 +206,10 @@ async def test_mixed_projection_and_synthesis():
     history = _project_messages(
         [row],
         current_id="a",
-        attachments={"d": ("text/plain", b"doc"), "i": ("image/png", data)},
+        attachments={"d": ("text/plain", ("doc", 3)), "i": ("image/png", data)},
     )
     part = history[0].parts[0]
-    assert part.content[1].startswith("Attached UTF-8 document")
+    assert part.content[1].startswith("--- BEGIN RAPID ATTACHMENT d")
     assert text_value(part.content[2]) == ""
     fitted, _, _ = await fit_synthesis(
         history + [ModelRequest(parts=[UserPromptPart("notice")])],
@@ -237,7 +237,7 @@ async def test_invalid_capability_and_store_validation(tmp_path):
     store = await Store.open(tmp_path)
     try:
         c = await store.create_conversation()
-        for data in (b"x" * (1024 * 1024 + 1), b"\x00"):
+        for data in (b"x" * (MAX_ATTACHMENT_BYTES + 1), b"\x00"):
             with pytest.raises(ValueError):
                 await store.put_attachment(c["id"], "x", data)
     finally:
