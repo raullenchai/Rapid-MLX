@@ -1058,6 +1058,20 @@ class Store(ActionLedger, Subruns):
 
         return bool(await self.writer.call(read))
 
+    async def used_connectors(self, conversation_id) -> bool:
+        """Whether a connector was ever asked for something here."""
+
+        def read(db):
+            return (
+                db.execute(
+                    "SELECT 1 FROM action_operations WHERE conversation_id=? AND risk='connector' LIMIT 1",
+                    (conversation_id,),
+                ).fetchone()
+                is not None
+            )
+
+        return bool(await self.writer.call(read))
+
     async def preview_attachment(self, conversation_id, attachment_id):
         """Bounded read of the saved excerpt, with the existing ownership check."""
 

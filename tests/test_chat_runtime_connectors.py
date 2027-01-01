@@ -9,6 +9,7 @@ from pydantic_ai import ApprovalRequired
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from rapid_mlx.chat_runtime.model_client import ModelClients
+from rapid_mlx.chat_runtime.runtime import _stays_local
 from rapid_mlx.chat_runtime.tools import available_tools
 from rapid_mlx.chat_runtime.tools.connectors import (
     MAX_PREVIEW_CHARS,
@@ -160,6 +161,17 @@ async def test_a_call_waits_for_the_person_and_runs_once(tmp_path):
     assert await runtime.actions.call(ctx, "notes__add", args) == "added"
     assert engine.ran == [{"tool_name": "notes__add", "arguments": args}]
     assert await states(store, ctx) == ["succeeded"]
+    await store.close()
+
+
+async def test_what_a_connector_read_stays_on_this_mac(tmp_path):
+    store, runtime, ctx = await prepared(tmp_path, Engine(), approved=["notes__add"])
+    chat = await store.get_conversation(ctx.deps.conversation_id)
+    chat["workspace"] = None
+    await _stays_local(store, chat)
+    await runtime.actions.call(ctx, "notes__add", {"text": "a"})
+    with pytest.raises(ValueError, match="connector stays on this Mac"):
+        await _stays_local(store, chat)
     await store.close()
 
 

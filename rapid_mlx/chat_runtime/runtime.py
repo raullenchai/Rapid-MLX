@@ -240,6 +240,8 @@ async def _stays_local(store, conversation: dict) -> None:
         conversation["id"]
     ):
         raise ValueError("a chat about a folder stays on this Mac")
+    if await store.used_connectors(conversation["id"]):
+        raise ValueError("a chat that used a connector stays on this Mac")
 
 
 def _model_settings(request: TurnRequest) -> dict:
