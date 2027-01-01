@@ -315,6 +315,57 @@ def test_declined_probes_and_layouts(monkeypatch):
         assert fusion.install_dense_decode_fusion(layer) == 0
 
 
+def _last_bit_off(x):
+    bits = x.view(mx.uint16)
+    last = mx.arange(bits.size).reshape(bits.shape) == bits.size - 1
+    return mx.where(last, bits ^ 1, bits).view(x.dtype)
+
+
+@pytest.mark.parametrize("output", [0, 1])
+@pytest.mark.parametrize("call", [0, 1, 2])
+def test_norm_probe_notices_one_wrong_bit_at_any_scale(monkeypatch, call, output):
+    norm = nn.RMSNorm(128)
+    norm.weight = norm.weight.astype(mx.bfloat16)
+    real, calls = fusion.seam, []
+
+    def seam(*args):
+        out = list(real(*args))
+        if len(calls) == call:
+            out[output] = _last_bit_off(out[output])
+        calls.append(None)
+        return out
+
+    assert fusion._norm_probe(norm, mx.bfloat16)
+    monkeypatch.setattr(fusion, "seam", seam)
+    assert not fusion._norm_probe(norm, mx.bfloat16)
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    "group, parts",
+    [("mlp", ("w1", "w3")), ("attention", ("q_proj", "k_proj", "v_proj"))],
+)
+def test_projection_probe_notices_one_wrong_bit_in_any_part(group, parts, monkeypatch):
+    real = fusion._ProjectionGroup.__call__
+    for index in range(len(parts)):
+        layer = vlm_tiny("lfm-vlm").model.layers[1]
+        module = layer.feed_forward if group == "mlp" else layer.self_attn
+        widths = [getattr(module, name).weight.shape[0] for name in parts]
+        end = sum(widths[: index + 1])
+
+        def call(self, x, end=end):
+            out = real(self, x)
+            return mx.concatenate(
+                [_last_bit_off(out[..., :end]), out[..., end:]], axis=-1
+            )
+
+        fn = fusion._group_mlp if group == "mlp" else fusion._group_attention
+        with monkeypatch.context() as m:
+            m.setattr(fusion._ProjectionGroup, "__call__", call)
+            assert not fn(module, mx.bfloat16)
+        assert fn(module, mx.bfloat16)
+
+
 @pytest.mark.parametrize("group", ["mlp", "attention"])
 @pytest.mark.parametrize("failure", ["not-quantized", "metadata", "parity"])
 def test_projection_decline(group, failure, monkeypatch):

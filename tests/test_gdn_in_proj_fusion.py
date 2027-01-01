@@ -219,6 +219,30 @@ class TestGating:
         assert gdn_in_proj_fusion.fuse_gdn_in_proj(model) == 0
         assert hasattr(model.layers[0], "in_proj_qkv")
 
+    @pytest.mark.parametrize("rows", [(1, 1), (1, 5), (1, 8), (2, 4)])
+    @pytest.mark.parametrize("part", ["in_proj_qkv", "in_proj_a"])
+    def test_one_wrong_bit_in_one_row_count_declines_the_dtype(self, rows, part):
+        # All row counts are compared together, so a single differing value
+        # anywhere in them must still decline that dtype, and only that one.
+        gdn = TinyGDNModel(n_layers=1).layers[0]
+        projection = getattr(gdn, part)
+
+        class OneBitOff(type(projection)):
+            def __call__(self, x):
+                out = super().__call__(x)
+                if x.shape[:2] != rows or x.dtype != mx.bfloat16:
+                    return out
+                bits = mx.view(out, mx.uint16)
+                last = mx.arange(bits.size).reshape(bits.shape) == bits.size - 1
+                return mx.view(mx.where(last, bits ^ 1, bits), out.dtype)
+
+        assert gdn_in_proj_fusion._probe_projection_parity(gdn) == {
+            mx.bfloat16,
+            mx.float16,
+        }
+        object.__setattr__(projection, "__class__", OneBitOff)
+        assert gdn_in_proj_fusion._probe_projection_parity(gdn) == {mx.float16}
+
     def test_whole_layer_probe_failure_disables(self, monkeypatch):
         model = TinyGDNModel()
         monkeypatch.setattr(

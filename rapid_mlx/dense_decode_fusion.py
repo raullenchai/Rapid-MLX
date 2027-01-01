@@ -54,13 +54,17 @@ def _norm_probe(norm, dtype):
     if type(norm) is not nn.RMSNorm or norm.weight.dtype != dtype:
         return False
     n = norm.weight.size
+    # One comparison for all scales: each one waits for the GPU, and a model has
+    # dozens of norms to check while it starts.
+    actual, expected = [], []
     for scale in (0.01, 1.0, 10.0):
         a = (mx.sin(mx.arange(n, dtype=mx.float32)) * scale).astype(dtype)[None, None]
         b = (mx.cos(mx.arange(n, dtype=mx.float32)) * scale).astype(dtype)[None, None]
-        residual, normalized = seam(a, b, norm)
-        if not (_bits_equal(residual, a + b) and _bits_equal(normalized, norm(a + b))):
-            return False
-    return True
+        actual += seam(a, b, norm)
+        expected += (a + b, norm(a + b))
+    return _bits_equal(
+        mx.concatenate(actual, axis=-1), mx.concatenate(expected, axis=-1)
+    )
 
 
 class _ProjectionGroup(nn.Module):
@@ -120,10 +124,7 @@ def _group_attention(module, dtype):
     n = parts[0].scales.shape[-1] * parts[0].group_size
     for fn in (mx.sin, mx.cos):
         x = fn(mx.arange(n, dtype=mx.float32)).astype(dtype)[None, None]
-        if not all(
-            _bits_equal(y, p(x))
-            for y, p in zip(mx.split(group(x), bounds, axis=-1), parts)
-        ):
+        if not _bits_equal(group(x), mx.concatenate([p(x) for p in parts], axis=-1)):
             return False
     # Unregistered: the public parameter tree keeps only the stock names.
     object.__setattr__(module, "_rapid_dense_qkv", group)
@@ -191,8 +192,7 @@ def _group_mlp(module, dtype):
     n = parts[0].scales.shape[-1] * parts[0].group_size
     for fn in (mx.sin, mx.cos):
         x = fn(mx.arange(n, dtype=mx.float32)).astype(dtype)[None, None]
-        actual = mx.split(group(x), 2, axis=-1)
-        if not all(_bits_equal(y, p(x)) for y, p in zip(actual, parts)):
+        if not _bits_equal(group(x), mx.concatenate([p(x) for p in parts], axis=-1)):
             return False
     original = cls.__call__
     api = importlib.import_module(cls.__module__)
