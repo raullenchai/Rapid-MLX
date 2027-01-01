@@ -194,7 +194,7 @@ def test_load_video_releases_capture_on_sampler_error(monkeypatch):
     released = []
 
     class _FakeCap:
-        def __init__(self, path):
+        def __init__(self, path, _backend):
             pass
 
         def isOpened(self):  # noqa: N802 - mirrors the cv2 API being faked
@@ -231,7 +231,7 @@ def test_load_video_releases_capture_when_open_fails(monkeypatch):
     released = []
 
     class _FakeCap:
-        def __init__(self, path):
+        def __init__(self, path, _backend):
             pass
 
         def isOpened(self):  # noqa: N802 - mirrors the cv2 API being faked

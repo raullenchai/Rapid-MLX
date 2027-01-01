@@ -26,10 +26,12 @@ from rapid_mlx.video_capture import _FORMAT_OPTION, _OPTIONS_ENV, open_video
 def test_the_format_list_always_applies(before, after, monkeypatch) -> None:
     monkeypatch.setenv(_OPTIONS_ENV, before or "")
     monkeypatch.setitem(
-        sys.modules, "cv2", SimpleNamespace(VideoCapture=lambda path: ("open", path))
+        sys.modules,
+        "cv2",
+        SimpleNamespace(VideoCapture=lambda *args: args, CAP_FFMPEG=1900),
     )
 
-    assert open_video("clip.mp4") == ("open", "clip.mp4")
+    assert open_video("clip.mp4") == ("clip.mp4", 1900)
     assert os.environ[_OPTIONS_ENV] == after
 
 
@@ -64,8 +66,20 @@ def _dash(path) -> bytes:
     ).encode()
 
 
-@pytest.mark.parametrize("subtype", ["mp4", "m3u8"])
-@pytest.mark.parametrize("playlist", [_hls, _dash])
+def _atom(kind: bytes, content: bytes) -> bytes:
+    return (len(content) + 8).to_bytes(4, "big") + kind + content
+
+
+def _quicktime_reference(path) -> bytes:
+    url = path.as_uri().encode() + b"\0"
+    target = _atom(b"rdrf", b"\0\0\0\0url " + len(url).to_bytes(4, "big") + url)
+    return _atom(b"ftyp", b"qt  \0\0\0\0qt  ") + _atom(
+        b"moov", _atom(b"rmra", _atom(b"rmda", target))
+    )
+
+
+@pytest.mark.parametrize("subtype", ["mp4", "m3u8", "quicktime"])
+@pytest.mark.parametrize("playlist", [_hls, _dash, _quicktime_reference])
 def test_playlist_in_a_request_reads_no_local_video(clip, playlist, subtype) -> None:
     payload = base64.b64encode(playlist(clip)).decode()
     saved = mllm.process_video_input(f"data:video/{subtype};base64,{payload}")

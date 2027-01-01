@@ -5,7 +5,8 @@ OpenCV's FFmpeg reader picks a format from the file's content, whatever the
 file is called. Some formats are playlists: short text files that name other
 files to read. A playlist sent as a video would therefore make the reader open
 any video on this Mac that the playlist names. Only formats that carry the
-video themselves are accepted.
+video themselves are accepted, and only by the FFmpeg reader: the system reader
+that OpenCV would try next follows QuickTime reference movies.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ _OPTIONS_ENV = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
 # rtsp, ...) are left out on purpose.
 _FORMAT_OPTION = (
     "format_whitelist;mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,"
-    "mpegvideo,m4v,h264,hevc,flv,asf,ogg,gif,mxf"
+    "mpegvideo,m4v,h264,hevc,flv,asf,ogg,gif,mxf,dv,mjpeg,apng,ivf,nut,"
+    "yuv4mpegpipe"
 )
 
 
@@ -37,4 +39,4 @@ def open_video(path: str) -> Any:
     wanted = "|".join([*options, _FORMAT_OPTION])
     if os.environ.get(_OPTIONS_ENV) != wanted:
         os.environ[_OPTIONS_ENV] = wanted
-    return cv2.VideoCapture(path)
+    return cv2.VideoCapture(path, cv2.CAP_FFMPEG)
