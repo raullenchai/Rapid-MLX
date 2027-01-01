@@ -143,7 +143,7 @@ private actor DeletionFixtureClient: ChatTurnClient {
     func terminalFailure(status: Int? = nil, foreign: Bool = false, malformed: Bool = false) { postCancelFailure = status; foreignAfterCancel = foreign; malformedAfterCancel = malformed }
     func setMissingTurn() { missingTurn = true }
     func gates(create: DeletionGate? = nil, delete: DeletionGate? = nil, identity: DeletionGate? = nil) { createGate = create; deleteGate = delete; identityGate = identity }
-    func createConversation(workspace: String) async throws -> ChatWireJSON {
+    func createConversation(workspace: String?) async throws -> ChatWireJSON {
         calls.append("create")
         await createGate?.wait()
         return .object(["id": .string("owned"), "branch_id": .string("branch"), "branches": .array([.object(["id": .string("branch"), "revision": .integer(0)])])])

@@ -725,7 +725,7 @@ struct ChatView: View {
                         // actually pressed gave no feedback whatsoever. It now
                         // dims and carries the Send tooltip's sentence, which
                         // is the pattern ``sendOrStopButton`` already uses.
-                        retryEnabled: turnsAllowed && !viewModel.isOwnerBackedChat,
+                        retryEnabled: turnsAllowed,
                         retryTooltip: viewModel.isCloudChat ? String(localized: "Retry response") : readiness.sendTooltip,
                         isCloudAnswer: viewModel.isCloudChat,
                         // Switching branches replays no turn, so unlike Edit

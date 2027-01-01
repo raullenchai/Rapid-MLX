@@ -46,6 +46,7 @@ func ownerProjectionMessages(_ projection: ChatTurnProjection, assistantID: UUID
         }
     }
     if rows.isEmpty { rows.append(ChatMessage(id: assistantID, role: .assistant, content: "", status: status, errorMessage: error, createdAt: createdAt)) }
+    if let index = rows.lastIndex(where: { $0.role == .assistant }) { rows[index].ownerMessageID = terminal?.finalMessageID }
     for permission in projection.pendingPermissions {
         rows.append(ChatMessage(id: rowID("permission:" + permission.opID), role: .tool, content: "Waiting for approval", status: .streaming, toolCallID: permission.opID, createdAt: createdAt))
     }
