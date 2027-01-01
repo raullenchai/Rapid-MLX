@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import functools
 import inspect
+import logging
 import sys
 import threading
+
+logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _CUT_FAMILIES = {"qwen2_vl", "qwen2_5_vl"}
@@ -73,7 +76,15 @@ def _patch_early_cut(language) -> bool:
     released = attention.__call__
     if released.__module__ == __name__:
         return False
-    source = inspect.getsource(released)
+    try:
+        source = inspect.getsource(released)
+    except OSError:  # an install without sources must still load the model
+        logger.warning(
+            "[vision_batch_mask] no mlx-vlm source for %s; concurrent sessions of "
+            "different lengths may affect each other",
+            language.__name__,
+        )
+        return False
     if _CUT not in source or source.index(_CUT) > source.index("update_and_fetch"):
         return False
 
