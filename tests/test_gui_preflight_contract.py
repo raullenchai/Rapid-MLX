@@ -1536,9 +1536,15 @@ def test_direct_model_starts_follow_enabled_memory_confirmation_branches():
     assert r"and .alias == \"$FAKE_IMAGE_ALIAS\"" in image
 
     resident = source.split("flow_resident_load_rejected() {", 1)[1].split("\n}", 1)[0]
-    assert resident.count("wait_fake_event_after_start") == 2
-    assert "resident-chat" in resident
+    assert resident.count("wait_fake_event_after_start") == 1
     assert "resident-image" in resident
+    # Its chat model comes up through the shared fixture helper, which waits
+    # the same way and names the model instead of starting whichever one the
+    # picker settled on.
+    assert resident.index("start_fixture_chat_model") < resident.index("resident-image")
+    fixture = source.split("start_fixture_chat_model() {", 1)[1].split("\n}", 1)[0]
+    assert "wait_fake_event_after_start" in fixture
+    assert r"and .alias == \"$fixture\"" in fixture
 
     audio = source.split("flow_audio_readiness() {", 1)[1].split("\n}", 1)[0]
     assert "wait_fake_event_after_start" in audio
