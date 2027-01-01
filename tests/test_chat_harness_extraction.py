@@ -6,9 +6,9 @@ import zipfile
 
 import pytest
 
+from rapid_mlx.chat_runtime import file_extraction
 from rapid_mlx.chat_runtime.file_extraction import (
     MAX_INPUT_BYTES,
-    MAX_TEXT_BYTES,
     DocumentError,
     extract_document,
 )
@@ -149,10 +149,14 @@ def test_pdf():
     )
 
 
-def test_caps_and_table_markers():
-    result = extract_document(("é" * MAX_TEXT_BYTES).encode(), "large.txt")
-    assert len(result.encode()) <= MAX_TEXT_BYTES
+def test_caps_and_table_markers(monkeypatch):
+    # Extracted text can outgrow the file it came from.
+    data = ("é" * 2048).encode()
+    monkeypatch.setattr(file_extraction, "MAX_TEXT_BYTES", 1024)
+    result = extract_document(data, "large.txt")
+    assert len(result.encode()) <= 1024
     assert "Extraction truncated" in result
+    monkeypatch.undo()
     result = extract_document(b"name,total\n" + b"widget,1\n" * 1001, "large.csv")
     assert "Table truncated" in result
     data = workbook(

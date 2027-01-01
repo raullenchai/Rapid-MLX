@@ -139,8 +139,9 @@ TRUST_INSTRUCTIONS = (
 )
 
 ATTACHMENT_INSTRUCTIONS = (
-    "When an attached document is relevant, use read_attachment with its ID before "
-    "answering about its contents."
+    "Answer questions about an attached document from the text shown in the "
+    "conversation. Use read_attachment only when it says that more of the document is "
+    "not shown, or when the document is no longer in the conversation."
 )
 
 SYNTHESIS_INSTRUCTIONS = (

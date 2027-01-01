@@ -16,7 +16,8 @@ from pydantic_ai.toolsets import (
     FunctionToolset,
 )
 
-from ..file_worker import serialized_read
+from .. import documents
+from ..file_worker import run_worker, serialized_read
 from .action_policy import Policy
 from .web import WebTools, _safe_url
 
@@ -335,39 +336,66 @@ async def read_attachment(
     attachment_id: str,
     offset: int = 0,
     limit: int = 16384,
+    outline: bool = False,
+    grep: str = "",
 ) -> str:
-    """Read attached UTF-8 text by ID; character offset and limit (max 16384). Only conversation attachment IDs are allowed."""
+    """Read attached UTF-8 text by ID; character offset and limit (max 16384). outline=true lists the section headings with their offsets; grep returns the passages that match a case-insensitive regular expression. Only conversation attachment IDs are allowed."""
     call_id = ctx.tool_call_id or ""
+    grep = grep.strip()
+    # A section read from the map often still asks for the map; the place wins.
+    outline = outline and not offset
+    limit = min(limit, 16384)
+    args: dict[str, Any] = {"attachment_id": attachment_id}
+    if grep:
+        args["grep"] = grep
+    elif outline:
+        args["outline"] = True
+    else:
+        args.update(offset=offset, limit=limit)
     await ctx.deps.emit(
         {
             "type": "tool.started",
             "call_id": call_id,
             "name": "read_attachment",
-            "args": {
-                "attachment_id": attachment_id,
-                "offset": offset,
-                "limit": limit,
-            },
+            "args": args,
         }
     )
-    outcome = "success"
+    outcome = "error"
     if attachment_id not in ctx.deps.attachment_ids:
         result = "Attachment is not authorized on this branch."
-        outcome = "error"
-    elif offset < 0 or not 1 <= limit <= 16384:
+    elif offset < 0 or limit < 1:
         result = "Use a nonnegative offset and a limit from 1 to 16384 characters."
-        outcome = "error"
+    elif len(grep) > documents.MAX_PATTERN:
+        result = "The grep pattern is too long. Search for a distinctive phrase."
     else:
-        result = await ctx.deps.store.read_attachment(
-            ctx.deps.conversation_id, attachment_id, offset=offset, limit=limit
+        text = await ctx.deps.store.attachment_text(
+            ctx.deps.conversation_id, attachment_id
         )
         available = max(0, ctx.deps.read_budget_bytes - 256)
-        encoded = result.encode("utf-8")
-        if len(encoded) > available:
-            result = encoded[:available].decode("utf-8", errors="ignore")
-            result += (
-                f"\n[Context limit: read through character {offset + len(result)}.]"
+        if grep or outline:
+            found = await run_worker(
+                "rapid_mlx.chat_runtime.documents",
+                text.encode("utf-8"),
+                arguments=(str(min(available, 16384)), grep),
+                timeout=documents.SEARCH_SECONDS,
             )
+            outcome = "error" if "error" in found else "success"
+            result = json.dumps(found, ensure_ascii=False)
+        else:
+            outcome = "success"
+            result = text[offset : offset + limit]
+            encoded = result.encode("utf-8")
+            if len(encoded) > available:
+                result = encoded[:available].decode("utf-8", errors="ignore")
+                result += (
+                    f"\n[Context limit: read through character {offset + len(result)}.]"
+                )
+            elif offset + len(result) < len(text):
+                end = offset + len(result)
+                result += (
+                    f"\n[Characters {offset} to {end} of {len(text)}. "
+                    f"Read on with offset={end}.]"
+                )
         ctx.deps.read_budget_bytes = max(
             0, ctx.deps.read_budget_bytes - len(result.encode("utf-8")) - 256
         )

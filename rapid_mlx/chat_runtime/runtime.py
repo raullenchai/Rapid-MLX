@@ -42,6 +42,7 @@ from .context import (
     RuntimeNoticePart,
     context_event,
 )
+from .documents import openings
 from .events import Envelope
 from .execution_metrics import final_generation_metrics
 from .history import _project_messages
@@ -249,6 +250,9 @@ async def _stays_local(store, conversation: dict) -> None:
         raise ValueError("a chat about a folder stays on this Mac")
     if await store.used_connectors(conversation["id"]):
         raise ValueError("a chat that used a connector stays on this Mac")
+    # Documents are part of the prompt, so no tool call would show them leaving.
+    if await store.has_attachments(conversation["id"]):
+        raise ValueError("a chat with attached files stays on this Mac")
 
 
 def _model_settings(request: TurnRequest) -> dict:
@@ -598,6 +602,7 @@ class Runtime:
             (row["id"] for row in reversed(rows) if row["role"] == "user"), None
         )
         for row in rows:
+            texts = {}
             for part in row["parts"]:
                 if part["type"] == "attachment":
                     aid = part["attachment_id"]
@@ -608,8 +613,20 @@ class Runtime:
                         attachments[aid] = await self.store.read_attachment_bytes(
                             request.conversation_id, aid
                         )
-                    elif aid not in attachments:
-                        attachments[aid] = (mime, None)
+                    elif mime.startswith("image/"):
+                        attachments.setdefault(aid, (mime, None))
+                    else:
+                        texts[aid] = (
+                            mime,
+                            await self.store.attachment_text(
+                                request.conversation_id, aid
+                            ),
+                        )
+            shown = openings(
+                [text for _, text in texts.values()], request.context_tokens
+            )
+            for (aid, (mime, text)), start in zip(texts.items(), shown, strict=True):
+                attachments[aid] = (mime, (start, len(text)))
         # A cloud model gets no tool that reads or changes this Mac.
         cloud = is_cloud(request.inference_url)
         if cloud:

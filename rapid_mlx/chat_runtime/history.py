@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from .documents import DEFAULT_REQUEST, attached
 from .token_budget import context_tokens as estimate_context_tokens
 from .token_budget import estimate_text
 
@@ -48,6 +49,16 @@ def _project_messages(messages, *, current_id=None, attachments=None):
         }
         parts = []
         multimodal = []
+        # One question is one message: some templates refuse two user turns in
+        # a row. Its own words come first, then the documents.
+        asked = []
+        has_document = message["role"] == "user" and any(
+            p["type"] == "attachment"
+            and not (attachments or {})
+            .get(p["attachment_id"], ("",))[0]
+            .startswith("image/")
+            for p in message["parts"]
+        )
         has_current_image = message["id"] == current_id and any(
             p["type"] == "attachment"
             and (attachments or {})
@@ -57,6 +68,8 @@ def _project_messages(messages, *, current_id=None, attachments=None):
         )
         for part in message["parts"]:
             kind = part["type"]
+            if kind == "text" and has_document and not part["text"].strip():
+                part = {**part, "text": DEFAULT_REQUEST}
             if kind == "text":
                 cls = {
                     "user": UserPromptPart,
@@ -70,8 +83,8 @@ def _project_messages(messages, *, current_id=None, attachments=None):
                     # instruction/system message. Some templates reject two
                     # leading system roles before the latest user/tool round.
                     cls = UserPromptPart
-                if has_current_image and message["role"] == "user":
-                    multimodal.append(part["text"])
+                if message["role"] == "user" and not part.get("summary"):
+                    (multimodal if has_current_image else asked).append(part["text"])
                     continue
                 parts.append(
                     cls(
@@ -96,18 +109,16 @@ def _project_messages(messages, *, current_id=None, attachments=None):
                             BinaryContent(attachment[1], media_type=attachment[0])
                         )
                     else:
-                        parts.append(
-                            UserPromptPart(
-                                f"[Earlier image: {part.get('name', 'image')}; not included]",
-                                timestamp=timestamp,
-                            )
+                        (multimodal if has_current_image else asked).append(
+                            f"[Earlier image: {part.get('name', 'image')}; not included]"
                         )
                     continue
-                instruction = f"Attached UTF-8 document: {part.get('name', 'document')}. Use read_attachment with attachment_id={part['attachment_id']} to read it."
-                if has_current_image:
-                    multimodal.append(instruction)
-                else:
-                    parts.append(UserPromptPart(instruction, timestamp=timestamp))
+                # Where nothing was loaded, the model still learns how to read it.
+                shown, total = (attachment and attachment[1]) or ("", 1)
+                instruction = attached(
+                    part["attachment_id"], part.get("name", "document"), shown, total
+                )
+                (multimodal if has_current_image else asked).append(instruction)
             elif kind == "tool_call":
                 if message["role"] != "assistant" or part["call_id"] in pending:
                     raise ValueError("invalid or duplicate tool call")
@@ -131,6 +142,8 @@ def _project_messages(messages, *, current_id=None, attachments=None):
                 continue
             else:
                 raise ValueError("unsupported history part")
+        if asked:
+            parts.insert(0, UserPromptPart("\n\n".join(asked), timestamp=timestamp))
         if multimodal:
             parts.insert(0, UserPromptPart(multimodal, timestamp=timestamp))
         if not parts:

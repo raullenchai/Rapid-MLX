@@ -20,10 +20,10 @@ from rapid_mlx.local_search import extraction
 MAX_INPUT_BYTES = extraction.MAX_BYTES
 # The CSV parser's field limit is process-global; bound it to the input cap.
 csv.field_size_limit(MAX_INPUT_BYTES)
-MAX_TEXT_BYTES = 1024 * 1024
+MAX_TEXT_BYTES = MAX_INPUT_BYTES
 MAX_TABLE_ROWS = 1000
 MAX_TABLE_CELLS = extraction.XLSX_MAX_CELLS_PER_SHEET
-_TRUNCATED = "\n[Extraction truncated at 1 MiB; split the source into smaller files.]"
+_TRUNCATED = "\n[Extraction truncated at 20 MiB; split the source into smaller files.]"
 
 
 class DocumentError(ValueError):
@@ -124,7 +124,7 @@ def _xlsx_text(data: bytes) -> str:
 def extract_document(data: bytes, name: str) -> str:
     """Extract UTF-8 text; retain page/slide labels and spreadsheet coordinates.
 
-    Input is capped at 20 MiB; output at 1 MiB, with an explicit marker. Tables
+    Input is and output are capped at 20 MiB, with an explicit marker. Tables
     retain at most 1000 rows/10000 cells per sheet. Formulas are not evaluated.
     Images are deferred until model capability and persisted image parts agree.
     """

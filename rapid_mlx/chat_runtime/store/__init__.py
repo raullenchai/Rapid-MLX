@@ -18,7 +18,7 @@ from ..events import Event
 from ..path_policy import workspace_path
 from .writer import Writer
 
-MAX_ATTACHMENT_BYTES = 1024 * 1024
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 # The wire models are also the persistence allowlist; never store provider extras.
 EVENT_FIELDS = {
     model.model_fields["type"].default: tuple(
@@ -945,13 +945,13 @@ class Store(ActionLedger, Subruns):
     async def put_attachment(self, conversation_id, name, content, mime="text/plain"):
         if mime == "text/plain":
             if len(content) > MAX_ATTACHMENT_BYTES:
-                raise ValueError("attachment exceeds 1 MiB")
+                raise ValueError("attachment exceeds 20 MiB")
             content.decode("utf-8", errors="strict")
             if b"\x00" in content:
                 raise ValueError("attachment must be UTF-8 text")
         elif (
             mime not in {"image/png", "image/jpeg", "image/webp", "image/gif"}
-            or len(content) > 20 * 1024 * 1024
+            or len(content) > MAX_ATTACHMENT_BYTES
         ):
             raise ValueError("invalid image attachment")
         digest = hashlib.sha256(content).hexdigest()
@@ -1074,6 +1074,20 @@ class Store(ActionLedger, Subruns):
 
         return bool(await self.writer.call(read))
 
+    async def has_attachments(self, conversation_id) -> bool:
+        """Whether a file was ever added here."""
+
+        def read(db):
+            return (
+                db.execute(
+                    "SELECT 1 FROM attachments WHERE conversation_id=? LIMIT 1",
+                    (conversation_id,),
+                ).fetchone()
+                is not None
+            )
+
+        return bool(await self.writer.call(read))
+
     async def preview_attachment(self, conversation_id, attachment_id):
         """Bounded read of the saved excerpt, with the existing ownership check."""
 
@@ -1102,7 +1116,10 @@ class Store(ActionLedger, Subruns):
     ):
         if offset < 0 or not 1 <= limit <= 65536:
             raise ValueError("invalid attachment range")
+        text = await self.attachment_text(conversation_id, attachment_id)
+        return text[offset : offset + limit]
 
+    async def attachment_text(self, conversation_id, attachment_id):
         def read(db):
             self._live(db, conversation_id)
             row = db.execute(
@@ -1113,7 +1130,7 @@ class Store(ActionLedger, Subruns):
                 raise KeyError("attachment not authorized")
             if row["mime"] != "text/plain":
                 raise ValueError("image attachment cannot be read as text")
-            return self._attachment_bytes(row).decode("utf-8")[offset : offset + limit]
+            return self._attachment_bytes(row).decode("utf-8")
 
         return await self.writer.call(read)
 

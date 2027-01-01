@@ -12,7 +12,7 @@ import uuid
 import pytest
 
 from rapid_mlx.chat_runtime.history import _project_messages
-from rapid_mlx.chat_runtime.store import Conflict, Store
+from rapid_mlx.chat_runtime.store import MAX_ATTACHMENT_BYTES, Conflict, Store
 
 
 @pytest.fixture
@@ -105,7 +105,9 @@ async def test_attachments_authorization_cas_and_preserved_edit(store):
     with pytest.raises(KeyError):
         await store.read_attachment(other["id"], a["id"])
     with pytest.raises(ValueError):
-        await store.put_attachment(c["id"], "big.txt", b"x" * (1024 * 1024 + 1))
+        await store.put_attachment(
+            c["id"], "big.txt", b"x" * (MAX_ATTACHMENT_BYTES + 1)
+        )
     with pytest.raises(UnicodeDecodeError):
         await store.put_attachment(c["id"], "binary", b"\xff")
     await completed(store, request(c, attachment_ids=[a["id"]]))
