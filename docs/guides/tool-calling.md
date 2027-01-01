@@ -282,7 +282,7 @@ fixed revision, read the file, and serve that local copy.
 
 ```bash
 hf download netprojects/Nemotron-Labs-Dory2.0-4B-LayerFit-TCQ-MLX-3bit \
-  --revision a5fa31ae058583eb23fa0cc940bc581046859fde --local-dir ./dory2-tcq
+  --revision 173487d7bdb18f73ec80e2e9980037b38d3119f9 --local-dir ./dory2-tcq
 less ./dory2-tcq/dory2_tcq.py
 RAPID_MLX_TRUST_REMOTE_CODE=1 rapid-mlx serve ./dory2-tcq
 ```
