@@ -172,12 +172,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: "3.12"
       # Every step that can see a credential comes before the install below and
       # uses only the standard library. Code from a package index never runs in
-      # this job while a secret value is in reach.
+      # this job with a secret value in its environment.
       - name: PF-2 — list the configured names
         env:
           # Actions exposes no way to enumerate configured names, so the whole
