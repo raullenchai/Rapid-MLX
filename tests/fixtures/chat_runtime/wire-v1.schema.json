@@ -952,6 +952,11 @@
           "title": "Disabled Tools",
           "type": "array"
         },
+        "ask_before_fetch": {
+          "default": false,
+          "title": "Ask Before Fetch",
+          "type": "boolean"
+        },
         "connector_tools": {
           "items": {
             "type": "string"

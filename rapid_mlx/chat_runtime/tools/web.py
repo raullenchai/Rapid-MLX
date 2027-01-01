@@ -544,7 +544,7 @@ class WebTools:
             ]
         return _rows(payload, "snippet")
 
-    async def fetch(self, url: str) -> WebResult:
+    async def fetch(self, url: str, same_site: bool = False) -> WebResult:
         from .page import validate_url
 
         if not _safe_url(url):
@@ -560,10 +560,12 @@ class WebTools:
                 error=exc.error,
             )
         return await self._guard(
-            "web_fetch", lambda client: self._fetch(client, url), timeout=FETCH_TIMEOUT
+            "web_fetch",
+            lambda client: self._fetch(client, url, same_site),
+            timeout=FETCH_TIMEOUT,
         )
 
-    async def _fetch(self, client, url):
+    async def _fetch(self, client, url, same_site=False):
         from .page import direct_fetch, page_result, resolve_public
 
         # Reject private targets before sending even the URL to a remote service.
@@ -598,7 +600,7 @@ class WebTools:
                     content = content[heading.start() :]
                 return page_result(final_url, title, content)
         except (ProviderError, httpx.HTTPError, TimeoutError, ValueError, TypeError):
-            return await direct_fetch(url, self.transport)
+            return await direct_fetch(url, self.transport, same_site)
 
     async def weather(
         self,

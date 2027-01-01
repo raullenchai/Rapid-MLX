@@ -79,6 +79,7 @@ def permission_presentation(event):
         "terminal": ("Run this command?", "bash"),
         "write_file": ("Apply this file edit?", "diff"),
         "patch": ("Apply this file edit?", "diff"),
+        "web_fetch": ("Open this web page?", "text"),
     }.get(name, ("Allow this action?", "text"))
     return {**event, "title": title, "preview_language": language}
 

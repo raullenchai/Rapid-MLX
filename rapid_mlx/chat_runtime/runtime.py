@@ -114,6 +114,8 @@ class TurnRequest(BaseModel):
     approvals: Literal["default", "always"] = "default"
     # Built-in tools the person turned off.
     disabled_tools: list[str] = Field(default_factory=list, max_length=64)
+    # Show the person each address before the model opens it.
+    ask_before_fetch: bool = False
     # Connector tools the person turned on, and those that need no question.
     connector_tools: list[str] = Field(default_factory=list, max_length=512)
     approved_connector_tools: list[str] = Field(default_factory=list, max_length=512)
@@ -631,6 +633,7 @@ class Runtime:
             user_instructions=request.instructions.strip(),
             usage_limits=self.usage_limits,
             disabled_tools=frozenset(request.disabled_tools),
+            ask_before_fetch=request.ask_before_fetch,
         )
         if request.connector_tools and not cloud and request.local_search is None:
             deps.connector_client = self.clients.connectors(

@@ -500,6 +500,7 @@ class Store(ActionLedger, Subruns):
             "from_message_id",
             "earlier",
             "disabled_tools",
+            "ask_before_fetch",
             "connector_tools",
             "approved_connector_tools",
         )
@@ -518,6 +519,7 @@ class Store(ActionLedger, Subruns):
             "reasoning_effort",
             "earlier",
             "disabled_tools",
+            "ask_before_fetch",
             "connector_tools",
             "approved_connector_tools",
         ):
