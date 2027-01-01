@@ -175,3 +175,25 @@ def test_a_marker_named_in_a_thought_stays_in_the_thought(enable_thinking, step,
 )
 def test_an_unfinished_thought_is_reported_as_open(text, is_open):
     assert get_parser("mistral")().is_open_in_think(text) is is_open
+
+
+def test_a_thinking_budget_knows_the_markers():
+    from types import SimpleNamespace
+
+    from rapid_mlx.api.reasoning_budget import resolve_think_token_ids
+    from rapid_mlx.api.tool_grammar import resolve_reasoning_sentinels
+
+    ids = {"[THINK]": 34, "[/THINK]": 35}
+    tokenizer = SimpleNamespace(
+        encode=lambda text, **_: [ids.get(text, 1)],
+        decode=lambda tokens, **_: {v: k for k, v in ids.items()}.get(tokens[0], "x"),
+        convert_tokens_to_ids=lambda text: ids.get(text),
+        all_special_tokens=list(ids),
+        all_special_ids=list(ids.values()),
+        unk_token_id=0,
+    )
+    assert resolve_think_token_ids(tokenizer, "mistral") == (34, 35)
+    assert resolve_reasoning_sentinels("mistral", tokenizer) == (
+        "[THINK]",
+        "[/THINK]",
+    )

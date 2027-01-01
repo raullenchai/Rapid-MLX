@@ -125,12 +125,11 @@ final class VoiceInputSession {
 
     /// Stops listening and keeps what was said; `then` runs once the last
     /// words are in, and not at all if they could not be recognized or, with
-    /// `onlyIfHeard`, if nothing was said.
+    /// `onlyIfHeard`, if nothing was said. Finishing again replaces `then`, so
+    /// Escape after Send keeps the words without sending them.
     func finish(onlyIfHeard: Bool = false, then: (() -> Void)? = nil) {
-        if let then {
-            afterFinish = then
-            self.onlyIfHeard = onlyIfHeard
-        }
+        afterFinish = then
+        self.onlyIfHeard = onlyIfHeard
         switch phase {
         case .idle, .finishing:
             return

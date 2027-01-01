@@ -157,15 +157,19 @@ struct CloudConversationTests {
         #expect(!chat.isStreaming && cloud.sent.isEmpty && chat.cloudProblem == nil)
     }
 
-    @Test("A message waiting for one account is not sent under the next one", arguments: [true, false])
-    func accountChangedWhileWaiting(nextIsAlreadyIn: Bool) async throws {
+    @Test("A message waiting for one account is not sent under the next one", arguments: [true, false], ["account", "key", "check after a refusal"])
+    func accountChangedWhileWaiting(nextIsAlreadyIn: Bool, during: String) async throws {
         final class Slow: CloudAccountServing, @unchecked Sendable {
             var whileAsked: (@MainActor () async -> Void)?
+            var whileFetchingKey: (@MainActor () async -> Void)?
             func account() async throws -> CloudAccount {
                 if let change = whileAsked { whileAsked = nil; await change() }
                 return try await CloudAccountModelTests.account()
             }
-            func credential() async throws -> CloudCredential { throw CloudAccountError.offline }
+            func credential() async throws -> CloudCredential {
+                if let change = whileFetchingKey { whileFetchingKey = nil; await change() }
+                return await CloudAccountModelTests.key("k")
+            }
             func disconnect() async throws {}
         }
         _ = try store.existingOrNew()
@@ -173,13 +177,20 @@ struct CloudConversationTests {
         let account = CloudAccountModel(
             store: store, makeClient: { _ in service }, openPage: { _ in }, pause: { _ in throw CancellationError() }
         )
-        service.whileAsked = {
+        let change: @MainActor () async -> Void = {
             await account.signOut()
             guard nextIsAlreadyIn else { return }
             account.signIn()
             await account.refresh()
         }
-        let cloud = Answers([.text("Hello")])
+        if during == "account" { service.whileAsked = change }
+        if during == "key" { service.whileFetchingKey = change }
+        let refused = during == "check after a refusal"
+        if refused {
+            await account.refresh()
+            service.whileAsked = change
+        }
+        let cloud = Answers(refused ? [.refuse("cloud_key_rejected"), .refuse("cloud_key_rejected")] : [.text("Hello")])
         let chat = chat(account, cloud)
         chat.startCloudConversation()
         chat.send("Hi", alias: "")
@@ -189,7 +200,7 @@ struct CloudConversationTests {
             await account.refresh()
         }
         chat.answerAfterSignIn()
-        #expect(account.account != nil && cloud.sent.isEmpty && !chat.isStreaming)
+        #expect(account.account != nil && cloud.sent.count == (refused ? 2 : 0) && !chat.isStreaming)
         #expect(chat.cloudProblem == .temporary && chat.messages.map(\.content) == ["Hi"])
     }
 

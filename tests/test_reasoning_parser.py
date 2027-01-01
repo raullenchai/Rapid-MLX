@@ -11,6 +11,7 @@ Tests cover:
 
 import pytest
 
+from rapid_mlx import reasoning
 from rapid_mlx.reasoning import (
     DeltaMessage,
     ReasoningParser,
@@ -48,7 +49,7 @@ class TestParserRegistry:
         assert "unknown_parser" in str(exc_info.value)
         assert "Available parsers" in str(exc_info.value)
 
-    def test_register_custom_parser(self):
+    def test_register_custom_parser(self, monkeypatch):
         """Should be able to register custom parsers."""
 
         class CustomParser(ReasoningParser):
@@ -58,6 +59,10 @@ class TestParserRegistry:
             def extract_reasoning_streaming(self, prev, curr, delta):
                 return DeltaMessage(content=delta)
 
+        # Undone afterwards: the command line lists every registered parser.
+        monkeypatch.setattr(
+            reasoning, "_REASONING_PARSERS", dict(reasoning._REASONING_PARSERS)
+        )
         register_parser("custom_test", CustomParser)
         assert "custom_test" in list_parsers()
 

@@ -1119,6 +1119,18 @@ final class QuickstartCoordinator {
     /// user's selection has been invalidated.
     func cancelLowDiskWarning() {
         phase = .idle
+        chatAfterWarning = nil
+    }
+
+    /// Set while "Start chatting" is being checked against the free space, so
+    /// that "Continue anyway" goes on into Chat as the press asked.
+    @ObservationIgnored var chatAfterWarning: ChatEntry?
+    enum ChatEntry { case onThisMac, inCloud }
+
+    /// Used once, by the download it was set for. Leaves the warning behind.
+    func takeChatEntry() -> ChatEntry? {
+        defer { if chatAfterWarning != nil { cancelLowDiskWarning() } }
+        return chatAfterWarning
     }
 
     /// Mark the serve transition (called once the pull lands and we
@@ -2041,17 +2053,13 @@ struct QuickstartView: View {
             onStartInBackground()
             return
         }
+        coordinator.chatAfterWarning = inCloud ? .inCloud : .onThisMac
         downloadPreflightTask?.cancel()
         downloadPreflightTask = Task { @MainActor in
             await Self.preflightDownload(
                 coordinator: coordinator,
                 probe: freeBytesProbe ?? { DiskSpaceProbe.freeBytesForHFCache() },
-                onKickoff: {
-                    coordinator.beginBackgroundSetup(isCached: false)
-                    startSelectedDownload()
-                    onStartInBackground()
-                    if inCloud { onStartInCloud() }
-                }
+                onKickoff: { kickoffDownload() }
             )
         }
     }
@@ -4876,6 +4884,7 @@ struct QuickstartView: View {
             startCachedModel(cached)
             return
         }
+        coordinator.chatAfterWarning = nil
         downloadPreflightTask?.cancel()
         downloadPreflightTask = Task { @MainActor in
             await Self.preflightDownload(
@@ -5031,6 +5040,13 @@ struct QuickstartView: View {
     /// the unlikely race where the disk filled further in the few
     /// seconds the banner was on screen, trap them in a warning loop).
     private func kickoffDownload() {
+        if let entry = coordinator.takeChatEntry() {
+            coordinator.beginBackgroundSetup(isCached: false)
+            startSelectedDownload()
+            onStartInBackground()
+            if entry == .inCloud { onStartInCloud() }
+            return
+        }
         beginDownloadPhase()
         startSelectedDownload()
     }

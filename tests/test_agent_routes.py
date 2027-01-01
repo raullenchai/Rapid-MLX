@@ -32,6 +32,12 @@ from rapid_mlx.middleware.auth import check_rate_limit, verify_api_key
 from rapid_mlx.routes import agents as agent_routes
 
 
+@pytest.fixture(autouse=True)
+def open_agent_service(monkeypatch):
+    """A server another test shut down in this process must not refuse runs here."""
+    monkeypatch.setattr(agent_routes, "_service_shutting_down", False)
+
+
 @pytest.mark.asyncio
 async def test_chat_driver_reuses_non_stream_route_and_decodes_tool_call(monkeypatch):
     captured = []

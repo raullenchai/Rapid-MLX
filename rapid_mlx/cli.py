@@ -1518,6 +1518,10 @@ def _configure_engineless_server_security(args, server) -> None:
 
     from .middleware.auth import configure_rate_limiter
 
+    # No ``load_model`` here to attach the dashboard for ``--admin``.
+    server._dashboard_enabled = bool(getattr(args, "admin", False))
+    server.register_dashboard_router_if_enabled()
+
     server._api_key = server._resolve_api_key(args.api_key)
     server._default_timeout = args.timeout
 

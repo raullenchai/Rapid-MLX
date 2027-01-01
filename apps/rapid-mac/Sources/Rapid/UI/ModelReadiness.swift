@@ -823,6 +823,9 @@ struct StartAndSendIntent: Equatable {
         /// Chat is off screen while the message waits, so it is text only.
         var composerAway = false
         var startAttemptFinished = false
+        /// The download has landed. Its row leaves the list soon after, which
+        /// must not lose the message.
+        var downloadFinished = false
     }
 
     /// ``start`` asks the caller to start the model: the download the message
@@ -869,6 +872,19 @@ struct StartAndSendIntent: Equatable {
         }
     }
 
+    /// Told by the window even while Chat is off screen. A message belongs to
+    /// the download it was queued behind: once that one is stopped or fails, a
+    /// later download of the same model must not send it. An automatic
+    /// reconnect is still the same download and keeps reporting `.running`.
+    mutating func downloadBecame(_ status: DownloadManager.Job.Status?) {
+        guard let waiting = pending, waiting.wait == .download, let status else { return }
+        switch status {
+        case .completed: pending?.downloadFinished = true
+        case .running where !waiting.downloadFinished: break
+        default: pending = nil
+        }
+    }
+
     mutating func finishStartAttempt(_ id: UUID, served: Bool) {
         guard pending?.id == id else { return }
         guard served else {
@@ -905,7 +921,7 @@ struct StartAndSendIntent: Equatable {
             // ``needsStart`` also covers a catalog that is being re-read, so
             // only this model's finished download may start it. A stopped one
             // must never come back on its own.
-            switch downloadStatus {
+            switch pending.downloadFinished ? .completed : downloadStatus {
             case .running: return .wait
             // First-run setup starts its own model; a second start would race it.
             case .completed where startsAfterDownload: return .wait
