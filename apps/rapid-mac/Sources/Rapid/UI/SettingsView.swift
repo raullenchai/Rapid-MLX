@@ -596,15 +596,17 @@ struct SettingsView: View {
                 .toggleStyle(TrailingSettingsToggleStyle())
                 .accessibilityIdentifier("Settings.Experimental.AgentHarnessToggle")
                 SettingsRowDivider()
-                Toggle(isOn: $computerUseEnabled) {
-                    SettingsRowLabel(
-                        title: String(localized: "Enable Computer Use"),
-                        description: String(localized: "Adds the Computer Use tab; Rapid acts only on a task you choose and previews consequential actions for your approval.")
-                    )
+                if ComputerUseFeatureConfig.isOffered {
+                    Toggle(isOn: $computerUseEnabled) {
+                        SettingsRowLabel(
+                            title: String(localized: "Enable Computer Use"),
+                            description: String(localized: "Adds the Computer Use tab; Rapid acts only on a task you choose and previews consequential actions for your approval.")
+                        )
+                    }
+                    .toggleStyle(TrailingSettingsToggleStyle())
+                    .accessibilityIdentifier("Settings.Experimental.ComputerUseToggle")
+                    SettingsRowDivider()
                 }
-                .toggleStyle(TrailingSettingsToggleStyle())
-                .accessibilityIdentifier("Settings.Experimental.ComputerUseToggle")
-                SettingsRowDivider()
                 Toggle(isOn: $shareComputeEnabled) {
                     SettingsRowLabel(
                         title: String(localized: "Enable Share Compute"),

@@ -11,9 +11,11 @@ struct ComputerUseFeatureTests {
         let defaults = FeatureGateTestDefaults(domain: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        #expect(!ComputerUseFeatureConfig.isEnabled(in: defaults))
+        #expect(!ComputerUseFeatureConfig.isEnabled(in: defaults, isOffered: true))
         defaults.set(true, forKey: ComputerUseFeatureConfig.enabledKey)
-        #expect(ComputerUseFeatureConfig.isEnabled(in: defaults))
+        #expect(ComputerUseFeatureConfig.isEnabled(in: defaults, isOffered: true))
+        // Not offered for now, whatever was chosen before.
+        #expect(!ComputerUseFeatureConfig.isEnabled(in: defaults))
     }
 
     @MainActor
@@ -47,7 +49,8 @@ struct ComputerUseFeatureTests {
         let source = try String(contentsOf: contentView, encoding: .utf8)
         let canonical = SourceGuardSupport.canonicalSource(source, literals: .preserve)
 
-        #expect(canonical.contains("@AppStorage(ComputerUseFeatureConfig.enabledKey)privatevarcomputerUseEnabled"))
+        #expect(canonical.contains("@AppStorage(ComputerUseFeatureConfig.enabledKey)privatevarcomputerUseChosen"))
+        #expect(canonical.contains("privatevarcomputerUseEnabled:Bool{ComputerUseFeatureConfig.isOffered&&computerUseChosen}"))
         #expect(canonical.contains(".onChange(of:experimentalDestinationState,initial:true){_,statein"))
         #expect(canonical.contains("section=Self.sectionAfterComputerUseGateChange(current:section,enabled:state.computerUseEnabled)"))
     }
