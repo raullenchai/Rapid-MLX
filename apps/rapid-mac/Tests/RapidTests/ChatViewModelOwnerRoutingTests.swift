@@ -146,6 +146,10 @@ struct ChatViewModelOwnerRoutingTests {
             events.frame(#"{"type":"turn.terminal","outcome":"cancelled"}"#, 3)
         ])
         model.send("one", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(model.messages.last?.status == .complete)
+        #expect(model.messages.last?.errorMessage == ChatMessage.stoppedMarker)
+        // Like any stopped answer, it does not name the chat or ask for follow-ups.
+        #expect(ChatViewModel.settledTurn(model.messages) == nil)
         await play(client, user: "u2", answer: "a2")
         model.send("go on", alias: "m"); await model._testingWaitForCurrentTurn()
         let request = try #require(await lastRequest(client))
@@ -253,7 +257,9 @@ struct ChatViewModelOwnerRoutingTests {
         projection.terminal = try JSONDecoder().decode(ChatWireTurnTerminal.self, from: Data(#"{"type":"turn.terminal","outcome":"cancelled"}"#.utf8))
         let rows = ownerProjectionMessages(projection, thinking: [1: "hm"], assistantID: UUID(), createdAt: Date()).filter { $0.role == .assistant }
         #expect(rows.map(\.reasoning) == ["", "hm"])
-        #expect(rows.map(\.status) == [.complete, .failed])
+        // Stopping is not a failure.
+        #expect(rows.map(\.status) == [.complete, .complete])
+        #expect(rows.map(\.errorMessage) == [nil, ChatMessage.stoppedMarker])
     }
 
     @Test func aThoughtKeepsItsRowWhenTheAnswerStarts() {
