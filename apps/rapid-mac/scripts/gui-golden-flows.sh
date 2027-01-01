@@ -17,6 +17,8 @@ BASELINE_DIR="${RAPID_GUI_BASELINE_DIR:-$ROOT/Tests/GUIGoldenFlows/__Snapshots__
 # The fixture alias is scrubbed out of baselines so renaming the fake model
 # is not a structural change to the UI.
 FAKE_ALIAS="fake-alias"
+# The chat model of a FAKE_VISION_CHAT persona (FAKE_VISION_ALIAS in the fake).
+FAKE_VISION_ALIAS="qwen3-vl-2b-4bit"
 # The fake's image-generation fixture (see fake-rapid-mlx.sh). Scrubbed from
 # baselines for the same reason as FAKE_ALIAS: renaming a fixture must not read
 # as a structural change to the UI.
@@ -1981,6 +1983,8 @@ wait_settings_stable() {
 }
 
 start_fixture_chat_model() {
+    # The fixture is the persona's own chat model unless one is named.
+    local fixture="${1:-$FAKE_ALIAS}"
     # Skip can hand off the RAM-only starter before catalog discovery, or
     # leave the cached fixture selected if the picker resolved first. These
     # journeys test chat persistence/recovery, so explicitly choose their
@@ -1995,18 +1999,18 @@ start_fixture_chat_model() {
     for _ in {1..60}; do
         see_main "$OUT/fixture-model-selected.json"
         since_select=$((since_select + 1))
-        if [[ "$(element_field "$OUT/fixture-model-selected.json" ModelPickerBar.ModelMenu value)" != "$FAKE_ALIAS" ]]; then
+        if [[ "$(element_field "$OUT/fixture-model-selected.json" ModelPickerBar.ModelMenu value)" != "$fixture" ]]; then
             if (( selections < 4 && since_select >= 8 )); then
                 selections=$((selections + 1))
                 since_select=0
                 "$AX_DRIVER" select-menu-item "$APP_PID" ModelPickerBar.ModelMenu \
-                    "ModelPickerBar.Alias.$FAKE_ALIAS" > "$OUT/fixture-model-select.json" \
+                    "ModelPickerBar.Alias.$fixture" > "$OUT/fixture-model-select.json" \
                     || die "chat fixture model could not be selected"
             fi
             sleep 0.25
             continue
         fi
-        if [[ "$(element_field "$OUT/fixture-model-selected.json" ModelPickerBar.ModelMenu value)" == "$FAKE_ALIAS" ]]; then
+        if [[ "$(element_field "$OUT/fixture-model-selected.json" ModelPickerBar.ModelMenu value)" == "$fixture" ]]; then
             # Discovery may already have activated this fixture. The waiter
             # accepts its existing launch event in this persona's log; no new
             # launch is required. Starting and ready both hide Readiness.Action,
@@ -2037,22 +2041,22 @@ start_fixture_chat_model() {
                 see_main "$start_check"
                 # Discovery can reset the picker while Start is disabled.
                 # Re-enter bounded selection before acting on another alias.
-                if [[ "$(element_field "$start_check" ModelPickerBar.ModelMenu value)" != "$FAKE_ALIAS" ]]; then
+                if [[ "$(element_field "$start_check" ModelPickerBar.ModelMenu value)" != "$fixture" ]]; then
                     continue 2
                 fi
             done
             wait_fake_event_after_start \
-                ".event == \"server_started\" and .alias == \"$FAKE_ALIAS\"" \
+                ".event == \"server_started\" and .alias == \"$fixture\"" \
                 "chat fixture model did not become ready" \
                 readiness
             wait_send_idle "$OUT/fixture-model-ready.json"
-            [[ "$(element_field "$OUT/fixture-model-ready.json" ModelPickerBar.ModelMenu value)" == "$FAKE_ALIAS" ]] \
+            [[ "$(element_field "$OUT/fixture-model-ready.json" ModelPickerBar.ModelMenu value)" == "$fixture" ]] \
                 || die "chat fixture model changed while waiting for composer readiness"
             return
         fi
         sleep 0.25
     done
-    die "chat fixture model selection did not settle on $FAKE_ALIAS"
+    die "chat fixture model selection did not settle on $fixture"
 }
 
 start_model() {
@@ -4282,7 +4286,7 @@ flow_chat_document_attachment() {
 flow_chat_multimodal_attachments() {
     start_persona chat-multimodal-attachments FAKE_VISION_CHAT=1
     dismiss_first_run
-    start_model
+    start_fixture_chat_model "$FAKE_VISION_ALIAS"
 
     local first="$ROOT/Tests/RapidTests/__Snapshots__/cheetah-logo-28.png"
     local second="$ROOT/Tests/RapidTests/__Snapshots__/cheetah-logo-96.png"
@@ -5173,16 +5177,7 @@ flow_resident_load_rejected() {
 
     # 1. Bring the CHAT model up first so the sidecar is running and the served
     #    alias is resident - the precondition for the in-process load.
-    wait_identifier Readiness.Action "$OUT/rlr-chat-readiness.json" \
-        || die "no chat readiness action to bring the resident chat model up"
-    press "$OUT/rlr-chat-readiness.json" Readiness.Action "$OUT/rlr-chat-start.json" \
-        || die "chat Readiness.Action is not pressable - could not start the resident chat model"
-    # Match the ALIAS, not merely "a server started": the fake must be serving
-    # the chat alias so the residency snapshot reports it resident.
-    wait_fake_event_after_start \
-        ".event == \"server_started\" and .alias == \"$FAKE_ALIAS\"" \
-        "the chat model never started - no resident sidecar to reject against" \
-        resident-chat
+    start_fixture_chat_model
     # The chat sidecar must actually reach .ready (with a child) in the app's
     # state machine BEFORE the Images load: ``ensureServing`` only takes the
     # in-process ``/v1/models/load`` path when ``readyWithChild`` is true, i.e.
@@ -5916,7 +5911,7 @@ flow_model_switch_active_request() {
         FAKE_INTER_TOKEN_SLEEP_S=0.02 \
         FAKE_CONTENT_REPEAT=100
     dismiss_first_run
-    start_model
+    start_fixture_chat_model
     send_prompt "Keep this response streaming while I open the model picker" "busy-stream"
 
     # The fake residency endpoint reports the real in-flight handler count.
