@@ -397,6 +397,9 @@ struct ContentView: View {
     ) -> some View {
         content
         .onChange(of: readiness) { _, new in activeChat.startAndSendIntent.modelBecame(new) }
+        .onChange(of: queuedDownload) { _, new in
+            activeChat.startAndSendIntent.downloadBecame(new?.status)
+        }
         .onChange(of: server.state) { oldState, newState in
             // A chat-model replacement can keep the process or respawn it.
             // Dictation owns the same reconciliation entry point for both so
@@ -1335,6 +1338,18 @@ struct ContentView: View {
                 openWindow(id: "settings")
             }
         }
+    }
+
+    private struct QueuedDownload: Equatable {
+        let message: UUID
+        let status: DownloadManager.Job.Status?
+    }
+
+    /// The download a queued message waits on, watched here because Chat may
+    /// be off screen when it ends.
+    private var queuedDownload: QueuedDownload? {
+        guard let pending = activeChat.startAndSendIntent.pending, pending.wait == .download else { return nil }
+        return QueuedDownload(message: pending.id, status: downloads.job(for: pending.alias)?.status)
     }
 
     private func startModel(_ target: String) {

@@ -161,6 +161,17 @@ struct VoiceInputSessionTests {
         #expect(sent == ["done"])
     }
 
+    @Test("Escape after Send keeps the words and does not send them")
+    func escapeAfterSend() async throws {
+        let f = Fixture()
+        try await f.listen()
+        var sent: [String] = []
+        f.session.finish { sent.append(f.draft) }
+        f.session.finish()
+        try await f.hear(.finished("done"))
+        #expect(sent.isEmpty && f.draft == "done")
+    }
+
     @Test("Send with nothing said still sends what was typed")
     func sendTypedOnly() async throws {
         let f = Fixture()
