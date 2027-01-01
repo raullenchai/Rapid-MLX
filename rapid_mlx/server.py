@@ -4339,6 +4339,18 @@ Examples:
         ),
     )
     parser.add_argument(
+        "--cors-origins",
+        nargs="+",
+        default=None,
+        help="Browser origins allowed to call the server (default: none)",
+    )
+    parser.add_argument(
+        "--trusted-hosts",
+        nargs="+",
+        default=None,
+        help="Host names to accept besides the loopback ones",
+    )
+    parser.add_argument(
         "--port",
         type=int,
         default=None,
@@ -5269,6 +5281,10 @@ def main():
             "--force-openai-harmony-streaming and "
             "--no-openai-harmony-streaming are mutually exclusive"
         )
+    # Same browser defaults, in the same order, as ``rapid-mlx serve``.
+    configure_cors_from_env(args.cors_origins)
+    configure_trusted_hosts(args.trusted_hosts)
+
     from .telemetry.server_start import failure_stage
 
     with failure_stage("prepare"):

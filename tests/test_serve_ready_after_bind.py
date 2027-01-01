@@ -482,6 +482,9 @@ def test_standalone_entrypoint_stashes_endpoint_and_runs_real_seam(
     monkeypatch.setattr(server, "_preflight_vision_runtime", lambda *_a, **_kw: None)
     monkeypatch.setattr(server, "load_model", lambda *_a, **_kw: None)
     monkeypatch.setattr(server, "app", _asgi_app)
+    # The stand-in app is a plain function, without middleware.
+    monkeypatch.setattr(server, "configure_cors_from_env", lambda *_a: [])
+    monkeypatch.setattr(server, "configure_trusted_hosts", lambda *_a: [])
     monkeypatch.setattr(
         "rapid_mlx._uvicorn._run_server", _real_listener_runner(observations)
     )
