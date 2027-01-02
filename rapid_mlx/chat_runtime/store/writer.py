@@ -12,12 +12,13 @@ from collections.abc import Callable
 
 
 class Writer:
+    # Set by a job on this thread: empty the log once the job is committed.
+    clear_log = False
+
     def __init__(self, connect: Callable[[], sqlite3.Connection]):
         self.queue: queue.Queue = queue.Queue(maxsize=4096)
         self.ready: concurrent.futures.Future = concurrent.futures.Future()
         self.closed = False
-        # Set by a job on this thread: empty the log once the job is committed.
-        self.clear_log = False
         self.thread = threading.Thread(
             target=self._run, args=(connect,), name="chat-store", daemon=True
         )
