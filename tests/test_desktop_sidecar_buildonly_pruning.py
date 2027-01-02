@@ -36,6 +36,7 @@ def test_packages_nothing_imports_are_removed_before_the_import_smoke() -> None:
         "_distutils_hack",
         "distutils-precedence.pth",
         "pyparsing",
+        "tzdata",
         "dateutil",
         "six.py",
     ):
@@ -44,7 +45,8 @@ def test_packages_nothing_imports_are_removed_before_the_import_smoke() -> None:
         assert f'"$STAGE/site-packages/"{package}-*.dist-info' in unused[0]
     smoke = (
         'for unused in ("hf_transfer", "setuptools", "pyparsing", "dateutil", "six", '
-        '"scipy"):'
+        '"scipy", "fontTools", "cryptography",\n'
+        '               "tzdata", "sounddevice"):'
     )
     assert script.index(unused[0]) < script.index(smoke)
 
@@ -143,4 +145,67 @@ def test_audio_resampling_is_moved_off_scipy_before_scipy_goes(tmp_path) -> None
     refused = run()
     assert refused.returncode != 0
     assert "mlx_audio/resample.py uses SciPy differently" in refused.stderr
+    assert removal < script.index('"$STAGE/python/bin/python3.12" -m compileall')
+
+
+def test_pdf_fonts_are_moved_off_fonttools_before_it_goes(tmp_path) -> None:
+    script = SIDECAR_BUILD.read_text()
+    removal = script.index('"$STAGE/site-packages/fontTools" ')
+    patch = script[:removal].rsplit("<<'PY'\n", 1)[1].split("\nPY\n")[0]
+    cmap = tmp_path / "_cmap.py"
+    cmap.write_text(
+        "def character_map():\n"
+        "    from .generic._font import HAS_FONTTOOLS  # noqa: PLC0415\n"
+        "def cff(font_data):\n"
+        "    try:\n"
+        "        from fontTools.cffLib import CFFFontSet  # noqa: PLC0415\n"
+        "        cff_set = CFFFontSet()\n"
+        "        cff_set.decompile(BytesIO(font_data), None)\n"
+        "        cff_font = cff_set.topDictIndex[0]\n"
+        "        cff_encoding = cff_font.Encoding\n"
+        "        if isinstance(cff_encoding, str):\n"
+        "            return None\n"
+        "    except Exception:\n"
+        "        return None\n"
+    )
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-c", patch, str(cmap)], capture_output=True, text=True
+        )
+
+    assert run().returncode == 0
+    patched = cmap.read_text()
+    assert "from fontTools" not in patched and "import HAS_FONTTOOLS" not in patched
+    assert "cff_encoding = read_encoding(font_data)" in patched
+    compile(patched, str(cmap), "exec")
+
+    refused = run()
+    assert refused.returncode != 0
+    assert "pypdf uses fontTools differently" in refused.stderr
+    assert removal < script.index('"$STAGE/python/bin/python3.12" -m compileall')
+
+
+def test_pdf_ciphers_are_moved_to_macos_before_cryptography_goes(tmp_path) -> None:
+    script = SIDECAR_BUILD.read_text()
+    removal = script.index('"$STAGE/site-packages/cryptography" ')
+    patch = script[:removal].rsplit("<<'PY'\n", 1)[1].split("\nPY\n")[0]
+    providers = tmp_path / "__init__.py"
+    providers.write_text(
+        "try:\n    from pypdf._crypt_providers._cryptography import (\n"
+        "        CryptAES,\n    )\nexcept ImportError:\n    pass\n"
+    )
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-c", patch, str(providers)],
+            capture_output=True,
+            text=True,
+        )
+
+    assert run().returncode == 0
+    assert "from rapid_mlx.local_search.pdf_crypto import (" in providers.read_text()
+    refused = run()
+    assert refused.returncode != 0
+    assert "pypdf picks its cipher library differently" in refused.stderr
     assert removal < script.index('"$STAGE/python/bin/python3.12" -m compileall')
