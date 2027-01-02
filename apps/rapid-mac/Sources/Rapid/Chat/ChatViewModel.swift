@@ -1968,24 +1968,30 @@ final class ChatViewModel {
 
     /// Rows after the last one the harness stored, so it answers what is on screen.
     /// Without any stored id that is the whole chat: one begun before the harness.
-    private func rowsOwnerNeverSaw(beforePlaceholder index: Int) throws -> [OwnerChatSession.Earlier] {
+    private func rowsOwnerNeverSaw(beforePlaceholder index: Int) async throws -> [OwnerChatSession.Earlier] {
         guard messages.indices.contains(index - 1), messages[index - 1].ownerMessageID == nil else { return [] }
         let before = messages[..<(index - 1)]
         let start = before.lastIndex { $0.ownerMessageID != nil }.map { $0 + 1 } ?? before.startIndex
         // An answer may quote a passage found turns ago, so one marks them all.
         let quotesFiles = liveTree().contains { $0.ownerSource?.sourceID.hasPrefix("local-search:") == true }
-        return try before[start...].filter {
-            ($0.role == .user || $0.role == .assistant) && $0.wireVisibility == .model
-        }.map {
-            .init(role: $0.role, text: String($0.content.prefix(200_000)), attachments: $0.role == .user ? try Self.ownerUploads($0) : [], localOnly: quotesFiles)
-        }.filter { !$0.attachments.isEmpty || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.suffix(4096)
+        var rows: [OwnerChatSession.Earlier] = []
+        for row in before[start...] where (row.role == .user || row.role == .assistant) && row.wireVisibility == .model {
+            rows.append(.init(role: row.role, text: String(row.content.prefix(200_000)), attachments: row.role == .user ? try await ownerUploads(row) : [], localOnly: quotesFiles))
+        }
+        return rows.filter { !$0.attachments.isEmpty || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.suffix(4096)
     }
 
-    private static func ownerUploads(_ message: ChatMessage) throws -> [OwnerChatSession.Upload] {
-        try message.imageAttachments.enumerated().map { try $1.ownerUpload(index: $0 + 1) }
-            + message.fileAttachments.map { file in
-                (name: file.kind == .txt || file.kind == .csv ? file.filename : file.filename + ".txt", data: Data(file.extractedText.utf8))
-            }
+    /// True while an answer waits for a long scan to be read.
+    private(set) var isReadingFiles = false
+
+    private func ownerUploads(_ message: ChatMessage) async throws -> [OwnerChatSession.Upload] {
+        var uploads = try message.imageAttachments.enumerated().map { try $1.ownerUpload(index: $0 + 1) }
+        defer { if isReadingFiles { isReadingFiles = false } }
+        for file in message.fileAttachments {
+            if documentCache.isPending(file.id) { isReadingFiles = true }
+            uploads.append(try await file.ownerUpload(from: documentCache))
+        }
+        return uploads
     }
 
     /// Lets a model that was just loaded read what every new chat begins with,
@@ -2079,8 +2085,11 @@ final class ChatViewModel {
         let position = ownerPosition(beforePlaceholder: placeholderIndex)
         // A question asked again keeps the attachments it was first sent with.
         let attachments = messages.indices.contains(placeholderIndex - 1) && position?.answersAgain != true
-            ? try Self.ownerUploads(messages[placeholderIndex - 1]) : []
-        let earlier = try rowsOwnerNeverSaw(beforePlaceholder: placeholderIndex)
+            ? try await ownerUploads(messages[placeholderIndex - 1]) : []
+        let earlier = try await rowsOwnerNeverSaw(beforePlaceholder: placeholderIndex)
+        // Reading files can take a while: the person may have left or stopped.
+        guard epoch == conversationEpoch else { return nil }
+        try Task.checkCancellation()
         ownerDeletions.scheduleRetry()
         ownerTurnIsRunning = true
         ownerStopRequested = false

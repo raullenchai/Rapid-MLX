@@ -246,7 +246,7 @@ final class DocumentContentCache: @unchecked Sendable {
         return extractionTasks[Self.key(for: id)] != nil
     }
 
-    private func isPending(_ id: UUID) -> Bool {
+    func isPending(_ id: UUID) -> Bool {
         let k = Self.key(for: id)
         pendingSignal.lock(); defer { pendingSignal.unlock() }
         return pending.contains(k)
@@ -296,6 +296,13 @@ final class DocumentContentCache: @unchecked Sendable {
         let extractionPending = isPending(id)
         guard let entry = get(id) else { return nil }
         return AwaitedEntry(entry: entry, extractionPending: extractionPending)
+    }
+
+    /// The entry once its background pass has ended, however long that takes.
+    /// Blocks no thread and ends with the surrounding task.
+    func settled(_ id: UUID) async throws -> Entry? {
+        while isPending(id) { try await Task.sleep(for: .milliseconds(100)) }
+        return get(id)
     }
 
     func get(_ id: UUID) -> Entry? {

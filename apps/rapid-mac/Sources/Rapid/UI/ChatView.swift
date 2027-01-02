@@ -679,6 +679,7 @@ struct ChatView: View {
                     MessageRow(
                         message: ChatView.transcriptPresentationMessage(message),
                         isStreaming: viewModel.isStreaming,
+                        isReadingFiles: viewModel.isReadingFiles,
                         toolResults: toolResults,
                         ownerApprovals: viewModel.ownerApprovals,
                         onOwnerApproval: { viewModel.resolveOwnerPermission(opID: $0, allow: $1) },
@@ -2220,6 +2221,7 @@ private struct LiveTranscriptDriver: View {
 private struct MessageRow: View {
     let message: ChatMessage
     let isStreaming: Bool
+    var isReadingFiles = false
     /// Tool-result rows keyed by the ``ToolCall.id`` they answer. Used to
     /// pair each dispatched call with its outcome inside this row.
     var toolResults: [String: ChatMessage] = [:]
@@ -2920,9 +2922,15 @@ private struct MessageRow: View {
     }
 
     private var typingIndicator: some View {
-        ProgressView()
-            .controlSize(.small)
-            .padding(.vertical, 2)
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            if isReadingFiles {
+                Text("Reading the file…")
+                    .font(.rapid(.footnote))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private var failureCaption: some View {
