@@ -2099,8 +2099,10 @@ final class ChatViewModel {
         })
         if Task.isCancelled || ownerStopRequested { try? await session.stop() }
         let snapshots = await session.snapshots()
+        // Looked up after the wait: chats can be added or deleted during it.
+        let ownerConversationID = await session.ownerConversationID()
         if let index = conversations.firstIndex(where: { $0.id == conversationID }) {
-            conversations[index].ownerConversationID = await session.ownerConversationID()
+            conversations[index].ownerConversationID = ownerConversationID
             saveConversations()
         }
         var terminal: ChatWireTurnTerminal?

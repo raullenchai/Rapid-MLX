@@ -90,6 +90,7 @@ struct TranscriptWindowTests {
         // Reported as 201 messages becoming 202, when 200 are showing.
         window.trim(in: messages, ifSentAfter: 201)
         window.trim(in: [], ifSentAfter: 201)
+        window.trim(in: messages, ifSentAfter: 200)
         #expect(window.startIndex(in: messages) == 0)
         // An answer arrived: the reader's place is kept.
         window.trim(in: messages, ifSentAfter: 199)
