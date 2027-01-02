@@ -28,6 +28,40 @@ can actually understand.
 
 
 
+
+## [1.3.0] — 2027-01-01
+
+The bundled engine is 1.3.0. This release adds optional cloud models, puts one agent behind every chat, and gets you from the welcome screen to a first answer sooner.
+
+### Added
+
+- **Cloud models, if you want them.** Pick one in the model menu and sign in to QuickSilver Pro in your browser. Eligible new accounts get a small free credit; when it is used up, the chat keeps your question and shows **Add credit**. Nothing switches to the cloud by itself.
+- **Talk with the model.** Press the waveform button: the app listens, answers aloud and listens again. Every reply also has a **Read aloud** button.
+- **Long documents are searched in full**, up to 20 MB of text, and a scan is read to its last page first.
+- **Sources under an answer.** The web pages an answer cites are listed as links.
+- **Fix a broken page.** When a page the model wrote has an error, one click sends the error back to the model.
+- **Make another** image with the same prompt.
+
+### Changed
+
+- **Start chatting without waiting.** The model downloads in the background while you write your first message. The page that offers a cloud account can be skipped.
+- **One agent answers every chat**, with web search, page reading and weather that need no setup. Settings → Experimental has **Use the Previous Chat Engine** if something looks wrong.
+- The button that ends dictation now also sends. Esc keeps the text instead.
+- Pictures from the internet load only when you click them.
+- Computer Use is not offered in this version.
+
+### Fixed
+
+- The app no longer freezes on code with words that start with a Chinese numeral, ½ or ①.
+- With the Dock icon hidden, it comes back whenever the window is open.
+- Chats work behind a SOCKS proxy.
+- Deleting a chat removes it and its files from the chat agent's store at once.
+- Messages are sent, queued or cancelled exactly as you pressed, also around dictation, downloads and sign-in.
+- The window no longer stops for about a second around every message.
+- Changing chats while a file window was open could close the app in rare cases.
+- A model that was missing when the app opened starts once its download ends, and the waiting message is sent.
+
+
 ## [1.2.7] — 2026-12-29
 
 The bundled engine is 1.2.7, the same as 1.2.6 apart from the version number. This release adds voice input to the app.
@@ -4959,7 +4993,8 @@ Older versions: see the
 [GitHub Releases page](https://github.com/machinefi/rapid-desktop/releases)
 for auto-generated notes against earlier tags.
 
-[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.7...HEAD
+[Unreleased]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.3.0...HEAD
+[1.3.0]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.7...rapid-mac-v1.3.0
 [1.2.7]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.6...rapid-mac-v1.2.7
 [1.2.6]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.5...rapid-mac-v1.2.6
 [1.2.5]: https://github.com/raullenchai/Rapid-MLX/compare/rapid-mac-v1.2.4...rapid-mac-v1.2.5
