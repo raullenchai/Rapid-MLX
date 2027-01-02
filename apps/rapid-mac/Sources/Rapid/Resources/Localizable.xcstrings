@@ -1623,16 +1623,6 @@
         }
       }
     },
-    "Removed from history. Server deletion is pending because its conversation ID wasn't received." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已从本机移除。由于未收到对话标识，服务器端删除仍待处理。"
-          }
-        }
-      }
-    },
     "Removed from history. Confirm the connected server before deleting older history." : {
       "localizations" : {
         "zh-Hans" : {

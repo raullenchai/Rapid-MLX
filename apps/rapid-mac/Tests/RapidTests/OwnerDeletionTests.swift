@@ -146,6 +146,7 @@ private actor DeletionFixtureClient: ChatTurnClient {
     func createConversation(workspace: String?) async throws -> ChatWireJSON {
         calls.append("create")
         await createGate?.wait()
+        if let failure { throw ChatTurnClientError.http(status: failure) }
         return .object(["id": .string("owned"), "branch_id": .string("branch"), "branches": .array([.object(["id": .string("branch"), "revision": .integer(0)])])])
     }
     func configure(failure: Int? = nil, replacement: UUID? = nil, cancelledStillRunning: Bool = false, foreignTurn: Bool = false) {
@@ -439,12 +440,119 @@ struct OwnerDeletionTests {
         #expect(await client.deletedIDs == ["owned", "second"])
     }
 
+    @Test func aChatDeletedDuringTheSecondPassIsNotLeftBehind() async throws {
+        let client = DeletionFixtureClient(), gates = [DeletionGate(), DeletionGate()]
+        let queue = OwnerConversationDeletion(url: nil, clientProvider: { client })
+        var commits = 0
+        queue.commitLocalRemoval = { commits += 1; if commits <= 2 { await gates[commits - 1].wait() } }
+        for (index, name) in ["first", "second", "third"].enumerated() {
+            if index > 0 { while !(await gates[index - 1].entered) { await Task.yield() } }
+            try queue.enqueue(OwnerDeletionIntent(id: UUID(), conversationID: name, storeUUID: client.store, turnID: nil)); queue.scheduleRetry()
+            if index > 0 { await gates[index - 1].release() }
+        }
+        for _ in 0..<100 { if queue.intents.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
+        #expect(queue.intents.isEmpty)
+        #expect(commits == 3)
+        #expect(await client.deletedIDs == ["first", "second", "third"])
+    }
+
     @Test func deletionRetryCannotLaunchMissingOwner() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         await #expect(throws: ChatOwnerConnectionError.ownerUnavailable) {
             _ = try await ChatOwnerConnection.existingDeletionClient(environment: ["RAPID_MLX_CHAT_HOME": root.path])
         }
         #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    /// The chat process leaves after five idle minutes. Deleting a chat after
+    /// that starts it again instead of leaving the chat on disk.
+    @Test func deletingAfterTheChatProcessLeftStartsItAgain() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let client = DeletionFixtureClient(), starts = AuthorityRecorder()
+        let queue = OwnerConversationDeletion(url: nil, clientProvider: {
+            try await ChatOwnerConnection.deletionClient(environment: ["RAPID_MLX_CHAT_HOME": root.path]) { await starts.record("start", nil, nil); return client }
+        })
+        try queue.enqueue(intent(client.store, turn: nil))
+        #expect(!queue.needsAttention)
+        await queue.retry()
+        #expect(queue.intents.isEmpty)
+        #expect(!queue.needsAttention)
+        #expect(await starts.ids.count == 1)
+        #expect(await client.deletedIDs == ["owned"])
+    }
+
+    @Test func aDeletionThatCannotFinishAsksForAttention() async throws {
+        let queue = OwnerConversationDeletion(url: nil, clientProvider: { throw ChatOwnerConnectionError.ownerUnavailable })
+        try queue.enqueue(intent(UUID(), turn: nil))
+        await queue.retry()
+        #expect(queue.needsAttention)
+        #expect(queue.intents.count == 1)
+    }
+
+    /// A cloud question asked while signed out is kept in the chat, not sent.
+    @Test func aChatThatWasNeverSentHasNothingToDeleteOnTheServer() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("conversations.json")
+        let row = ChatConversation(id: UUID(), title: "Unsent", messages: [ChatMessage(role: .user, content: "Hello")], createdAt: Date(), updatedAt: Date(), backend: .ownerV1)
+        try JSONEncoder().encode([row]).write(to: store)
+        let client = DeletionFixtureClient()
+        let model = ChatViewModel(ownerClientFactory: { client }, conversationStoreURL: store)
+        model.deleteConversation(row.id)
+        #expect(model.conversations.isEmpty)
+        for _ in 0..<100 { if model.ownerDeletions.intents.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.ownerDeletions.intents.isEmpty)
+        #expect(!model.ownerDeletions.needsAttention)
+        #expect(ConversationStore.load(from: store).isEmpty)
+        #expect(await client.calls == [])
+    }
+
+    /// Nothing says the chat is gone while this Mac still has it on disk.
+    @Test func anUnsentChatStaysPendingUntilItsLocalRemovalIsSaved() async throws {
+        let queue = OwnerConversationDeletion(url: nil, clientProvider: { throw ChatOwnerConnectionError.ownerUnavailable })
+        queue.awaitsName = { _ in false }
+        var fails = true
+        queue.commitLocalRemoval = { if fails { throw URLError(.cannotWriteToFile) } }
+        try queue.enqueue(OwnerDeletionIntent(id: UUID(), conversationID: nil, storeUUID: nil, turnID: nil))
+        await queue.retry()
+        #expect(queue.intents.count == 1 && queue.needsAttention)
+        fails = false
+        await queue.retry()
+        #expect(queue.intents.isEmpty && !queue.needsAttention)
+    }
+
+    /// Version 1.3.0 wrote these down and could never finish them.
+    @Test func anUnsentChatLeftOnDiskIsForgottenOnceItIsOutOfHistory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("owner-deletions.json"), client = DeletionFixtureClient()
+        try OwnerConversationDeletion(url: url, clientProvider: { client }).enqueue(OwnerDeletionIntent(id: UUID(), conversationID: nil, storeUUID: nil, turnID: nil))
+        let model = ChatViewModel(ownerClientFactory: { client }, conversationStoreURL: directory.appendingPathComponent("conversations.json"))
+        #expect(model.ownerDeletions.intents.count == 1)
+        for _ in 0..<100 { if model.ownerDeletions.intents.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.ownerDeletions.intents.isEmpty)
+        #expect(!model.ownerDeletions.needsAttention)
+        #expect(await client.calls == [])
+        #expect(try JSONDecoder().decode([OwnerDeletionIntent].self, from: Data(contentsOf: url)).isEmpty)
+    }
+
+    @Test func aFirstMessageThatFailsLeavesNothingPending() async throws {
+        let client = DeletionFixtureClient(), gate = DeletionGate()
+        await client.gates(create: gate)
+        await client.configure(failure: 500)
+        let config = ChatBackendConfig(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        config.chatBackend = .ownerV1
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false)
+        model.send("Question", alias: "fixture")
+        while !(await gate.entered) { await Task.yield() }
+        model.deleteConversation(model.activeConversationID)
+        #expect(model.ownerDeletions.intents.count == 1)
+        #expect(!model.ownerDeletions.needsAttention)
+        await gate.release()
+        for _ in 0..<100 { if model.ownerDeletions.intents.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.ownerDeletions.intents.isEmpty)
+        #expect(await client.deletedIDs.isEmpty)
     }
 
     @Test func lateLegacyCaptureDoesNotPromoteDeletionAuthority() throws {

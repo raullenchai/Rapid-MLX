@@ -968,7 +968,7 @@ struct ChatView: View {
         let loadStatus = loadStatus
         let downloadJob = downloads.job(for: alias)
         return VStack(spacing: RapidTheme.Space.sm) {
-            if !viewModel.ownerDeletions.intents.isEmpty || viewModel.ownerDeletions.persistenceUnavailable {
+            if viewModel.ownerDeletions.needsAttention {
                 ownerDeletionNotice.frame(maxWidth: contentMaxWidth).frame(maxWidth: .infinity)
             }
             if voice.notice != nil {

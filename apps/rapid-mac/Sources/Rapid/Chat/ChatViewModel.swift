@@ -197,6 +197,8 @@ final class ChatViewModel {
     private var client: ChatStreamClient
     private let chatBackendConfig: ChatBackendConfig
     let ownerDeletions: OwnerConversationDeletion
+    /// Messages being handed to the chat server, which names a new chat then.
+    @ObservationIgnored private var unnamedSends: [UUID: Int] = [:]
     private let ownerWorkspace: URL?
     private let ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)?
     /// Where this chat's process keeps itself; a temporary chat has its own.
@@ -621,7 +623,7 @@ final class ChatViewModel {
         self.ownerClientFactory = ownerClientFactory
         self.ownerWorkspace = ownerWorkspace
         self.ownerEnvironment = ownerEnvironment
-        self.ownerDeletions = OwnerConversationDeletion(url: persistsConversations ? OwnerConversationDeletion.companionURL(for: conversationStoreURL) : nil, clientProvider: ownerClientFactory ?? { try await ChatOwnerConnection.existingDeletionClient(environment: ownerEnvironment) })
+        self.ownerDeletions = OwnerConversationDeletion(url: persistsConversations ? OwnerConversationDeletion.companionURL(for: conversationStoreURL) : nil, clientProvider: ownerClientFactory ?? { try await ChatOwnerConnection.deletionClient(environment: ownerEnvironment) })
         self.tools = tools
         self.toolDefaults = toolDefaults
         self.sampling = sampling
@@ -665,6 +667,7 @@ final class ChatViewModel {
             guard let self else { throw OwnerConversationDeletion.Failure.unavailable }
             if self.persistsConversations { try await ConversationStore.saveAuthority(self.conversations, to: self.conversationStoreURL) }
         }
+        ownerDeletions.awaitsName = { [weak self] id in self?.unnamedSends[id] != nil }
         ownerDeletions.scheduleRetry()
     }
 
@@ -2095,7 +2098,12 @@ final class ChatViewModel {
         ownerDeletions.scheduleRetry()
         ownerTurnIsRunning = true
         ownerStopRequested = false
-        defer { ownerTurnIsRunning = false }
+        unnamedSends[conversationID, default: 0] += 1
+        defer {
+            ownerTurnIsRunning = false
+            unnamedSends[conversationID] = unnamedSends[conversationID].flatMap { $0 > 1 ? $0 - 1 : nil }
+            if unnamedSends[conversationID] == nil, !conversations.contains(where: { $0.id == conversationID }) { ownerDeletions.scheduleRetry() }
+        }
         try await session.submit(text: text, target: target, position: position, earlier: earlier, attachments: attachments, localSearch: folderChatScope, onAuthority: { [weak self] id, store, turn in
             try await self?.captureOwnerAuthority(localID: conversationID, ownerID: id, store: store, turn: turn)
         })

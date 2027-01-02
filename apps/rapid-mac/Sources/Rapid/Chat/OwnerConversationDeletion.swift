@@ -20,6 +20,12 @@ final class OwnerConversationDeletion {
     private(set) var intents: [OwnerDeletionIntent] = []
     private(set) var notice: String?
     private(set) var busy = false
+    /// A deletion that runs by itself is not shown. One that could not be
+    /// finished is, and so is an older chat whose server the user must confirm.
+    var needsAttention: Bool {
+        unreadable || (!intents.isEmpty && notice != nil)
+            || intents.contains { $0.conversationID != nil && $0.storeUUID == nil }
+    }
     var confirmation: Confirmation?
     private let url: URL?
     private let clientProvider: @Sendable () async throws -> any ChatTurnClient
@@ -28,6 +34,10 @@ final class OwnerConversationDeletion {
     private var retryTask: Task<Void, Never>?
     private var retryRequested = false
     var commitLocalRemoval: (@MainActor () async throws -> Void)?
+    /// Whether a message on its way may still bring the id of a chat. The chat
+    /// server names a chat before it is sent any text or file, so without one
+    /// there is nothing to delete there.
+    var awaitsName: @MainActor (UUID) -> Bool = { _ in true }
 
     init(url: URL?, clientProvider: @escaping @Sendable () async throws -> any ChatTurnClient) {
         self.url = url
@@ -70,17 +80,16 @@ final class OwnerConversationDeletion {
     }
 
     /// Deletion has its own lifetime; chat admission never awaits network cleanup.
-    /// Coalesce newly added work into one further pass, never an unbounded retry loop.
+    /// Requests made during a pass share the next one. A pass never asks for another.
     func scheduleRetry() {
         retryRequested = true
         guard !busy, retryTask == nil else { return }
         retryTask = Task { [weak self] in
             guard let self else { return }
-            for _ in 0..<2 {
+            repeat {
                 self.retryRequested = false
                 await self.retry()
-                if !self.retryRequested { break }
-            }
+            } while self.retryRequested
             self.retryTask = nil
         }
     }
@@ -99,10 +108,13 @@ final class OwnerConversationDeletion {
             notice = String(localized: "Couldn't save local removal. Server deletion remains pending.")
             return
         }
-        // One bounded pass per reconnect/relaunch/manual retry, no polling or owner launch.
+        // One bounded pass per deletion/reconnect/relaunch/manual retry, no polling.
         for intent in eligible {
             guard let id = intent.conversationID else {
-                notice = String(localized: "Removed from history. Server deletion is pending because its conversation ID wasn't received.")
+                if !awaitsName(intent.id), intents.contains(intent) {
+                    do { try replace(intents.filter { $0.id != intent.id }) }
+                    catch { notice = String(localized: "Couldn't save local removal. Server deletion remains pending.") }
+                }
                 continue
             }
             guard let expected = intent.storeUUID else {
