@@ -30,6 +30,8 @@ final class OwnerConversationDeletion {
     private let url: URL?
     private let clientProvider: @Sendable () async throws -> any ChatTurnClient
     private var unreadable = false
+    /// Read from disk, so no message that could still bring their id is on its way.
+    private var restored: Set<UUID> = []
     var persistenceUnavailable: Bool { unreadable }
     private var retryTask: Task<Void, Never>?
     private var retryRequested = false
@@ -39,7 +41,10 @@ final class OwnerConversationDeletion {
         self.url = url
         self.clientProvider = clientProvider
         if let url, FileManager.default.fileExists(atPath: url.path) {
-            do { intents = try JSONDecoder().decode([OwnerDeletionIntent].self, from: Data(contentsOf: url)) }
+            do {
+                intents = try JSONDecoder().decode([OwnerDeletionIntent].self, from: Data(contentsOf: url))
+                restored = Set(intents.map(\.id))
+            }
             catch { unreadable = true; notice = String(localized: "Couldn't read pending server deletions. Local history was kept.") }
         }
     }
@@ -61,6 +66,13 @@ final class OwnerConversationDeletion {
     func enqueue(_ intent: OwnerDeletionIntent) throws {
         if intents.contains(where: { $0.id == intent.id }) { return }
         try replace(intents + [intent])
+    }
+
+    /// The chat server names a chat before it is sent any text or file, so a
+    /// chat that never got an id has nothing there to delete.
+    func dropUnsent(_ id: UUID) {
+        guard intents.contains(where: { $0.id == id && $0.conversationID == nil }) else { return }
+        try? replace(intents.filter { $0.id != id })
     }
 
     func capture(localID: UUID, conversationID: String, storeUUID: UUID?, turnID: String?) throws {
@@ -108,7 +120,8 @@ final class OwnerConversationDeletion {
         // One bounded pass per deletion/reconnect/relaunch/manual retry, no polling.
         for intent in eligible {
             guard let id = intent.conversationID else {
-                notice = String(localized: "Removed from history. Server deletion is pending because its conversation ID wasn't received.")
+                // Its first message may be on its way; the answer brings the id.
+                if restored.contains(intent.id) { dropUnsent(intent.id) }
                 continue
             }
             guard let expected = intent.storeUUID else {

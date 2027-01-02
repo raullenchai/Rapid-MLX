@@ -197,6 +197,8 @@ final class ChatViewModel {
     private var client: ChatStreamClient
     private let chatBackendConfig: ChatBackendConfig
     let ownerDeletions: OwnerConversationDeletion
+    /// Messages on their way from chats the chat server has not named yet.
+    @ObservationIgnored private var unnamedSends: [UUID: Int] = [:]
     private let ownerWorkspace: URL?
     private let ownerClientFactory: (@Sendable () async throws -> any ChatTurnClient)?
     /// Where this chat's process keeps itself; a temporary chat has its own.
@@ -1330,7 +1332,8 @@ final class ChatViewModel {
 
     /// Deletes a conversation and all document extracts in its full branch tree.
     func deleteConversation(_ id: UUID) {
-        if let row = conversations.first(where: { $0.id == id }), row.backend == .ownerV1 {
+        if let row = conversations.first(where: { $0.id == id }), row.backend == .ownerV1,
+           row.ownerConversationID != nil || unnamedSends[id] != nil {
             do {
                 try ownerDeletions.enqueue(OwnerDeletionIntent(id: id, conversationID: row.ownerConversationID, storeUUID: row.ownerStoreUUID, turnID: row.ownerTurnID))
             } catch {
@@ -2095,7 +2098,12 @@ final class ChatViewModel {
         ownerDeletions.scheduleRetry()
         ownerTurnIsRunning = true
         ownerStopRequested = false
-        defer { ownerTurnIsRunning = false }
+        unnamedSends[conversationID, default: 0] += 1
+        defer {
+            ownerTurnIsRunning = false
+            unnamedSends[conversationID] = unnamedSends[conversationID].flatMap { $0 > 1 ? $0 - 1 : nil }
+            if unnamedSends[conversationID] == nil { ownerDeletions.dropUnsent(conversationID) }
+        }
         try await session.submit(text: text, target: target, position: position, earlier: earlier, attachments: attachments, localSearch: folderChatScope, onAuthority: { [weak self] id, store, turn in
             try await self?.captureOwnerAuthority(localID: conversationID, ownerID: id, store: store, turn: turn)
         })
