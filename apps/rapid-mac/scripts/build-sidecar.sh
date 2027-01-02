@@ -734,8 +734,12 @@ rm -rf \
     "$STAGE/site-packages/pip" \
     "$STAGE/site-packages/pip-"*.dist-info \
     "$STAGE/site-packages/bin" \
-    "$STAGE/site-packages/mlx/include" \
     "$STAGE/site-packages/mlx/lib/cmake"
+# Keep the one MLX header that our kernels take their helpers from
+# (rapid_mlx/kernels/one_row_qmv.py, rapid_mlx/models/raon1_nano.py).
+find "$STAGE/site-packages/mlx/include" -type f \
+    -not -path "*/metal/kernels/quantized.h" -delete
+find "$STAGE/site-packages/mlx/include" -type d -empty -delete
 rm -rf \
     "$STAGE/python/lib/python3.12/ensurepip" \
     "$STAGE/python/lib/python3.12/idlelib" \
@@ -1059,8 +1063,13 @@ if [[ "${SKIP_SOURCE_DROP:-0}" != "1" ]]; then
     # reads ``_vendored.py`` provenance from disk to decide whether the
     # bundled runtime is intact; a .pyc-only copy would be rejected as
     # damaged at preflight and on every generation request.
+    # The engine reads the source of mlx-lm and of the vision model classes
+    # before it replaces or calls into them (``inspect.getsource``); without
+    # it several speed-ups stay off and Qwen2-VL / Qwen2.5-VL do not load.
+    # check-sidecar-engine-sources.py below covers every such reader.
     find "$STAGE/site-packages" -type d -name __pycache__ \
         -not -path "*/transformers/models/*" \
+        -not -path "*/site-packages/mlx_lm/*" \
         -not -path "*/site-packages/tensorfold/*" \
         -not -path "*/site-packages/ltx_core_mlx/*" \
         -not -path "*/site-packages/ltx_pipelines_mlx/*" \
@@ -1073,6 +1082,14 @@ if [[ "${SKIP_SOURCE_DROP:-0}" != "1" ]]; then
             [[ "$base" == "__init__" ]] && continue
             src="$parent/$base.py"
             [[ -f "$src" ]] || continue
+            case "$src" in
+                */mlx_vlm/models/qwen2_vl/language.py | \
+                */mlx_vlm/models/qwen2_5_vl/language.py) continue ;;
+                */mlx_vlm/models/*)
+                    grep -qE '^class Model\b|def get_input_embeddings' "$src" && continue ;;
+                */rapid_mlx/models/*)
+                    grep -q 'def get_input_embeddings' "$src" && continue ;;
+            esac
             mv -f "$pyc" "$parent/$base.pyc"
             rm -f "$src"
         done
@@ -1100,6 +1117,10 @@ PYTHONPATH="$STAGE/site-packages" PYTHONNOUSERSITE=1 \
 PYTHONPATH="$STAGE/site-packages" PYTHONNOUSERSITE=1 \
     PYTHONDONTWRITEBYTECODE=1 "$STAGE/python/bin/python3.12" -s -c \
     'from rapid_mlx.byom.preflight import supported_model_types as s; t = s(); assert t and {"llama", "qwen3", "gemma4"} <= t, t; print("==> bundled model-architecture inventory: OK (%d types)" % len(t))'
+
+PYTHONPATH="$STAGE/site-packages" PYTHONNOUSERSITE=1 \
+    PYTHONDONTWRITEBYTECODE=1 "$STAGE/python/bin/python3.12" -s \
+    "$REPO_ROOT/scripts/check-sidecar-engine-sources.py"
 
 cp "${REPO_ROOT}/scripts/sidecar-shim.sh" "$STAGE/bin/rapid-mlx"
 chmod +x "$STAGE/bin/rapid-mlx"

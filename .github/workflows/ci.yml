@@ -604,6 +604,7 @@ jobs:
             tests/test_mllm_sampling_parity.py \
             tests/test_mllm_singleton_fastpath.py \
             tests/test_vision_batch_mask.py \
+            tests/test_sidecar_engine_sources.py \
             tests/test_singleton_cache_fastpath.py \
             tests/test_qwen4_singleton_cache_fastpath.py \
             tests/test_qwen4_ple_offload.py \

@@ -152,6 +152,22 @@ def test_patch_is_idempotent_and_yields_to_a_fixed_release():
     assert Attention.__call__ is released
 
 
+def test_an_install_without_sources_still_loads(monkeypatch, caplog):
+    class Attention:
+        def __call__(self):
+            """Stands in for a class whose source file is gone."""
+
+    def no_source(_):
+        raise OSError("could not get source code")
+
+    monkeypatch.setattr(inspect, "getsource", no_source)
+    released = Attention.__call__
+    language = SimpleNamespace(__name__="qwen2_vl.language", Attention=Attention)
+    assert patch._patch_early_cut(language) is False
+    assert Attention.__call__ is released
+    assert "no mlx-vlm source for qwen2_vl.language" in caplog.text
+
+
 def test_nothing_is_imported_when_the_library_is_not_loaded(monkeypatch):
     import sys
 
