@@ -82,6 +82,9 @@ final class VoiceInputSession {
         pause: (limit: Duration, action: () -> Void)? = nil
     ) {
         guard isAvailable, phase == .idle, let draft = read() else { return }
+        LiveMicrophoneArbiter.shared.acquire(ownerID: "voice-input-session") { [weak self] in
+            self?.cancel()
+        }
         recording += 1
         let id = recording
         notice = nil
@@ -233,6 +236,7 @@ final class VoiceInputSession {
         fetching = nil
         level = 0
         phase = .idle
+        LiveMicrophoneArbiter.shared.release(ownerID: "voice-input-session")
         self.notice = notice
     }
 

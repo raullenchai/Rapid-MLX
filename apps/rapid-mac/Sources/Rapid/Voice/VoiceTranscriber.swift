@@ -59,6 +59,8 @@ struct VoiceEngineInstallation: Equatable, Sendable {
     /// Terms people say to a chat model that sound like ordinary words.
     static let commonTerms = [
         "PR", "main", "merge", "API", "GitHub", "Claude", "ChatGPT", "Qwen", "Python", "JSON", "Docker", "MLX",
+        "Chrome", "Safari", "Google", "Finder", "Notes", "Calculator", "YouTube", "Palo Alto",
+        "计算器", "备忘录", "浏览器", "系统设置",
     ]
 }
 
