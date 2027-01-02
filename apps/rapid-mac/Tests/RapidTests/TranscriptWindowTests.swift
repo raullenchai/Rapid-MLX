@@ -81,6 +81,24 @@ struct TranscriptWindowTests {
         window.trim(in: messages)
         #expect(window.startIndex(in: messages) == 200 - TranscriptWindow.openingRows)
     }
+
+    @Test("A change reported late, after a shorter chat was opened, is harmless")
+    func trimmingAfterALateReport() {
+        let messages = chat(100)
+        var window = TranscriptWindow()
+        while window.startIndex(in: messages) > 0 { window.extend(in: messages) }
+        // Reported as 201 messages becoming 202, when 200 are showing.
+        window.trim(in: messages, ifSentAfter: 201)
+        window.trim(in: [], ifSentAfter: 201)
+        window.trim(in: messages, ifSentAfter: 200)
+        #expect(window.startIndex(in: messages) == 0)
+        // An answer arrived: the reader's place is kept.
+        window.trim(in: messages, ifSentAfter: 199)
+        #expect(window.startIndex(in: messages) == 0)
+        // The reader sent a message.
+        window.trim(in: messages, ifSentAfter: 198)
+        #expect(window.startIndex(in: messages) == 200 - TranscriptWindow.openingRows)
+    }
 }
 
 /// Runs the real probe inside a real SwiftUI scroll view, because what matters

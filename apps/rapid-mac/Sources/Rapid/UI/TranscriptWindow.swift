@@ -53,6 +53,17 @@ struct TranscriptWindow: Equatable {
         anchor(in: messages)
     }
 
+    /// Go back to the most recent messages after the reader sent one.
+    ///
+    /// `count` is how many messages there were before the change, as the view
+    /// was told. It can be larger than `messages`: changes that happen while a
+    /// file window is open are reported after it closes, and by then another,
+    /// shorter conversation may be showing.
+    mutating func trim(in messages: [ChatMessage], ifSentAfter count: Int) {
+        guard messages.dropFirst(count).contains(where: { $0.role == .user }) else { return }
+        trim(in: messages)
+    }
+
     /// Steps back from `end` over `rows` messages that draw a row. Tool results
     /// are shown inside the answer that asked for them, so they do not count.
     private static func index(in messages: [ChatMessage], rows: Int, before end: Int) -> Int {

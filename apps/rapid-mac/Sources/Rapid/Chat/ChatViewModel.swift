@@ -1817,6 +1817,8 @@ final class ChatViewModel {
     /// Answers the turn from the cloud, through the same harness as a model on
     /// this Mac. Custom instructions, memories, files and folders stay here.
     private func sendViaCloud(placeholderIndex: Int, epoch: Int) async {
+        // The chat can be left or deleted before this starts.
+        guard epoch == conversationEpoch else { return }
         let placeholder = messages[placeholderIndex]
         let askedUnder = cloudAccount?.identity
         var problem: CloudChatError?
@@ -2099,8 +2101,10 @@ final class ChatViewModel {
         })
         if Task.isCancelled || ownerStopRequested { try? await session.stop() }
         let snapshots = await session.snapshots()
+        // Looked up after the wait: chats can be added or deleted during it.
+        let ownerConversationID = await session.ownerConversationID()
         if let index = conversations.firstIndex(where: { $0.id == conversationID }) {
-            conversations[index].ownerConversationID = await session.ownerConversationID()
+            conversations[index].ownerConversationID = ownerConversationID
             saveConversations()
         }
         var terminal: ChatWireTurnTerminal?
