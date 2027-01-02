@@ -60,6 +60,7 @@ class TestContinuousBatchingBasic:
         assert config.completion_batch_size == 32
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 class TestContinuousBatchingIntegration:
     """Integration tests requiring actual model loading."""

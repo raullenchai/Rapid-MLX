@@ -573,7 +573,6 @@ def test_video_banner_commands_pass_route(
     monkeypatch.setattr(video, "_jobs_root", tmp_path)
     monkeypatch.setattr(video, "_jobs", {})
     monkeypatch.setattr(video, "_tasks", {})
-    monkeypatch.setattr(video, "_accepting_jobs", True)
 
     async def no_generation(*args, **kwargs):
         pass

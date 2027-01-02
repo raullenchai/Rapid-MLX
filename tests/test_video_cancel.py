@@ -437,7 +437,6 @@ async def test_successful_return_wins_cancel_race(route_store):
 
 @pytest.mark.asyncio
 async def test_shutdown_signals_running_job(route_store, monkeypatch):
-    monkeypatch.setattr(video, "_accepting_jobs", True)
     started = threading.Event()
 
     class Engine:

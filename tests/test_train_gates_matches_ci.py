@@ -171,13 +171,12 @@ def test_apple_parser_extracts_m_and_k_filters() -> None:
     parsed = parse_apple_pytest_args()
     run_text = _run_text("test-apple-silicon", "Run MLX-dependent tests", CI_PARSED)
     assert parsed["m"], "Apple -m marker expression is empty"
-    assert parsed["k"], "Apple -k filter is empty"
     assert parsed["m"] in run_text
-    assert parsed["k"] in run_text
     assert parsed["m"] == "not slow"  # current hosted value, guarded verbatim
-    assert (
-        parsed["k"] == "not Integration or serial_lane or explicit_context"
-    )  # current hosted value
+    # A -k expression also matches file names, so it can skip whole listed
+    # files without a trace. Every listed test must run unless marked slow.
+    assert parsed["k"] is None
+    assert " -k " not in run_text
 
 
 # ---------------------------------------------------------------------------
