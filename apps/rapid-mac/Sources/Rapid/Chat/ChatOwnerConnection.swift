@@ -407,9 +407,14 @@ actor ChatOwnerConnection {
         if let client = try? await existingDeletionClient(environment: environment) { return client }
         if let start { return try await start() }
         guard let connection = try await connectIfEnabled(backend: .ownerV1, environment: environment) else { throw ChatOwnerConnectionError.ownerUnavailable }
-        let client = try await connection.turnClient()
-        await connection.close()
-        return client
+        do {
+            let client = try await connection.turnClient()
+            await connection.close()
+            return client
+        } catch {
+            await connection.close()
+            throw error
+        }
     }
 
     /// The process that is already running, if there is one. Never starts it.

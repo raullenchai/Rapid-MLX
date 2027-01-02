@@ -485,8 +485,25 @@ struct OwnerDeletionTests {
         let model = ChatViewModel(ownerClientFactory: { client }, conversationStoreURL: store)
         model.deleteConversation(row.id)
         #expect(model.conversations.isEmpty)
+        for _ in 0..<100 { if model.ownerDeletions.intents.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.ownerDeletions.intents.isEmpty)
         #expect(!model.ownerDeletions.needsAttention)
+        #expect(ConversationStore.load(from: store).isEmpty)
+        #expect(await client.calls == [])
+    }
+
+    /// Nothing says the chat is gone while this Mac still has it on disk.
+    @Test func anUnsentChatStaysPendingUntilItsLocalRemovalIsSaved() async throws {
+        let queue = OwnerConversationDeletion(url: nil, clientProvider: { throw ChatOwnerConnectionError.ownerUnavailable })
+        queue.awaitsName = { _ in false }
+        var fails = true
+        queue.commitLocalRemoval = { if fails { throw URLError(.cannotWriteToFile) } }
+        try queue.enqueue(OwnerDeletionIntent(id: UUID(), conversationID: nil, storeUUID: nil, turnID: nil))
+        await queue.retry()
+        #expect(queue.intents.count == 1 && queue.needsAttention)
+        fails = false
+        await queue.retry()
+        #expect(queue.intents.isEmpty && !queue.needsAttention)
     }
 
     /// Version 1.3.0 wrote these down and could never finish them.
@@ -495,11 +512,11 @@ struct OwnerDeletionTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("owner-deletions.json"), client = DeletionFixtureClient()
         try OwnerConversationDeletion(url: url, clientProvider: { client }).enqueue(OwnerDeletionIntent(id: UUID(), conversationID: nil, storeUUID: nil, turnID: nil))
-        let queue = OwnerConversationDeletion(url: url, clientProvider: { client })
-        #expect(queue.intents.count == 1)
-        await queue.retry()
-        #expect(queue.intents.isEmpty)
-        #expect(!queue.needsAttention)
+        let model = ChatViewModel(ownerClientFactory: { client }, conversationStoreURL: directory.appendingPathComponent("conversations.json"))
+        #expect(model.ownerDeletions.intents.count == 1)
+        for _ in 0..<100 { if model.ownerDeletions.intents.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.ownerDeletions.intents.isEmpty)
+        #expect(!model.ownerDeletions.needsAttention)
         #expect(await client.calls == [])
         #expect(try JSONDecoder().decode([OwnerDeletionIntent].self, from: Data(contentsOf: url)).isEmpty)
     }
