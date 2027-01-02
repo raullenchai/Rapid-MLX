@@ -44,6 +44,32 @@ let package = Package(
             // rewriting a vendored renderer in the resource-fix PR.
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // Vendored MIT Freefall visual Computer Use libraries (ScreenCaptureKit,
+        // pixel/drag execution, AX fusion, hardware takeover, and non-bypassable
+        // confirmation overlay). Kept in Swift 5 mode matching upstream.
+        .target(
+            name: "FreefallCore",
+            path: "Vendor/Freefall/Sources/FreefallCore",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "FreefallClient",
+            dependencies: ["FreefallCore"],
+            path: "Vendor/Freefall/Sources/FreefallClient",
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("ScreenCaptureKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("Speech"),
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("AudioToolbox"),
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("Vision"),
+            ]
+        ),
         // Issue #24: signal-safe arena + handler in pure C. Swift
         // static-property reads compile to ``_swift_beginAccess``
         // runtime calls (Swift 6 exclusivity tracking) — async-
@@ -62,6 +88,8 @@ let package = Package(
                 .product(name: "Markdown", package: "swift-markdown"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 "SwiftMath",
+                "FreefallCore",
+                "FreefallClient",
                 "RapidCrashHandler"
             ],
             path: "Sources/Rapid",

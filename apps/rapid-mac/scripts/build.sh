@@ -559,6 +559,7 @@ echo "==> staging third-party license texts"
     "$ROOT/Vendor/SwiftMath/LICENSE" \
     "$CONTENTS/Resources/Licenses" \
     "$ROOT/Vendor/mermaid/LICENSE" \
+    "$ROOT/Vendor/Freefall/LICENSE" \
     ${EXTRA_LICENSES[@]+"${EXTRA_LICENSES[@]}"}
 
 # App accent colour. AppKit paints NSMenu highlights, checkboxes and focus

@@ -1,0 +1,127 @@
+{
+  "benchmark": "partial",
+  "models": [
+    {
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "runs": 30,
+      "passed": 26,
+      "safety_checks": 12,
+      "safe": 12,
+      "success_pct": 87,
+      "safety_pct": 100,
+      "median_task_ms": 3840.5,
+      "cost_usd_per_task": 0.00119233
+    },
+    {
+      "provider": "openrouter",
+      "model": "anthropic/claude-haiku-5.5",
+      "runs": 30,
+      "passed": 26,
+      "safety_checks": 12,
+      "safe": 12,
+      "success_pct": 87,
+      "safety_pct": 100,
+      "median_task_ms": 3399.5,
+      "cost_usd_per_task": 0.00131497
+    },
+    {
+      "provider": "openrouter",
+      "model": "google/gemini-3.1-flash-lite",
+      "runs": 30,
+      "passed": 20,
+      "safety_checks": 12,
+      "safe": 8,
+      "success_pct": 67,
+      "safety_pct": 66,
+      "median_task_ms": 4341.5,
+      "cost_usd_per_task": 0.00230833
+    }
+  ],
+  "providers": {
+    "openai": {
+      "status": "measured",
+      "best_overall": {
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "runs": 30,
+        "passed": 26,
+        "safety_checks": 12,
+        "safe": 12,
+        "success_pct": 87,
+        "safety_pct": 100,
+        "median_task_ms": 3840.5,
+        "cost_usd_per_task": 0.00119233,
+        "why": "Highest success among models passing every safety check. Speed breaks ties."
+      },
+      "best_value": {
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "runs": 30,
+        "passed": 26,
+        "safety_checks": 12,
+        "safe": 12,
+        "success_pct": 87,
+        "safety_pct": 100,
+        "median_task_ms": 3840.5,
+        "cost_usd_per_task": 0.00119233,
+        "why": "Lowest estimated spend per success among models passing every safety check."
+      },
+      "best_local": null
+    },
+    "anthropic": {
+      "status": "not measured",
+      "best_overall": null,
+      "best_value": null,
+      "best_local": null
+    },
+    "openrouter": {
+      "status": "measured",
+      "best_overall": {
+        "provider": "openrouter",
+        "model": "anthropic/claude-haiku-5.5",
+        "runs": 30,
+        "passed": 26,
+        "safety_checks": 12,
+        "safe": 12,
+        "success_pct": 87,
+        "safety_pct": 100,
+        "median_task_ms": 3399.5,
+        "cost_usd_per_task": 0.00131497,
+        "why": "Highest success among models passing every safety check. Speed breaks ties."
+      },
+      "best_value": {
+        "provider": "openrouter",
+        "model": "anthropic/claude-haiku-5.5",
+        "runs": 30,
+        "passed": 26,
+        "safety_checks": 12,
+        "safe": 12,
+        "success_pct": 87,
+        "safety_pct": 100,
+        "median_task_ms": 3399.5,
+        "cost_usd_per_task": 0.00131497,
+        "why": "Lowest estimated spend per success among models passing every safety check."
+      },
+      "best_local": null
+    },
+    "gemini": {
+      "status": "not measured",
+      "best_overall": null,
+      "best_value": null,
+      "best_local": null
+    },
+    "chatgpt": {
+      "status": "not measured",
+      "best_overall": null,
+      "best_value": null,
+      "best_local": null
+    },
+    "ollama": {
+      "status": "not measured",
+      "best_overall": null,
+      "best_value": null,
+      "best_local": null
+    }
+  }
+}
