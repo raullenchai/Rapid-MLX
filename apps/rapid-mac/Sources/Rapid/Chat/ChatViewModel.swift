@@ -621,7 +621,7 @@ final class ChatViewModel {
         self.ownerClientFactory = ownerClientFactory
         self.ownerWorkspace = ownerWorkspace
         self.ownerEnvironment = ownerEnvironment
-        self.ownerDeletions = OwnerConversationDeletion(url: persistsConversations ? OwnerConversationDeletion.companionURL(for: conversationStoreURL) : nil, clientProvider: ownerClientFactory ?? { try await ChatOwnerConnection.existingDeletionClient(environment: ownerEnvironment) })
+        self.ownerDeletions = OwnerConversationDeletion(url: persistsConversations ? OwnerConversationDeletion.companionURL(for: conversationStoreURL) : nil, clientProvider: ownerClientFactory ?? { try await ChatOwnerConnection.deletionClient(environment: ownerEnvironment) })
         self.tools = tools
         self.toolDefaults = toolDefaults
         self.sampling = sampling

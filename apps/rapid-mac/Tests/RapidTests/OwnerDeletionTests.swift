@@ -447,6 +447,31 @@ struct OwnerDeletionTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
+    /// The chat process leaves after five idle minutes. Deleting a chat after
+    /// that starts it again instead of leaving the chat on disk.
+    @Test func deletingAfterTheChatProcessLeftStartsItAgain() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let client = DeletionFixtureClient(), starts = AuthorityRecorder()
+        let queue = OwnerConversationDeletion(url: nil, clientProvider: {
+            try await ChatOwnerConnection.deletionClient(environment: ["RAPID_MLX_CHAT_HOME": root.path]) { await starts.record("start", nil, nil); return client }
+        })
+        try queue.enqueue(intent(client.store, turn: nil))
+        #expect(!queue.needsAttention)
+        await queue.retry()
+        #expect(queue.intents.isEmpty)
+        #expect(!queue.needsAttention)
+        #expect(await starts.ids.count == 1)
+        #expect(await client.deletedIDs == ["owned"])
+    }
+
+    @Test func aDeletionThatCannotFinishAsksForAttention() async throws {
+        let queue = OwnerConversationDeletion(url: nil, clientProvider: { throw ChatOwnerConnectionError.ownerUnavailable })
+        try queue.enqueue(intent(UUID(), turn: nil))
+        await queue.retry()
+        #expect(queue.needsAttention)
+        #expect(queue.intents.count == 1)
+    }
+
     @Test func lateLegacyCaptureDoesNotPromoteDeletionAuthority() throws {
         let queue = OwnerConversationDeletion(url: nil, clientProvider: { throw URLError(.notConnectedToInternet) })
         let value = intent(nil, turn: nil)

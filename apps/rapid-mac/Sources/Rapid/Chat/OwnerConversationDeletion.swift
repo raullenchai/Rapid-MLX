@@ -20,6 +20,12 @@ final class OwnerConversationDeletion {
     private(set) var intents: [OwnerDeletionIntent] = []
     private(set) var notice: String?
     private(set) var busy = false
+    /// A deletion that runs by itself is not shown. One that could not be
+    /// finished is, and so is an older chat whose server the user must confirm.
+    var needsAttention: Bool {
+        unreadable || (!intents.isEmpty && notice != nil)
+            || intents.contains { $0.conversationID != nil && $0.storeUUID == nil }
+    }
     var confirmation: Confirmation?
     private let url: URL?
     private let clientProvider: @Sendable () async throws -> any ChatTurnClient
@@ -99,7 +105,7 @@ final class OwnerConversationDeletion {
             notice = String(localized: "Couldn't save local removal. Server deletion remains pending.")
             return
         }
-        // One bounded pass per reconnect/relaunch/manual retry, no polling or owner launch.
+        // One bounded pass per deletion/reconnect/relaunch/manual retry, no polling.
         for intent in eligible {
             guard let id = intent.conversationID else {
                 notice = String(localized: "Removed from history. Server deletion is pending because its conversation ID wasn't received.")

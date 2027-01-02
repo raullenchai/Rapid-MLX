@@ -397,7 +397,22 @@ actor ChatOwnerConnection {
         transport = ChatOwnerControlTransport(session: session)
     }
 
-    /// Deletion retry never launches an owner or inference process.
+    /// What deleting a chat talks to. The chat process leaves after five idle
+    /// minutes, and a chat deleted after that must still go at once, so this
+    /// starts the process again. It loads no model and leaves again by itself.
+    static func deletionClient(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        start: (@Sendable () async throws -> any ChatTurnClient)? = nil
+    ) async throws -> any ChatTurnClient {
+        if let client = try? await existingDeletionClient(environment: environment) { return client }
+        if let start { return try await start() }
+        guard let connection = try await connectIfEnabled(backend: .ownerV1, environment: environment) else { throw ChatOwnerConnectionError.ownerUnavailable }
+        let client = try await connection.turnClient()
+        await connection.close()
+        return client
+    }
+
+    /// The process that is already running, if there is one. Never starts it.
     static func existingDeletionClient(environment: [String: String] = ProcessInfo.processInfo.environment) async throws -> any ChatTurnClient {
         let directory = try ChatOwnerDiscovery.profileDirectory(profile: "default", environment: environment)
         guard let discovery = try ChatOwnerDiscovery.read(profileDirectory: directory) else { throw ChatOwnerConnectionError.ownerUnavailable }
