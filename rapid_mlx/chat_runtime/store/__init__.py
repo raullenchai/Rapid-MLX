@@ -16,6 +16,7 @@ from rapid_mlx.headless_service.config import atomic_write
 from .. import SCHEMA_VERSION
 from ..events import Event
 from ..path_policy import workspace_path
+from .erase import erase_conversation, erase_deleted, scrub, sweep_blobs
 from .writer import Writer
 
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -121,6 +122,8 @@ class Store(ActionLedger, Subruns):
                     "unsupported experimental chat store; use a new profile"
                 )
             db.execute("PRAGMA foreign_keys=ON")
+            # Deleted text is overwritten, not left in free pages.
+            db.execute("PRAGMA secure_delete=ON")
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA fullfsync=ON")
@@ -142,10 +145,22 @@ class Store(ActionLedger, Subruns):
             self.store_uuid = db.execute(
                 "SELECT value FROM metadata WHERE key='store_uuid'"
             ).fetchone()[0]
+            db.execute("BEGIN IMMEDIATE")
+            erase_deleted(db)
+            db.execute("COMMIT")
+            self._sweep(db)
+            scrub(db)
             return db
         except BaseException:
             db.close()
             raise
+
+    def _sweep(self, db):
+        sweep_blobs(db, None if self.temporary else self.blob_dir, self.blobs)
+
+    def _sweep_after_delete(self, db):
+        self._sweep(db)
+        self.writer.clear_log = True
 
     async def catalog_revision(self):
         return await self.writer.call(
@@ -405,12 +420,12 @@ class Store(ActionLedger, Subruns):
             ).fetchone():
                 raise Conflict("cancel active turns before deleting")
             self._changed(db)
-            db.execute(
-                "UPDATE conversations SET deleted=1,updated_at=? WHERE id=?",
-                (now(), conversation_id),
-            )
+            erase_conversation(db, conversation_id)
 
         await self.writer.call(delete)
+        # Files go once the rows are durably gone. If this is interrupted, the
+        # next start removes them.
+        await self.writer.call(self._sweep_after_delete)
 
     async def get_branch(self, branch_id):
         return await self.writer.call(lambda db: self._branch(db, branch_id))

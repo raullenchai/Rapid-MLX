@@ -12,6 +12,9 @@ from collections.abc import Callable
 
 
 class Writer:
+    # Set by a job on this thread: empty the log once the job is committed.
+    clear_log = False
+
     def __init__(self, connect: Callable[[], sqlite3.Connection]):
         self.queue: queue.Queue = queue.Queue(maxsize=4096)
         self.ready: concurrent.futures.Future = concurrent.futures.Future()
@@ -85,6 +88,9 @@ class Writer:
                     if db.in_transaction:
                         db.execute("ROLLBACK")
                     results = [(future, None, exc) for _, future, _ in batch]
+                if self.clear_log:
+                    self.clear_log = False
+                    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 for future, value, error in results:
                     if error is None:
                         future.set_result(value)
