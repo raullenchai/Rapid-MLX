@@ -7,7 +7,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from functools import partial
 
@@ -162,14 +162,21 @@ def _completion_engine_stream(engine, scoring, **kwargs):
     return engine.stream_generate(**kwargs)
 
 
-async def _stream_completion_prompts(engine, prompts, request, **kwargs):
+async def _stream_completion_prompts(
+    engine, prompts, request, *, prompt_budgets: list[int] | None = None, **kwargs
+):
     completion_id = f"cmpl-{uuid.uuid4().hex[:8]}"
     created = int(time.time())
     usage = None
     for index, prompt in enumerate(prompts):
         prompt_done = False
+        prompt_request = request
+        if prompt_budgets is not None:
+            prompt_request = request.model_copy(
+                update={"max_tokens": prompt_budgets[index]}
+            )
         async with aclosing(
-            stream_completion(engine, prompt, request, **kwargs)
+            stream_completion(engine, prompt, prompt_request, **kwargs)
         ) as stream:
             async for event in stream:
                 if event.strip() == "data: [DONE]":
@@ -500,6 +507,9 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
         # form because each entry hits prefill independently. See
         # ``service/helpers.py::enforce_context_length_for_prompt``.
         _resolved_max = _resolve_max_tokens(request.max_tokens)
+        # Clamp each prompt against the original budget so one long prompt
+        # cannot truncate other completions in the same list.
+        prompt_budgets = []
         for _p in prompts:
             _clamped_max = enforce_context_length_for_prompt(
                 engine,
@@ -509,9 +519,9 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                 caller_agent=_caller_agent,
                 caller_client=_caller_client,
             )
-            if _clamped_max is not None:
-                _resolved_max = _clamped_max
-        request.max_tokens = _resolved_max
+            prompt_budgets.append(
+                _clamped_max if _clamped_max is not None else _resolved_max
+            )
 
         # Codex r2/r3 BLOCKING: engine capability guard for ``logprobs``
         # applies to BOTH streaming and non-streaming paths. Without
@@ -590,12 +600,19 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
             # generator-close cascade alone left ~6144 tokens of
             # runaway generation eating GPU after the client RST'd).
             _completion_rid_holder: list[str | None] = [None]
+            if len(prompts) == 1:
+                request.max_tokens = prompt_budgets[0]
+                stream_factory = partial(stream_completion, engine, prompts[0], request)
+            else:
+                stream_factory = partial(
+                    _stream_completion_prompts,
+                    engine,
+                    prompts,
+                    request,
+                    prompt_budgets=prompt_budgets,
+                )
             _admitted_stream = await _preflight_stream(
-                (
-                    partial(stream_completion, engine, prompts[0], request)
-                    if len(prompts) == 1
-                    else partial(_stream_completion_prompts, engine, prompts, request)
-                )(
+                stream_factory(
                     request_id_holder=_completion_rid_holder,
                     served_telemetry_id=_served_telemetry_id,
                     caller_agent=raw_request.headers.get("user-agent")
@@ -679,7 +696,7 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                     else partial(_completion_engine_stream, engine, scoring)
                 )(
                     prompt=prompt,
-                    max_tokens=_resolve_max_tokens(request.max_tokens),
+                    max_tokens=prompt_budgets[i],
                     temperature=_resolve_temperature(request.temperature),
                     top_p=_resolve_top_p(request.top_p),
                     stop=request.stop_sequences(),
@@ -754,7 +771,7 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
                 output = await _wait_with_disconnect(
                     engine.generate(
                         prompt=prompt,
-                        max_tokens=_resolve_max_tokens(request.max_tokens),
+                        max_tokens=prompt_budgets[i],
                         temperature=_resolve_temperature(request.temperature),
                         top_p=_resolve_top_p(request.top_p),
                         stop=request.stop_sequences(),
@@ -973,7 +990,7 @@ async def stream_completion(
     caller_agent: str | None = None,
     caller_client: str | None = None,
     served_telemetry_id: str | None = None,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Stream completion response.
 
     Args:
