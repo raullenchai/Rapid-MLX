@@ -121,6 +121,26 @@ struct CloudConversationTests {
         #expect(chat.conversations.first?.backend == .ownerV1)
     }
 
+    @Test("Leaving or deleting a chat right after sending is safe", arguments: [true, false])
+    func leftAtOnce(deletes: Bool) async throws {
+        let cloud = Answers([.text("Hello"), .text("Again")])
+        let chat = chat(try account([.success(CloudAccountModelTests.account())]), cloud)
+        chat.startCloudConversation()
+        // Nothing of the answer has started yet when the chat goes away.
+        chat.send("Hi", alias: "local-model")
+        if deletes { chat.deleteConversation(chat.activeConversationID) } else { chat.newConversation() }
+        #expect(chat.messages.isEmpty)
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(cloud.sent.isEmpty)
+        #expect(chat.messages.isEmpty)
+        #expect(!chat.isStreaming)
+        // The next chat works as usual.
+        chat.startCloudConversation()
+        chat.send("Still there?", alias: "local-model")
+        await chat._testingWaitForCurrentTurn()
+        #expect(chat.messages.last?.content == "Hello")
+    }
+
     @Test("A message sent before signing in waits, then goes out once")
     func signIn() async throws {
         let cloud = Answers([.text("Hello")])

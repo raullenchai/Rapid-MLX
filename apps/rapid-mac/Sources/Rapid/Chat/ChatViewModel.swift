@@ -1817,6 +1817,8 @@ final class ChatViewModel {
     /// Answers the turn from the cloud, through the same harness as a model on
     /// this Mac. Custom instructions, memories, files and folders stay here.
     private func sendViaCloud(placeholderIndex: Int, epoch: Int) async {
+        // The chat can be left or deleted before this starts.
+        guard epoch == conversationEpoch else { return }
         let placeholder = messages[placeholderIndex]
         let askedUnder = cloudAccount?.identity
         var problem: CloudChatError?
