@@ -440,6 +440,22 @@ struct OwnerDeletionTests {
         #expect(await client.deletedIDs == ["owned", "second"])
     }
 
+    @Test func aChatDeletedDuringTheSecondPassIsNotLeftBehind() async throws {
+        let client = DeletionFixtureClient(), gates = [DeletionGate(), DeletionGate()]
+        let queue = OwnerConversationDeletion(url: nil, clientProvider: { client })
+        var commits = 0
+        queue.commitLocalRemoval = { commits += 1; if commits <= 2 { await gates[commits - 1].wait() } }
+        for (index, name) in ["first", "second", "third"].enumerated() {
+            if index > 0 { while !(await gates[index - 1].entered) { await Task.yield() } }
+            try queue.enqueue(OwnerDeletionIntent(id: UUID(), conversationID: name, storeUUID: client.store, turnID: nil)); queue.scheduleRetry()
+            if index > 0 { await gates[index - 1].release() }
+        }
+        for _ in 0..<100 { if queue.intents.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
+        #expect(queue.intents.isEmpty)
+        #expect(commits == 3)
+        #expect(await client.deletedIDs == ["first", "second", "third"])
+    }
+
     @Test func deletionRetryCannotLaunchMissingOwner() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         await #expect(throws: ChatOwnerConnectionError.ownerUnavailable) {

@@ -80,17 +80,16 @@ final class OwnerConversationDeletion {
     }
 
     /// Deletion has its own lifetime; chat admission never awaits network cleanup.
-    /// Coalesce newly added work into one further pass, never an unbounded retry loop.
+    /// Requests made during a pass share the next one. A pass never asks for another.
     func scheduleRetry() {
         retryRequested = true
         guard !busy, retryTask == nil else { return }
         retryTask = Task { [weak self] in
             guard let self else { return }
-            for _ in 0..<2 {
+            repeat {
                 self.retryRequested = false
                 await self.retry()
-                if !self.retryRequested { break }
-            }
+            } while self.retryRequested
             self.retryTask = nil
         }
     }
