@@ -5,17 +5,19 @@ import Testing
 
 @Suite("Experimental Computer Use")
 struct ComputerUseFeatureTests {
-    @Test("Computer Use is opt-in")
-    func defaultsOff() throws {
+    @Test("Computer Use defaults on and respects explicit opt-out")
+    func defaultsOnAndRespectsOptOut() throws {
         let suite = "rapid.computer-use-gate-tests.\(UUID().uuidString)"
         let defaults = FeatureGateTestDefaults(domain: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        #expect(!ComputerUseFeatureConfig.isEnabled(in: defaults, isOffered: true))
+        #expect(ComputerUseFeatureConfig.isEnabled(in: defaults))
+        defaults.set(false, forKey: ComputerUseFeatureConfig.enabledKey)
+        #expect(!ComputerUseFeatureConfig.isEnabled(in: defaults))
         defaults.set(true, forKey: ComputerUseFeatureConfig.enabledKey)
         #expect(ComputerUseFeatureConfig.isEnabled(in: defaults, isOffered: true))
-        // Not offered for now, whatever was chosen before.
-        #expect(!ComputerUseFeatureConfig.isEnabled(in: defaults))
+        // Explicit kill-switch still suppresses the tab regardless of stored choice.
+        #expect(!ComputerUseFeatureConfig.isEnabled(in: defaults, isOffered: false))
     }
 
     @MainActor

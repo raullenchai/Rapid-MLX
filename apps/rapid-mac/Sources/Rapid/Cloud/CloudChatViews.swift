@@ -53,6 +53,7 @@ struct CloudNoticeCard: View {
     let problem: CloudChatError?
     let creditWhenStopped: Decimal?
     let account: CloudAccountModel?
+    var useThisMacLabel: String = String(localized: "New chat on this Mac")
     let onRetry: () -> Void
     let onUseThisMac: () -> Void
 
@@ -177,7 +178,7 @@ struct CloudNoticeCard: View {
         case .cancelSignIn: String(localized: "Cancel")
         case .addCredit: String(localized: "Add credit")
         case .retry: String(localized: "Try again")
-        case .useThisMac: String(localized: "New chat on this Mac")
+        case .useThisMac: useThisMacLabel
         }
         let button = Button(label) { perform(action) }
             .accessibilityIdentifier("Chat.Cloud.Card.\(action)")
