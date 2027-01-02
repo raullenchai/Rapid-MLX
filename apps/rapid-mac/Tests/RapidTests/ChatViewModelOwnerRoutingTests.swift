@@ -327,10 +327,101 @@ struct ChatViewModelOwnerRoutingTests {
         await model._testingWaitForCurrentTurn()
         let calls = await client.calls
         #expect(calls.count >= 3)
-        #expect(calls[0] == .upload("c", "a.csv", Data("a,b".utf8)))
+        #expect(calls[0] == .upload("c", "a.csv.txt", Data("a,b".utf8)))
         #expect(calls[1] == .upload("c", "b.pdf.txt", Data("extracted".utf8)))
         if case .submit(let request, _) = calls[2] { #expect(request.attachmentIDs == ["attachment-id", "attachment-id"]) }
         else { Issue.record("Expected turn submission after uploads") }
+    }
+    /// An attachment as the app makes it: the message keeps the opening, the cache the text.
+    private func document(_ text: String, in cache: DocumentContentCache, kind: ChatFileAttachment.Kind = .pdf, complete: Bool = true) throws -> ChatFileAttachment {
+        let file = try ChatFileAttachment(filename: "report.\(kind.rawValue)", kind: kind, extractedText: String(text.prefix(40)), sourceByteCount: 10, totalCharacterCount: text.count)
+        cache.put(file.id, entry: .init(filename: file.filename, text: text, isComplete: complete))
+        return file
+    }
+    private func uploads(_ client: FakeChatTurnClient) async -> [(name: String, text: String)] {
+        await client.calls.compactMap { if case .upload(_, let name, let data) = $0 { (name, String(decoding: data, as: UTF8.self)) } else { nil } }
+    }
+    @Test func aLongDocumentReachesTheHarnessWhole() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let cache = DocumentContentCache(diskDirectory: nil)
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false, documentCache: cache)
+        let text = String(repeating: "filler line\n", count: 20_000) + "The code is 7319."
+        model.send("What is the code?", alias: "m", fileAttachments: [try document(text, in: cache), try document("a,b\n" + text, in: cache, kind: .csv)])
+        await model._testingWaitForCurrentTurn()
+        let sent = await uploads(client)
+        // A table under its own name would be cut at the harness's row limit.
+        #expect(sent.map(\.name) == ["report.pdf.txt", "report.csv.txt"])
+        #expect(sent.map(\.text) == [text, "a,b\n" + text])
+        #expect(model.messages.first?.fileAttachments.first?.extractedText.count == 40)
+    }
+    @Test func aChatFromTheOldEngineBringsItsWholeDocument() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let cache = DocumentContentCache(diskDirectory: nil)
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false, documentCache: cache)
+        let text = String(repeating: "filler line\n", count: 2_000) + "The code is 7319."
+        await play(client, user: "u1", answer: "a1")
+        model.send("Read this", alias: "m", fileAttachments: [try document(text, in: cache)]); await model._testingWaitForCurrentTurn()
+        model._testingForgetOwnerMessageIDs()
+        model.send("What is the code?", alias: "m"); await model._testingWaitForCurrentTurn()
+        #expect(await uploads(client).map(\.text) == [text, text])
+        #expect(await lastRequest(client)?.earlier?.first?.attachmentIDs.count == 1)
+    }
+    @Test func aScanIsReadToItsEndBeforeTheQuestionGoesOut() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let cache = DocumentContentCache(diskDirectory: nil)
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false, documentCache: cache)
+        let file = try document("Page 1", in: cache, complete: false)
+        cache.beginPending(file.id)
+        model.send("Summarize", alias: "m", fileAttachments: [file])
+        while !model.isReadingFiles { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await uploads(client).isEmpty)
+        cache.put(file.id, entry: .init(filename: file.filename, text: "Page 1 and page 2"))
+        cache.finishPending(file.id)
+        await model._testingWaitForCurrentTurn()
+        #expect(await uploads(client).map(\.text) == ["Page 1 and page 2"])
+        #expect(!model.isReadingFiles)
+    }
+    @Test func stoppingWhileAScanIsReadSendsNothing() async throws {
+        let config = config(); config.chatBackend = .ownerV1
+        let client = try await fake()
+        let cache = DocumentContentCache(diskDirectory: nil)
+        let model = ChatViewModel(chatBackendConfig: config, ownerClientFactory: { client }, persistsConversations: false, documentCache: cache)
+        let file = try document("Page 1", in: cache, complete: false)
+        cache.beginPending(file.id)
+        defer { cache.finishPending(file.id) }
+        model.send("Summarize", alias: "m", fileAttachments: [file])
+        while !model.isReadingFiles { try await Task.sleep(for: .milliseconds(5)) }
+        model.stop()
+        while model.isReadingFiles || model.isStreaming { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await client.calls.isEmpty)
+        #expect(model.messages.first?.content == "Summarize")
+    }
+    @Test func anIncompleteDocumentSaysSo() async throws {
+        let cache = DocumentContentCache(diskDirectory: nil)
+        func sent(_ file: ChatFileAttachment) async throws -> String { String(decoding: try await file.ownerUpload(from: cache).data, as: UTF8.self) }
+        let interrupted = try document("Page 1", in: cache, complete: false)
+        #expect(try await sent(interrupted).hasPrefix("Page 1\n[The file goes on, but the rest is no longer kept."))
+        let expired = try document(String(repeating: "x", count: 100), in: cache)
+        cache.remove(expired.id)
+        #expect(try await sent(expired).hasPrefix(String(repeating: "x", count: 40) + "\n[The file goes on, but the rest is no longer kept."))
+        let whole = try ChatFileAttachment(filename: "a.txt", kind: .txt, extractedText: "hello", sourceByteCount: 5)
+        #expect(try await sent(whole) == "hello")
+        // A terminal log: the harness refuses a file with such characters.
+        let log = try document("\u{1B}[31mred\u{1B}[0m\tend\r\n.", in: cache, kind: .txt)
+        #expect(try await sent(log) == " [31mred [0m\tend\r\n.")
+    }
+    @Test func aDocumentOverTheHarnessLimitIsCutBetweenCharacters() async throws {
+        let cache = DocumentContentCache(diskDirectory: nil)
+        let limit = ChatFileAttachment.maxUploadBytes
+        let exact = try document(String(repeating: "x", count: limit), in: cache)
+        #expect(try await exact.ownerUpload(from: cache).data.count == limit)
+        let long = try document("x" + String(repeating: "字", count: limit / 3 + 1), in: cache)
+        let data = try await long.ownerUpload(from: cache).data
+        #expect(data.count <= limit && data.count > limit - 4)
+        #expect(try #require(String(data: data, encoding: .utf8)).hasSuffix("字\n[The file goes on, but only the text up to here can be read.]"))
     }
     @Test func pdfTextIsUsableInPlainChatAndHarness() async throws {
         // Helvetica has no glyph for octal 001. PDFKit exposes it as a NUL

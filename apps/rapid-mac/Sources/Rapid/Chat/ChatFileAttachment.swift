@@ -612,6 +612,34 @@ struct ChatFileAttachment: Codable, Equatable, Hashable, Identifiable, Sendable 
         return nil
     }
 
+    /// What the harness accepts for one file.
+    static let maxUploadBytes = 20 * 1024 * 1024
+
+    /// The harness answers from its own copy, so it gets the whole text rather
+    /// than the opening kept with the message. A text that is not whole says so.
+    func ownerUpload(from cache: DocumentContentCache) async throws -> OwnerChatSession.Upload {
+        let entry = try await cache.settled(id)
+        var bytes = Array((entry?.text ?? extractedText).utf8)
+        // The harness refuses a file with any other control character, and logs have them.
+        for index in bytes.indices where bytes[index] < 0x20 && ![0x09, 0x0A, 0x0C, 0x0D].contains(bytes[index]) {
+            bytes[index] = 0x20
+        }
+        let ended = "\n[The file goes on, but only the text up to here can be read.]"
+        let expired = "\n[The file goes on, but the rest is no longer kept. It can be read after attaching the file again.]"
+        var note = ""
+        if let entry, !entry.isComplete { note = entry.hitSizeCeiling ? ended : expired }
+        if entry == nil, hasUnshownContent { note = expired }
+        if bytes.count + note.utf8.count > Self.maxUploadBytes {
+            note = ended
+            var end = Self.maxUploadBytes - note.utf8.count
+            while end > 0, bytes[end] & 0xC0 == 0x80 { end -= 1 }
+            bytes.removeSubrange(end...)
+        }
+        // Sent as plain text, so a long table is not cut at the harness's row limit.
+        let name = kind == .txt ? filename : String(filename.prefix(250)) + ".txt"
+        return (name: name, data: Data(bytes) + Data(note.utf8))
+    }
+
     /// Returns a preview-limited copy without changing retained cache content.
     func limited(toTokens tokenBudget: Int) -> ChatFileAttachment? {
         guard tokenBudget > 0 else { return nil }
