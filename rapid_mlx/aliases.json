@@ -2052,6 +2052,17 @@
       "top_k": 64
     }
   },
+  "dory2-4b-4bit": {
+    "hf_path": "nativ-community/NVIDIA-Nemotron-Labs-Dory2.0-4B-4bit",
+    "revision": "eb0a4656d64c9478c7575cbdc4274e0497997915",
+    "model_type": "dory2",
+    "is_text_only": true,
+    "tool_call_parser": "qwen3_coder_xml",
+    "reasoning_parser": "qwen3",
+    "is_hybrid": true,
+    "is_hybrid_explicit": true,
+    "supports_spec_decode": false
+  },
   "nemotron-3.5-bolt": {
     "hf_path": "rapid-mlx/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-MLX-4bit",
     "revision": "cbfda6be4e9ff9e8d3acf0c0a57c54c1a496ef81",

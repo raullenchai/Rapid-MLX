@@ -375,6 +375,11 @@
       "hf_path": "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit",
       "reason": "new alias; clients pull from Hugging Face until the checkpoint is mirrored",
       "since": "2026-12-19"
+    },
+    {
+      "hf_path": "nativ-community/NVIDIA-Nemotron-Labs-Dory2.0-4B-4bit",
+      "reason": "new alias; clients pull from Hugging Face until the checkpoint is mirrored",
+      "since": "2027-01-02"
     }
   ]
 }
