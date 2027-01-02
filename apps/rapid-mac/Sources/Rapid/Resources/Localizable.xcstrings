@@ -27419,6 +27419,976 @@
           }
         }
       }
+    },
+    "%@ is currently running without vision (text-only / MTP mode). Pick a vision-ready local model such as gemma-4-26b-4bit, qwen3.5-35b-4bit, or qwen3.5-9b-8bit, or disable Speculative Decoding in Model Performance settings." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 当前正以纯文本 / MTP 模式运行（未加载视觉模块）。请改选支持视觉的本地模型（如 gemma-4-26b-4bit、qwen3.5-35b-4bit 或 qwen3.5-9b-8bit），或在模型性能设置中关闭推测解码。"
+          }
+        }
+      }
+    },
+    "Acting on your Mac…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在操作你的 Mac…"
+          }
+        }
+      }
+    },
+    "Action did not complete" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作未能完成"
+          }
+        }
+      }
+    },
+    "Acts without moving your pointer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在后台操作，不移动你的鼠标指针"
+          }
+        }
+      }
+    },
+    "Allow Accessibility" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许辅助功能"
+          }
+        }
+      }
+    },
+    "Allow Input Monitoring" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许输入监控"
+          }
+        }
+      }
+    },
+    "Allow Rapid-MLX Desktop to see and control your Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许 Rapid-MLX Desktop 查看并控制你的 Mac"
+          }
+        }
+      }
+    },
+    "Allow Screen Recording" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许屏幕录制"
+          }
+        }
+      }
+    },
+    "Ask before paying, sending, deleting, or passwords" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "付款、发送、删除或输入密码前先征求确认"
+          }
+        }
+      }
+    },
+    "Background" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后台模式"
+          }
+        }
+      }
+    },
+    "Best for this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机最推荐"
+          }
+        }
+      }
+    },
+    "Checking cached local models…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在检查已下载的本地模型…"
+          }
+        }
+      }
+    },
+    "Clear session history" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除会话记录"
+          }
+        }
+      }
+    },
+    "Click on screen" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点击屏幕"
+          }
+        }
+      }
+    },
+    "Compact local model selected — private on this Mac, but slower on complex multi-step apps. Use Rapid Cloud or a 9B–35B model for best accuracy." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前为轻量本地模型——数据完全留在本机，但在复杂多步应用上速度较慢。推荐使用 Rapid Cloud 或 9B–35B 模型获得最佳效果。"
+          }
+        }
+      }
+    },
+    "Computer Use stopped" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑控制已停止"
+          }
+        }
+      }
+    },
+    "Confirm action" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认操作"
+          }
+        }
+      }
+    },
+    "Confirm required: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要确认：%@"
+          }
+        }
+      }
+    },
+    "Connecting brain…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在连接大脑…"
+          }
+        }
+      }
+    },
+    "Could not find a free local port near %lld for the Computer Use brain." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法在端口 %lld 附近找到可用的本地端口以启动电脑控制大脑。"
+          }
+        }
+      }
+    },
+    "Could not load %@ on this Mac. Check the Models tab or switch to Rapid Cloud." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法在这台 Mac 上加载 %@。请检查「模型」标签页，或切换到 Rapid Cloud。"
+          }
+        }
+      }
+    },
+    "Could not start the Computer Use brain: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法启动电脑控制大脑：%@"
+          }
+        }
+      }
+    },
+    "Double-click on screen" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "双击屏幕"
+          }
+        }
+      }
+    },
+    "Download or load a local model first, or switch to Rapid Cloud." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先下载或加载一个本地模型，或切换至 Rapid Cloud。"
+          }
+        }
+      }
+    },
+    "Drag on screen" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在屏幕上拖拽"
+          }
+        }
+      }
+    },
+    "Drive" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接操控"
+          }
+        }
+      }
+    },
+    "Enable Input Monitoring (full Drive takeover)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启用输入监控（支持完整直接操控与鼠标接管）"
+          }
+        }
+      }
+    },
+    "Error" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "错误"
+          }
+        }
+      }
+    },
+    "Focus control" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聚焦控件"
+          }
+        }
+      }
+    },
+    "Full visual click, drag & type" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完整视觉点击、拖拽与输入"
+          }
+        }
+      }
+    },
+    "Grant Screen Recording and Accessibility so Rapid can see your screen and act." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请授予屏幕录制和辅助功能权限，以便 Rapid 查看屏幕并执行操作。"
+          }
+        }
+      }
+    },
+    "Guide" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "引导模式"
+          }
+        }
+      }
+    },
+    "Highlight on screen" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标注屏幕区域"
+          }
+        }
+      }
+    },
+    "Interrupted — listening…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已打断——正在聆听…"
+          }
+        }
+      }
+    },
+    "Listening — say what you need" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在聆听——请说出你的需求"
+          }
+        }
+      }
+    },
+    "Listening — speak or type your next instruction" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在聆听——请说出或输入下一条指令"
+          }
+        }
+      }
+    },
+    "Listening…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在聆听…"
+          }
+        }
+      }
+    },
+    "Loading %@ on this Mac…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在本机加载 %@…"
+          }
+        }
+      }
+    },
+    "Looking at your screen…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在查看屏幕…"
+          }
+        }
+      }
+    },
+    "More local models" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更多本地模型"
+          }
+        }
+      }
+    },
+    "Moving pointer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在移动指针"
+          }
+        }
+      }
+    },
+    "Mute microphone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "麦克风静音"
+          }
+        }
+      }
+    },
+    "Natural neural voice (Qwen3-TTS)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自然神经语音（Qwen3-TTS）"
+          }
+        }
+      }
+    },
+    "No local model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无本地模型"
+          }
+        }
+      }
+    },
+    "Open %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 %@"
+          }
+        }
+      }
+    },
+    "Open app" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开应用"
+          }
+        }
+      }
+    },
+    "Or type what to do on your Mac…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "或直接输入想让 Mac 做的事情…"
+          }
+        }
+      }
+    },
+    "Pause" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停"
+          }
+        }
+      }
+    },
+    "Paused" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停"
+          }
+        }
+      }
+    },
+    "Paused after reaching the step limit — try a more specific instruction." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已达到步数上限并暂停 — 可以换个更具体的说法继续。"
+          }
+        }
+      }
+    },
+    "Paused by voice" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已通过语音暂停"
+          }
+        }
+      }
+    },
+    "Paused while waiting for the screen to finish updating — try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待界面响应时已暂停 — 请再试一次。"
+          }
+        }
+      }
+    },
+    "Paused — sensitive action was not confirmed, so nothing was sent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停 — 未确认该敏感操作，未执行任何动作。"
+          }
+        }
+      }
+    },
+    "Points & draws on screen, never clicks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅在屏幕上指向和标注，绝不点击"
+          }
+        }
+      }
+    },
+    "Preparing Computer Use…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备电脑控制…"
+          }
+        }
+      }
+    },
+    "Press %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下 %@"
+          }
+        }
+      }
+    },
+    "Press key" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按键"
+          }
+        }
+      }
+    },
+    "Private on this Mac · Screen frames & voice stay 100% local" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机隐私模式 · 屏幕画面与语音 100% 留在本地"
+          }
+        }
+      }
+    },
+    "Rapid Cloud" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid Cloud"
+          }
+        }
+      }
+    },
+    "Rapid Cloud (Recommended)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid Cloud（推荐）"
+          }
+        }
+      }
+    },
+    "Rapid Cloud · %@ credit · Asks before paying, sending, or deleting" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid Cloud · 剩余额度 %@ · 付款、发送或删除前会先确认"
+          }
+        }
+      }
+    },
+    "Rapid Cloud · Screen frames sent to QuickSilver Pro" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid Cloud · 屏幕画面发送至 QuickSilver Pro"
+          }
+        }
+      }
+    },
+    "Rapid sees your screen, clicks, drags, and types across apps — and always asks before paying, sending, or deleting. Press Esc twice to stop anytime." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapid 可以看懂屏幕并跨应用点击、拖拽、输入，在付款、发送或删除前始终先征求确认。随时连按两次 Esc 可立即停止。"
+          }
+        }
+      }
+    },
+    "Rapid's embedded Python runtime for Computer Use could not be found. Reinstall or rebuild Rapid-MLX Desktop." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到 Rapid 内置的电脑控制 Python 运行时，请重新安装或重新构建 Rapid-MLX Desktop。"
+          }
+        }
+      }
+    },
+    "Ready for your next instruction" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已准备好接收下一条指令"
+          }
+        }
+      }
+    },
+    "Ready — speak or type what to do" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已就绪——请说话或输入指令"
+          }
+        }
+      }
+    },
+    "Refresh permissions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新权限状态"
+          }
+        }
+      }
+    },
+    "Resume" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续"
+          }
+        }
+      }
+    },
+    "Right-click on screen" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右键点击屏幕"
+          }
+        }
+      }
+    },
+    "Running in Background mode — grant Input Monitoring in System Settings for full Drive cursor & mouse takeover." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前以“后台模式”运行——在系统设置中授予输入监控权限即可启用完整直接操控与鼠标接管。"
+          }
+        }
+      }
+    },
+    "Safety & voice options" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全与语音选项"
+          }
+        }
+      }
+    },
+    "Scroll down" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "向下滚动"
+          }
+        }
+      }
+    },
+    "Scroll page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "滚动页面"
+          }
+        }
+      }
+    },
+    "Scroll up" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "向上滚动"
+          }
+        }
+      }
+    },
+    "Sensitive action requires confirmation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "敏感操作需要你的确认"
+          }
+        }
+      }
+    },
+    "Show Rapid window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示 Rapid 窗口"
+          }
+        }
+      }
+    },
+    "Speak anytime or press Esc twice to stop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "随时开口说话，或连按两次 Esc 停止"
+          }
+        }
+      }
+    },
+    "Speak replies aloud" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗读回复"
+          }
+        }
+      }
+    },
+    "Speaking…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在播报…"
+          }
+        }
+      }
+    },
+    "Starting vision control…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在启动视觉控制…"
+          }
+        }
+      }
+    },
+    "Tap to control your Mac with voice" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点即可用语音控制你的 Mac"
+          }
+        }
+      }
+    },
+    "Target is not a text field — retrying visually" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标不是输入框，正在通过视觉重试"
+          }
+        }
+      }
+    },
+    "The Computer Use brain exited before becoming ready on port %lld." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑控制大脑在端口 %lld 就绪前意外退出。"
+          }
+        }
+      }
+    },
+    "The Computer Use brain failed to start: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑控制大脑启动失败：%@"
+          }
+        }
+      }
+    },
+    "Thinking…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在思考…"
+          }
+        }
+      }
+    },
+    "This Mac (100% Private)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机模型（100% 隐私）"
+          }
+        }
+      }
+    },
+    "This Mac (Private)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机（隐私）"
+          }
+        }
+      }
+    },
+    "Timed out waiting for %@ to load on this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在本机加载 %@ 超时。"
+          }
+        }
+      }
+    },
+    "Type text" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入文字"
+          }
+        }
+      }
+    },
+    "Type “%@”" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入“%@”"
+          }
+        }
+      }
+    },
+    "Unmute microphone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消静音"
+          }
+        }
+      }
+    },
+    "Use local model (download in Models)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用本地模型（请在“模型”中下载）"
+          }
+        }
+      }
+    },
+    "Use this Mac instead" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "改用本机模型"
+          }
+        }
+      }
+    },
+    "Wait for screen" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待界面更新"
+          }
+        }
+      }
+    },
+    "Waiting for your confirmation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待你的确认"
+          }
+        }
+      }
+    },
+    "Waiting for your instruction…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待你的指令…"
+          }
+        }
+      }
+    },
+    "Working…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在操作…"
+          }
+        }
+      }
     }
   }
 }

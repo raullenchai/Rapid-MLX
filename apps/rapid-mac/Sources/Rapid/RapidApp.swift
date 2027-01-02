@@ -70,6 +70,9 @@ struct RapidApp: App {
     /// Model-free, app-owned sidecar for native Computer Use. It remains
     /// independent from chat model selection and replacement.
     @State private var cuaServer: CUAServerManager
+    /// Freefall-backed Skydive Voice & Vision Computer Use session controller
+    /// supporting Rapid Cloud (1.3 default) and Local Private MLX VLMs.
+    @State private var freefallSession: FreefallCUASession
     /// Per-window-but-shared chat controller — single window for now, so
     /// keeping a process-wide instance is fine.
     @State private var chatViewModel: ChatViewModel
@@ -431,6 +434,11 @@ struct RapidApp: App {
             }
         ))
         _cuaServer = State(initialValue: cuaServerManager)
+        let freefallCUA = FreefallCUASession(
+            server: manager,
+            cloudAccount: cloudAccount
+        )
+        _freefallSession = State(initialValue: freefallCUA)
         _video = State(initialValue: VideoGenViewModel(server: manager))
         _dictation = State(initialValue: dictationController)
         _updater = State(initialValue: updateChecker)
@@ -447,6 +455,7 @@ struct RapidApp: App {
         // the SwiftUI environment.
         AppDelegate.shared.server = manager
         AppDelegate.shared.cuaServer = cuaServerManager
+        AppDelegate.shared.freefallSession = freefallCUA
         AppDelegate.shared.downloads = downloadsInstance
         AppDelegate.shared.shareCompute = shareComputeManager
         AppDelegate.shared.updater = updateChecker
@@ -467,6 +476,7 @@ struct RapidApp: App {
                 .font(.rapid(.body))
                 .environment(server)
                 .environment(cuaServer)
+                .environment(freefallSession)
                 .environment(downloads)
                 .environment(shareCompute)
                 .environment(chatViewModel)
@@ -736,6 +746,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     weak var server: ServerManager?
     weak var cuaServer: CUAServerManager?
+    weak var freefallSession: FreefallCUASession?
     weak var downloads: DownloadManager?
     weak var shareCompute: ShareComputeManager?
     /// Hand from ``RapidApp.init`` so ``applicationWillTerminate`` can
@@ -1102,15 +1113,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ sender: NSApplication,
         hasVisibleWindows flag: Bool
     ) -> Bool {
-        // If the user already has a window visible (un-hidden via
-        // Cmd+Tab, came back from another Space), AppKit's default
-        // behaviour is correct — just bring it forward. Don't double-
-        // fire the open.
-        if flag {
+        // Ignore floating nonactivating NSPanels (Skydive HUD / Freefall overlay)
+        // when deciding if Rapid's main window is already visible so clicking
+        // the Dock icon during a live session always restores the main window.
+        let hasVisibleMainWindow = sender.windows.contains { !($0 is NSPanel) && $0.isVisible }
+        if flag && hasVisibleMainWindow {
             return true
         }
         NSApp.activate(ignoringOtherApps: true)
         AppDelegate.openMainWindow?()
+        for window in sender.windows where !(window is NSPanel) {
+            window.makeKeyAndOrderFront(nil)
+        }
         return true
     }
 
@@ -1251,6 +1265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // in-flight work have all been stopped.
                 AppDelegate.shared.dictation?.shutdownForTermination()
                 AppDelegate.shared.dictation = nil
+                AppDelegate.shared.freefallSession?.shutdownForTermination()
             },
             stopStream: { AppDelegate.shared.chat?.stopAndPersist() },
             signalShareCompute: { AppDelegate.shared.shareCompute?.beginShutdown() },

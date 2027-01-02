@@ -8,10 +8,9 @@ import Foundation
 /// them, not a Settings toggle.
 enum ComputerUseFeatureConfig {
     static let enabledKey = "Rapid.experimental.computerUseEnabled"
-    static let defaultEnabled = false
-    /// Off for now: neither Settings nor the sidebar shows Computer Use, also
-    /// for someone who had turned it on. Their choice stays stored.
-    static let isOffered = false
+    static let defaultEnabled = true
+    /// Freefall-backed Computer Use is offered in the sidebar and Settings.
+    static let isOffered = true
 
     static func isEnabled(in defaults: UserDefaults = .standard, isOffered: Bool = isOffered) -> Bool {
         isOffered && (defaults.object(forKey: enabledKey) as? Bool ?? defaultEnabled)

@@ -47,7 +47,7 @@ final class ReplySpeaker {
     }
 }
 
-private final class SystemSpeechEngine: NSObject, ReplySpeaker.Engine, AVSpeechSynthesizerDelegate {
+final class SystemSpeechEngine: NSObject, ReplySpeaker.Engine, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private var last: ObjectIdentifier?
     private var onFinish: (@MainActor () -> Void)?
