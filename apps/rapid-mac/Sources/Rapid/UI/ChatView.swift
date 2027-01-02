@@ -577,9 +577,7 @@ struct ChatView: View {
             // tip; streamed frame changes then keep following from there.
             .onAppear { isPinnedToBottom = true }
             .onChange(of: messages.count) { old, new in
-                if old < new, messages[old...].contains(where: { $0.role == .user }) {
-                    transcriptWindow.trim(in: messages)
-                }
+                if old < new { transcriptWindow.trim(in: messages, ifSentAfter: old) }
                 isPinnedToBottom = true
                 // Re-pinning is only policy. If the previous long answer
                 // deliberately released following, the already-attached
