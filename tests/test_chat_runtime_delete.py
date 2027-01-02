@@ -6,7 +6,7 @@ import uuid
 import pytest
 
 from rapid_mlx.chat_runtime.store import Store
-from rapid_mlx.chat_runtime.store.erase import _GUARDS, _ROWS
+from rapid_mlx.chat_runtime.store.erase import _GUARDS, _ROWS, erase_deleted, scrub
 from tests.test_chat_execution_metrics import METRICS
 
 SECRET = "Marguerite-Delacroix-4417"
@@ -131,9 +131,61 @@ async def test_a_chat_an_earlier_version_only_hid_goes_at_the_next_start(tmp_pat
 
     store = await Store.open(tmp_path)
     assert len(await store.list_conversations()) == 1
+    assert on_disk(tmp_path, SECRET) == []  # without waiting for the app to quit
     await store.close()
     assert counts(store.path) == before
+
+
+async def test_text_an_earlier_version_left_in_free_pages_goes_once(tmp_path):
+    store = await Store.open(tmp_path)
+    await chat(store, "other")
+    await store.close()
+    db = sqlite3.connect(store.path, isolation_level=None)
+    db.execute("PRAGMA secure_delete=OFF")
+    db.execute("DELETE FROM metadata WHERE key='scrubbed'")
+    db.execute("UPDATE subruns SET messages=?", (SECRET * 2000,))
+    db.execute("UPDATE subruns SET messages='[]'")
+    db.close()
+    assert on_disk(tmp_path, SECRET)
+
+    store = await Store.open(tmp_path)
     assert on_disk(tmp_path, SECRET) == []
+    assert len(await store.list_conversations()) == 1
+    await store.close()
+    done = store.path.read_bytes()
+    await (await Store.open(tmp_path)).close()
+    assert store.path.read_bytes() == done  # not rewritten again
+
+
+def test_a_full_disk_leaves_the_scrubbing_for_the_next_start():
+    class Full:
+        ran = []
+
+        def execute(self, statement):
+            self.ran.append(statement)
+            if statement == "VACUUM":
+                raise sqlite3.OperationalError("database or disk is full")
+            return self
+
+        def fetchone(self):
+            return None
+
+    scrub(Full())
+    assert Full.ran[-2:] == ["VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"]
+
+
+async def test_many_hidden_chats_do_not_hold_up_the_start(tmp_path):
+    store = await Store.open(tmp_path)
+    for word in ("one", "two", "three"):
+        await chat(store, word)
+
+    def one_pass(db):
+        db.execute("UPDATE conversations SET deleted=1")
+        erase_deleted(db, seconds=0)
+        return db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+
+    assert await store.writer.call(one_pass) == 2
+    await store.close()
 
 
 async def test_a_failed_delete_changes_nothing(tmp_path, monkeypatch):

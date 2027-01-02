@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+import time
+
 # Tables in any order: foreign keys are checked when the transaction commits.
 _TURNS = "(SELECT id FROM turns WHERE conversation_id=:id)"
 _OPERATIONS = "(SELECT id FROM action_operations WHERE conversation_id=:id)"
@@ -45,12 +48,35 @@ def erase_conversation(db, conversation_id):
         db.execute(guard)
 
 
-def erase_deleted(db):
-    """Finish what earlier versions only marked as deleted."""
+def erase_deleted(db, seconds=2.0):
+    """Finish what earlier versions only marked as deleted.
+
+    The owner is starting and the app is waiting for it, so whatever does not
+    fit into this time is left for the next start.
+    """
+    deadline = time.monotonic() + seconds
     for (conversation_id,) in db.execute(
         "SELECT id FROM conversations WHERE deleted=1"
     ).fetchall():
         erase_conversation(db, conversation_id)
+        if time.monotonic() >= deadline:
+            break
+
+
+def scrub(db):
+    """Clear removed text out of the database file and its log at the start.
+
+    Earlier versions did not overwrite what they removed, so a store they
+    wrote is rewritten once. Without the disk space for that, the next start
+    tries again.
+    """
+    if not db.execute("SELECT 1 FROM metadata WHERE key='scrubbed'").fetchone():
+        try:
+            db.execute("VACUUM")
+            db.execute("INSERT INTO metadata VALUES('scrubbed','1')")
+        except sqlite3.OperationalError:
+            pass
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 def sweep_blobs(db, directory, memory):

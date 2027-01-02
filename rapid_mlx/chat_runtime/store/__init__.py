@@ -16,7 +16,7 @@ from rapid_mlx.headless_service.config import atomic_write
 from .. import SCHEMA_VERSION
 from ..events import Event
 from ..path_policy import workspace_path
-from .erase import erase_conversation, erase_deleted, sweep_blobs
+from .erase import erase_conversation, erase_deleted, scrub, sweep_blobs
 from .writer import Writer
 
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -149,6 +149,7 @@ class Store(ActionLedger, Subruns):
             erase_deleted(db)
             db.execute("COMMIT")
             self._sweep(db)
+            scrub(db)
             return db
         except BaseException:
             db.close()
